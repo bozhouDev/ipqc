@@ -6,6 +6,7 @@ import {
   computeHistoryDiff,
   createHistoryEntry,
   findComparisonBaseline,
+  getHistoryEntryEnvBadges,
   getRevisitMetrics,
   loadHistory,
   saveHistoryEntry,
@@ -265,7 +266,12 @@ describe('history', () => {
     expect(crossVersionDiff?.previousModelVersion).toBe('v1.3');
     expect(crossVersionDiff?.currentModelVersion).toBe('v1.4');
     expect(crossVersionDiff?.summary).toContain('评分规则已更新');
-    expect(crossVersionDiff?.summary).not.toMatch(/v\d+\.\d+/i);
+    expect(crossVersionDiff?.summary).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
+
+    const drawerBadges = getHistoryEntryEnvBadges(loaded[0], true, 'v1.4');
+    expect(drawerBadges).toContain('评分规则已更新（分差可能来自规则调整）');
+    expect(drawerBadges.join(' ')).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
+    expect(getHistoryEntryEnvBadges(curr, false, 'v1.4')).toEqual([]);
 
     const unverifiedEntry = createHistoryEntry(
       makeIpReport({

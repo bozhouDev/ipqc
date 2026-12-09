@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { countryCodeToFlag, countryCodeToZhName, getTierMeta } from '@/components/ui/theme-tokens';
-import { clearHistory, loadHistory } from '@/lib/probes/history';
+import { clearHistory, getHistoryEntryEnvBadges, loadHistory } from '@/lib/probes/history';
 import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import type { HistoryEntry } from '@/types/ipqc';
 
@@ -137,15 +137,11 @@ export function HistoryDrawer() {
                       idx > 0 && latestScore !== null && entry.score !== null
                         ? latestScore - entry.score
                         : null;
-                    const entryModelVersion = entry.modelVersion?.trim() || 'v1.3';
-                    const isCrossVersion = idx > 0 && entryModelVersion !== latestModelVersion;
-
-                    const envBadges: string[] = [];
-                    if (isCrossVersion) {
-                      envBadges.push(`评分规则已更新（${entryModelVersion} → ${latestModelVersion}）`);
-                    }
-                    if (entry.webrtcHasExtraIp === true) envBadges.push('WebRTC 见额外 IP');
-                    if (entry.hasSplitEgress === true) envBadges.push('多站出口不一致');
+                    const envBadges = getHistoryEntryEnvBadges(
+                      entry,
+                      idx > 0,
+                      latestModelVersion,
+                    );
 
                     return (
                       <div

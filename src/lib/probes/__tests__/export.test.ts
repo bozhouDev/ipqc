@@ -17,7 +17,7 @@ import {
   renderExportCardDataUrl,
 } from '../export';
 import { formatDisplayPtr, maskPtrHostname } from '../utils';
-import { AI_RISK_DISCLAIMER, SCORING_MODEL_VERSION } from '@/lib/scoring';
+import { AI_RISK_DISCLAIMER } from '@/lib/scoring';
 
 function makeSampleState(overrides: Partial<FullScanState> = {}): FullScanState {
   return {
@@ -222,7 +222,8 @@ describe('export', () => {
     expect(md).not.toContain('203.0.113.42');
     expect(md).not.toContain('198.51.100.240');
     expect(md).not.toContain('/?ip=203.0.113.42');
-    expect(md).toContain('公开规则 v1.4');
+    expect(md).toContain('公开规则 · 地理数据 DB-IP · 中立无广');
+    expect(md).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
     expect(md).toContain('DB-IP');
     expect(md).toContain(PLATFORM_DISCLAIMER);
     expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc)');
@@ -272,7 +273,8 @@ describe('export', () => {
     const summary = generateStructuredSummary(makeSampleState());
     expect(summary.ip).toBe('203.0.113.***');
     expect(summary.headline).not.toContain('198.51.100.240');
-    expect(summary.modelVersion).toBe('v1.4');
+    expect('modelVersion' in summary).toBe(false);
+    expect(JSON.stringify(summary)).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
 
     const base = makeSampleState();
     const withoutModelVersion = makeSampleState({
@@ -284,11 +286,17 @@ describe('export', () => {
         },
       },
     });
-    expect(SCORING_MODEL_VERSION).toBe('v1.4');
-    expect(generateMarkdownCard(withoutModelVersion)).toContain('公开规则 v1.4');
-    expect(generateStructuredSummary(withoutModelVersion).modelVersion).toBe('v1.4');
-    const svgUrl = renderExportCardDataUrl(withoutModelVersion);
-    expect(decodeURIComponent(svgUrl)).toContain('v1.4');
+    const publicVersionRe = /\b(?:ai-)?v\d+\.\d+/i;
+    expect(generateMarkdownCard(makeSampleState())).not.toMatch(publicVersionRe);
+    expect(generateMarkdownCard(withoutModelVersion)).not.toMatch(publicVersionRe);
+    expect(generateMarkdownCard(withoutModelVersion)).toContain('公开规则 · 地理数据 DB-IP · 中立无广');
+    expect(JSON.stringify(generateStructuredSummary(withoutModelVersion))).not.toMatch(
+      publicVersionRe,
+    );
+    const svgUrl = renderExportCardDataUrl(makeSampleState());
+    expect(decodeURIComponent(svgUrl)).not.toMatch(publicVersionRe);
+    const svgUrlNoVersion = renderExportCardDataUrl(withoutModelVersion);
+    expect(decodeURIComponent(svgUrlNoVersion)).not.toMatch(publicVersionRe);
   });
 
   it('exports faithful displayLabel and sanitized multi-domain latency & diagnostics', () => {

@@ -17,7 +17,6 @@ import {
 } from '@/components/ui/theme-tokens';
 import { resolveDnsProviderName } from '@/lib/probes/dns';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
-import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import type {
   FeedbackPlatform,
   FullScanState,
@@ -327,8 +326,6 @@ export function DetailsSection({
     };
   }, [report]);
 
-  const modelVersion = report?.score.modelVersion || SCORING_MODEL_VERSION;
-
   return (
     <section className="mt-10" id="details" aria-label="全维度质检明细">
       {/* Header + Filter Tabs */}
@@ -398,7 +395,7 @@ export function DetailsSection({
                   className="font-mono-qc text-[11px]"
                   style={{ color: 'var(--ink-muted)' }}
                 >
-                  算法 {modelVersion} · {report.score.evidenceCount} 个独立源 ·{' '}
+                  {report.score.evidenceCount} 个独立源 ·{' '}
                   {formatCacheLabel(report.cacheStatus)}
                 </span>
               ) : (
@@ -435,7 +432,7 @@ export function DetailsSection({
                             className="font-mono-qc mt-0.5 text-[10.5px]"
                             style={{ color: 'var(--ink-muted)' }}
                           >
-                            规则版本：IPQC 公开模型 {modelVersion}
+                            规则口径：IPQC 公开模型
                           </div>
                         </td>
                         <td

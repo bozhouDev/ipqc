@@ -341,3 +341,23 @@ export function getRevisitMetrics(
     total_scans: history.length,
   };
 }
+
+/**
+ * 为历史抽屉生成单条记录的提示徽章（仅在内部比较 modelVersion，对外文案绝不暴露版本号）。
+ */
+export function getHistoryEntryEnvBadges(
+  entry: HistoryEntry,
+  isOlderThanLatest: boolean,
+  latestModelVersion: string,
+): string[] {
+  const entryModelVersion = entry.modelVersion?.trim() || 'v1.3';
+  const isCrossVersion = isOlderThanLatest && entryModelVersion !== latestModelVersion;
+
+  const envBadges: string[] = [];
+  if (isCrossVersion) {
+    envBadges.push('评分规则已更新（分差可能来自规则调整）');
+  }
+  if (entry.webrtcHasExtraIp === true) envBadges.push('WebRTC 见额外 IP');
+  if (entry.hasSplitEgress === true) envBadges.push('多站出口不一致');
+  return envBadges;
+}

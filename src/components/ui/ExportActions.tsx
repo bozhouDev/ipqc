@@ -28,7 +28,6 @@ import {
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
 import { generateMarkdownCard, getPendingDimensions } from '@/lib/probes/export';
-import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import {
   PLATFORM_DISCLAIMER,
   PLATFORM_STATUS_LABELS,
@@ -119,7 +118,6 @@ export function ExportActions({
 
   const primaryIp = report?.ip ?? scanState.targetIp ?? scanState.whoami?.ip ?? null;
   const shareDisplayIp = formatDisplayIp(primaryIp, !revealTargetIp);
-  const modelVersion = report?.score.modelVersion || SCORING_MODEL_VERSION;
   const dateLabel = formatDateOnly(scanState.completedAt ?? scanState.startedAt);
   const tier = getTierMeta(report?.score.grade ?? 'insufficient');
 
@@ -588,9 +586,7 @@ export function ExportActions({
                                 : ''}
                             </span>
                           </span>
-                          <span className="font-mono-qc">
-                            {[dateLabel, `算法 ${modelVersion}`].filter(Boolean).join(' · ')}
-                          </span>
+                          {dateLabel ? <span className="font-mono-qc">{dateLabel}</span> : null}
                         </div>
 
                         {/* Identity + Score */}
