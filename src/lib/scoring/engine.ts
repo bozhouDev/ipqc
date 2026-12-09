@@ -7,6 +7,7 @@ import {
   resolveIpTypeLabel,
 } from '@/lib/datasets/asn-classify';
 import { countryCodeToZh, type ParsedIp } from '@/lib/datasets/ip-utils';
+import { evaluatePtrResidentialEvidence } from '@/lib/datasets/ptr-ownership';
 import type { OfflineLookupResult } from '@/lib/datasets/store';
 import {
   MAIL_POLICY_DNSBL_NAMES,
@@ -27,6 +28,7 @@ import type {
   IpTypeReasonCode,
   NativeCheck,
   NeighborPollution,
+  PtrInfo,
   RiskFlags,
   ScoreAppliedCap,
   ScoreBreakdownItem,
@@ -74,6 +76,7 @@ export interface ScoringInput {
   parsed: ParsedIp;
   offline: OfflineLookupResult;
   online?: OnlineEnrichment | null;
+  ptr?: PtrInfo | null;
   cacheStatus?: IpReport['cacheStatus'];
   degraded?: boolean;
   degradeReason?: string | null;
@@ -185,6 +188,8 @@ function shortIpTypeTag(ipType: IpType): string {
   switch (ipType) {
     case 'residential':
       return '住宅家宽';
+    case 'isp_unverified':
+      return '未确认家宽';
     case 'mobile':
       return '移动蜂窝';
     case 'datacenter':
@@ -261,6 +266,8 @@ function mapBreakdownItemToConciseTag(
       return { group: 'network_type', tag: '移动蜂窝共享', specificity: 20 };
     case 'backbone_transit':
       return { group: 'network_type', tag: '骨干网非家宽', specificity: 22 };
+    case 'isp_unverified':
+      return { group: 'network_type', tag: '未确认家宽', specificity: 18 };
     case 'org_network':
       return { group: 'network_type', tag: shortIpTypeTag(ipType), specificity: 15 };
 
@@ -661,9 +668,32 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     (isRelay ? 'Apple iCloud Private Relay' : null) ??
     (knownAsn?.kind === 'vpn' ? knownAsn.provider : null);
 
+  const ipverseCat = offline.asn.category?.trim().toLowerCase() ?? null;
+  const ipverseRole = offline.asn.networkRole?.trim().toLowerCase() ?? null;
   const ipverseType = mapIpverseCategoryToType(offline.asn.category);
   const onlineCompanyType = mapIpverseCategoryToType(online?.companyType);
   const backboneTransit = getBackboneTransitAsn(asnNum);
+
+  const ptrRaw = input.ptr ?? null;
+  const ptrEval =
+    ptrRaw && ptrRaw.status === 'found'
+      ? evaluatePtrResidentialEvidence(asnNum, ptrRaw.hostname, ptrRaw.forwardConfirmed)
+      : { ownershipVerified: false, reason: '' };
+  const ptrInfo: PtrInfo = ptrRaw
+    ? {
+        status: ptrRaw.status,
+        hostname: ptrRaw.hostname,
+        forwardConfirmed: ptrRaw.forwardConfirmed,
+        ownershipVerified: ptrEval.ownershipVerified,
+        ...(ptrRaw.queriedAt ? { queriedAt: ptrRaw.queriedAt } : {}),
+        ...(ptrRaw.source ? { source: ptrRaw.source } : {}),
+      }
+    : {
+        status: 'not_queried',
+        hostname: null,
+        forwardConfirmed: false,
+        ownershipVerified: false,
+      };
 
   let ipType: IpType = 'unknown';
   let ipTypeReasonCode: IpTypeReasonCode = 'unknown';
@@ -733,11 +763,25 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipType = 'mobile';
     ipTypeReasonCode = 'asn_keyword';
     ipTypeSource = 'ASN 机构特征';
-  } else if (ipverseType === 'residential' || onlineCompanyType === 'residential') {
+  } else if (ipverseCat === 'isp' && ipverseRole === 'access_provider') {
     ipType = 'residential';
-    ipTypeReasonCode = 'ipverse_category';
+    ipTypeReasonCode = 'isp_access_provider';
+    ipTypeSource = 'ipverse/as-metadata (access_provider)';
+  } else if (ptrInfo.ownershipVerified) {
+    ipType = 'residential';
+    ipTypeReasonCode = 'ptr_verified_residential';
+    ipTypeSource = 'Cloudflare DoH PTR + FCrDNS 归属验证';
+  } else if (
+    ipverseCat === 'isp' ||
+    ipverseCat === 'residential' ||
+    onlineCompanyType === 'residential'
+  ) {
+    ipType = 'isp_unverified';
+    ipTypeReasonCode = 'isp_unverified';
     ipTypeSource =
-      ipverseType === 'residential' ? 'ipverse/as-metadata (ISP)' : online?.source || '在线源';
+      ipverseCat === 'isp' || ipverseCat === 'residential'
+        ? 'ipverse/as-metadata (ISP · 未确认家庭接入)'
+        : online?.source || '在线源';
   } else if (kw.isHosting && !kw.isResidentialIsp) {
     ipType = 'datacenter';
     ipTypeReasonCode = 'asn_keyword';
@@ -747,16 +791,17 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipTypeReasonCode = 'ipverse_category';
     ipTypeSource = 'ipverse/as-metadata';
   } else if (kw.isResidentialIsp) {
-    ipType = 'residential';
-    ipTypeReasonCode = 'asn_keyword';
-    ipTypeSource = 'ASN 机构特征';
+    ipType = 'isp_unverified';
+    ipTypeReasonCode = 'isp_unverified';
+    ipTypeSource = 'ASN 机构特征（未确认家庭接入）';
   }
 
   const ipTypeLabel = resolveIpTypeLabel(ipType, ipTypeReasonCode);
   const isBackboneTransit = ipTypeReasonCode === 'backbone_transit';
   const isDatacenter = ipType === 'datacenter';
   const isMobile = ipType === 'mobile';
-  const isAccessNetwork = ipType === 'residential' || ipType === 'mobile';
+  const isAccessNetwork =
+    ipType === 'residential' || ipType === 'mobile' || ipType === 'isp_unverified';
   const isDirtyVps = knownAsn?.kind === 'vps_dirty';
 
   // 仅住宅/移动接入网段单命中 1 家邮件策略类 DNSBL（如 Barracuda）且离线全清白时免扣分，攻击/扫描类名单（如 Blocklist.de）与骨干/机房不豁免
@@ -1130,7 +1175,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       if (isResidentialSingleDnsblExempt) {
         addItem({
           id: 'realtime_dnsbl_residential_notice',
-          label: `住宅宽带邮件黑名单提示（${dnsblHits[0]}）`,
+          label: `${ipType === 'isp_unverified' ? '运营商接入网邮件黑名单提示' : ipType === 'mobile' ? '移动宽带邮件黑名单提示' : '住宅宽带邮件黑名单提示'}（${dnsblHits[0]}）`,
           reason: `仅命中单家邮件反垃圾列表（${dnsblHits[0]}），宽带运营商动态拨号段常被邮件列表默认屏蔽以防直发垃圾邮件，不代表代理或滥用风险，不扣纯净度分。`,
           delta: 0,
           source: 'Cloudflare DoH 实时 DNSBL',
@@ -1257,6 +1302,17 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         delta: C.backboneTransit.delta,
         source: ipTypeSource,
         severity: 'low',
+        category: 'type',
+      });
+    } else if (ipType === 'isp_unverified') {
+      addItem({
+        id: 'isp_unverified',
+        label: '运营商网络 · 未确认家宽',
+        reason:
+          '所属 ASN 登记为运营商（ISP），但暂缺家庭宽带接入段（access_provider）、白名单或有效反向解析归属证据，仅作轻微区分扣分。',
+        delta: C.ispUnverified.delta,
+        source: ipTypeSource,
+        severity: 'info',
         category: 'type',
       });
     } else if (ipType === 'business' || ipType === 'education' || ipType === 'government') {
@@ -1459,14 +1515,79 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   }
 
   // -------------------------------------------------------------------------
-  // 7. 结构化前台信号卡片（SignalItem[]）
+  // 7. 网络类型判定依据摘要（严禁泄露原始 IP 或 PTR 主机名）与结构化前台信号卡片
   // -------------------------------------------------------------------------
+  const evidenceNetworkLabel =
+    asnNum !== null
+      ? `AS${asnNum}${asnOrg ? ` ${asnOrg}` : backboneTransit?.provider ? ` ${backboneTransit.provider}` : ''}`
+      : cloudProvider || '未知 ASN';
+  let evidenceTypeDesc: string;
+  switch (ipTypeReasonCode) {
+    case 'apple_private_relay':
+      evidenceTypeDesc = '苹果私密转发出口';
+      break;
+    case 'backbone_transit':
+      evidenceTypeDesc = '骨干转接网络';
+      break;
+    case 'known_mobile':
+      evidenceTypeDesc = '已知移动蜂窝网络';
+      break;
+    case 'known_datacenter':
+      evidenceTypeDesc = '已知云厂商/数据中心网段';
+      break;
+    case 'known_residential_whitelist':
+      evidenceTypeDesc = '已知住宅宽带白名单';
+      break;
+    case 'isp_access_provider':
+    case 'ptr_verified_residential':
+      evidenceTypeDesc = '运营商接入段';
+      break;
+    case 'isp_unverified':
+      evidenceTypeDesc = '运营商未确认家庭接入';
+      break;
+    case 'ipverse_category':
+      evidenceTypeDesc =
+        ipType === 'datacenter'
+          ? '机构分类为托管/数据中心'
+          : ipType === 'mobile'
+            ? '机构分类为移动网络'
+            : ipType === 'education'
+              ? '机构分类为教育网络'
+              : ipType === 'government'
+                ? '机构分类为政府网络'
+                : '机构分类为商业网络';
+      break;
+    case 'asn_keyword':
+      evidenceTypeDesc =
+        ipType === 'datacenter'
+          ? '机构名称命中托管特征'
+          : ipType === 'mobile'
+            ? '机构名称命中移动特征'
+            : '机构名称特征';
+      break;
+    default:
+      evidenceTypeDesc = '暂无足够机构分类依据';
+  }
+  const evidencePtrDesc =
+    ptrInfo.status === 'found'
+      ? ptrInfo.ownershipVerified
+        ? '反向解析已验证归属'
+        : ptrInfo.forwardConfirmed
+          ? '有双向验证反向解析（未命中家宽归属表）'
+          : '有反向解析（未通过正向回验）'
+      : ptrInfo.status === 'nxdomain'
+        ? '无反向解析'
+        : ptrInfo.status === 'error'
+          ? '反向解析查询超时/失败'
+          : '未查反向解析';
+  const ipTypeEvidence = `${evidenceNetworkLabel} · ${evidenceTypeDesc} · ${evidencePtrDesc}`;
+
   const signals: SignalItem[] = [
     {
       id: 'sig-type',
       name: 'IP 网络类型',
       status:
-        isRelay || isBackboneTransit
+        isRelay || isBackboneTransit || ipType === 'isp_unverified'
           ? 'notice'
           : ipType === 'residential' || ipType === 'mobile'
             ? 'clean'
@@ -1489,8 +1610,10 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         : isBackboneTransit
           ? `归属于纯骨干转接/批发传输网络（${backboneTransit?.provider ?? asnOrg ?? `AS${asnNum}`}），不直接提供家庭宽带接入。`
           : ipType === 'residential'
-            ? '归属于常规宽带运营商（ISP），属于自然用户出口类型。'
-            : ipType === 'mobile'
+            ? '归属于常规宽带运营商（ISP）并具备接入证据，属于自然用户出口类型。'
+            : ipType === 'isp_unverified'
+              ? '所属 ASN 登记为运营商（ISP），但暂缺家庭接入段、白名单或有效反向解析归属证据。'
+              : ipType === 'mobile'
               ? '归属于移动蜂窝运营商，常见为 CGNAT 多人共享出口。'
               : ipType === 'datacenter'
                 ? isDirtyVps
@@ -1689,6 +1812,8 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipTypeLabel,
     ipTypeReasonCode,
     ipTypeSource,
+    ipTypeEvidence,
+    ptr: ptrInfo,
     asn: asnInfo,
     geo,
     nativeCheck,

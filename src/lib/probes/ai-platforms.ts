@@ -659,10 +659,14 @@ export function evaluateClaudeVerdict(
     } else if (classified.datacenterOnly.length > 0) {
       status = 'risky';
       riskTone = 'datacenter-only';
+      const isBackboneOnly =
+        effectiveRiskContext.ipReport?.ipTypeReasonCode === 'backbone_transit' &&
+        effectiveRiskContext.ipReport?.ipType !== 'datacenter' &&
+        !effectiveRiskContext.ipReport?.flags.isDatacenter;
       reasons.push(
-        `地区可访问 · 仅机房属性（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
+        `${isBackboneOnly ? '地区可访问 · 仅骨干网属性' : '地区可访问 · 仅机房属性'}（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（认证响应，表明地区层放行），claude.ai 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段，较家宽更易触发人机验证。${diffEgressNote}`;
+      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（认证响应，表明地区层放行），claude.ai 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '仅因属于骨干转接网络' : '仅因属于数据中心/机房段'}，较家宽更易触发人机验证。${diffEgressNote}`;
       suggestion = null;
     } else {
       status = 'accessible';
@@ -915,10 +919,14 @@ export function evaluateChatGptVerdict(
     } else if (classified.datacenterOnly.length > 0) {
       status = 'risky';
       riskTone = 'datacenter-only';
+      const isBackboneOnly =
+        effectiveRiskContext.ipReport?.ipTypeReasonCode === 'backbone_transit' &&
+        effectiveRiskContext.ipReport?.ipType !== 'datacenter' &&
+        !effectiveRiskContext.ipReport?.flags.isDatacenter;
       reasons.push(
-        `地区可访问 · 仅机房属性（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
+        `${isBackboneOnly ? '地区可访问 · 仅骨干网属性' : '地区可访问 · 仅机房属性'}（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `OpenAI 地区检查接口返回 HTTP 200 且未触发地区受限，chatgpt.com 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段，较家宽更易触发人机验证。本次仅测浏览器端网络层。${diffEgressNote}`;
+      evidence = `OpenAI 地区检查接口返回 HTTP 200 且未触发地区受限，chatgpt.com 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '仅因属于骨干转接网络' : '仅因属于数据中心/机房段'}，较家宽更易触发人机验证。本次仅测浏览器端网络层。${diffEgressNote}`;
       suggestion = null;
     } else {
       status = 'accessible';
@@ -1141,10 +1149,14 @@ export function evaluateGeminiVerdict(
     } else if (classified.datacenterOnly.length > 0) {
       status = 'risky';
       riskTone = 'datacenter-only';
+      const isBackboneOnly =
+        effectiveRiskContext.ipReport?.ipTypeReasonCode === 'backbone_transit' &&
+        effectiveRiskContext.ipReport?.ipType !== 'datacenter' &&
+        !effectiveRiskContext.ipReport?.flags.isDatacenter;
       reasons.push(
-        `地区可访问 · 仅机房属性（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
+        `${isBackboneOnly ? '地区可访问 · 仅骨干网属性' : '地区可访问 · 仅机房属性'}（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `generativelanguage.googleapis.com 实测返回 HTTP ${raw.apiHttpStatus}（API_KEY_INVALID，测试密钥按预期被拒，表明接口地区放行）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段，较家宽更易触发人机验证。${appApiNote}`;
+      evidence = `generativelanguage.googleapis.com 实测返回 HTTP ${raw.apiHttpStatus}（API_KEY_INVALID，测试密钥按预期被拒，表明接口地区放行）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '仅因属于骨干转接网络' : '仅因属于数据中心/机房段'}，较家宽更易触发人机验证。${appApiNote}`;
       suggestion = null;
     } else {
       status = 'accessible';
@@ -1656,8 +1668,12 @@ export function evaluatePlatformsForLookupIp(
     } else if (classified.datacenterOnly.length > 0) {
       status = 'risky';
       riskTone = 'datacenter-only';
+      const isBackboneOnly =
+        ipReport.ipTypeReasonCode === 'backbone_transit' &&
+        ipReport.ipType !== 'datacenter' &&
+        !ipReport.flags.isDatacenter;
       reasons.push(
-        `${countryCodeToZh(cc)}不在已知受限列表内 · 仅机房属性（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单）`,
+        `${countryCodeToZh(cc)}不在已知受限列表内 · ${isBackboneOnly ? '仅骨干网属性' : '仅机房属性'}（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单）`,
       );
     } else {
       status = 'accessible';

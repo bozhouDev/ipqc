@@ -802,7 +802,9 @@ export function evaluateAiEnvironmentRisk(
       detail:
         ipIssues.length > 0
           ? `当前出口 ${scoreNote}，主要观察项：${ipIssues.join('、')}。`
-          : `当前出口为${effectiveIpReport.ipTypeLabel}，${scoreNote}，未命中公开黑名单与匿名代理库。`,
+          : effectiveIpReport.ipType === 'isp_unverified'
+            ? `当前出口为${effectiveIpReport.ipTypeLabel}（暂缺住宅接入证明），${scoreNote}，未命中公开黑名单与匿名代理库。`
+            : `当前出口为${effectiveIpReport.ipTypeLabel}，${scoreNote}，未命中公开黑名单与匿名代理库。`,
     });
   }
 

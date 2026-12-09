@@ -153,6 +153,9 @@ describe('API route handlers & middleware integration', () => {
     const mdText = await mdRes.text();
     expect(mdText).toContain('### IPQC 质检报告');
     expect(mdText).toContain('45.76.1.1');
+    expect(mdText).toContain('| 判定依据 |');
+    expect(mdText).not.toMatch(/v\d+\.\d+|ai-v\d+/i);
+    expect(mdText).not.toMatch(/能用|露馅|真实出口/);
     expect(mdText).toMatch(/同 \/24 有 \d+ 个地址被标记/);
     expect(mdText).not.toMatch(/\/\s*254/);
 
@@ -165,6 +168,9 @@ describe('API route handlers & middleware integration', () => {
     const explicitText = await explicitRes.text();
     expect(explicitText).toContain('指定 IP 查询结果（非本机出口）');
     expect(explicitText).not.toContain('此为当前终端【访问本站】的出口 IP');
+    expect(explicitText).toContain('判定依据   :');
+    expect(explicitText).not.toMatch(/v\d+\.\d+|ai-v\d+/i);
+    expect(explicitText).not.toMatch(/能用|露馅|真实出口/);
     expect(explicitText).toMatch(/同 \/24 有 \d+ 个地址被标记/);
     expect(explicitText).not.toMatch(/\/\s*254/);
     expect(explicitText).toContain('/?ip=45.76.1.1&format=md');

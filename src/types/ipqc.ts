@@ -44,6 +44,7 @@ export type LegacyScoreGradeLabel = '一般' | '有风险' | '高风险';
 
 export type IpType =
   | 'residential'
+  | 'isp_unverified'
   | 'mobile'
   | 'datacenter'
   | 'business'
@@ -53,6 +54,7 @@ export type IpType =
 
 export type IpTypeLabel =
   | '住宅家宽'
+  | '运营商网络 · 未确认家宽'
   | '移动蜂窝'
   | '数据中心/机房'
   | '商业宽带'
@@ -60,6 +62,17 @@ export type IpTypeLabel =
   | '教育机构'
   | '政府机构'
   | '未知类型';
+
+export type PtrStatus = 'found' | 'nxdomain' | 'error' | 'not_queried';
+
+export interface PtrInfo {
+  status: PtrStatus;
+  hostname: string | null;
+  forwardConfirmed: boolean;
+  ownershipVerified: boolean;
+  queriedAt?: string;
+  source?: string;
+}
 
 export type IpTypeReasonCode =
   | 'apple_private_relay'
@@ -266,6 +279,8 @@ export interface IpReport {
   ipTypeLabel: IpTypeLabel;
   ipTypeReasonCode?: IpTypeReasonCode;
   ipTypeSource: string;
+  ipTypeEvidence?: string;
+  ptr?: PtrInfo;
   asn: AsnInfo;
   geo: GeoComparison;
   nativeCheck: NativeCheck;

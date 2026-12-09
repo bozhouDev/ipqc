@@ -107,6 +107,10 @@ export const SCORING_CONSTANTS = {
     delta: -3,
   },
 
+  ispUnverified: {
+    delta: -4,
+  },
+
   backboneTransit: {
     delta: -15,
   },
@@ -374,13 +378,13 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
   {
     id: 'dnsbl_residential_exempt',
     group: 'exemption',
-    signal: '住宅/移动宽带单家邮件策略 DNSBL 误报豁免',
+    signal: '接入网段单家邮件策略 DNSBL 误报豁免',
     delta: '0',
     cap: '不触发上限',
     numericDelta: 0,
     numericCap: null,
     source: 'Cloudflare DoH 实时 DNSBL',
-    reason: '宽带动态拨号段常被单家邮件策略列表（Barracuda / SpamCop / UCEPROTECT L1 / S5H）默认屏蔽直发 SMTP；仅当属于住宅/移动接入网络、离线黑名单全清白且仅命中 1 家邮件策略列表时免扣分提示。攻击/扫描类名单（如 Blocklist.de）与骨干网/机房均不豁免。',
+    reason: '宽带与未确认运营商接入网动态拨号段常被单家邮件策略列表（Barracuda / SpamCop / UCEPROTECT L1 / S5H）默认屏蔽直发 SMTP；仅当属于接入网络、离线黑名单全清白且仅命中 1 家邮件策略列表时免扣分提示。攻击/扫描类名单（如 Blocklist.de）与骨干网/机房均不豁免。',
   },
   {
     id: 'proxy_confirmed',
@@ -527,6 +531,17 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     numericCap: null,
     source: 'PeeringDB / CAIDA / IPQC 骨干 ASN 名单',
     reason: '纯骨干转接或互联网交换中心不面向个人提供家宽接入，直接替代常规商业宽带扣分；不标为机房也不叠扣仅针对机房的污染项。',
+  },
+  {
+    id: 'isp_unverified',
+    group: 'type_origin',
+    signal: '运营商网络 · 未确认家宽',
+    delta: `${C.ispUnverified.delta}`,
+    cap: '无硬上限（干净时约 96 分）',
+    numericDelta: C.ispUnverified.delta,
+    numericCap: null,
+    source: 'ipverse/as-metadata + Cloudflare DoH PTR',
+    reason: '所属 ASN 登记为运营商（ISP），但暂缺家庭宽带接入段（access_provider）、白名单或正向回验 PTR 归属证据，仅作轻微区分扣分；仍享单家邮件策略 DNSBL 豁免。',
   },
   {
     id: 'org_network',

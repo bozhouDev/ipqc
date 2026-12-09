@@ -1,7 +1,7 @@
 {
   "version": "1.4.0",
   "generated_at": "2026-12-09",
-  "description": "ipqc.cc v1.4 纯净度打分校准与红线基准集（62 个高代表性 IP：含住宅家宽、移动蜂窝、干净/脏机房、VPN、Tor、高危黑名单、Anycast DNS、Apple 私密转发、受限区真家宽、运营商基础设施反例与 6 个 Tier-1 纯骨干转接网样本）。",
+  "description": "ipqc.cc 纯净度打分校准与红线基准集（68 个高代表性 IP：含住宅家宽、6 个中小运营商 small_isp 样本、移动蜂窝、干净/脏机房、VPN、Tor、高危黑名单、Anycast DNS、Apple 私密转发、受限区真家宽、运营商基础设施反例与 6 个 Tier-1 纯骨干转接网样本）。",
   "scoring_calibration_rules": {
     "tiers": {
       "90-100": "极度纯净（未见黑名单与异常记录的高信誉接入网段，含受限地区干净家宽）",
@@ -206,8 +206,9 @@
       },
       "notes": "AS9595 NTT-ME（ipverse networkRole 为 content_network 且无 PTR），移出住宅家宽标杆；日本家宽标杆由 AS2516/AS17676/AS4713 (27.114.0.5) 承担。",
       "allowed_types": [
-        "residential",
-        "business"
+        "isp_unverified",
+        "business",
+        "residential"
       ]
     },
     {
@@ -1758,6 +1759,150 @@
       ],
       "expected_ai_claude_verdict": "ip_risk",
       "notes": "Tier-1 骨干网络 Arelion (AS1299)，跨区宣告（SE→PL）叠骨干扣分后落于 70–89 区间。"
+    },
+    {
+      "ip": "1.11.92.10",
+      "category": "small_isp",
+      "label": "小运营商-韩国 DAOU TECHNOLOGY (AS45996 access_provider)",
+      "country_code": "KR",
+      "asn": 45996,
+      "org": "DAOU TECHNOLOGY",
+      "allowed_types": [
+        "residential"
+      ],
+      "expected_reason_code": "isp_access_provider",
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "notes": "ipverse cat=isp, r=access_provider 区域接入运营商，离线可直接确认接入属性。"
+    },
+    {
+      "ip": "62.147.0.10",
+      "category": "small_isp",
+      "label": "小运营商-法国 Free SAS (AS12322 access_provider)",
+      "country_code": "FR",
+      "asn": 12322,
+      "org": "Free SAS",
+      "allowed_types": [
+        "residential"
+      ],
+      "expected_reason_code": "known_residential_whitelist",
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "notes": "法国 Free SAS (AS12322，cat=isp, r=access_provider，且位于白名单；实测 PTR c5850-a2-1-62-147-0-10.dial.proxad.net)。"
+    },
+    {
+      "ip": "1.22.3.10",
+      "category": "small_isp",
+      "label": "小运营商-印度 Tikona Infinet (AS45528 access_provider)",
+      "country_code": "IN",
+      "asn": 45528,
+      "org": "Tikona Infinet Ltd.",
+      "allowed_types": [
+        "residential"
+      ],
+      "expected_reason_code": "isp_access_provider",
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "notes": "印度 Tikona Infinet (AS45528，ipverse cat=isp, r=access_provider)。"
+    },
+    {
+      "ip": "67.223.196.10",
+      "category": "small_isp",
+      "label": "小运营商-美国 Haxtun Telephone (AS11339 stub)",
+      "country_code": "US",
+      "asn": 11339,
+      "org": "Haxtun Telephone Company",
+      "allowed_types": [
+        "isp_unverified"
+      ],
+      "expected_reason_code": "isp_unverified",
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "notes": "美国农村小运营商 Haxtun (AS11339，cat=isp, r=stub)；离线无 PTR 证据时判 isp_unverified (96 分)，具备 FCrDNS PTR 时可升级家宽。"
+    },
+    {
+      "ip": "1.11.20.10",
+      "category": "small_isp",
+      "label": "小运营商-韩国 LG HelloVision (AS38091 stub)",
+      "country_code": "KR",
+      "asn": 38091,
+      "org": "LG HelloVision Corp.",
+      "allowed_types": [
+        "isp_unverified"
+      ],
+      "expected_reason_code": "isp_unverified",
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "notes": "韩国有线运营商 LG HelloVision (AS38091，cat=isp, r=stub，无 PTR 证据)。"
+    },
+    {
+      "ip": "2.152.250.10",
+      "category": "small_isp",
+      "label": "小运营商-厄瓜多尔 WIFINET (AS273921 null role)",
+      "country_code": "EC",
+      "asn": 273921,
+      "org": "DANILO RUBEN GUEVARA LOPEZ (WIFINET)",
+      "allowed_types": [
+        "isp_unverified"
+      ],
+      "expected_reason_code": "isp_unverified",
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "notes": "厄瓜多尔区域小运营商 AS273921（cat=isp, r=null，无 PTR 证据），离线判 isp_unverified (96 分)。"
     }
   ]
 }

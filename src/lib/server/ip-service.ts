@@ -8,13 +8,14 @@ import {
 import { getDatasetStore } from '@/lib/datasets/store';
 import { evaluateIpReport, type OnlineEnrichment } from '@/lib/scoring';
 import { fetchCompliantOnlineSignals } from '@/lib/server/online-sources';
+import { lookupPtrWithCache } from '@/lib/server/ptr';
 import { signFeedbackToken } from '@/lib/server/security';
 import {
   getStorage,
   type IpRiskCacheRecord,
   type NetworkCacheRecord,
 } from '@/lib/server/storage';
-import type { IpReport } from '@/types/ipqc';
+import type { IpReport, PtrInfo } from '@/types/ipqc';
 
 export interface QueryIpOptions {
   /** 强制跳过单 IP 缓存刷新实时风险源 */
@@ -87,10 +88,17 @@ export async function queryIpReport(
   const offline = store.lookup(parsed);
 
   if (parsed.isPrivate || parsed.isBogon || options.offlineOnly) {
+    const ptrNotQueried: PtrInfo = {
+      status: 'not_queried',
+      hostname: null,
+      forwardConfirmed: false,
+      ownershipVerified: false,
+    };
     const report = evaluateIpReport({
       parsed,
       offline,
       online: null,
+      ptr: ptrNotQueried,
       cacheStatus: options.offlineOnly ? 'bypass' : 'miss',
       degraded: Boolean(options.offlineOnly),
       degradeReason: options.offlineOnly
@@ -128,20 +136,43 @@ export async function queryIpReport(
 
   const needGeo = !cachedNet;
   const needRisk = !cachedRisk;
+  const ptrTimeoutMs = Math.min(options.onlineTimeoutMs ?? 900, 900);
+  const ptrPromise = lookupPtrWithCache(parsed, {
+    refresh: options.refresh,
+    timeoutMs: ptrTimeoutMs,
+    storage,
+  }).catch(() => ({
+    ptr: {
+      status: 'error',
+      hostname: null,
+      forwardConfirmed: false,
+      ownershipVerified: false,
+      queriedAt: new Date().toISOString(),
+      source: 'Cloudflare DoH PTR',
+    } satisfies PtrInfo,
+    cacheHit: false,
+  }));
+
+  let ptrResult: { ptr: PtrInfo; cacheHit: boolean };
 
   if (!needGeo && !needRisk) {
+    ptrResult = await ptrPromise;
     online = mergeCachedRecords(cachedNet, cachedRisk);
-    cacheStatus = 'hit';
+    cacheStatus = options.refresh
+      ? 'bypass'
+      : ptrResult.cacheHit
+        ? 'hit'
+        : 'partial';
   } else {
-    const fetched = await fetchCompliantOnlineSignals(
-      parsed.normalized,
-      parsed.version,
-      {
+    const [fetched, resolvedPtr] = await Promise.all([
+      fetchCompliantOnlineSignals(parsed.normalized, parsed.version, {
         needGeo,
         needRisk,
         timeoutMs: options.onlineTimeoutMs ?? 1200,
-      }
-    );
+      }),
+      ptrPromise,
+    ]);
+    ptrResult = resolvedPtr;
     degraded = fetched.degraded;
     degradeReason = fetched.degradeReason;
 
@@ -200,7 +231,7 @@ export async function queryIpReport(
 
     cacheStatus = options.refresh
       ? 'bypass'
-      : cachedNet || cachedRisk
+      : cachedNet || cachedRisk || ptrResult.cacheHit
         ? 'partial'
         : 'miss';
     online = mergeCachedRecords(nextNet, nextRisk);
@@ -210,6 +241,7 @@ export async function queryIpReport(
     parsed,
     offline,
     online,
+    ptr: ptrResult.ptr,
     cacheStatus,
     degraded,
     degradeReason,
@@ -280,6 +312,7 @@ export function formatCliReport(
     '',
     `  纯净度评分 : ${scoreVal}  ${bar}  【${report.score.label}】`,
     `  网络类型   : ${report.ipTypeLabel}${report.flags.cloudProvider ? ` (${report.flags.cloudProvider})` : ''}`,
+    ...(report.ipTypeEvidence ? [`  判定依据   : ${report.ipTypeEvidence}`] : []),
     `  归属地     : ${loc}`,
     `  所属网络   : ${asnLine}`,
     `  原生/广播  : ${report.nativeCheck.label} (登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'})`,
@@ -353,6 +386,7 @@ export function formatCliMarkdownCard(report: IpReport, siteOrigin: string): str
     '|---|---|',
     `| 纯净度评分 | ${scoreVal} |`,
     `| 网络类型 | ${report.ipTypeLabel}${report.flags.cloudProvider ? ` (${report.flags.cloudProvider})` : ''} |`,
+    ...(report.ipTypeEvidence ? [`| 判定依据 | ${report.ipTypeEvidence} |`] : []),
     `| 归属地 | ${loc} |`,
     `| ASN | ${asnLine} |`,
     `| 原生 / 广播 | ${report.nativeCheck.label}（登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'}） |`,

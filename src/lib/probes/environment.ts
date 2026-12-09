@@ -1479,6 +1479,7 @@ export function buildOverallHeadline(input: {
 
   const scoreVal = report.score.value;
   const isDc = report.ipType === 'datacenter' || report.flags.isDatacenter;
+  const isBackbone = report.ipTypeReasonCode === 'backbone_transit';
   const hasBlacklist =
     report.flags.isTor ||
     report.flags.inSpamhausDrop ||
@@ -1501,11 +1502,15 @@ export function buildOverallHeadline(input: {
     isPositiveAddress = true;
     addressClause = isDc
       ? '该地址本身较干净，属于数据中心/机房段'
-      : '该地址整体较干净，未见明显风险记录';
+      : isBackbone
+        ? '该地址本身较干净，属于骨干转接网络'
+        : '该地址整体较干净，未见明显风险记录';
   } else if (scoreVal >= 65) {
     addressClause = isDc
       ? '该地址属于机房段，纯净度中性（轻度风控）'
-      : '该地址纯净度中性，未命中公开黑名单';
+      : isBackbone
+        ? '该地址属于骨干转接网络，纯净度中性'
+        : '该地址纯净度中性，未命中公开黑名单';
   } else if (scoreVal >= 50) {
     addressClause = isDc
       ? '该地址属于机房段，纯净度偏杂（中度风控）'

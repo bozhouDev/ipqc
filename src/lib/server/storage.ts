@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import postgres, { type Sql } from 'postgres';
-import type { FeedbackKind, FeedbackPlatform } from '@/types/ipqc';
+import type { FeedbackKind, FeedbackPlatform, PtrStatus } from '@/types/ipqc';
 
 export interface NetworkCacheRecord {
   countryCode: string | null;
@@ -39,6 +39,14 @@ export interface IpRiskCacheRecord {
   fetchedAt: string;
 }
 
+export interface PtrCacheRecord {
+  status: PtrStatus;
+  hostname: string | null;
+  forwardConfirmed: boolean;
+  queriedAt: string;
+  ttlSec: number;
+}
+
 export interface StoredCliSession {
   token: string;
   createdAt: string;
@@ -73,6 +81,7 @@ interface CacheEntry<T> {
 interface PersistedJsonStore {
   networkCache: Record<string, CacheEntry<NetworkCacheRecord>>;
   riskCache: Record<string, CacheEntry<IpRiskCacheRecord>>;
+  ptrCache: Record<string, CacheEntry<PtrCacheRecord>>;
   feedback: StoredFeedback[];
 }
 
@@ -80,13 +89,30 @@ const MAX_MEMORY_ENTRIES = 5000;
 const NETWORK_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 天（网段级 /24 或 /48）
 const RISK_TTL_MS = 36 * 60 * 60 * 1000; // 36 小时（单 IP 或 /64）
 
-class StorageService {
+function isValidPtrCacheRecord(rec: unknown): rec is PtrCacheRecord {
+  if (!rec || typeof rec !== 'object') return false;
+  const r = rec as Partial<PtrCacheRecord>;
+  if (r.status !== 'found' && r.status !== 'nxdomain') return false;
+  if (typeof r.queriedAt !== 'string' || !r.queriedAt.trim()) return false;
+  if (Number.isNaN(Date.parse(r.queriedAt))) return false;
+  if (typeof r.forwardConfirmed !== 'boolean') return false;
+  if (typeof r.ttlSec !== 'number' || !Number.isFinite(r.ttlSec) || r.ttlSec <= 0) {
+    return false;
+  }
+  if (r.status === 'found' && (typeof r.hostname !== 'string' || !r.hostname.trim())) {
+    return false;
+  }
+  return true;
+}
+
+export class StorageService {
   private sql: Sql | null = null;
   private pgReady = false;
   private pgInitPromise: Promise<void> | null = null;
 
   private readonly networkMem = new Map<string, CacheEntry<NetworkCacheRecord>>();
   private readonly riskMem = new Map<string, CacheEntry<IpRiskCacheRecord>>();
+  private readonly ptrMem = new Map<string, CacheEntry<PtrCacheRecord>>();
   private readonly cliSessions = new Map<string, StoredCliSession>();
   private readonly feedbackMem: StoredFeedback[] = [];
 
@@ -117,6 +143,13 @@ class StorageService {
           if (v && v.expiresAt > now) this.riskMem.set(k, v);
         }
       }
+      if (raw.ptrCache) {
+        for (const [k, v] of Object.entries(raw.ptrCache)) {
+          if (v && v.expiresAt > now && isValidPtrCacheRecord(v.value)) {
+            this.ptrMem.set(k, v);
+          }
+        }
+      }
       if (Array.isArray(raw.feedback)) {
         this.feedbackMem.push(...raw.feedback.slice(-2000));
       }
@@ -139,6 +172,9 @@ class StorageService {
           ),
           riskCache: Object.fromEntries(
             Array.from(this.riskMem.entries()).slice(-2000)
+          ),
+          ptrCache: Object.fromEntries(
+            Array.from(this.ptrMem.entries()).slice(-2000)
           ),
           feedback: this.feedbackMem.slice(-2000),
         };
@@ -349,6 +385,83 @@ class StorageService {
     if (!sql) return;
     try {
       await sql`DELETE FROM ipqc_cache WHERE cache_key = ${key}`;
+    } catch {
+      // ignore
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 完整单 IP PTR 缓存（严格按全量 32/128 位 IP 键存储，不与 /64 共享，绝不长缓存 error）
+  // -------------------------------------------------------------------------
+  public async getPtrCache(key: string): Promise<PtrCacheRecord | null> {
+    const now = Date.now();
+    const mem = this.ptrMem.get(key);
+    if (mem) {
+      if (mem.expiresAt > now && isValidPtrCacheRecord(mem.value)) {
+        this.ptrMem.delete(key);
+        this.ptrMem.set(key, mem);
+        return mem.value;
+      }
+      this.ptrMem.delete(key);
+    }
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return null;
+    try {
+      const rows = await sql<{ payload: PtrCacheRecord; expires_at: Date }[]>`
+        SELECT payload, expires_at FROM ipqc_cache
+        WHERE cache_key = ${key} AND tier = 'ptr' AND expires_at > NOW()
+        LIMIT 1
+      `;
+      if (rows.length > 0 && isValidPtrCacheRecord(rows[0].payload)) {
+        const exp = new Date(rows[0].expires_at).getTime();
+        this.ptrMem.set(key, { value: rows[0].payload, expiresAt: exp });
+        this.pruneLru(this.ptrMem);
+        return rows[0].payload;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  public async setPtrCache(
+    key: string,
+    value: PtrCacheRecord,
+    ttlMs?: number
+  ): Promise<void> {
+    if (!isValidPtrCacheRecord(value)) {
+      return;
+    }
+    const effectiveTtlMs = ttlMs ?? Math.max(1000, value.ttlSec * 1000);
+    const expiresAt = Date.now() + effectiveTtlMs;
+    this.ptrMem.set(key, { value, expiresAt });
+    this.pruneLru(this.ptrMem);
+    this.scheduleJsonFlush();
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`
+        INSERT INTO ipqc_cache (cache_key, tier, payload, expires_at, updated_at)
+        VALUES (${key}, 'ptr', ${sql.json(value as unknown as postgres.JSONValue)}, ${new Date(expiresAt)}, NOW())
+        ON CONFLICT (cache_key) DO UPDATE SET
+          tier = 'ptr',
+          payload = EXCLUDED.payload,
+          expires_at = EXCLUDED.expires_at,
+          updated_at = NOW()
+      `;
+    } catch {
+      // ignore
+    }
+  }
+
+  public async deletePtrCache(key: string): Promise<void> {
+    this.ptrMem.delete(key);
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`DELETE FROM ipqc_cache WHERE cache_key = ${key} AND tier = 'ptr'`;
     } catch {
       // ignore
     }

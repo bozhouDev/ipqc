@@ -318,7 +318,7 @@ describe('scoring engine unit rules', () => {
         org: 'SingNet Pte Ltd',
         country: 'SG',
         category: 'isp',
-        networkRole: null,
+        networkRole: 'access_provider',
         handle: null,
         domain: null,
         pollutionRate: 0,
@@ -541,6 +541,9 @@ describe('scoring engine unit rules', () => {
     expect(byId.get('vpn_confirmed')?.numericCap).toBe(SCORING_CONSTANTS.vpnConfirmed.cap);
     expect(byId.get('spamhaus_drop')?.numericDelta).toBe(SCORING_CONSTANTS.spamhausDrop.delta);
     expect(byId.get('datacenter_type')?.numericDelta).toBe(SCORING_CONSTANTS.datacenter.delta);
+    expect(byId.get('isp_unverified')?.numericDelta).toBe(SCORING_CONSTANTS.ispUnverified.delta);
+    expect(SCORING_CONSTANTS.ispUnverified.delta).toBe(-4);
+    expect(JSON.stringify(SCORING_RULES_TABLE)).not.toMatch(/v\d+\.\d+/i);
 
     // 实测 Tor 引擎输出与规则表一致
     const torReport = evaluateIpReport({

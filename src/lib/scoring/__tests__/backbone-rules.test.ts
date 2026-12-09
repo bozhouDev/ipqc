@@ -214,9 +214,10 @@ describe('backbone transit ASN rules (deterministic)', () => {
         }),
       }) as ReportWithReasonCode;
 
-      expect(report.ipType).toBe('residential');
+      expect(report.ipType).toBe('isp_unverified');
+      expect(report.ipTypeReasonCode).toBe('isp_unverified');
       expect(report.ipTypeReasonCode).not.toBe('backbone_transit');
-      expect(report.score.value).toBe(100);
+      expect(report.score.value).toBe(96);
     },
   );
 
@@ -373,7 +374,7 @@ describe('RESIDENTIAL_ISP_KEYWORDS narrowing (both direct & hosting-suppression 
   );
 
   it.each(['China Telecom', 'Deutsche Telekom', 'British Telecom'])(
-    'keeps exact residential ISP keyword match for "%s"',
+    'keeps exact residential ISP keyword match out of datacenter and routes unknown ASN "%s" to isp_unverified',
     (org) => {
       const report = evaluateIpReport({
         parsed: parseIp('12.34.56.52')!,
@@ -393,15 +394,18 @@ describe('RESIDENTIAL_ISP_KEYWORDS narrowing (both direct & hosting-suppression 
           },
           neighbor24: { cidr24: '12.34.56.0/24', flaggedCount: 0, highConfidenceCount: 0 },
         }),
-      });
+      }) as ReportWithReasonCode;
 
-      expect(report.ipType).toBe('residential');
+      expect(report.ipType).toBe('isp_unverified');
+      expect(report.ipTypeReasonCode).toBe('isp_unverified');
+      expect(report.flags.isDatacenter).toBe(false);
+      expect(report.score.value).toBe(96);
     },
   );
 });
 
 describe('DNSBL exemption matrix by list nature and network type', () => {
-  type NetKind = 'residential' | 'mobile' | 'backbone_transit' | 'datacenter';
+  type NetKind = 'residential' | 'mobile' | 'isp_unverified' | 'backbone_transit' | 'datacenter';
 
   function evalDnsblCase(netKind: NetKind, dnsblHits: string[]) {
     const offlineByKind: Record<NetKind, OfflineLookupResult> = {
@@ -439,6 +443,25 @@ describe('DNSBL exemption matrix by list nature and network type', () => {
           inAsnDrop: false,
         },
         neighbor24: { cidr24: '172.58.100.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+      }),
+      isp_unverified: makeOffline({
+        asn: {
+          asn: 38091,
+          org: 'LG HelloVision Corp.',
+          country: 'KR',
+          category: 'isp',
+          networkRole: 'stub',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 500_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'KR', region: null, city: 'Seoul', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'KR',
+        registeredCountry: 'KR',
+        neighbor24: { cidr24: '1.11.20.0/24', flaggedCount: 0, highConfidenceCount: 0 },
       }),
       backbone_transit: makeOffline({
         asn: {
@@ -488,6 +511,7 @@ describe('DNSBL exemption matrix by list nature and network type', () => {
     const ipByKind: Record<NetKind, string> = {
       residential: '116.14.10.5',
       mobile: '172.58.100.50',
+      isp_unverified: '1.11.20.10',
       backbone_transit: '129.250.35.250',
       datacenter: '5.9.1.1',
     };
@@ -505,7 +529,7 @@ describe('DNSBL exemption matrix by list nature and network type', () => {
   }
 
   const mailPolicyLists = ['Barracuda', 'SpamCop', 'UCEPROTECT L1', 'S5H'] as const;
-  const accessKinds: NetKind[] = ['residential', 'mobile'];
+  const accessKinds: NetKind[] = ['residential', 'mobile', 'isp_unverified'];
   const nonAccessKinds: NetKind[] = ['backbone_transit', 'datacenter'];
 
   for (const netKind of accessKinds) {
@@ -515,7 +539,9 @@ describe('DNSBL exemption matrix by list nature and network type', () => {
         expect(rep.flags.isAbuser).toBe(false);
         expect(rep.flags.effectiveDnsblHits).toEqual([]);
         expect(rep.score.appliedCap).toBeNull();
-        expect(rep.score.value).toBe(netKind === 'residential' ? 100 : 94);
+        expect(rep.score.value).toBe(
+          netKind === 'residential' ? 100 : netKind === 'isp_unverified' ? 96 : 94,
+        );
       });
     }
 
@@ -607,5 +633,165 @@ describe('AI risk assessment for backbone_transit', () => {
     expect(reasons.datacenterOnly.length).toBe(1);
     expect(reasons.datacenterOnly[0]).toContain('属于骨干转接网络');
     expect(reasons.datacenterOnly[0]).not.toContain('机房');
+  });
+});
+
+describe('Evidence-gated residential scoring, isp_unverified (-4), and PTR FCrDNS upgrade', () => {
+  it('classifies unverified stub ISP without PTR as isp_unverified (-4, clean score 96) with neutral AI risk', () => {
+    const report = evaluateIpReport({
+      parsed: parseIp('1.11.20.10')!,
+      offline: makeOffline({
+        asn: {
+          asn: 38091,
+          org: 'LG HelloVision Corp.',
+          country: 'KR',
+          category: 'isp',
+          networkRole: 'stub',
+          handle: 'HELLONET-AS',
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 500_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'KR', region: null, city: 'Seoul', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'KR',
+        registeredCountry: 'KR',
+        neighbor24: { cidr24: '1.11.20.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+      }),
+      ptr: {
+        status: 'nxdomain',
+        hostname: null,
+        forwardConfirmed: false,
+        ownershipVerified: false,
+        queriedAt: '2026-12-09T00:00:00.000Z',
+        source: 'Cloudflare DoH PTR',
+      },
+    }) as ReportWithReasonCode;
+
+    expect(report.ipType).toBe('isp_unverified');
+    expect(report.ipTypeLabel).toBe('运营商网络 · 未确认家宽');
+    expect(report.ipTypeReasonCode).toBe('isp_unverified');
+    expect(report.flags.isDatacenter).toBe(false);
+    expect(report.score.value).toBe(96);
+    expect(report.score.grade).toBe('extremely_clean');
+    expect(report.score.breakdown.some((b) => b.id === 'isp_unverified' && b.delta === -4)).toBe(true);
+    expect(extractConciseScoreTags(report)).toEqual(['未确认家宽', '未见黑名单']);
+    expect(report.ipTypeEvidence).toContain('AS38091');
+    expect(report.ipTypeEvidence).toContain('运营商未确认家庭接入');
+    expect(report.ipTypeEvidence).toContain('无反向解析');
+    expect(report.ipTypeEvidence).not.toContain('1.11.20.10');
+
+    // AI risk is completely neutral (0 type penalty)
+    for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
+      const ai = evaluateAiEnvironmentRisk({ platform, mode: 'lookup', ipReport: report });
+      expect(ai.score).toBe(100);
+      expect(ai.factors.every((f) => f.impact >= 0)).toBe(true);
+    }
+    const reasons = classifyNetworkAndEnvRiskReasons({ ipReport: report });
+    expect(reasons.all).toEqual([]);
+  });
+
+  it('upgrades AS11339 Haxtun stub ISP to residential when FCrDNS-confirmed PTR verifies ownership, without leaking IP/hostname in ipTypeEvidence', () => {
+    const haxtunOffline = makeOffline({
+      asn: {
+        asn: 11339,
+        org: 'Haxtun Telephone Company',
+        country: 'US',
+        category: 'isp',
+        networkRole: 'stub',
+        handle: 'HAX-ASN-01',
+        domain: null,
+        pollutionRate: 0,
+        flaggedIps: 0,
+        totalIpv4: 4096,
+        inAsnDrop: false,
+      },
+      geo: { countryCode: 'US', region: 'Colorado', city: 'Haxtun', source: 'DB-IP Lite' },
+      secondaryGeoCountry: 'US',
+      registeredCountry: 'US',
+      neighbor24: { cidr24: '67.223.196.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+    });
+
+    const upgraded = evaluateIpReport({
+      parsed: parseIp('67.223.196.10')!,
+      offline: haxtunOffline,
+      ptr: {
+        status: 'found',
+        hostname: '67-223-196-10.haxtuntel.net',
+        forwardConfirmed: true,
+        ownershipVerified: false, // engine must compute authoritatively
+        queriedAt: '2026-12-09T00:00:00.000Z',
+        source: 'Cloudflare DoH PTR',
+      },
+    }) as ReportWithReasonCode;
+
+    expect(upgraded.ipType).toBe('residential');
+    expect(upgraded.ipTypeLabel).toBe('住宅家宽');
+    expect(upgraded.ipTypeReasonCode).toBe('ptr_verified_residential');
+    expect(upgraded.ptr?.ownershipVerified).toBe(true);
+    expect(upgraded.score.value).toBe(100);
+    expect(upgraded.ipTypeEvidence).toContain('AS11339');
+    expect(upgraded.ipTypeEvidence).toContain('反向解析已验证归属');
+    expect(upgraded.ipTypeEvidence).not.toContain('67.223.196.10');
+    expect(upgraded.ipTypeEvidence).not.toContain('67-223-196-10.haxtuntel.net');
+
+    // Without forward confirmation, AS11339 stub stays isp_unverified (96)
+    const unconfirmed = evaluateIpReport({
+      parsed: parseIp('67.223.196.10')!,
+      offline: haxtunOffline,
+      ptr: {
+        status: 'found',
+        hostname: '67-223-196-10.haxtuntel.net',
+        forwardConfirmed: false,
+        ownershipVerified: true, // even if caller tries to force true, engine must reject!
+        queriedAt: '2026-12-09T00:00:00.000Z',
+        source: 'Cloudflare DoH PTR',
+      },
+    }) as ReportWithReasonCode;
+
+    expect(unconfirmed.ipType).toBe('isp_unverified');
+    expect(unconfirmed.ptr?.ownershipVerified).toBe(false);
+    expect(unconfirmed.score.value).toBe(96);
+  });
+
+  it('never upgrades backbone ASNs (e.g. AS2914 NTT America) to residential even if PTR looks residential', () => {
+    const report = evaluateIpReport({
+      parsed: parseIp('129.250.35.250')!,
+      offline: makeOffline({
+        asn: {
+          asn: 2914,
+          org: 'NTT America Inc.',
+          country: 'US',
+          category: 'isp',
+          networkRole: 'tier1_transit',
+          handle: 'NTT-DATA-2914',
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 4_854_528,
+          inAsnDrop: false,
+        },
+        neighbor24: { cidr24: '129.250.35.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+      }),
+      ptr: {
+        status: 'found',
+        hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+        forwardConfirmed: true,
+        ownershipVerified: true,
+        queriedAt: '2026-12-09T00:00:00.000Z',
+        source: 'Cloudflare DoH PTR',
+      },
+    }) as ReportWithReasonCode;
+
+    expect(report.ipType).toBe('business');
+    expect(report.ipTypeReasonCode).toBe('backbone_transit');
+    expect(report.ipTypeLabel).toBe('骨干网 · 非家宽');
+    expect(report.ptr?.ownershipVerified).toBe(false);
+    expect(report.score.value).toBe(85);
+    expect(report.ipTypeEvidence).toContain('AS2914');
+    expect(report.ipTypeEvidence).toContain('骨干转接网络');
+    expect(report.ipTypeEvidence).not.toContain('129.250.35.250');
+    expect(report.ipTypeEvidence).not.toContain('comcast.net');
   });
 });
