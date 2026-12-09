@@ -152,6 +152,26 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     }
   });
 
+  it('next.config htmlLimitedBots matches AI crawlers, Google InspectionTool, and preview bots for synchronous head metadata', () => {
+    const pattern = nextConfig.htmlLimitedBots;
+    expect(pattern).toBeInstanceOf(RegExp);
+    const botUAs = [
+      'OAI-SearchBot/1.0',
+      'ChatGPT-User/1.0',
+      'ClaudeBot/1.0',
+      'PerplexityBot/1.0',
+      'Mozilla/5.0 (compatible; Google-InspectionTool/1.0;)',
+      'AdsBot-Google (+http://www.google.com/adsbot.html)',
+      'Slackbot-LinkExpanding 1.0',
+      'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
+      'redditbot/1.0',
+      'Chrome-Lighthouse',
+    ];
+    for (const ua of botUAs) {
+      expect(pattern?.test(ua), `htmlLimitedBots should match ${ua}`).toBe(true);
+    }
+  });
+
   it('middleware covers all 5 core routes, enforces X-Robots-Tag on ?ip=, and scopes CLI cache headers', () => {
     expect(middlewareConfig.matcher).toEqual(['/', '/claude', '/chatgpt', '/gemini', '/cli']);
 

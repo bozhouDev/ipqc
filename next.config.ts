@@ -44,8 +44,7 @@ const nextConfig: NextConfig = {
   ...(process.env.DOCKER_BUILD === 'true' && { output: 'standalone' }),
   devIndicators: false,
   poweredByHeader: false,
-  htmlLimitedBots:
-    /Googlebot|Bingbot|Slurp|DuckDuckBot|Baiduspider|YandexBot|Sogou|facebookexternalhit|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot/,
+  htmlLimitedBots: /.*/,
   async headers() {
     return buildHeaderRules();
   },
