@@ -124,9 +124,14 @@ export const SCORING_CONSTANTS = {
 export interface ScoringTierMeta {
   grade: Exclude<ScoreGrade, 'insufficient'>;
   label: ScoreGradeLabel;
+  shortLabel: string;
   min: number;
   max: number;
   range: string;
+  riskMin: number;
+  riskMax: number;
+  riskRange: string;
+  riskLabel: string;
   verdict: string;
   description: string;
 }
@@ -135,47 +140,86 @@ export const SCORING_TIERS: readonly ScoringTierMeta[] = [
   {
     grade: 'extremely_clean',
     label: '极度纯净',
+    shortLabel: '极净',
     min: 90,
     max: 100,
-    range: '90 – 100',
+    range: '90–100',
+    riskMin: 0,
+    riskMax: 10,
+    riskRange: '0–10',
+    riskLabel: '极低风险',
     verdict: '干净',
-    description: '未命中公开黑名单与匿名网络，常见于干净住宅宽带或移动蜂窝网络。',
+    description: '干净住宅家宽或优质移动蜂窝，无异常记录。',
   },
   {
     grade: 'clean',
     label: '纯净',
-    min: 75,
+    shortLabel: '纯净',
+    min: 80,
     max: 89,
-    range: '75 – 89',
+    range: '80–89',
+    riskMin: 11,
+    riskMax: 20,
+    riskRange: '11–20',
+    riskLabel: '低风险',
     verdict: '干净',
-    description: '无明显恶意记录，常见于主流企业云、干净机房段、公共 Anycast 基础设施或 Apple 私密转发。',
+    description: '干净企业云、Anycast 基础设施或合规私密转发，无黑名单。',
   },
   {
     grade: 'moderate',
-    label: '一般',
+    label: '中性',
+    shortLabel: '中性',
+    min: 65,
+    max: 79,
+    range: '65–79',
+    riskMin: 21,
+    riskMax: 35,
+    riskRange: '21–35',
+    riskLabel: '轻度风控',
+    verdict: '中性',
+    description: '公共 VPS 机房、跨区广播或零星邻居波动，未命中黑名单。',
+  },
+  {
+    grade: 'mild_risk',
+    label: '偏杂',
+    shortLabel: '偏杂',
     min: 50,
-    max: 74,
-    range: '50 – 74',
-    verdict: '一般',
-    description: '高频公共 VPS 机房、广播段、轻度邻居污染或商业 VPN 边缘节点。',
+    max: 64,
+    range: '50–64',
+    riskMin: 36,
+    riskMax: 50,
+    riskRange: '36–50',
+    riskLabel: '中度风控',
+    verdict: '偏杂',
+    description: '高频代理承载网段、单源黑名单或同段轻度污染。',
   },
   {
     grade: 'risky',
-    label: '有风险',
-    min: 25,
+    label: '风险偏高',
+    shortLabel: '较高',
+    min: 30,
     max: 49,
-    range: '25 – 49',
-    verdict: '有风险',
-    description: '确认商业 VPN、开放代理、多源黑名单命中或同网段显著污染。',
+    range: '30–49',
+    riskMin: 51,
+    riskMax: 70,
+    riskRange: '51–70',
+    riskLabel: '高风险',
+    verdict: '风险偏高',
+    description: '商业 VPN 出口、开放代理、多源黑名单或同段显著污染。',
   },
   {
     grade: 'high_risk',
-    label: '高风险',
+    label: '极高风险',
+    shortLabel: '极高',
     min: 0,
-    max: 24,
-    range: '0 – 24',
-    verdict: '高风险',
-    description: 'Tor 出口、Spamhaus DROP 或极高危黑名单重度命中，易触发严格风控。',
+    max: 29,
+    range: '0–29',
+    riskMin: 71,
+    riskMax: 100,
+    riskRange: '71–100',
+    riskLabel: '极高风险',
+    verdict: '极高风险',
+    description: 'Tor 出口、Spamhaus DROP 或多源高危黑名单重度命中，易触发严格风控。',
   },
 ] as const;
 

@@ -46,6 +46,7 @@ import {
   isPrivateOrLoopbackIp,
 } from '@/components/ui/theme-tokens';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
+import { extractConciseScoreTags } from '@/lib/scoring/engine';
 import type { FeedbackPlatform, FullScanState, IpReport, PlatformId } from '@/types/ipqc';
 
 export interface DedicatedRenderContext {
@@ -83,7 +84,7 @@ interface InspectionWorkbenchProps {
 type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
 
 const TONE_STYLE: Record<Tone, { color: string; background: string; dot: string }> = {
-  ok: { color: 'var(--tone-ok)', background: 'var(--tone-ok-bg)', dot: 'var(--vivid-tier5)' },
+  ok: { color: 'var(--tone-ok)', background: 'var(--tone-ok-bg)', dot: 'var(--vivid-tier6)' },
   warn: { color: 'var(--tone-warn)', background: 'var(--tone-warn-bg)', dot: 'var(--vivid-tier3)' },
   bad: { color: 'var(--tone-bad)', background: 'var(--tone-bad-bg)', dot: 'var(--vivid-tier1)' },
   neutral: {
@@ -212,22 +213,19 @@ export function InspectionWorkbench({
     return loc || '未知归属地';
   }, [report]);
 
-  // Dynamic actual basis under score gauge (derived directly from real breakdown)
+  // Concise, deduplicated short tags under score gauge (max 2 tags, <= 10 chars each)
+  const basisTags = useMemo(() => {
+    if (!report) return [];
+    return extractConciseScoreTags(report);
+  }, [report]);
+
   const actualBasis = useMemo(() => {
     if (!report) return null;
     if (report.score.insufficientEvidence) {
       return '独立信号源不足，不强行输出总分';
     }
-    const deductions = report.score.breakdown
-      .filter((b) => b.delta < 0 || typeof b.cap === 'number')
-      .sort((a, b) => a.delta - b.delta);
-
-    if (deductions.length === 0) {
-      return `${report.ipTypeLabel} · 未命中黑名单与代理库`;
-    }
-    const topLabels = deductions.slice(0, 2).map((item) => item.label);
-    return `${report.ipTypeLabel} · ${topLabels.join('、')}`;
-  }, [report]);
+    return basisTags.length > 0 ? basisTags.join(' · ') : `${report.ipTypeLabel} · 未见黑名单`;
+  }, [report, basisTags]);
 
   // Real-time channel progress steps for ChecklistSection during Stage 0 & Stage 1
   const channelSteps = useMemo<ProbeChannelStep[]>(() => {
@@ -939,15 +937,18 @@ export function InspectionWorkbench({
                 </div>
               </div>
             ) : (
-              <div className="relative grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
+              <div className="relative grid grid-cols-1 lg:grid-cols-[348px_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
                 {/* Score (mobile: first) */}
                 <div
-                  className="border-b px-4 py-3.5 sm:px-6 sm:py-4.5 lg:col-start-1 lg:row-start-1 lg:border-r lg:border-b-0 lg:pb-1"
+                  className="border-b px-4 py-3.5 sm:px-5 sm:py-4.5 lg:col-start-1 lg:row-start-1 lg:border-r lg:border-b-0 lg:pb-2"
                   style={{ borderColor: 'var(--border-default)' }}
                 >
                   <PrecisionGauge
                     score={report?.score.value ?? null}
                     grade={report?.score.grade ?? 'insufficient'}
+                    riskScore={report?.score.riskScore ?? null}
+                    riskLabel={report?.score.riskLabel}
+                    rangeLabel={report?.score.rangeLabel}
                     loading={isStage0}
                     error={isStageError}
                     insufficient={Boolean(report?.score.insufficientEvidence)}
@@ -957,6 +958,7 @@ export function InspectionWorkbench({
                         ? '正在查询目标 IP 的信誉库与归属记录…'
                         : '正在识别公网出口并查询信誉库…'
                     }
+                    basisTags={basisTags}
                     actualBasis={actualBasis}
                     onInspectScore={report ? scrollToScoreLedger : undefined}
                   />

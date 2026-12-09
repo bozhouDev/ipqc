@@ -1,5 +1,6 @@
 export {
   evaluateIpReport,
+  extractConciseScoreTags,
   gradeFromScore,
   normalizeCityName,
   type OnlineEnrichment,

@@ -132,16 +132,243 @@ export function gradeFromScore(score: number | null): {
   grade: ScoreGrade;
   label: ScoreGradeLabel;
   verdict: string;
+  riskScore: number | null;
+  riskLabel: string;
+  rangeLabel: string;
 } {
   if (score === null) {
-    return { grade: 'insufficient', label: '证据不足', verdict: '证据不足' };
+    return {
+      grade: 'insufficient',
+      label: '证据不足',
+      verdict: '证据不足',
+      riskScore: null,
+      riskLabel: '暂不评估',
+      rangeLabel: '—',
+    };
   }
+  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const riskScore = 100 - clamped;
   for (const tier of SCORING_TIERS) {
-    if (score >= tier.min) {
-      return { grade: tier.grade, label: tier.label, verdict: tier.verdict };
+    if (clamped >= tier.min) {
+      return {
+        grade: tier.grade,
+        label: tier.label,
+        verdict: tier.verdict,
+        riskScore,
+        riskLabel: tier.riskLabel,
+        rangeLabel: tier.range,
+      };
     }
   }
-  return { grade: 'high_risk', label: '高风险', verdict: '高风险' };
+  const fallback = SCORING_TIERS[SCORING_TIERS.length - 1];
+  return {
+    grade: fallback.grade,
+    label: fallback.label,
+    verdict: fallback.verdict,
+    riskScore,
+    riskLabel: fallback.riskLabel,
+    rangeLabel: fallback.range,
+  };
+}
+
+interface ConciseTagMapping {
+  group: string;
+  tag: string;
+  specificity: number;
+}
+
+function shortIpTypeTag(ipType: IpType): string {
+  switch (ipType) {
+    case 'residential':
+      return '住宅家宽';
+    case 'mobile':
+      return '移动蜂窝';
+    case 'datacenter':
+      return '数据中心机房';
+    case 'business':
+      return '商业宽带';
+    case 'education':
+      return '教育机构';
+    case 'government':
+      return '政府机构';
+    default:
+      return '常规公网';
+  }
+}
+
+function mapBreakdownItemToConciseTag(
+  item: ScoreBreakdownItem,
+  ipType: IpType,
+): ConciseTagMapping {
+  switch (item.id) {
+    case 'tor_exit':
+      return { group: 'anonymizer', tag: 'Tor 出口', specificity: 40 };
+    case 'proxy_confirmed':
+      return { group: 'anonymizer', tag: '开放代理', specificity: 30 };
+    case 'vpn_confirmed':
+      return { group: 'anonymizer', tag: '商业 VPN', specificity: 20 };
+    case 'vpn_backbone_asn':
+      return { group: 'anonymizer', tag: 'VPN 承载网', specificity: 10 };
+
+    case 'spamhaus_drop':
+      return { group: 'blacklist', tag: 'DROP 黑名单', specificity: 45 };
+    case 'spamhaus_asndrop':
+      return { group: 'blacklist', tag: '恶意 ASN 段', specificity: 42 };
+    case 'ipsum_extreme':
+    case 'ipsum_critical':
+    case 'ipsum_high':
+      return { group: 'blacklist', tag: '多源黑名单', specificity: 35 };
+    case 'bitwire_outbound':
+      return { group: 'blacklist', tag: '恶意出站名单', specificity: 25 };
+    case 'realtime_dnsbl':
+      return { group: 'blacklist', tag: 'DNSBL 命中', specificity: 20 };
+    case 'ipsum_low':
+      return { group: 'blacklist', tag: '轻度黑名单', specificity: 15 };
+    case 'bitwire_inbound':
+      return { group: 'blacklist', tag: '入站扫描记录', specificity: 10 };
+
+    case 'neighbor_catastrophic':
+    case 'neighbor_heavy':
+      return { group: 'neighbor', tag: '同段重度污染', specificity: 30 };
+    case 'neighbor_high':
+      return { group: 'neighbor', tag: '同段显著污染', specificity: 20 };
+    case 'neighbor_elevated':
+      return { group: 'neighbor', tag: '同段异常邻居', specificity: 15 };
+    case 'neighbor_minor_dc':
+      return { group: 'neighbor', tag: '同段零星污染', specificity: 10 };
+
+    case 'asn_pollution_very_high':
+    case 'asn_pollution_high':
+      return { group: 'asn_pollution', tag: 'ASN 污染偏高', specificity: 20 };
+    case 'asn_pollution_elevated':
+      return { group: 'asn_pollution', tag: 'ASN 轻度污染', specificity: 10 };
+
+    case 'high_turnover_vps':
+      return { group: 'network_type', tag: '公共 VPS 机房', specificity: 30 };
+    case 'datacenter_type':
+      return {
+        group: 'network_type',
+        tag: /anycast/i.test(item.label) ? 'Anycast 节点' : '数据中心机房',
+        specificity: 10,
+      };
+    case 'apple_private_relay':
+      return { group: 'network_type', tag: '苹果私密转发', specificity: 25 };
+    case 'mobile_cgnat':
+      return { group: 'network_type', tag: '移动蜂窝共享', specificity: 20 };
+    case 'org_network':
+      return { group: 'network_type', tag: shortIpTypeTag(ipType), specificity: 15 };
+
+    case 'broadcast_ip':
+      return { group: 'origin', tag: '跨区广播', specificity: 20 };
+    case 'geo_country_split':
+      return { group: 'geo', tag: '归属地分歧', specificity: 20 };
+
+    default: {
+      const stripped = item.label
+        .replace(/\s*[(\uff08][^)\uff09]*[)\uff09]/g, '')
+        .trim();
+      const compact = stripped.length > 10 ? stripped.slice(0, 10) : stripped;
+      return {
+        group: item.category || item.id,
+        tag: compact || '风险信号',
+        specificity: 5,
+      };
+    }
+  }
+}
+
+/**
+ * 为首屏评分卡片提取去重、精炼的短要点标签（最多 2 个，每个不超过 10 个字）。
+ * 将重叠规则（如「数据中心机房」与「高频公共 VPS 机房段」、多源黑名单叠加）合并为最精准的短语，
+ * 避免供应商名称重复拼接导致折行；完整逐项依据保留在「扣分明细账单」中。
+ */
+export function extractConciseScoreTags(
+  report: Pick<IpReport, 'score' | 'ipType' | 'flags'> & { isPrivate?: boolean },
+): string[] {
+  if (
+    report.isPrivate ||
+    report.flags.isBogon ||
+    report.score.breakdown.some((b) => b.id === 'bogon')
+  ) {
+    return ['内网/保留地址'];
+  }
+  if (report.score.insufficientEvidence || report.score.value === null) {
+    return ['信号源不足'];
+  }
+
+  const deductions = report.score.breakdown.filter(
+    (b) => b.delta < 0 || typeof b.cap === 'number',
+  );
+
+  if (deductions.length === 0) {
+    return [shortIpTypeTag(report.ipType), '未见黑名单'];
+  }
+
+  const grouped = new Map<
+    string,
+    { tag: string; specificity: number; impact: number }
+  >();
+
+  for (const item of deductions) {
+    const mapped = mapBreakdownItemToConciseTag(item, report.ipType);
+    const capBonus =
+      typeof item.cap === 'number'
+        ? item.cap <= 30
+          ? 40
+          : item.cap <= 50
+            ? 20
+            : item.cap <= 70
+              ? 8
+              : 2
+        : 0;
+    const itemImpact = Math.abs(item.delta) + capBonus;
+    const existing = grouped.get(mapped.group);
+    if (!existing) {
+      grouped.set(mapped.group, {
+        tag: mapped.tag,
+        specificity: mapped.specificity,
+        impact: itemImpact,
+      });
+    } else {
+      existing.impact += itemImpact;
+      if (mapped.specificity > existing.specificity) {
+        existing.tag = mapped.tag;
+        existing.specificity = mapped.specificity;
+      }
+    }
+  }
+
+  const ranked = Array.from(grouped.entries()).sort((a, b) => {
+    if (b[1].impact !== a[1].impact) return b[1].impact - a[1].impact;
+    return b[1].specificity - a[1].specificity;
+  });
+
+  const tags: string[] = [];
+  for (const [, entry] of ranked) {
+    const clean = entry.tag.trim().slice(0, 10);
+    if (clean && !tags.includes(clean)) {
+      tags.push(clean);
+    }
+    if (tags.length >= 2) break;
+  }
+
+  // 若仅有 1 项纯网络类型提示且未命中任何黑名单或匿名代理，补一条「未见黑名单」给出清晰心安反馈
+  const hasNoBlacklistOrAnonymizer =
+    (report.flags.blacklistHitCount ?? 0) === 0 &&
+    report.flags.ipsumHits === 0 &&
+    !report.flags.inBitwire &&
+    !report.flags.isTor &&
+    !report.flags.isVpn &&
+    !report.flags.isProxy;
+  if (
+    tags.length === 1 &&
+    ranked[0]?.[0] === 'network_type' &&
+    hasNoBlacklistOrAnonymizer
+  ) {
+    tags.push('未见黑名单');
+  }
+
+  return tags.slice(0, 2);
 }
 
 function normalizeProviderName(raw: string | null | undefined): string | null {
@@ -659,6 +886,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       value: null,
       grade: 'insufficient',
       label: '证据不足',
+      riskScore: null,
+      riskLabel: '暂不评估',
+      rangeLabel: '—',
       verdict: '内网/保留地址',
       insufficientEvidence: true,
       evidenceCount,
@@ -682,6 +912,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       value: null,
       grade: 'insufficient',
       label: '证据不足',
+      riskScore: null,
+      riskLabel: '暂不评估',
+      rangeLabel: '—',
       verdict: '证据不足',
       insufficientEvidence: true,
       evidenceCount,
@@ -717,6 +950,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       value: finalScore,
       grade: tier.grade,
       label: tier.label,
+      riskScore: tier.riskScore,
+      riskLabel: tier.riskLabel,
+      rangeLabel: tier.rangeLabel,
       verdict: tier.verdict,
       insufficientEvidence: false,
       evidenceCount,
@@ -1163,6 +1399,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       value: finalScore,
       grade: tier.grade,
       label: tier.label,
+      riskScore: tier.riskScore,
+      riskLabel: tier.riskLabel,
+      rangeLabel: tier.rangeLabel,
       verdict: tier.verdict,
       insufficientEvidence: false,
       evidenceCount,
