@@ -42,7 +42,7 @@ const PLATFORM_DIRECT_PROBE: Record<
     name: 'Anthropic',
     command: 'curl -sS -o /dev/null -w "%{http_code}\\n" https://api.anthropic.com/v1/models',
     description:
-      '补充核对（仅核对 Anthropic 响应）：按域名分流时，可直接测本机终端访问 Anthropic 接口的状态码（401 代表到达认证层，403 代表被拒）',
+      '补充核对（仅核对 Anthropic 本次响应）：按域名分流时，可直接测本机终端访问 Anthropic 接口的状态码（401 仅说明本次无 Key 请求已到达鉴权层，403 仅说明本次请求被拒绝，不代表整个 ASN 受限）',
     toastLabel: '已复制 Anthropic 接口核对命令',
   },
   chatgpt: {
@@ -57,7 +57,7 @@ const PLATFORM_DIRECT_PROBE: Record<
     command:
       'curl -sS -o /dev/null -w "%{http_code}\\n" "https://generativelanguage.googleapis.com/v1beta/models?key=INVALID_TEST"',
     description:
-      '补充核对（仅核对 Gemini API 响应）：测试无效占位 Key 时的状态码（400 代表到达 Google 鉴权层，403 代表地区受限或被拒）',
+      '补充核对（仅核对 Gemini API 本次响应）：测试无效占位 Key 时的状态码（400 仅说明本次请求已到达 Google 鉴权层，403 仅说明本次请求被拒绝，需结合出口地区综合判断）',
     toastLabel: '已复制 Gemini 接口核对命令',
   },
 };

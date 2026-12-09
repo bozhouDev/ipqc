@@ -256,7 +256,7 @@ export async function queryIpReport(
 }
 
 export const ANTHROPIC_DIRECT_CHECK_CMD =
-  'curl -s -o /dev/null -w "Anthropic API HTTP %{http_code} (401=地区通, 403=受限)\\n" https://api.anthropic.com/v1/models';
+  'curl -s -o /dev/null -w "Anthropic API HTTP %{http_code} (401=本次请求到达鉴权层, 403=本次请求被拒)\\n" https://api.anthropic.com/v1/models';
 
 export function formatCliReport(
   report: IpReport,
@@ -352,6 +352,7 @@ export function formatCliReport(
   lines.push('');
   lines.push('  ── 透明直测 Anthropic API（本机直接运行，无需执行远程脚本）──');
   lines.push(`  ${ANTHROPIC_DIRECT_CHECK_CMD}`);
+  lines.push('  说明: 401 仅说明本次无 Key 请求到达鉴权层，403 仅说明本次请求被拒，不代表整个 ASN 受限。');
   lines.push('');
   const mdUrl = opts.isExplicitLookup
     ? `${opts.siteOrigin}/?ip=${encodeURIComponent(report.ip)}&format=md`
