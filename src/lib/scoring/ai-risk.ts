@@ -544,25 +544,25 @@ export function evaluateAiEnvironmentRisk(
         {
           id: 'dirty_vps',
           category: 'ip',
-          label: `高频公共 VPS 机房段（${provider}）`,
-          severity: 'high',
-          detail: `${provider} 属于高复用公共 VPS 托管段，历史代理与自动化流量密度偏高，较常规企业云和住宅宽带更易触发人机验证。`,
+          label: `公共 VPS 机房段（${provider}）`,
+          severity: 'medium',
+          detail: `${provider} 属于常见公共 VPS 机房托管段，未命中黑名单时整体仍可稳定使用，但较住宅家宽略易触发额外人机校验，建议保持固定单一出口。`,
         },
         w.dirtyVps,
-        `高频公共 VPS 机房段，上限 ≤ ${w.dirtyVps.cap}`,
+        `公共 VPS 机房属性，上限 ≤ ${w.dirtyVps.cap}`,
       );
-      if (ipCheckStatus !== 'fail') ipCheckStatus = 'fail';
-      ipIssues.push(`高频 VPS（${provider}）`);
+      if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
+      ipIssues.push(`公共 VPS（${provider}）`);
       rawActions.push({
         id: 'ai_dirty_vps',
-        severity: 'high',
+        severity: 'medium',
         category: 'ip',
-        title: `出口属于高频公共 VPS 机房段（${provider}）`,
-        action: '该类公共 VPS 网段长期存在大量多用户复用与自动化流量，建议评估更换低复用原生住宅/ISP 或信誉更清白的独立出口，并保持单一出口长期稳定。',
-        detail: `${provider} 属于高频公共 VPS 机房段，在 ${platformName} 侧触发人机验证、限流或账号风控审核的概率显著高于住宅家宽。`,
-        observed: `出口 ASN / 机房识别为高频公共 VPS 段（${provider}），综合分已触发硬上限（≤ ${w.dirtyVps.cap}）。`,
-        whenToCare: '准备注册、付费订阅或长期稳定使用高敏 AI 账号时。',
-        howToVerify: '更换网络出口后重新检测，确认 IP 属性不再落入高频公共 VPS 机房段。',
+        title: `出口属于公共 VPS 机房段（${provider}）`,
+        action: '当前单 IP 未命中黑名单时通常仍较稳妥，建议长期保持该出口固定不频繁切换；若偶发反复人机验证，可评估更换住宅/ISP 出口。',
+        detail: `${provider} 属于常见公共 VPS 托管段，机房属性会在 ${platformName} 侧带来轻度基础风控权重。`,
+        observed: `出口归属于公共 VPS 机房段（${provider}），综合分上限 ≤ ${w.dirtyVps.cap}。`,
+        whenToCare: '长期稳定使用或反复遇到人机验证、偶发风控审核时。',
+        howToVerify: '观察下方 7 日稳定性记录保持出口固定，或更换住宅/ISP 出口后复测。',
       });
     } else if (
       (effectiveIpReport.ipType === 'datacenter' || f.isDatacenter) &&
@@ -661,7 +661,7 @@ export function evaluateAiEnvironmentRisk(
         },
         w.neighborMedium,
       );
-      if (ipCheckStatus === 'pass' || ipCheckStatus === 'notice') ipCheckStatus = 'warn';
+      if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
       ipIssues.push(`/24 邻居偏杂(${nb.flaggedCount})`);
     }
 
@@ -682,7 +682,7 @@ export function evaluateAiEnvironmentRisk(
           ? `ASN 污染密度偏高，上限 ≤ ${w.asnPollutionHigh.cap}`
           : undefined,
       );
-      if (ipCheckStatus === 'pass' || ipCheckStatus === 'notice') ipCheckStatus = 'warn';
+      if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
       ipIssues.push(`ASN 污染 ${pct}%`);
     } else if (typeof abuserScore === 'number' && abuserScore >= 0.015) {
       const pct = (abuserScore * 100).toFixed(1);
@@ -1168,91 +1168,112 @@ export function evaluateAiEnvironmentRisk(
         detail: '当前为纯 IPv4 出口，不存在 IPv4 与 IPv6 出口地区劈叉风险。',
       });
     } else {
-      const v6Ep = egressData.endpoints.find(
+      const intlV6Ep = egressData.endpoints.find(
         (ep) =>
-          ep.category === 'ipv6' ||
-          ep.id.toLowerCase().includes('v6') ||
+          (ep.id === 'ipv6' || (ep.category !== 'china' && Boolean(ep.ip && ep.ip.includes(':')))) &&
           Boolean(ep.ip && ep.ip.includes(':')),
       );
-      const v6Country = normalizeCountry(v6Ep?.country);
-      const v6Unsupported = Boolean(
-        v6Country && isCountrySupportedForPlatform(platform, v6Country) === false,
+      const domesticOnlyV6Ep = egressData.endpoints.find(
+        (ep) => ep.id === 'china_cf' && Boolean(ep.ip && ep.ip.includes(':')),
       );
-      const v6CrossCountry = Boolean(
-        v6Country && exitCountry && v6Country !== exitCountry,
-      );
-      const v6CnPrefixMismatch = Boolean(
-        egressData.ipv6 &&
-          CN_ISP_IPV6_PREFIX_RE.test(egressData.ipv6) &&
-          exitCountry &&
-          exitCountry !== 'CN',
-      );
+      const platformSeenV6 = Boolean(verdict?.seenIp && verdict.seenIp.includes(':'));
+      const effectiveIntlV6 =
+        intlV6Ep?.ip ??
+        (platformSeenV6 ? verdict?.seenIp ?? null : null) ??
+        (egressData.endpoints.length === 0 ? egressData.ipv6 : null);
 
-      if (v6Unsupported || v6CrossCountry || v6CnPrefixMismatch) {
-        const v6AreaDesc = v6Country
-          ? formatCountryLabel(v6Country)
-          : '中国大陆运营商 IPv6 段';
-        pushFactor(
-          {
-            id: 'ipv6_cross_country',
-            category: 'leak',
-            label: `IPv6 与 IPv4 出口地区不一致（IPv6 归属 ${v6AreaDesc}）`,
-            severity: platform === 'gemini' ? 'critical' : 'high',
-            detail:
-              platform === 'gemini'
-                ? `检测到活跃 IPv6 出口位于 ${v6AreaDesc}，与当前 IPv4 出口不一致。Google 与 Gemini 优先走 IPv6，极易直接触发地区限制。`
-                : `检测到活跃 IPv6 出口位于 ${v6AreaDesc}，与主出口地区不一致，部分支持双栈的请求可能经由 IPv6 外露。`,
-          },
-          w.ipv6CrossCountry,
-          `IPv6 双栈跨区出口，上限 ≤ ${w.ipv6CrossCountry.cap}`,
-        );
+      // 关键纠偏：仅国内直连（cloudflare-cn.com）检测到家宽 IPv6，而国际 IPv6 探针与 AI 平台实测均为 IPv4，
+      // 属于正常的国内直连双栈分流，绝不应误判为“海外 AI 出口 IPv6 跨区泄露”！
+      if (!effectiveIntlV6 && domesticOnlyV6Ep?.ip) {
         checks.push({
           key: 'ipv6_stack',
           title: 'IPv6 双栈暴露',
-          status: 'fail',
-          currentValue: `双栈跨区（IPv6：${v6AreaDesc}）`,
-          recommendedValue: '关闭非同区 IPv6 或确保 IPv4/IPv6 同区',
-          detail: 'IPv6 出口地区与主出口不一致，双栈优先连接时会导致平台看到另一地区地址。',
-        });
-        rawActions.push({
-          id: 'ai_ipv6_mismatch',
-          severity: platform === 'gemini' ? 'critical' : 'high',
-          category: 'routing',
-          title: '检测到 IPv6 出口与 IPv4 出口地区不一致',
-          action: '核对本机网卡或系统网络设置中的 IPv6 状态，确保 IPv6 与 IPv4 位于同一支持地区，或在非同区场景关闭本机 IPv6。',
-          detail:
-            platform === 'gemini'
-              ? 'Google 域名普遍提供 AAAA 记录且浏览器优先使用 IPv6，双栈地区不一致时极易直接触发 Gemini 地区报错。'
-              : '现代浏览器会按 Happy Eyeballs 优先尝试 IPv6，跨区双栈容易导致请求落入非预期地区。',
-          observed: `检测到活跃 IPv6（归属 ${v6AreaDesc}），与主出口 ${formatCountryLabel(exitCountry)} 不一致。`,
-          whenToCare: '页面显示支持地区但实际打开平台偶发地区限制或 IP 漂移时。',
-          howToVerify: '在系统网络设置核对 IPv6 状态后重新扫描，确认该项转为通过。',
+          status: 'notice',
+          currentValue: '仅国内直连检测到 IPv6（国际走 IPv4，不扣分）',
+          recommendedValue: '仅 IPv4 或国际双栈同区一致',
+          detail: '国际 IPv6 探针与当前平台实测均走 IPv4，仅国内直连站点存在运营商 IPv6 双栈，不影响海外 AI 出口归属。',
         });
       } else {
-        pushFactor(
-          {
-            id: 'ipv6_active_dual_stack',
-            category: 'leak',
-            label: '检测到活跃 IPv6 双栈出口',
-            severity: 'medium',
+        const v6Country = normalizeCountry(intlV6Ep?.country);
+        const v6Unsupported = Boolean(
+          v6Country && isCountrySupportedForPlatform(platform, v6Country) === false,
+        );
+        const v6CrossCountry = Boolean(
+          v6Country && exitCountry && v6Country !== exitCountry,
+        );
+        const v6CnPrefixMismatch = Boolean(
+          effectiveIntlV6 &&
+            CN_ISP_IPV6_PREFIX_RE.test(effectiveIntlV6) &&
+            exitCountry &&
+            exitCountry !== 'CN',
+        );
+
+        if (v6Unsupported || v6CrossCountry || v6CnPrefixMismatch) {
+          const v6AreaDesc = v6Country
+            ? formatCountryLabel(v6Country)
+            : '中国大陆运营商 IPv6 段';
+          pushFactor(
+            {
+              id: 'ipv6_cross_country',
+              category: 'leak',
+              label: `国际 IPv6 与 IPv4 出口地区不一致（IPv6 归属 ${v6AreaDesc}）`,
+              severity: platform === 'gemini' ? 'critical' : 'high',
+              detail:
+                platform === 'gemini'
+                  ? `检测到国际活跃 IPv6 出口位于 ${v6AreaDesc}，与当前 IPv4 出口不一致。Google 与 Gemini 优先走 IPv6，极易直接触发地区限制。`
+                  : `检测到国际活跃 IPv6 出口位于 ${v6AreaDesc}，与主出口地区不一致，部分支持双栈的请求可能经由 IPv6 外露。`,
+            },
+            w.ipv6CrossCountry,
+            `IPv6 双栈跨区出口，上限 ≤ ${w.ipv6CrossCountry.cap}`,
+          );
+          checks.push({
+            key: 'ipv6_stack',
+            title: 'IPv6 双栈暴露',
+            status: 'fail',
+            currentValue: `双栈跨区（IPv6：${v6AreaDesc}）`,
+            recommendedValue: '关闭非同区 IPv6 或确保 IPv4/IPv6 同区',
+            detail: '国际 IPv6 出口地区与主出口不一致，双栈优先连接时会导致平台看到另一地区地址。',
+          });
+          rawActions.push({
+            id: 'ai_ipv6_mismatch',
+            severity: platform === 'gemini' ? 'critical' : 'high',
+            category: 'routing',
+            title: '检测到国际 IPv6 出口与 IPv4 出口地区不一致',
+            action: '核对本机网卡或系统网络设置中的 IPv6 状态，确保国际 IPv6 与 IPv4 位于同一支持地区，或在非同区场景关闭本机 IPv6。',
             detail:
               platform === 'gemini'
-                ? '当前网络同时存在 IPv4 与 IPv6 出口。Google 与 Gemini 优先经由 IPv6 访问，建议核实 IPv6 地址的归属地与信誉同样干净。'
-                : '当前网络处于 IPv4/IPv6 双栈状态，不同子域名可能在两个地址栈之间切换，建议留意双栈归属一致性。',
-          },
-          w.ipv6ActiveDualStack,
-          typeof w.ipv6ActiveDualStack.cap === 'number'
-            ? `Gemini 双栈 IPv6 活跃，上限 ≤ ${w.ipv6ActiveDualStack.cap}`
-            : undefined,
-        );
-        checks.push({
-          key: 'ipv6_stack',
-          title: 'IPv6 双栈暴露',
-          status: 'warn',
-          currentValue: '活跃双栈（同时具备 IPv4 与 IPv6）',
-          recommendedValue: '确认 IPv6 归属与 IPv4 一致，或仅保留 IPv4',
-          detail: '已检测到活跃 IPv6 出口，建议同时核对 IPv6 所在地区与信誉。',
-        });
+                ? 'Google 域名普遍提供 AAAA 记录且浏览器优先使用 IPv6，双栈地区不一致时极易直接触发 Gemini 地区报错。'
+                : '现代浏览器会按 Happy Eyeballs 优先尝试 IPv6，跨区双栈容易导致请求落入非预期地区。',
+            observed: `检测到国际活跃 IPv6（归属 ${v6AreaDesc}），与主出口 ${formatCountryLabel(exitCountry)} 不一致。`,
+            whenToCare: '页面显示支持地区但实际打开平台偶发地区限制或 IP 漂移时。',
+            howToVerify: '在系统网络设置核对 IPv6 状态后重新扫描，确认该项转为通过。',
+          });
+        } else {
+          pushFactor(
+            {
+              id: 'ipv6_active_dual_stack',
+              category: 'leak',
+              label: '检测到国际活跃 IPv6 双栈出口',
+              severity: 'medium',
+              detail:
+                platform === 'gemini'
+                  ? '当前网络同时存在国际 IPv4 与 IPv6 出口。Google 与 Gemini 优先经由 IPv6 访问，建议核实 IPv6 地址的归属地与信誉同样干净。'
+                  : '当前网络处于国际 IPv4/IPv6 双栈状态，不同子域名可能在两个地址栈之间切换，建议留意双栈归属一致性。',
+            },
+            w.ipv6ActiveDualStack,
+            typeof w.ipv6ActiveDualStack.cap === 'number'
+              ? `Gemini 双栈 IPv6 活跃，上限 ≤ ${w.ipv6ActiveDualStack.cap}`
+              : undefined,
+          );
+          checks.push({
+            key: 'ipv6_stack',
+            title: 'IPv6 双栈暴露',
+            status: 'warn',
+            currentValue: '活跃双栈（同时具备国际 IPv4 与 IPv6）',
+            recommendedValue: '确认 IPv6 归属与 IPv4 一致，或仅保留 IPv4',
+            detail: '已检测到国际活跃 IPv6 出口，建议同时核对 IPv6 所在地区与信誉。',
+          });
+        }
       }
     }
 

@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
+import { InfoTip } from '@/components/ui/InfoTip';
 import {
   countryCodeToZhName,
   formatEndpointLatency,
@@ -179,59 +180,26 @@ export function PlatformStatusRow({
         (v.riskTone === 'datacenter-only' ||
           (!v.riskTone && v.reasons.some((r) => /机房|数据中心|云/.test(r)))),
     );
-  const allLivePassed =
-    verdicts.length === 3 &&
-    verdicts.every((v) => v.evidenceBasis === 'live-api' && v.apiProbeStatus === 'pass');
 
   return (
-    <div className="my-3.5" id="ai-row">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+    <div className="my-4" id="ai-row">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
         <span
-          className="text-[12px] font-semibold"
+          className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold"
           style={{ color: 'var(--ink-secondary)' }}
         >
-          AI 平台 · 网络层面
-          {isLookupMode ? (
-            <span className="font-normal" style={{ color: 'var(--ink-muted)' }}>
-              {' '}
-              · 按归属地与 IP 推断（未从此地址实连）
-            </span>
-          ) : (
-            <span
-              data-export-hide="true"
-              className="font-normal"
-              style={{ color: 'var(--ink-muted)' }}
-            >
-              {' '}
-              · 点开看多域名排障矩阵
-            </span>
-          )}
-        </span>
-        <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-          {PLATFORM_DISCLAIMER}
+          <span>AI 平台</span>
+          <InfoTip
+            align="left"
+            label="AI 平台检测说明"
+            content={
+              isLookupMode
+                ? `${PLATFORM_DISCLAIMER} 查询指定 IP 时仅按归属地与信誉推断，未从该地址直接连接。`
+                : `${PLATFORM_DISCLAIMER} 点击下方卡片可查看该平台的详细环境体检。`
+            }
+          />
         </span>
       </div>
-
-      {allDatacenterOnly ? (
-        <div
-          className="mb-2 flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11.5px] leading-[1.5]"
-          style={{
-            borderColor: 'color-mix(in srgb, var(--vivid-tier4) 24%, var(--border-default))',
-            background: 'var(--tone-tier4-bg)',
-            color: 'var(--ink-secondary)',
-          }}
-        >
-          <span
-            className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full"
-            style={{ background: 'var(--vivid-tier4)' }}
-          />
-          <span>
-            {!isLookupMode && allLivePassed
-              ? '三家接口均已实测连通；当前为数据中心机房出口（未命中黑名单），常规请求可正常到达，但较住宅宽带更易触发人机验证。'
-              : '当前地址属于数据中心机房段（未命中黑名单），三家平台地区均放行，但机房段较住宅宽带更易触发人机验证。'}
-          </span>
-        </div>
-      ) : null}
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {PLATFORM_CARDS.map((card) => {

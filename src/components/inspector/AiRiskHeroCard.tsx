@@ -5,15 +5,13 @@ import {
   AlertTriangle,
   ArrowDownRight,
   CheckCircle2,
-  Eye,
-  EyeOff,
   GitFork,
   Globe2,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
 } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
+import { InfoTip } from '@/components/ui/InfoTip';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -57,8 +55,8 @@ const AI_TIER_VISUAL: Record<AiRiskTier, AiTierVisual> = {
     bgVar: 'var(--tone-tier6-bg)',
     vividVar: 'var(--vivid-tier6)',
     shortLabel: '极低',
-    badgeText: '环境自然 · 极低风控风险',
-    severitySubtitle: '网络与浏览器信号自然一致，网络层风控诱因极少',
+    badgeText: '极低风控风险',
+    severitySubtitle: '环境很自然，未发现明显风险',
   },
   low: {
     toneVar: 'var(--tone-tier4)',
@@ -66,7 +64,7 @@ const AI_TIER_VISUAL: Record<AiRiskTier, AiTierVisual> = {
     vividVar: 'var(--vivid-tier4)',
     shortLabel: '较低',
     badgeText: '较低风控风险',
-    severitySubtitle: '整体环境较稳妥，仅含轻度机房属性或非核心环境差异',
+    severitySubtitle: '整体较稳妥，有轻微机房或环境差异',
   },
   elevated: {
     toneVar: 'var(--tone-tier3)',
@@ -74,23 +72,23 @@ const AI_TIER_VISUAL: Record<AiRiskTier, AiTierVisual> = {
     vividVar: 'var(--vivid-tier3)',
     shortLabel: '中等',
     badgeText: '中等风控风险',
-    severitySubtitle: '存在机房段、双栈分流或单点风险诱因，较易触发人机验证',
+    severitySubtitle: '有明显风控信号，可能偶发验证',
   },
   high: {
     toneVar: 'var(--tone-tier2)',
     bgVar: 'var(--tone-tier2-bg)',
     vividVar: 'var(--vivid-tier2)',
     shortLabel: '较高',
-    badgeText: '较高封号/风控风险',
-    severitySubtitle: '较容易触发封号或高频风控审核，建议先逐项排查下方风险因子',
+    badgeText: '较高封号风险',
+    severitySubtitle: '较容易触发封号或高频风控审核',
   },
   critical: {
     toneVar: 'var(--tone-tier1)',
     bgVar: 'var(--tone-tier1-bg)',
     vividVar: 'var(--vivid-tier1)',
     shortLabel: '极高',
-    badgeText: '极高封号/风控风险',
-    severitySubtitle: '极易触发封号或直接拒绝访问，出口地区或网段存在严重硬拦截风险',
+    badgeText: '极高封号风险',
+    severitySubtitle: '地区受限或高危出口，极易被直接拦截',
   },
 };
 
@@ -244,8 +242,20 @@ export function AiRiskHeroCard({
       assessment?.factors.some((f) => f.id === 'region_single_track_unsupported'),
   );
 
-  // IPv6 Dual-Stack Alert
-  const hasIpv6DualStack = Boolean(isSettled && !isLookup && egress?.hasIpv6);
+  // IPv6 Dual-Stack Alert: only show when international/platform IPv6 is actually active
+  // (never alarm on domestic-only cloudflare-cn.com split-tunnel IPv6)
+  const hasIntlOrPlatformIpv6 = Boolean(
+    assessment?.factors.some(
+      (f) => f.id === 'ipv6_cross_country' || f.id === 'ipv6_active_dual_stack',
+    ) ||
+      egress?.endpoints.some(
+        (ep) =>
+          (ep.id === 'ipv6' || (ep.category !== 'china' && Boolean(ep.ip?.includes(':')))) &&
+          Boolean(ep.ip?.includes(':')),
+      ) ||
+      Boolean(safeVerdict?.seenIp?.includes(':')),
+  );
+  const hasIpv6DualStack = Boolean(isSettled && !isLookup && hasIntlOrPlatformIpv6);
 
   // 3-Path Egress Comparison data
   const chinaEndpoint = egress?.endpoints.find((e) => e.category === 'china') ?? null;
@@ -303,29 +313,27 @@ export function AiRiskHeroCard({
         >
           <div>
             {/* Micro label + Risk Index */}
-            <div className="mb-2.5 flex items-center justify-between gap-2">
+            <div className="mb-3 flex items-center justify-between gap-2">
               <span
-                className="text-[11.5px] font-semibold tracking-[0.01em]"
-                style={{ color: 'var(--ink-muted)' }}
+                className="inline-flex items-center gap-1.5 text-[12px] font-semibold"
+                style={{ color: 'var(--ink-secondary)' }}
               >
-                {platformName} 综合环境分
+                <span>{platformName} 环境评分</span>
+                <InfoTip
+                  align="left"
+                  label="评分与边界说明"
+                  content={
+                    assessment?.hardCapApplied
+                      ? `满分 100，越高越稳妥。当前受「${assessment.hardCapApplied.reason}」限制。${AI_RISK_DISCLAIMER}`
+                      : `满分 100，越高越稳妥。综合评估地区、IP 信誉、防泄露与浏览器特征。${AI_RISK_DISCLAIMER}`
+                  }
+                />
               </span>
-              {isSettled && assessment ? (
-                <span
-                  className="font-mono-qc tabular-nums-qc inline-flex items-center rounded-md px-1.5 py-[2px] text-[10.5px] font-semibold"
-                  style={{
-                    background: 'var(--bg-subtle)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                  title="风控指数 = 100 − 综合环境分，越低越稳妥"
-                >
-                  风控指数 {assessment.riskIndex}
+              {isLoading ? (
+                <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  检测中…
                 </span>
-              ) : (
-                <span className="font-mono-qc text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                  {isErrorNoReport ? '未识别出口' : '多维核验中…'}
-                </span>
-              )}
+              ) : null}
             </div>
 
             {/* Ring + 5-Tier Badge + Ban-Risk Severity Subtitle */}
@@ -456,33 +464,14 @@ export function AiRiskHeroCard({
                   </span>
                 </span>
 
-                {/* Explicit Ban-Risk Severity Subtitle */}
+                {/* Explicit Ban-Risk Severity Subtitle (concise plain Chinese) */}
                 {isSettled && assessment && activeVisual ? (
-                  <div className="mt-1.5 space-y-1">
-                    <div
-                      className="text-[12.5px] leading-[1.45] font-semibold"
-                      style={{ color: 'var(--ink-primary)' }}
-                    >
-                      {assessment.banLikelihoodLabel}
-                      {assessment.hardCapApplied ? (
-                        <span
-                          className="font-mono-qc ml-1.5 rounded px-1.5 py-[1px] text-[10.5px] font-semibold"
-                          style={{
-                            background: 'var(--tone-bad-bg)',
-                            color: 'var(--tone-bad)',
-                          }}
-                        >
-                          封顶 ≤{assessment.hardCapApplied.cap}
-                        </span>
-                      ) : null}
-                    </div>
-                    <p
-                      className="m-0 text-[11.5px] leading-[1.48]"
-                      style={{ color: 'var(--ink-secondary)' }}
-                    >
-                      {activeVisual.severitySubtitle}
-                    </p>
-                  </div>
+                  <p
+                    className="m-0 mt-2 text-[12.5px] leading-[1.55]"
+                    style={{ color: 'var(--ink-secondary)' }}
+                  >
+                    {activeVisual.severitySubtitle}
+                  </p>
                 ) : isLoading ? (
                   <div className="mt-2 space-y-1.5">
                     <div className="skeleton-shimmer h-3.5 w-36 rounded" />
@@ -511,28 +500,9 @@ export function AiRiskHeroCard({
               </div>
             </div>
 
-            {/* 5-Segment Risk Spectrum Bar */}
-            <div
-              className="mt-4 border-t pt-3"
-              style={{ borderColor: 'var(--border-hairline)' }}
-              aria-label="5 档 AI 环境风控标尺"
-            >
-              <div className="flex items-center justify-between text-[10.5px]">
-                <span style={{ color: 'var(--ink-muted)' }}>
-                  5 档风控定位（环境分 100 → 0）
-                </span>
-                <span className="font-mono-qc" style={{ color: 'var(--ink-muted)' }}>
-                  {isSettled && assessment
-                    ? `${assessment.tierLabel} · ${
-                        AI_RISK_TIERS.find((t) => t.tier === assessment.tier)?.range ?? ''
-                      }`
-                    : isLoading
-                      ? '测算中…'
-                      : '—'}
-                </span>
-              </div>
-
-              <div className="relative mt-2">
+            {/* 5-Segment Risk Spectrum Bar (clean, minimal) */}
+            <div className="mt-4 pt-2" aria-label="5 档 AI 环境风控标尺">
+              <div className="relative">
                 <div className="grid grid-cols-5 gap-[3px]">
                   {AI_RISK_TIERS.map((tierItem) => {
                     const visual = AI_TIER_VISUAL[tierItem.tier];
@@ -540,7 +510,7 @@ export function AiRiskHeroCard({
                     return (
                       <div
                         key={tierItem.tier}
-                        title={`${tierItem.label}（${tierItem.range} 分 · ${tierItem.banLikelihoodLabel}）`}
+                        title={`${tierItem.label}（${tierItem.range} 分）`}
                         className="h-[7px] rounded-[2px] transition-opacity duration-300 first:rounded-l-full last:rounded-r-full"
                         style={{
                           background: visual.vividVar,
@@ -572,43 +542,10 @@ export function AiRiskHeroCard({
                   return (
                     <span
                       key={tierItem.tier}
-                      className={`text-[10px] ${isActive ? 'font-bold' : 'font-medium'}`}
+                      className={`text-[10.5px] ${isActive ? 'font-bold' : 'font-medium'}`}
                       style={{ color: isActive ? visual.toneVar : 'var(--ink-muted)' }}
                     >
                       {visual.shortLabel}
-                    </span>
-                  );
-                })}
-              </div>
-
-              <div
-                className="font-mono-qc tabular-nums-qc relative mt-1.5 h-3 text-[9.5px] leading-none"
-                style={{ color: 'var(--ink-muted)' }}
-                aria-hidden="true"
-              >
-                {AI_SCALE_TICKS.map((tick, idx) => {
-                  if (idx === 0) {
-                    return (
-                      <span key={tick} className="absolute top-0 left-0">
-                        {tick}
-                      </span>
-                    );
-                  }
-                  if (idx === AI_SCALE_TICKS.length - 1) {
-                    return (
-                      <span key={tick} className="absolute top-0 right-0">
-                        {tick}
-                      </span>
-                    );
-                  }
-                  const pct = (idx / (AI_SCALE_TICKS.length - 1)) * 100;
-                  return (
-                    <span
-                      key={tick}
-                      className="absolute top-0 -translate-x-1/2"
-                      style={{ left: `${pct}%` }}
-                    >
-                      {tick}
                     </span>
                   );
                 })}
@@ -677,103 +614,91 @@ export function AiRiskHeroCard({
           </div>
         </div>
 
-        {/* ==================== RIGHT COLUMN (7 cols on lg): Status + Privacy Toggle + 3-Path Egress + Facts + Factors ==================== */}
-        <div className="flex flex-col justify-between gap-3.5 p-4 sm:p-5 lg:col-span-7">
-          {/* Top Bar: Platform Title + Strict 4-Tier Pill + One-Click Hide IP Button */}
+        {/* ==================== RIGHT COLUMN (7 cols on lg): Clean Egress Strip + Key Factors ==================== */}
+        <div className="flex flex-col justify-between gap-4 p-5 sm:p-6 lg:col-span-7">
+          {/* Top Bar: Clean inline IP summary + status badge */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span
-                className="text-[14.5px] font-bold"
-                style={{ color: 'var(--ink-primary)' }}
-              >
-                {platformName} 环境与出口画像
-              </span>
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-[3px] text-[12px] font-semibold"
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-[3.5px] text-[12px] font-semibold"
                 style={{
                   background: reachabilityPillStyle.bg,
                   color: reachabilityPillStyle.color,
                 }}
-                title={refinedStatusHint ?? strictStatusLabel}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${isLoading ? 'animate-breathe' : ''}`}
                   style={{ background: reachabilityPillStyle.dot }}
                 />
-                <span>{strictStatusLabel}</span>
+                <span>{refinedStatusHint ?? strictStatusLabel}</span>
               </span>
-              {refinedStatusHint ? (
-                <span
-                  className="rounded-md border px-2 py-[2px] text-[11px] font-medium"
-                  style={{
-                    borderColor: 'var(--border-default)',
-                    background: 'var(--bg-elevated)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  {refinedStatusHint}
+
+              {report ? (
+                <span className="text-[12.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                  {report.ipTypeLabel} · {report.nativeCheck.label}
                 </span>
               ) : null}
             </div>
 
-            <button
-              type="button"
-              data-export-hide="true"
-              onClick={onToggleMaskIp}
-              aria-pressed={maskIp}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)]"
-              style={
-                maskIp
-                  ? {
-                      borderColor: 'color-mix(in srgb, var(--active-tone) 45%, var(--border-default))',
-                      background: 'var(--active-tone-bg)',
-                      color: 'var(--active-tone)',
-                    }
-                  : {
-                      borderColor: 'var(--border-default)',
-                      background: 'var(--bg-elevated)',
-                      color: 'var(--ink-secondary)',
-                    }
-              }
-              title={maskIp ? '恢复显示完整 IP 地址' : '一键遮蔽当前页面全部 IP，方便安全截图分享'}
-            >
-              {maskIp ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              <span>{maskIp ? '已隐藏 IP' : '隐藏 IP'}</span>
-            </button>
+            {report ? (
+              <button
+                type="button"
+                onClick={onInspectScore}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-[3px] text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)]"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-elevated)',
+                  color: ipPurityTier.toneVar,
+                }}
+                title="查看完整 IP 扣分账单"
+              >
+                <span>
+                  IP 纯净度 {report.score.insufficientEvidence ? '—' : `${report.score.value} 分`}
+                </span>
+                <ArrowDownRight className="h-3 w-3" />
+              </button>
+            ) : null}
           </div>
 
-          {/* 3-Path Egress Comparison Strip */}
+          {/* 3-Path Egress Comparison Strip (airy, scannable) */}
           <div
-            className="rounded-xl border p-3"
+            className="rounded-xl border p-3.5"
             style={{
               borderColor: 'var(--border-default)',
               background: 'var(--bg-elevated)',
             }}
           >
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
               <span
                 className="inline-flex items-center gap-1.5 font-semibold"
                 style={{ color: 'var(--ink-secondary)' }}
               >
                 <GitFork className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
-                <span>{isLookup ? '目标查询 IP 概览' : '三路径出口链路对比'}</span>
+                <span>{isLookup ? '查询目标 IP' : '出口线路对比'}</span>
               </span>
               {!isLookup && isSettled ? (
                 isPlatformSplit ? (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
-                    style={{ background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }}
-                  >
-                    <AlertTriangle className="h-3 w-3" />
-                    <span>检测到跨路径出口分流</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[11px] font-semibold"
+                      style={{ background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }}
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      <span>线路不一致</span>
+                    </span>
+                    <InfoTip
+                      align="right"
+                      label="线路不一致说明"
+                      content={`你访问本站与访问 ${platformName} 走了不同出口 IP，部分功能可能因出口切换触发额外校验。`}
+                    />
                   </span>
                 ) : (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[11px] font-semibold"
                     style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
                   >
                     <CheckCircle2 className="h-3 w-3" />
-                    <span>本站与平台出口一致</span>
+                    <span>线路一致</span>
                   </span>
                 )
               ) : null}
@@ -781,7 +706,7 @@ export function AiRiskHeroCard({
 
             {isLookup ? (
               <div
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px]"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]"
                 style={{
                   borderColor: 'var(--border-hairline)',
                   background: 'var(--bg-paper)',
@@ -793,85 +718,82 @@ export function AiRiskHeroCard({
                     {formatDisplayIp(siteIp, maskIp)}
                   </span>
                   {exitCountryCode ? (
-                    <span className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-                      {countryCodeToFlag(exitCountryCode)} {exitCountryName} ({exitCountryCode})
+                    <span className="text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+                      {countryCodeToFlag(exitCountryCode)} {exitCountryName}
                     </span>
                   ) : null}
                 </div>
-                <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                  指定 IP 模式未测本机多路径分流
+                <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                  查询模式未测本机
                 </span>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {/* Path 1: China Direct IPv4 */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {/* Path 1: China Direct */}
                 <div
-                  className="rounded-lg border px-2.5 py-2"
+                  className="rounded-lg border px-3 py-2.5"
                   style={{
                     borderColor: 'var(--border-hairline)',
                     background: 'var(--bg-paper)',
                   }}
                 >
-                  <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                    国内直连 IPv4
+                  <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                    国内出口
                   </div>
                   {isLoading ? (
                     <div className="skeleton-shimmer mt-1.5 h-4 w-24 rounded" />
                   ) : (
                     <>
                       <div
-                        className="font-mono-qc mt-1 truncate text-[12px] font-semibold"
+                        className="font-mono-qc mt-1 truncate text-[12.5px] font-semibold"
                         style={{ color: chinaIp ? 'var(--ink-primary)' : 'var(--ink-muted)' }}
                         title={chinaIp ? formatDisplayIp(chinaIp, maskIp) : '未测到'}
                       >
                         {chinaIp ? formatDisplayIp(chinaIp, maskIp) : '未测到'}
                       </div>
-                      <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                         {chinaIp && chinaCountry
                           ? `${countryCodeToFlag(chinaCountry)} ${countryCodeToZhName(chinaCountry)}`
-                          : '无国内直连回显'}
+                          : '无国内直连'}
                       </div>
                     </>
                   )}
                 </div>
 
-                {/* Path 2: Site / CF Egress */}
+                {/* Path 2: Site / CF */}
                 <div
-                  className="rounded-lg border px-2.5 py-2"
+                  className="rounded-lg border px-3 py-2.5"
                   style={{
                     borderColor: 'var(--border-hairline)',
                     background: 'var(--bg-paper)',
                   }}
                 >
-                  <div className="flex items-center justify-between gap-1 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                    <span>本站 / CF 出口</span>
-                    {siteColo ? (
-                      <span className="font-mono-qc text-[9.5px]">CF {siteColo}</span>
-                    ) : null}
+                  <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                    本站出口
                   </div>
                   {isLoading ? (
                     <div className="skeleton-shimmer mt-1.5 h-4 w-24 rounded" />
                   ) : (
                     <>
                       <div
-                        className="font-mono-qc mt-1 truncate text-[12px] font-semibold"
+                        className="font-mono-qc mt-1 truncate text-[12.5px] font-semibold"
                         style={{ color: siteIp ? 'var(--ink-primary)' : 'var(--ink-muted)' }}
                         title={siteIp ? formatDisplayIp(siteIp, maskIp) : '—'}
                       >
                         {siteIp ? formatDisplayIp(siteIp, maskIp) : '—'}
                       </div>
-                      <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                         {siteCountry
-                          ? `${countryCodeToFlag(siteCountry)} ${countryCodeToZhName(siteCountry)} (${siteCountry})`
-                          : '归属待核实'}
+                          ? `${countryCodeToFlag(siteCountry)} ${countryCodeToZhName(siteCountry)}`
+                          : '识别中'}
                       </div>
                     </>
                   )}
                 </div>
 
-                {/* Path 3: Platform Actual Egress */}
+                {/* Path 3: Platform Actual */}
                 <div
-                  className="rounded-lg border px-2.5 py-2"
+                  className="rounded-lg border px-3 py-2.5"
                   style={{
                     borderColor: isPlatformSplit
                       ? 'color-mix(in srgb, var(--tone-warn) 42%, var(--border-default))'
@@ -879,32 +801,24 @@ export function AiRiskHeroCard({
                     background: 'var(--bg-paper)',
                   }}
                 >
-                  <div className="flex items-center justify-between gap-1 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                    <span>{platformName} 实测出口</span>
-                    {isPlatformSplit ? (
-                      <span
-                        className="rounded px-1 text-[9.5px] font-semibold"
-                        style={{ background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }}
-                      >
-                        分流
-                      </span>
-                    ) : null}
+                  <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                    {platformName} 出口
                   </div>
                   {isLoading ? (
                     <div className="skeleton-shimmer mt-1.5 h-4 w-24 rounded" />
                   ) : (
                     <>
                       <div
-                        className="font-mono-qc mt-1 truncate text-[12px] font-semibold"
+                        className="font-mono-qc mt-1 truncate text-[12.5px] font-semibold"
                         style={{ color: platformIp ? 'var(--ink-primary)' : 'var(--ink-muted)' }}
-                        title={platformIp ? formatDisplayIp(platformIp, maskIp) : '无独立回显'}
+                        title={platformIp ? formatDisplayIp(platformIp, maskIp) : '沿用主出口'}
                       >
                         {platformIp ? formatDisplayIp(platformIp, maskIp) : '沿用主出口'}
                       </div>
-                      <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                         {platformCountry
-                          ? `${countryCodeToFlag(platformCountry)} ${countryCodeToZhName(platformCountry)} (${platformCountry})`
-                          : '待平台回显'}
+                          ? `${countryCodeToFlag(platformCountry)} ${countryCodeToZhName(platformCountry)}`
+                          : '待回显'}
                       </div>
                     </>
                   )}
@@ -913,176 +827,39 @@ export function AiRiskHeroCard({
             )}
           </div>
 
-          {/* Exit IP Profile Facts (4 compact clinical cells) */}
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <div
-              className="rounded-lg border px-2.5 py-2"
-              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
-            >
-              <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                出口地区
-              </div>
-              {isLoading ? (
-                <div className="skeleton-shimmer mt-1 h-4 w-20 rounded" />
-              ) : (
-                <div
-                  className="mt-0.5 truncate text-[12px] font-semibold"
-                  style={{ color: 'var(--ink-primary)' }}
-                  title={[exitCountryName, exitCity].filter(Boolean).join(' · ')}
-                >
-                  {exitCountryCode ? `${countryCodeToFlag(exitCountryCode)} ` : ''}
-                  {exitCountryName}
-                  {exitCity ? ` · ${exitCity}` : ''}
-                </div>
-              )}
-            </div>
-
-            <div
-              className="rounded-lg border px-2.5 py-2"
-              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
-            >
-              <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                IP 属性 / 原生度
-              </div>
-              {isLoading ? (
-                <div className="skeleton-shimmer mt-1 h-4 w-20 rounded" />
-              ) : (
-                <div
-                  className="mt-0.5 text-[12px] leading-snug font-semibold"
-                  style={{ color: 'var(--ink-primary)' }}
-                  title={
-                    report ? `${report.ipTypeLabel} · ${report.nativeCheck.label}` : '—'
-                  }
-                >
-                  {report ? (
-                    <>
-                      <span className="block truncate">{report.ipTypeLabel}</span>
-                      <span
-                        className="block truncate text-[10.5px] font-normal"
-                        style={{ color: 'var(--ink-muted)' }}
-                      >
-                        {report.nativeCheck.label}
-                      </span>
-                    </>
-                  ) : (
-                    '—'
-                  )}
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={onInspectScore}
-              disabled={!report}
-              className="cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-colors hover:border-[var(--border-strong)] disabled:cursor-default"
-              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
-              title="点击展开底部完整 IP 扣分账单"
-            >
-              <div
-                className="flex items-center justify-between text-[10.5px]"
-                style={{ color: 'var(--ink-muted)' }}
-              >
-                <span>IP 纯净度</span>
-                <ArrowDownRight className="h-3 w-3" />
-              </div>
-              {isLoading ? (
-                <div className="skeleton-shimmer mt-1 h-4 w-16 rounded" />
-              ) : (
-                <div className="font-mono-qc mt-0.5 text-[12px] font-bold" style={{ color: ipPurityTier.toneVar }}>
-                  {report
-                    ? report.score.insufficientEvidence
-                      ? '证据不足'
-                      : `${report.score.value}/100`
-                    : '—'}
-                </div>
-              )}
-            </button>
-
-            <div
-              className="rounded-lg border px-2.5 py-2"
-              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
-            >
-              <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                ASN / 邻居污染
-              </div>
-              {isLoading ? (
-                <div className="skeleton-shimmer mt-1 h-4 w-20 rounded" />
-              ) : (
-                <div
-                  className="font-mono-qc mt-0.5 text-[11.5px] leading-snug font-semibold"
-                  style={{ color: 'var(--ink-primary)' }}
-                  title={
-                    report
-                      ? `${report.asn.asn ? `AS${report.asn.asn}` : 'ASN 未知'} ${report.asn.org ?? ''} · ${report.neighbor.summary}`
-                      : '—'
-                  }
-                >
-                  {report ? (
-                    <>
-                      <span className="block truncate">
-                        {report.asn.asn ? `AS${report.asn.asn}` : 'ASN —'}
-                      </span>
-                      <span
-                        className="block truncate text-[10.5px] font-normal"
-                        style={{ color: 'var(--ink-muted)' }}
-                      >
-                        {report.neighbor.cidr24
-                          ? `/24 异常 ${report.neighbor.flaggedCount} 个`
-                          : 'IPv6 无 /24'}
-                      </span>
-                    </>
-                  ) : (
-                    '—'
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Transparent Risk Factor Breakdown + Summary + Disclaimer */}
-          <div
-            className="border-t pt-3"
-            style={{ borderColor: 'var(--border-hairline)' }}
-          >
-            <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
-              <span
-                className="inline-flex items-center gap-1 font-semibold"
-                style={{ color: 'var(--ink-secondary)' }}
-              >
-                <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
-                <span>透明风控因子明细</span>
-              </span>
-              {isSettled && assessment ? (
-                <span className="font-mono-qc text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                  {assessment.factors.filter((f) => f.impact < 0).length > 0
-                    ? `命中 ${assessment.factors.filter((f) => f.impact < 0).length} 项扣分因子`
-                    : '0 项扣分因子'}
-                </span>
-              ) : null}
+          {/* Key Factors (compact pills; full explanation in InfoTip!) */}
+          <div className="pt-1">
+            <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--ink-secondary)' }}>
+              <span>主要影响项</span>
+              <InfoTip
+                align="left"
+                label="扣分原因说明"
+                content={
+                  isSettled && assessment
+                    ? maskIpsInText(assessment.summary, maskIp)
+                    : '展示对本次环境评分影响最大的核心因素。'
+                }
+              />
             </div>
 
             {isLoading ? (
               <div className="flex flex-wrap gap-1.5">
-                <div className="skeleton-shimmer h-6 w-36 rounded-md" />
-                <div className="skeleton-shimmer h-6 w-44 rounded-md" />
+                <div className="skeleton-shimmer h-6 w-32 rounded-md" />
                 <div className="skeleton-shimmer h-6 w-28 rounded-md" />
               </div>
             ) : isSettled && assessment ? (
               <div className="flex flex-wrap gap-1.5">
-                {assessment.factors.slice(0, 8).map((factor) => {
+                {assessment.factors.slice(0, 4).map((factor) => {
                   const st = FACTOR_STYLE[factor.severity];
                   const impactTag =
                     factor.severity === 'positive'
-                      ? '自然'
-                      : typeof factor.hardCap === 'number'
-                        ? `${factor.impact} · 封顶 ≤${factor.hardCap}`
-                        : `${factor.impact}`;
+                      ? '正常'
+                      : `${factor.impact}`;
                   return (
                     <span
                       key={factor.id}
                       title={maskIpsInText(factor.detail, maskIp)}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-[3px] text-[11.5px] leading-tight"
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] leading-tight"
                       style={{
                         background: st.bg,
                         borderColor: st.border,
@@ -1093,7 +870,7 @@ export function AiRiskHeroCard({
                         {maskIpsInText(factor.label, maskIp)}
                       </span>
                       <span
-                        className="font-mono-qc tabular-nums-qc shrink-0 rounded px-1 py-[1px] text-[10px] font-bold"
+                        className="font-mono-qc tabular-nums-qc shrink-0 rounded px-1 py-[1px] text-[10.5px] font-bold"
                         style={{ background: st.badgeBg }}
                       >
                         {impactTag}
@@ -1103,23 +880,10 @@ export function AiRiskHeroCard({
                 })}
               </div>
             ) : (
-              <p className="m-0 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                暂未获取到完整风控因子。
-              </p>
+              <span className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                暂未获取到评分项
+              </span>
             )}
-
-            {isSettled && assessment ? (
-              <p
-                className="m-0 mt-2.5 text-[12.5px] leading-[1.58]"
-                style={{ color: 'var(--ink-primary)' }}
-              >
-                {maskIpsInText(assessment.summary, maskIp)}
-              </p>
-            ) : null}
-
-            <p className="m-0 mt-1.5 text-[11px] leading-[1.5]" style={{ color: 'var(--ink-muted)' }}>
-              {assessment?.disclaimer || AI_RISK_DISCLAIMER}
-            </p>
           </div>
         </div>
       </div>

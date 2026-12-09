@@ -583,6 +583,38 @@ export function InspectionWorkbench({
               </button>
             ) : null}
 
+            {/* Prominent Global One-Click Hide IP Switch (masks all IPs on the page for safe screenshots) */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={maskIp}
+              onClick={handleToggleMaskIp}
+              title={maskIp ? '点击恢复完整 IP 显示' : '一键隐藏页面中所有 IP 地址，方便截图分享'}
+              className="lift-hover inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:px-3"
+              style={{
+                background: maskIp ? 'var(--bg-subtle)' : 'var(--bg-glass)',
+                borderColor: maskIp ? 'var(--border-strong)' : 'var(--border-default)',
+                color: maskIp ? 'var(--ink-primary)' : 'var(--ink-secondary)',
+                backdropFilter: 'blur(8px)',
+              }}
+            >
+              <span className="whitespace-nowrap">{maskIp ? '已隐藏 IP' : '隐藏 IP'}</span>
+              <span
+                aria-hidden="true"
+                className="relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-colors duration-200"
+                style={{
+                  background: maskIp ? 'var(--vivid-tier5)' : 'var(--border-strong)',
+                }}
+              >
+                <span
+                  className="inline-block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform duration-200"
+                  style={{
+                    transform: maskIp ? 'translateX(16px)' : 'translateX(2px)',
+                  }}
+                />
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={handleRetest}

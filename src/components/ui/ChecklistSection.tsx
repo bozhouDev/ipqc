@@ -159,31 +159,29 @@ export function ChecklistSection({
         >
           {isPending
             ? capped.length > 0
-              ? `已发现 ${capped.length} 项重点`
-              : '正在实时核验网络通道'
+              ? `发现 ${capped.length} 项建议`
+              : '正在检测网络环境'
             : capped.length === 0
-              ? '优先核对'
-              : `优先核对（${capped.length} 项）`}
+              ? '建议处理'
+              : `建议处理（${capped.length} 项）`}
         </span>
 
-        <span
-          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] whitespace-nowrap"
-          style={{
-            color:
-              isComplete && capped.length === 0 ? 'var(--tone-ok)' : 'var(--ink-muted)',
-          }}
-        >
-          {isPending ? (
-            <>
-              <Loader2 className="h-3 w-3 animate-spin" />
-              <span>{capped.length > 0 ? '其余通道核验中…' : '逐项收口中…'}</span>
-            </>
-          ) : capped.length === 0 ? (
-            <span className="font-mono-qc">无需特别处理</span>
-          ) : (
-            <span className="font-mono-qc">仅事实诊断 · 可展开看依据</span>
-          )}
-        </span>
+        {isPending ? (
+          <span
+            className="inline-flex shrink-0 items-center gap-1.5 text-[11px] whitespace-nowrap"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <Loader2 className="h-3 w-3 animate-spin" />
+            <span>{capped.length > 0 ? '其余项检测中…' : '检测中…'}</span>
+          </span>
+        ) : capped.length === 0 ? (
+          <span
+            className="shrink-0 text-[11px] font-medium whitespace-nowrap"
+            style={{ color: 'var(--tone-ok)' }}
+          >
+            一切正常
+          </span>
+        ) : null}
       </div>
 
       {/* Body */}
@@ -202,9 +200,6 @@ export function ChecklistSection({
               <div className="skeleton-shimmer h-6 w-20 rounded-full" />
             </div>
           )}
-          <p className="m-0 text-[11.5px] leading-[1.5]" style={{ color: 'var(--ink-muted)' }}>
-            全部通道核验完成后将自动收口输出最终核对项，避免提前给出不完整结论。
-          </p>
         </div>
       ) : isComplete && capped.length === 0 ? (
         /* Stage 2 complete with 0 findings: ONLY here do we show the green checkmark! */
@@ -212,23 +207,18 @@ export function ChecklistSection({
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="flex items-center gap-3 px-3.5 py-3"
+          className="flex items-center gap-2.5 px-3.5 py-3"
           style={{ background: 'var(--bg-paper)' }}
         >
           <span
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
             style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
           >
-            <Check className="h-4 w-4" strokeWidth={2.6} />
+            <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
           </span>
-          <div className="min-w-0">
-            <strong className="block text-[13px]" style={{ color: 'var(--tone-ok)' }}>
-              未发现明显风险项
-            </strong>
-            <span className="text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
-              所有通道均已核验完成，可直接参考下方明细或对比历史记录。
-            </span>
-          </div>
+          <strong className="text-[13px] font-semibold" style={{ color: 'var(--tone-ok)' }}>
+            未发现需要处理的问题
+          </strong>
         </motion.div>
       ) : (
         /* Confirmed findings (in Stage 1 partial or Stage 2 complete) */
@@ -313,7 +303,7 @@ export function ChecklistSection({
                       className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-2 py-1 text-[11.5px] whitespace-nowrap transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
                       style={{ color: 'var(--ink-muted)' }}
                     >
-                      <span>{isOpen ? '收起' : '看依据'}</span>
+                      <span>{isOpen ? '收起' : '详情'}</span>
                       <ChevronDown
                         className="h-3.5 w-3.5 transition-transform duration-220"
                         style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}

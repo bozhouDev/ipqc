@@ -394,15 +394,15 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
       }),
     );
 
-    // 100 - 6 (tz) - 4 (lang) + 0 (China STUN notice) = 90 -> minimal (环境自然)
-    expect(claudeRes.score).toBe(90);
+    // 100 - 3 (tz) - 2 (lang) + 0 (China STUN notice) = 95 -> minimal (环境自然)
+    expect(claudeRes.score).toBe(95);
     expect(['minimal', 'low']).toContain(claudeRes.tier);
     expect(claudeRes.hardCapApplied).toBeNull();
     expect(claudeRes.priorityActions).toHaveLength(0);
     expect(claudeRes.checks.find((c) => c.key === 'webrtc_leak')?.status).toBe('notice');
     expect(claudeRes.checks.find((c) => c.key === 'locale_timezone')?.status).toBe('notice');
 
-    // Even with clean mobile CGNAT (-4) -> 86 (minimal), or active IPv6 (-7) -> 83 (low / 较低风控风险)
+    // Even with active international IPv6 (-6) -> 89 (minimal)
     const claudeWithIpv6 = evaluateAiEnvironmentRisk(
       makeFullCleanInput('claude', {
         timezoneAlignment: cnTzMismatch,
@@ -411,9 +411,8 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
         egress: makeCleanEgress({ hasIpv6: true, ipv6: '2601:646:8000::1' }),
       }),
     );
-    expect(claudeWithIpv6.score).toBe(83);
-    expect(claudeWithIpv6.tier).toBe('low');
-    expect(claudeWithIpv6.banLikelihoodLabel).toBe('较低风控风险');
+    expect(claudeWithIpv6.score).toBe(89);
+    expect(claudeWithIpv6.tier).toBe('minimal');
 
     // ChatGPT & Gemini stay >= 90
     const gptRes = evaluateAiEnvironmentRisk(
@@ -423,7 +422,7 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
         webrtc: chinaStunOnlyWebRtc,
       }),
     );
-    expect(gptRes.score).toBe(93);
+    expect(gptRes.score).toBe(96);
     expect(gptRes.tier).toBe('minimal');
 
     const geminiRes = evaluateAiEnvironmentRisk(
@@ -433,7 +432,7 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
         webrtc: chinaStunOnlyWebRtc,
       }),
     );
-    expect(geminiRes.score).toBe(93);
+    expect(geminiRes.score).toBe(96);
     expect(geminiRes.tier).toBe('minimal');
   });
 
@@ -571,12 +570,12 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     const geminiDc = evaluateAiEnvironmentRisk(
       makeFullCleanInput('gemini', { ipReport: awsReport }),
     );
-    expect(claudeDc.score).toBe(68);
-    expect(gptDc.score).toBe(64);
-    expect(geminiDc.score).toBe(70);
+    expect(claudeDc.score).toBe(82);
+    expect(gptDc.score).toBe(78);
+    expect(geminiDc.score).toBe(84);
     expect(gptDc.score).toBeLessThan(claudeDc.score);
 
-    // 4. Dirty VPS (Vultr AS20473) + heavy neighbor + ASN pollution: ChatGPT penalized most
+    // 4. Dirty VPS (Vultr AS20473) + heavy neighbor + ASN pollution: still drops to high risk (<=48)
     const dirtyVpsReport = makeIpReport({
       ipType: 'datacenter',
       ipTypeLabel: '数据中心/机房',
@@ -603,7 +602,7 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     const gptDirty = evaluateAiEnvironmentRisk(
       makeFullCleanInput('chatgpt', { ipReport: dirtyVpsReport }),
     );
-    expect(claudeDirty.score).toBeLessThanOrEqual(44);
+    expect(claudeDirty.score).toBeLessThanOrEqual(48);
     expect(gptDirty.score).toBeLessThan(claudeDirty.score);
   });
 
@@ -631,10 +630,10 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     const geminiBcast = evaluateAiEnvironmentRisk(
       makeFullCleanInput('gemini', { ipReport: broadcastAndGeoSplit }),
     );
-    // Claude: -6 -6 = 88; Gemini: -14 -12 = 74 capped at <= 62!
-    expect(claudeBcast.score).toBe(88);
-    expect(geminiBcast.score).toBe(62);
-    expect(geminiBcast.hardCapApplied?.cap).toBe(62);
+    // Claude: -2 -6 = 92; Gemini: -12 -12 = 76 capped at <= 64!
+    expect(claudeBcast.score).toBe(92);
+    expect(geminiBcast.score).toBe(64);
+    expect(geminiBcast.hardCapApplied?.cap).toBe(64);
 
     // IPv6 cross-country mismatch (CN ISP IPv6 prefix while US IPv4)
     const cnIpv6Egress = makeCleanEgress({
@@ -964,8 +963,81 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     const claudeRes = evaluateAiEnvironmentRisk(
       makeFullCleanInput('claude', { ipReport: vpsReport }),
     );
-    expect(claudeRes.score).toBeLessThanOrEqual(44);
+    expect(claudeRes.score).toBe(78);
+    expect(claudeRes.tier).toBe('low');
     expect(claudeRes.priorityActions.some((a) => a.id === 'ai_dirty_vps')).toBe(true);
+
+    // 真实场景校准：干净个人 VPS（0 黑名单 / 0 异常邻居）+ 仅国内直连 IPv6 分流（国际走 IPv4）+ 中文系统
+    const domesticOnlyV6Egress = makeCleanEgress({
+      hasIpv6: true,
+      ipv6: '2408:8207:1234::1',
+      endpoints: [
+        {
+          id: 'ipv4',
+          label: 'IPv4 出口',
+          category: 'ipv4',
+          ip: '203.0.113.16',
+          country: 'US',
+          reachable: true,
+          status: 'ok',
+          latencyMs: 120,
+          source: 'ipv4.icanhazip.com',
+        },
+        {
+          id: 'ipv6',
+          label: '国际 IPv6',
+          category: 'ipv6',
+          ip: null,
+          country: null,
+          reachable: false,
+          status: 'unknown',
+          latencyMs: 0,
+          source: 'ipv6.icanhazip.com',
+        },
+        {
+          id: 'china_cf',
+          label: '国内直连双栈',
+          category: 'china',
+          ip: '2408:8207:1234::1',
+          country: 'CN',
+          reachable: true,
+          status: 'ok',
+          latencyMs: 30,
+          source: 'www.cloudflare-cn.com/cdn-cgi/trace',
+        },
+      ],
+    });
+    const cleanVpsSplitRes = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: vpsReport,
+        egress: domesticOnlyV6Egress,
+        timezoneAlignment: {
+          status: 'mismatch',
+          browserTimezone: 'Asia/Shanghai',
+          exitTimezone: 'America/Los_Angeles',
+          browserOffsetMinutes: 480,
+          exitOffsetMinutes: -480,
+          offsetDiffMinutes: 960,
+          isChinaMainlandTimezone: true,
+          summary: '时区差异',
+          recommendation: '建议对齐',
+        },
+        languageAlignment: {
+          status: 'mismatch',
+          primaryLanguage: 'zh-CN',
+          expectedLanguages: ['en'],
+          exitCountry: 'US',
+          isChinesePrimary: true,
+          summary: '语言差异',
+          recommendation: '建议对齐',
+        },
+      }),
+    );
+    // 100 - 14 (VPS, cap 78) - 2 (broadcast) - 3 (tz) - 2 (lang) + 0 (domestic-only IPv6) = 79 -> cap 78
+    expect(cleanVpsSplitRes.score).toBe(78);
+    expect(cleanVpsSplitRes.tier).toBe('low');
+    expect(cleanVpsSplitRes.factors.some((f) => f.id === 'ipv6_cross_country')).toBe(false);
+    expect(cleanVpsSplitRes.checks.find((c) => c.key === 'ipv6_stack')?.status).toBe('notice');
 
     const geminiVerdict = makeCleanVerdict('gemini', {
       diagnostics: undefined,

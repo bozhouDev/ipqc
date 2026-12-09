@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
   Globe2,
   Info,
   Layers,
@@ -23,6 +24,7 @@ import { PlatformStabilityCard } from '@/components/inspector/PlatformStabilityC
 import { ChecklistSection } from '@/components/ui/ChecklistSection';
 import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
 import { ExportActions } from '@/components/ui/ExportActions';
+import { InfoTip } from '@/components/ui/InfoTip';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -1017,9 +1019,18 @@ function AiPlatformDedicatedBody({
     !isErrorNoReport && (!hasRealIpReport || !effectiveAssessment || (!isLookup && isScanning));
   const cliCopy = PLATFORM_CLI_COPY[platform];
 
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const hasEndpointAnomaly = Boolean(
+    verdict?.diagnostics &&
+      (verdict.diagnostics.routingConsistent === false ||
+        Boolean(verdict.diagnostics.splitRoutingNote) ||
+        verdict.endpoints?.some((e) => e.status === 'restricted' || e.status === 'blocked')),
+  );
+  const showAdvanced = advancedOpen || hasEndpointAnomaly;
+
   return (
     <div>
-      {/* 1. Flagship Holistic AI Environment & Ban-Risk Hero Card */}
+      {/* 1. 结论卡：先给分数、风险等级、出口线路与核心影响项 */}
       <AiRiskHeroCard
         platform={platform}
         platformName={platformName}
@@ -1037,27 +1048,8 @@ function AiPlatformDedicatedBody({
         onRetest={onRetest}
       />
 
-      {/* 2. Platform Endpoint Diagnostic Matrix */}
-      <PlatformEndpointDiagnosticSection
-        platform={platform}
-        verdict={verdict}
-        report={report}
-        hasRealIpReport={hasRealIpReport}
-        isLookup={isLookup}
-        isErrorNoReport={isErrorNoReport}
-        maskIp={maskIp}
-      />
-
-      {/* 3. Holistic 9-Dimension Environment Check Matrix (Immediately Visible) */}
-      <AiEnvironmentMatrix
-        checks={effectiveAssessment?.checks ?? null}
-        isLoading={isAssessmentLoading}
-        isLookup={isLookup}
-        maskIp={maskIp}
-      />
-
-      {/* 4. Prioritized Actionable Checklist */}
-      <div className="mt-4">
+      {/* 2. 建议处理：紧跟结论卡，一眼看懂要不要处理 */}
+      <div className="mt-5">
         <ChecklistSection
           suggestions={effectiveAssessment?.priorityActions ?? []}
           isScanning={isScanning}
@@ -1068,66 +1060,123 @@ function AiPlatformDedicatedBody({
         />
       </div>
 
-      {/* 5. 2-Column Interactive Band: CLI Linkage (All 3 AI Pages!) + Stability & Browser Fingerprint */}
-      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-7">
-          {isLookup ? (
-            <LookupTargetFactsCard report={report} />
-          ) : (
-            <div
-              className="flex h-full flex-col rounded-xl border p-4"
-              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
-            >
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[13.5px] font-bold">
-                  <Terminal className="h-4 w-4" style={{ color: 'var(--active-tone)' }} />
-                  <span>{cliCopy.title}</span>
-                </div>
-                <Link
-                  href="/cli"
-                  className="shrink-0 text-[11.5px] font-medium whitespace-nowrap underline underline-offset-3"
-                  style={{ color: 'var(--ink-secondary)' }}
-                >
-                  完整页 →
-                </Link>
-              </div>
-              <p
-                className="m-0 mb-3 text-[12px] leading-[1.55]"
-                style={{ color: 'var(--ink-secondary)' }}
-              >
-                {cliCopy.subtitle}
-              </p>
-              <CliLinkageWidget
-                platform={platform}
-                browserIp={displayIpRaw}
-                browserGeo={geoSummary}
-                browserScore={report?.score.value ?? null}
-                browserGradeLabel={report?.score.label ?? null}
-                maskIp={maskIp}
-                variant="compact"
-                autoStart
-                onLinkageResult={handleLinkageResult}
-              />
-            </div>
-          )}
-        </div>
+      {/* 3. 环境体检：清爽 3x3 卡片，点击任意一项展开建议 */}
+      <AiEnvironmentMatrix
+        checks={effectiveAssessment?.checks ?? null}
+        isLoading={isAssessmentLoading}
+        isLookup={isLookup}
+        maskIp={maskIp}
+      />
 
-        <div className="lg:col-span-5">
-          <PlatformStabilityCard
-            platform={platform}
-            platformName={platformName}
-            stability={effectiveStability}
-            browserSignals={effectiveBrowserSignals}
-            isDatacenter={isDatacenter}
-            isLookup={isLookup}
-            maskIp={maskIp}
-            onHistoryCleared={handleHistoryCleared}
-          />
-        </div>
+      {/* 4. 各网站访问速度与进阶工具（默认折叠，异常自动展开） */}
+      <div
+        className="mt-5 overflow-hidden rounded-2xl border"
+        style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+      >
+        <button
+          type="button"
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+          aria-expanded={showAdvanced}
+          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left sm:px-5"
+        >
+          <span className="flex items-center gap-2">
+            <span className="text-[13.5px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+              各网站访问速度与进阶工具
+            </span>
+            <InfoTip
+              align="left"
+              label="进阶工具说明"
+              content="包含各核心域名连通速度、终端 CLI 出口对比、7 日出口记录和浏览器硬件摘要，适合排查复杂网络问题。"
+            />
+          </span>
+          <span
+            className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <span>{showAdvanced ? '收起' : '展开'}</span>
+            <ChevronDown
+              className={`h-4 w-4 transition-transform duration-150 ${showAdvanced ? 'rotate-180' : ''}`}
+            />
+          </span>
+        </button>
+
+        {showAdvanced ? (
+          <div
+            className="space-y-4 border-t p-4 sm:p-5"
+            style={{ borderColor: 'var(--border-default)', background: 'var(--bg-paper)' }}
+          >
+            <PlatformEndpointDiagnosticSection
+              platform={platform}
+              verdict={verdict}
+              report={report}
+              hasRealIpReport={hasRealIpReport}
+              isLookup={isLookup}
+              isErrorNoReport={isErrorNoReport}
+              maskIp={maskIp}
+            />
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="lg:col-span-7">
+                {isLookup ? (
+                  <LookupTargetFactsCard report={report} />
+                ) : (
+                  <div
+                    className="flex h-full flex-col rounded-xl border p-4"
+                    style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+                  >
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-[13.5px] font-bold">
+                        <Terminal className="h-4 w-4" style={{ color: 'var(--active-tone)' }} />
+                        <span>{cliCopy.title}</span>
+                      </div>
+                      <Link
+                        href="/cli"
+                        className="shrink-0 text-[11.5px] font-medium whitespace-nowrap underline underline-offset-3"
+                        style={{ color: 'var(--ink-secondary)' }}
+                      >
+                        完整页 →
+                      </Link>
+                    </div>
+                    <p
+                      className="m-0 mb-3 text-[12px] leading-[1.55]"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      {cliCopy.subtitle}
+                    </p>
+                    <CliLinkageWidget
+                      platform={platform}
+                      browserIp={displayIpRaw}
+                      browserGeo={geoSummary}
+                      browserScore={report?.score.value ?? null}
+                      browserGradeLabel={report?.score.label ?? null}
+                      maskIp={maskIp}
+                      variant="compact"
+                      autoStart
+                      onLinkageResult={handleLinkageResult}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-5">
+                <PlatformStabilityCard
+                  platform={platform}
+                  platformName={platformName}
+                  stability={effectiveStability}
+                  browserSignals={effectiveBrowserSignals}
+                  isDatacenter={isDatacenter}
+                  isLookup={isLookup}
+                  maskIp={maskIp}
+                  onHistoryCleared={handleHistoryCleared}
+                />
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
 
-      {/* 6. Export Actions (enriched with live aiAssessments) + Sibling Links */}
-      <div className="mt-4">
+      {/* 5. Export Actions + Sibling Links */}
+      <div className="mt-5">
         <ExportActions
           scanState={enrichedExportState}
           isLookupMode={isLookup}
@@ -1156,8 +1205,8 @@ export function ClaudeWorkbench({
 
   return (
     <InspectionWorkbench
-      heading="Claude 综合环境与风控专检"
-      subheading="9 维整体环境评估（地区、IP 信誉、多域名分流、DNS/WebRTC/IPv6、时区语言、浏览器自洽与 7 日稳定性）+ Claude Code 终端联动"
+      heading="Claude 环境检测"
+      subheading="一眼看清当前网络与浏览器环境对 Claude 的风控风险"
       initialLookupIp={initialLookupIp}
       focusPlatform="claude"
       showSearchBar
@@ -1182,8 +1231,8 @@ export function ChatGptWorkbench({
 
   return (
     <InspectionWorkbench
-      heading="ChatGPT 综合环境与风控专检"
-      subheading="实测 chatgpt.com（Cloudflare）与 api.openai.com（Azure/Codex）多域名分流、机房/邻居污染与 9 维整体环境风控评估"
+      heading="ChatGPT 环境检测"
+      subheading="一眼看清当前网络与浏览器环境对 ChatGPT 与 API 的风控风险"
       initialLookupIp={initialLookupIp}
       focusPlatform="chatgpt"
       showSearchBar
@@ -1208,8 +1257,8 @@ export function GeminiWorkbench({
 
   return (
     <InspectionWorkbench
-      heading="Gemini 综合环境与风控专检"
-      subheading="核对 Gemini App / API 双轨地区政策、广播段与多库分歧、IPv6 双栈优先级及 9 维整体环境风控状态"
+      heading="Gemini 环境检测"
+      subheading="一眼看清当前网络对 Gemini 网页与 API 的地区与风控状态"
       initialLookupIp={initialLookupIp}
       focusPlatform="gemini"
       showSearchBar
