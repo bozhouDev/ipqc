@@ -55,6 +55,8 @@ export interface DedicatedRenderContext {
   effectiveReport: IpReport | null;
   hasRealIpReport: boolean;
   maskIp: boolean;
+  onToggleMaskIp: () => void;
+  channelSteps: ProbeChannelStep[];
   isLookup: boolean;
   isScanning: boolean;
   isErrorNoReport: boolean;
@@ -75,6 +77,8 @@ interface InspectionWorkbenchProps {
   showSearchBar?: boolean;
   /** 专页模式：用平台聚焦首屏取代通用工作台，并把完整通用明细折叠在下方 */
   renderDedicatedBody?: (ctx: DedicatedRenderContext) => ReactNode;
+  /** 专页模式是否由 renderDedicatedBody 自行渲染 ExportActions（以传入实时 aiAssessments） */
+  dedicatedRendersExport?: boolean;
   /** 兼容扩展：主卡片下方的补充诊断区块 */
   renderPlatformPanel?: (state: FullScanState, maskIp: boolean) => ReactNode;
   /** 是否默认折叠底部全维度明细（AI 专页默认 true，首页默认 false） */
@@ -101,6 +105,7 @@ export function InspectionWorkbench({
   focusPlatform,
   showSearchBar = true,
   renderDedicatedBody,
+  dedicatedRendersExport = false,
   renderPlatformPanel,
   collapseDetailsByDefault = false,
 }: InspectionWorkbenchProps) {
@@ -481,6 +486,17 @@ export function InspectionWorkbench({
     showToast('已重新发起检测', 'info');
   };
 
+  const handleToggleMaskIp = useCallback(() => {
+    setMaskIp((prev) => {
+      const next = !prev;
+      showToast(
+        next ? '已在当前页面隐藏 IP 中间段' : '已恢复页面显示完整 IP',
+        'info',
+      );
+      return next;
+    });
+  }, [showToast]);
+
   const handleCopyIp = async () => {
     if (!displayIpRaw) return;
     try {
@@ -740,14 +756,7 @@ export function InspectionWorkbench({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          const next = !maskIp;
-                          setMaskIp(next);
-                          showToast(
-                            next ? '已在当前页面隐藏 IP 中间段' : '已恢复页面显示完整 IP',
-                            'info',
-                          );
-                        }}
+                        onClick={handleToggleMaskIp}
                         title={maskIp ? '恢复显示完整 IP' : '在当前屏幕隐藏 IP 中间段（分享导出默认脱敏）'}
                         aria-label={maskIp ? '恢复显示完整 IP' : '隐藏 IP 中间段'}
                         className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle)]"
@@ -921,6 +930,8 @@ export function InspectionWorkbench({
                   effectiveReport: report,
                   hasRealIpReport,
                   maskIp,
+                  onToggleMaskIp: handleToggleMaskIp,
+                  channelSteps,
                   isLookup,
                   isScanning,
                   isErrorNoReport: isStageError,
@@ -932,15 +943,17 @@ export function InspectionWorkbench({
                   onOpenCliModal: () => setCliModalOpen(true),
                   onRetest: handleRetest,
                 })}
-                <div className="mt-4">
-                  <ExportActions
-                    scanState={state}
-                    isLookupMode={isLookup}
-                    disabled={!hasRealIpReport || isScanning}
-                    focusPlatform={focusPlatform}
-                    onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
-                  />
-                </div>
+                {!dedicatedRendersExport ? (
+                  <div className="mt-4">
+                    <ExportActions
+                      scanState={state}
+                      isLookupMode={isLookup}
+                      disabled={!hasRealIpReport || isScanning}
+                      focusPlatform={focusPlatform}
+                      onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
+                    />
+                  </div>
+                ) : null}
               </div>
             ) : (
               <div className="relative grid grid-cols-1 lg:grid-cols-[348px_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
@@ -1285,6 +1298,7 @@ export function InspectionWorkbench({
               </div>
               <div className="p-4.5">
                 <CliLinkageWidget
+                  platform={focusPlatform ?? 'claude'}
                   browserIp={displayIpRaw}
                   browserGeo={geoSummary}
                   browserScore={report?.score.value ?? null}

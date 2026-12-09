@@ -13,9 +13,12 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { formatDisplayIp, isPrivateOrLoopbackIp } from '@/components/ui/theme-tokens';
-import type { CliSession } from '@/types/ipqc';
+import type { CliLinkageFeedback, CliSession } from '@/types/ipqc';
+
+type CliLinkagePlatform = 'claude' | 'chatgpt' | 'gemini';
 
 interface CliLinkageWidgetProps {
+  platform?: CliLinkagePlatform;
   browserIp?: string | null;
   browserGeo?: string | null;
   browserScore?: number | null;
@@ -23,12 +26,44 @@ interface CliLinkageWidgetProps {
   maskIp?: boolean;
   variant?: 'full' | 'compact' | 'modal';
   autoStart?: boolean;
+  onLinkageResult?: (feedback: CliLinkageFeedback) => void;
 }
 
-const DEFAULT_ANTHROPIC_CMD =
-  'curl -sS -o /dev/null -w "HTTP %{http_code} | 耗时 %{time_total}s\\n" https://api.anthropic.com/v1/models';
+const PLATFORM_DIRECT_PROBE: Record<
+  CliLinkagePlatform,
+  {
+    name: string;
+    command: string;
+    description: string;
+    toastLabel: string;
+  }
+> = {
+  claude: {
+    name: 'Anthropic',
+    command: 'curl -sS -o /dev/null -w "%{http_code}\\n" https://api.anthropic.com/v1/models',
+    description:
+      '补充核对（仅核对 Anthropic 响应）：按域名分流时，可直接测本机终端访问 Anthropic 接口的状态码（401 代表到达认证层，403 代表被拒）',
+    toastLabel: '已复制 Anthropic 接口核对命令',
+  },
+  chatgpt: {
+    name: 'OpenAI',
+    command: 'curl -sS https://api.openai.com/compliance/cookie_requirements',
+    description:
+      '补充核对（仅核对 OpenAI 合规响应）：用于确认终端或 Codex 访问 OpenAI 接口时的地区放行响应',
+    toastLabel: '已复制 OpenAI 接口核对命令',
+  },
+  gemini: {
+    name: 'Gemini',
+    command:
+      'curl -sS -o /dev/null -w "%{http_code}\\n" "https://generativelanguage.googleapis.com/v1beta/models?key=INVALID_TEST"',
+    description:
+      '补充核对（仅核对 Gemini API 响应）：测试无效占位 Key 时的状态码（400 代表到达 Google 鉴权层，403 代表地区受限或被拒）',
+    toastLabel: '已复制 Gemini 接口核对命令',
+  },
+};
 
 export function CliLinkageWidget({
+  platform = 'claude',
   browserIp,
   browserGeo,
   browserScore,
@@ -36,6 +71,7 @@ export function CliLinkageWidget({
   maskIp = false,
   variant = 'full',
   autoStart = true,
+  onLinkageResult,
 }: CliLinkageWidgetProps) {
   const { showToast } = useUi();
   const [session, setSession] = useState<CliSession | null>(null);
@@ -51,8 +87,10 @@ export function CliLinkageWidget({
   const requestSeqRef = useRef(0);
   const browserIpRef = useRef(browserIp);
   const browserGeoRef = useRef(browserGeo);
+  const onLinkageResultRef = useRef(onLinkageResult);
   browserIpRef.current = browserIp;
   browserGeoRef.current = browserGeo;
+  onLinkageResultRef.current = onLinkageResult;
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.origin) {
@@ -146,6 +184,12 @@ export function CliLinkageWidget({
             currentBrowserIp && next.cliIp
               ? currentBrowserIp === next.cliIp
               : next.isSameEgress;
+          onLinkageResultRef.current?.({
+            status: computedSame ? 'matched' : 'mismatch',
+            browserIp: currentBrowserIp ?? null,
+            cliIp: next.cliIp ?? null,
+            checkedAt: Date.now(),
+          });
           showToast(
             computedSame
               ? '终端已回传：网页和终端使用了同一个出口 IP'
@@ -197,9 +241,10 @@ export function CliLinkageWidget({
       : (session?.isSameEgress ?? null);
 
   const commandText = session?.command || `curl -s "${siteOrigin}/cli?t=..."`;
-  const anthropicCmd = session?.anthropicCommand || DEFAULT_ANTHROPIC_CMD;
+  const directProbe = PLATFORM_DIRECT_PROBE[platform];
+  const directProbeCmd = directProbe.command;
 
-  const copyText = async (text: string, which: 'cli' | 'anthropic') => {
+  const copyText = async (text: string, which: 'cli' | 'direct') => {
     try {
       await navigator.clipboard.writeText(text);
       if (which === 'cli') {
@@ -208,7 +253,7 @@ export function CliLinkageWidget({
         setTimeout(() => setCopiedCmd(false), 1800);
       } else {
         setCopiedAnthropic(true);
-        showToast('已复制 Anthropic 接口核对命令');
+        showToast(directProbe.toastLabel);
         setTimeout(() => setCopiedAnthropic(false), 1800);
       }
     } catch {
@@ -267,7 +312,7 @@ export function CliLinkageWidget({
               <strong style={{ color: 'var(--tone-ok)' }}>两边出口相同：</strong>
               网页与终端访问 ipqc.cc 时均通过{' '}
               <code className="font-mono-qc">{formatDisplayIp(session?.cliIp, maskIp)}</code>
-              。若仍怀疑访问目标站点不同，可用下方命令直接核对 Anthropic 响应。
+              。若仍怀疑访问目标站点不同，可用下方命令直接核对 {directProbe.name} 响应。
             </>
           ) : (
             <>
@@ -524,7 +569,7 @@ export function CliLinkageWidget({
         </div>
       ) : null}
 
-      {/* Command 2: Anthropic-only Response Check */}
+      {/* Command 2: Platform-Specific Read-Only Direct Response Check */}
       {variant !== 'compact' || isMatched ? (
         <div
           className="rounded-xl border p-3"
@@ -537,7 +582,7 @@ export function CliLinkageWidget({
             className="mb-1.5 text-[12px] font-medium"
             style={{ color: 'var(--ink-secondary)' }}
           >
-            补充核对（仅核对 Anthropic 响应）：按域名分流时，可直接测本机终端访问 Anthropic 接口的状态码（401 代表到达认证层，403 代表被拒）
+            {directProbe.description}
           </div>
           <div
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
@@ -550,11 +595,11 @@ export function CliLinkageWidget({
               className="font-mono-qc min-w-0 flex-1 text-[11.5px] break-all"
               style={{ color: 'var(--ink-primary)' }}
             >
-              {anthropicCmd}
+              {directProbeCmd}
             </code>
             <button
               type="button"
-              onClick={() => copyText(anthropicCmd, 'anthropic')}
+              onClick={() => copyText(directProbeCmd, 'direct')}
               className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)]"
               style={{
                 borderColor: copiedAnthropic ? 'var(--tone-ok)' : 'var(--border-default)',

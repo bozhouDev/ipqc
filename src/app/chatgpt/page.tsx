@@ -18,41 +18,41 @@ export async function generateMetadata({
 
   if (extracted || (rawIp && rawIp.trim())) {
     return {
-      title: `ChatGPT IP 专检 · ${extracted || rawIp!.trim()}`,
-      description: `查看 ${extracted || rawIp!.trim()} 在 ChatGPT / OpenAI 网络层面的地区与纯净度诊断结果。`,
+      title: `ChatGPT 综合环境与 IP 专检 · ${extracted || rawIp!.trim()}`,
+      description: `查看 ${extracted || rawIp!.trim()} 在 ChatGPT / OpenAI 网络层面的地区合规性、机房敏感度与综合环境风控诊断结果。`,
       robots: { index: false, follow: true },
       alternates: { canonical: '/chatgpt' },
     };
   }
 
   return {
-    title: 'ChatGPT IP 检测与 OpenAI 网络信号排查',
+    title: 'ChatGPT 综合环境检测与 OpenAI 风控信号排查',
     description:
-      '检测当前出口访问 ChatGPT 与 OpenAI 的网络层状态：实测 api.openai.com/compliance/cookie_requirements 合规信号、chatgpt.com 出口、机房/VPN 特征与网页/App 识别差异。',
+      '检测当前网络访问 ChatGPT、OpenAI API 与 Codex 的综合环境风控状态：实测 chatgpt.com（Cloudflare）与 api.openai.com（Azure）分流、机房/VPN/邻居污染对 Turnstile 的影响、9 维环境核查与终端出口联动对比。',
     alternates: { canonical: '/chatgpt' },
   };
 }
 
 const CHATGPT_FAQS: FaqEntry[] = [
   {
+    q: '为什么 ChatGPT 网页端（Cloudflare）和 API / Codex（Azure）经常表现不一致？',
+    a: 'chatgpt.com 网页端架设在 Cloudflare 边缘节点之后，对机房 ASN、商业 VPN、同 /24 邻居污染以及浏览器自动化特征尤为敏感，极易触发 Cloudflare Turnstile 人机验证；而 api.openai.com 与 Codex CLI 流量大量经由 Azure 基础设施承载。如果本地路由对网页与 API 走了不同出口，就会出现网页顺畅但终端报错（或反之）的割裂现象，可结合上方多域名矩阵与终端出口联动快速定位。',
+  },
+  {
+    q: '为什么反复弹出 Cloudflare Turnstile 人机验证或 403？',
+    a: '在出口地区本身合规的前提下，高频触发 Turnstile 或 403 的最常见网络层诱因有三类：命中公开黑名单或商业 VPN 共享出口、高复用公共 VPS 机房段及同 /24 异常邻居密度偏高、以及浏览器存在 webdriver/headless 或 UA 与底层系统不一致等自动化特征。本页的 ChatGPT 综合风控模型已针对这些维度提高权重，方便一眼定位主因。',
+  },
+  {
     q: 'api.openai.com/compliance/cookie_requirements 接口能说明什么？',
     a: '这是 OpenAI 对外公开的合规探测端点，用于判断访问者所在地区是否需要展示特定 Cookie 告知，同时在部分不受支持地区会直接返回地区受限响应。将其与 chatgpt.com/cdn-cgi/trace 看到的国家交叉验证，比只查静态 IP 归属库更贴近真实访问路径。',
   },
   {
-    q: '为什么 ChatGPT 网页端和手机 App 端的网络表现可能不同？',
-    a: '本页仅检测当前浏览器网络出口与合规接口响应。网页端与手机 App 可能走不同的系统网络出口，且移动端客户端存在独立的风控与账号侧校验逻辑，这些客户端内部状态无法从浏览器页面直接观测。',
+    q: 'ChatGPT 专检页会检测所谓的“降智”吗？',
+    a: '不做“降智检测”。模型输出质量波动受提示词、服务端负载、账号等级与上下文长度等多重因素影响，纯网络层检测无法给出可复现的统计结论；本页聚焦在客观可验证的综合环境风控分、多域名出口分流、IP 邻居污染、DNS/WebRTC/IPv6 与浏览器自洽性上。',
   },
   {
-    q: '机房 IP 为什么在纯净度上拿了 78 分，ChatGPT 栏仍标注「机房出口 / 机房段」？',
-    a: '因为纯净度反映的是该 IP 是否存在恶意黑名单与重度邻居污染，而 OpenAI 对数据中心 ASN、商业 VPN 及高复用代理网段本身就会施加更严格的会话审查。我们将「接口已连通」的实测事实与「机房出口」属性并列呈现，既不污名化干净云主机，也不隐瞒机房段在 AI 平台上的风控差异。',
-  },
-  {
-    q: 'ChatGPT IP 检测页会检测所谓的“降智”吗？',
-    a: '不做“降智检测”。模型输出质量波动受提示词、服务端负载、账号等级与上下文长度等多重因素影响，纯网络层检测无法给出可复现的统计结论；本页聚焦在客观可验证的 IP 信誉、出口地区与合规响应上。',
-  },
-  {
-    q: '如何把检测结果分享到评测帖或和上次节点做对比？',
-    a: '点击结果卡底部的「复制 Markdown 评测卡」即可生成带纯净度、ASN 与平台网络层状态的论坛表格；点击顶栏「历史」则能直接对比切换节点前后的分差变化。',
+    q: '综合环境分很高，是否代表 ChatGPT Plus / Pro 或 API 账号不会触发风控？',
+    a: '不能划等号。本页评分严格限定于当前网络与浏览器环境层面，手机 App 端独立风控、账号注册历史、绑卡发卡行地区、账单一致性及异常并发调用行为都会独立影响平台判断，不构成不封号保证。',
   },
 ];
 
@@ -69,42 +69,45 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
       <section
         className="mt-10 border-t pt-7"
         style={{ borderColor: 'var(--border-default)' }}
-        aria-label="ChatGPT IP 检测与排查指南"
+        aria-label="ChatGPT 综合环境与风控排查指南"
       >
         <h2 className="font-serif-qc m-0 text-[18px] font-bold sm:text-[20px]">
-          ChatGPT 网络诊断：合规信号、机房敏感度与多端差异
+          ChatGPT 综合环境诊断：Cloudflare Turnstile、Web/API 分流与终端一致性
         </h2>
 
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
             <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
-              为什么同一出口在不同设备上的 ChatGPT 表现不同？
+              区分「地区受限」与「Turnstile / 机房网段风控」
             </h3>
             <p className="m-0 mb-2.5" style={{ color: 'var(--ink-secondary)' }}>
-              排查 ChatGPT 访问异常时，首先要区分「地区不支持」与「IP 信誉受限」两类完全不同的现象。前者通常直接受限于{' '}
-              <code className="font-mono-qc">chatgpt.com</code> 边缘识别到的国家不在 OpenAI 服务覆盖列表内；而后者往往发生在明明位于美、日、新等支持地区，却频繁遭遇反复人机验证、报错或移动端无法登录。
+              排查 ChatGPT 与 Codex 异常时，第一步是分清「地区不支持」与「IP / 环境风控触发」。前者通常是{' '}
+              <code className="font-mono-qc">chatgpt.com</code> 边缘识别到的出口国家不在 OpenAI 服务支持范围内；后者则常出现在美、日、新等支持地区，表现为反复弹出 Cloudflare Turnstile、对话中断或 403 拒绝。
             </p>
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
-              根据公开黑名单与 ASN 分类特征，后一类问题大多集中在三类高危源头：被商业 VPN 列表收录的共享出口、同 /24 网段内有大量扫描/爬虫邻居的公共 VPS 机房段，以及多库定位出现国家分歧的跨区广播 IP。
+              本页在 ChatGPT 专属风控模型中，重点加权了商业 VPN、高频公共 VPS、同 /24 邻居污染、所属 ASN 污染密度与浏览器自动化特征，并把 9 维整体环境核查直接展现在首屏下方，方便逐项对照「当前 vs 建议」。
             </p>
           </article>
 
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
             <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
-              ChatGPT 环境自查重点清单
+              网页（Cloudflare）与 API / Codex（Azure）联合自查清单
             </h3>
             <ul className="m-0 list-disc space-y-1.5 pl-4.5" style={{ color: 'var(--ink-secondary)' }}>
               <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>核对合规接口与 trace 国家是否一致</strong>：防止访问通用网站与访问 OpenAI 域名落在不同国家出口；
+                <strong style={{ color: 'var(--ink-primary)' }}>核对 3 域名是否落在同一出口</strong>：对比{' '}
+                <code className="font-mono-qc">chatgpt.com</code>、
+                <code className="font-mono-qc">api.openai.com</code> 与{' '}
+                <code className="font-mono-qc">platform.openai.com</code> 的出口地区与耗时落差；
               </li>
               <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>留意同 /24 邻居污染度</strong>：即使单 IP 干净，高污染邻居段依然容易引发连坐挑战；
+                <strong style={{ color: 'var(--ink-primary)' }}>排查 Codex / 命令行分流</strong>：直接使用本页内嵌的「网页 vs 终端出口联动」核实终端是否落回不同出口，并实时刷新综合风控评分；
               </li>
               <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>检查 IPv6 双栈分流</strong>：部分网络 IPv4 走海外而 IPv6 走其他地区，可能造成地区识别抖动；
+                <strong style={{ color: 'var(--ink-primary)' }}>关注 7 日出口稳定性与邻居污染</strong>：避免在多个高污染机房出口间高频切换；
               </li>
               <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>保持客观认知</strong>：网络与 IP 检测只能诊断连接层健康度，账号风控仍与支付与使用行为密切相关。更多规则可参阅{' '}
+                <strong style={{ color: 'var(--ink-primary)' }}>透明算法可查</strong>：所有 ChatGPT 专属扣分与封顶上限均公开在{' '}
                 <Link href="/methodology" className="font-semibold underline underline-offset-3">
                   公开评分方法
                 </Link>
@@ -116,7 +119,7 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
 
         <div className="mt-6">
           <h3 className="font-serif-qc m-0 mb-3 text-[16px] font-bold">
-            ChatGPT IP 检测常见问题
+            ChatGPT 综合环境检测常见问题
           </h3>
           <FaqAccordion items={CHATGPT_FAQS} />
         </div>

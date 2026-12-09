@@ -4,6 +4,13 @@ import { LiveDatasetStatus } from '@/components/methodology/LiveDatasetStatus';
 import { PageShell } from '@/components/layout/PageShell';
 import { SAMPLE_IP_PRESETS, getTierMeta } from '@/components/ui/theme-tokens';
 import {
+  AI_RISK_DISCLAIMER,
+  AI_RISK_MODEL_VERSION,
+  AI_RISK_RULE_GROUPS,
+  AI_RISK_TIERS,
+  type AiRiskColorToken,
+} from '@/lib/scoring/ai-risk-rules';
+import {
   SCORING_CONSTANTS,
   SCORING_DATA_SOURCES,
   SCORING_MODEL_VERSION,
@@ -11,6 +18,17 @@ import {
   SCORING_TIERS,
   type ScoringRuleGroup,
 } from '@/lib/scoring/rules-metadata';
+
+const AI_COLOR_TOKEN_STYLE: Record<
+  AiRiskColorToken,
+  { tone: string; bg: string; dot: string }
+> = {
+  ok: { tone: 'var(--tone-tier6)', bg: 'var(--tone-tier6-bg)', dot: 'var(--vivid-tier6)' },
+  info: { tone: 'var(--tone-tier4)', bg: 'var(--tone-tier4-bg)', dot: 'var(--vivid-tier4)' },
+  warn: { tone: 'var(--tone-tier3)', bg: 'var(--tone-tier3-bg)', dot: 'var(--vivid-tier3)' },
+  danger: { tone: 'var(--tone-tier2)', bg: 'var(--tone-tier2-bg)', dot: 'var(--vivid-tier2)' },
+  critical: { tone: 'var(--tone-tier1)', bg: 'var(--tone-tier1-bg)', dot: 'var(--vivid-tier1)' },
+};
 
 export const metadata: Metadata = {
   title: '评分方法与公开算法说明',
@@ -280,10 +298,184 @@ export default function MethodologyPage() {
             </div>
           </section>
 
-          {/* 4. Interactive Benchmark Sample Links */}
+          {/* 4. Holistic AI Platform Environment & Ban-Risk Scoring Model (Single Source of Truth) */}
+          <section
+            id="ai-risk-model"
+            className="panel-surface overflow-hidden"
+            aria-label="AI 平台整体环境与风控评分模型"
+          >
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
+              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+            >
+              <div>
+                <h2 className="font-serif-qc m-0 text-[18px] font-bold">
+                  四、AI 平台整体环境与风控评分模型（Claude / ChatGPT / Gemini）
+                </h2>
+                <p className="m-0 mt-1 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+                  在基础 IP 纯净度之外，三家 AI 专页独立运行平台差异化风控评分引擎，综合地区合规、IP 信誉、多域名与终端分流、DNS/WebRTC/IPv6 泄露、时区语言、浏览器自洽性与 7 日稳定性共 9 维信号。
+                </p>
+              </div>
+              <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                模型 {AI_RISK_MODEL_VERSION} · 与代码同源
+              </span>
+            </div>
+
+            {/* 5-tier AI Risk Scale */}
+            <div className="border-b p-5" style={{ borderColor: 'var(--border-default)' }}>
+              <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[14px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+                  五档综合环境风控分档
+                </h3>
+                <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  风控指数 = 100 − 综合环境分（越低越稳妥）
+                </span>
+              </div>
+              <div className="space-y-2">
+                {AI_RISK_TIERS.map((tier) => {
+                  const st = AI_COLOR_TOKEN_STYLE[tier.colorToken];
+                  return (
+                    <div
+                      key={tier.tier}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[10px] border px-3.5 py-2.5 text-[12.5px]"
+                      style={{
+                        borderColor: 'var(--border-default)',
+                        background: 'var(--bg-elevated)',
+                      }}
+                    >
+                      <code
+                        className="font-mono-qc tabular-nums-qc w-[66px] font-bold"
+                        style={{ color: st.tone }}
+                      >
+                        {tier.range}
+                      </code>
+                      <code
+                        className="font-mono-qc tabular-nums-qc w-[86px] text-[11.5px]"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        风控 {tier.riskRange}
+                      </code>
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-bold"
+                        style={{ background: st.bg, color: st.tone }}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ background: st.dot }}
+                        />
+                        <span>
+                          {tier.label} · {tier.banLikelihoodLabel}
+                        </span>
+                      </span>
+                      <span
+                        className="min-w-[220px] flex-1"
+                        style={{ color: 'var(--ink-secondary)' }}
+                      >
+                        {tier.description}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="m-0 mt-3 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                边界声明：{AI_RISK_DISCLAIMER}
+              </p>
+            </div>
+
+            {/* Platform-specific Rule Groups */}
+            <div className="divide-y" style={{ borderColor: 'var(--border-default)' }}>
+              {AI_RISK_RULE_GROUPS.map((group) => (
+                <div key={group.platform}>
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      background: 'var(--bg-subtle)',
+                    }}
+                  >
+                    <div>
+                      <h3
+                        className="m-0 text-[14px] font-bold"
+                        style={{ color: 'var(--ink-primary)' }}
+                      >
+                        {group.displayName} 差异化扣分与硬上限规则
+                      </h3>
+                      <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                        {group.focusSummary}
+                      </p>
+                    </div>
+                    <Link
+                      href={`/${group.platform}`}
+                      className="text-[11.5px] font-semibold underline underline-offset-3"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      前往 {group.displayName} 专检 →
+                    </Link>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-[12px]">
+                      <thead>
+                        <tr
+                          className="border-b text-left text-[11px]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            color: 'var(--ink-muted)',
+                          }}
+                        >
+                          <th className="px-4 py-2 font-semibold">评估维度与触发信号</th>
+                          <th className="px-4 py-2 font-semibold whitespace-nowrap">扣分权重</th>
+                          <th className="px-4 py-2 font-semibold whitespace-nowrap">封顶上限</th>
+                          <th className="px-4 py-2 font-semibold">风险说明</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {group.rules.map((rule) => (
+                          <tr
+                            key={`${group.platform}-${rule.id}`}
+                            className="border-t"
+                            style={{ borderColor: 'var(--border-hairline)' }}
+                          >
+                            <td className="px-4 py-2 align-top font-semibold">
+                              {rule.signal}
+                            </td>
+                            <td
+                              className="font-mono-qc px-4 py-2 align-top font-bold whitespace-nowrap"
+                              style={{ color: 'var(--tone-bad)' }}
+                            >
+                              {rule.delta}
+                            </td>
+                            <td
+                              className="font-mono-qc px-4 py-2 align-top font-semibold whitespace-nowrap"
+                              style={{
+                                color:
+                                  rule.cap !== '无硬上限'
+                                    ? 'var(--tone-warn)'
+                                    : 'var(--ink-muted)',
+                              }}
+                            >
+                              {rule.cap}
+                            </td>
+                            <td
+                              className="px-4 py-2 align-top"
+                              style={{ color: 'var(--ink-secondary)' }}
+                            >
+                              {rule.reason}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 5. Interactive Benchmark Sample Links */}
           <section className="panel-surface p-5 sm:p-6">
             <h2 className="font-serif-qc m-0 mb-2 text-[18px] font-bold">
-              四、典型样本 IP 实测对照
+              五、典型样本 IP 实测对照
             </h2>
             <p className="m-0 mb-3 text-[12.5px]" style={{ color: 'var(--ink-secondary)' }}>
               点击下方公开样本，可直接以真实引擎结果验证不同网络类型的扣分账单与档位差异：
@@ -326,10 +518,10 @@ export default function MethodologyPage() {
             </div>
           </section>
 
-          {/* 5. Native / Broadcast & Caching */}
+          {/* 6. Native / Broadcast & Caching */}
           <section className="panel-surface p-5 sm:p-6 text-[13px] leading-[1.75]">
             <h2 className="font-serif-qc m-0 mb-2.5 text-[18px] font-bold">
-              五、原生 / 广播判定、平台标签与分层缓存
+              六、原生 / 广播判定、平台标签与分层缓存
             </h2>
             <ul className="m-0 list-disc space-y-2 pl-5" style={{ color: 'var(--ink-secondary)' }}>
               <li>
@@ -348,14 +540,14 @@ export default function MethodologyPage() {
             </ul>
           </section>
 
-          {/* 6. Open-Source Datasets & Licenses (Single Source of Truth) */}
+          {/* 7. Open-Source Datasets & Licenses (Single Source of Truth) */}
           <section className="panel-surface overflow-hidden">
             <div
               className="border-b px-5 py-3.5"
               style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
             >
               <h2 className="font-serif-qc m-0 text-[18px] font-bold">
-                六、合规数据源与开源许可清单
+                七、合规数据源与开源许可清单
               </h2>
             </div>
             <div className="divide-y" style={{ borderColor: 'var(--border-default)' }}>
