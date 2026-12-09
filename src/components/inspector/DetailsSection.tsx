@@ -47,7 +47,12 @@ export function DetailsSection({
   feedbackPlatform = 'general',
   onBackToSelf,
 }: DetailsSectionProps) {
+  const [mounted, setMounted] = useState(false);
   const [filter, setFilter] = useState<DetailFilter>('all');
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
   const isLookup = scanState.mode === 'lookup';
   const isScanning =
     scanState.phase === 'idle' ||
@@ -317,13 +322,14 @@ export function DetailsSection({
   const modelVersion = report?.score.modelVersion || SCORING_MODEL_VERSION;
 
   return (
-    <section className="mt-10" id="details" data-nosnippet aria-label="全维度质检明细">
+    <section className="mt-10" id="details" aria-label="全维度质检明细">
       {/* Header + Filter Tabs */}
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-serif-qc m-0 inline-flex items-center gap-2.5 text-[17px] font-semibold tracking-[-0.015em] sm:text-[19px]">
           <span>{isLookup ? 'IP 评分账单与多库核验' : '全维度质检明细'}</span>
-          {completedSignalCount > 0 ? (
+          {mounted && completedSignalCount > 0 ? (
             <span
+              data-nosnippet
               className="font-mono-qc rounded-full px-2 py-0.5 text-[11px] font-semibold"
               style={{ background: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
             >
@@ -378,21 +384,30 @@ export function DetailsSection({
               }}
             >
               <h3 className="m-0 text-[13.5px] font-semibold">IP 纯净度打分账单</h3>
-              <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                {report
-                  ? `算法 ${modelVersion} · ${report.score.evidenceCount} 个独立源 · ${formatCacheLabel(report.cacheStatus)}`
-                  : '每笔扣分写清来源与依据'}
-              </span>
+              {mounted && report ? (
+                <span
+                  data-nosnippet
+                  className="font-mono-qc text-[11px]"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  算法 {modelVersion} · {report.score.evidenceCount} 个独立源 ·{' '}
+                  {formatCacheLabel(report.cacheStatus)}
+                </span>
+              ) : (
+                <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  每笔扣分写清来源与依据
+                </span>
+              )}
             </div>
 
-            {!report ? (
-              <div className="space-y-3 p-4">
+            {!mounted || !report ? (
+              <div className="space-y-3 p-4" aria-hidden="true" data-nosnippet>
                 <div className="skeleton-shimmer h-10 rounded" />
                 <div className="skeleton-shimmer h-10 rounded" />
                 <div className="skeleton-shimmer h-10 rounded" />
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto" data-nosnippet>
                 <table className="w-full border-collapse text-[12.5px]">
                   <tbody>
                     {filter !== 'issues' ? (
@@ -535,16 +550,25 @@ export function DetailsSection({
               }}
             >
               <h3 className="m-0 text-[13.5px] font-semibold">多库归属地与网段邻居</h3>
-              <span
-                className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
-                style={geoBadge.style}
-              >
-                {geoBadge.text}
-              </span>
+              {mounted ? (
+                <span
+                  data-nosnippet
+                  className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                  style={geoBadge.style}
+                >
+                  {geoBadge.text}
+                </span>
+              ) : (
+                <span
+                  aria-hidden="true"
+                  data-nosnippet
+                  className="skeleton-shimmer inline-block h-5 w-14 rounded-full"
+                />
+              )}
             </div>
 
-            {!report ? (
-              <div className="space-y-3 p-4">
+            {!mounted || !report ? (
+              <div className="space-y-3 p-4" aria-hidden="true" data-nosnippet>
                 <div className="skeleton-shimmer h-6 rounded" />
                 <div className="skeleton-shimmer h-6 rounded" />
                 <div className="skeleton-shimmer h-14 rounded" />
@@ -566,6 +590,7 @@ export function DetailsSection({
                         {src.source}
                       </span>
                       <span
+                        data-nosnippet
                         className="text-right font-semibold"
                         style={{ color: 'var(--ink-primary)' }}
                       >
@@ -588,7 +613,9 @@ export function DetailsSection({
                     <span className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
                       地理定位
                     </span>
-                    <span className="font-semibold">暂无地理库命中</span>
+                    <span data-nosnippet className="font-semibold">
+                      暂无地理库命中
+                    </span>
                   </div>
                 )}
 
@@ -600,7 +627,11 @@ export function DetailsSection({
                   <span className="shrink-0 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
                     归属登记核对
                   </span>
-                  <span className="text-right font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  <span
+                    data-nosnippet
+                    className="text-right font-semibold"
+                    style={{ color: 'var(--ink-primary)' }}
+                  >
                     {report.nativeCheck.label}
                     {report.nativeCheck.registeredCountry && report.nativeCheck.locatedCountry
                       ? `（登记 ${countryCodeToZhName(report.nativeCheck.registeredCountry)} / 定位 ${countryCodeToZhName(report.nativeCheck.locatedCountry)}）`
@@ -614,6 +645,7 @@ export function DetailsSection({
                     同网段（/24）风险邻居
                   </span>
                   <span
+                    data-nosnippet
                     className="font-mono-qc text-right text-[12px] font-semibold"
                     style={{
                       color:
@@ -632,6 +664,7 @@ export function DetailsSection({
 
                 {report.geo.discrepancyNote ? (
                   <div
+                    data-nosnippet
                     className="rounded-lg px-2.5 py-2 text-[11.5px] leading-[1.5]"
                     style={{
                       background:
@@ -646,6 +679,7 @@ export function DetailsSection({
                 ) : null}
 
                 <div
+                  data-nosnippet
                   className="rounded-lg px-2.5 py-2 text-[11.5px] leading-[1.55]"
                   style={{
                     background: 'var(--bg-elevated)',
@@ -744,37 +778,73 @@ export function DetailsSection({
                       >
                         {card.k}
                       </span>
-                      <span
-                        className="rounded-full px-2 py-[2px] text-[11px] font-semibold whitespace-nowrap"
-                        style={chipStyle}
-                      >
-                        {card.statusLabel}
-                      </span>
+                      {mounted ? (
+                        <span
+                          data-nosnippet
+                          className="rounded-full px-2 py-[2px] text-[11px] font-semibold whitespace-nowrap"
+                          style={chipStyle}
+                        >
+                          {card.statusLabel}
+                        </span>
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          data-nosnippet
+                          className="skeleton-shimmer inline-block h-[22px] w-12 rounded-full"
+                        />
+                      )}
                     </div>
 
-                    <div
-                      className="font-mono-qc text-[13px] font-semibold break-all"
-                      style={{ color: 'var(--ink-primary)' }}
-                    >
-                      {card.val}
-                    </div>
+                    {mounted ? (
+                      <>
+                        <div
+                          data-nosnippet
+                          className="font-mono-qc text-[13px] font-semibold break-all"
+                          style={{ color: 'var(--ink-primary)' }}
+                        >
+                          {card.val}
+                        </div>
 
-                    <p
-                      className="m-0 text-[12px] leading-[1.55]"
-                      style={{ color: 'var(--ink-secondary)' }}
-                    >
-                      {maskIpsInText(card.why, maskIp)}
-                    </p>
+                        <p
+                          data-nosnippet
+                          className="m-0 text-[12px] leading-[1.55]"
+                          style={{ color: 'var(--ink-secondary)' }}
+                        >
+                          {maskIpsInText(card.why, maskIp)}
+                        </p>
 
-                    <div
-                      className="mt-auto border-t pt-1.5 text-[11px]"
-                      style={{
-                        borderColor: 'var(--border-hairline)',
-                        color: 'var(--ink-muted)',
-                      }}
-                    >
-                      {card.src}
-                    </div>
+                        <div
+                          data-nosnippet
+                          className="mt-auto border-t pt-1.5 text-[11px]"
+                          style={{
+                            borderColor: 'var(--border-hairline)',
+                            color: 'var(--ink-muted)',
+                          }}
+                        >
+                          {card.src}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div aria-hidden="true" data-nosnippet className="py-0.5">
+                          <div className="skeleton-shimmer h-4 w-44 rounded" />
+                        </div>
+                        <div aria-hidden="true" data-nosnippet className="space-y-1.5 py-0.5">
+                          <div className="skeleton-shimmer h-3 w-full rounded" />
+                          <div className="skeleton-shimmer h-3 w-3/4 rounded" />
+                        </div>
+                        <div
+                          className="mt-auto border-t pt-1.5"
+                          style={{ borderColor: 'var(--border-hairline)' }}
+                        >
+                          <div
+                            aria-hidden="true"
+                            data-nosnippet
+                            className="skeleton-shimmer h-3 w-24 rounded"
+                          />
+                        </div>
+                      </>
+                    )}
                   </article>
                 );
               })}
@@ -812,7 +882,7 @@ export function DetailsSection({
                 </span>
               </div>
 
-              {egressEndpoints.length > 0 ? (
+              {mounted && egressEndpoints.length > 0 ? (
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-[12px]">
                     <thead>
@@ -904,7 +974,7 @@ export function DetailsSection({
                               >
                                 {ep.label}
                               </td>
-                              <td className="px-4 py-2">
+                              <td className="px-4 py-2" data-nosnippet>
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                   <span
                                     className="font-mono-qc font-semibold"
@@ -925,7 +995,7 @@ export function DetailsSection({
                                   ) : null}
                                 </div>
                               </td>
-                              <td className="px-4 py-2 text-right whitespace-nowrap">
+                              <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
                                 <span
                                   className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-semibold"
                                   style={relationStyle}
@@ -953,12 +1023,12 @@ export function DetailsSection({
                           >
                             WebRTC 通道
                           </td>
-                          <td className="font-mono-qc px-4 py-2 font-semibold">
+                          <td className="font-mono-qc px-4 py-2 font-semibold" data-nosnippet>
                             {scanState.webrtc.data.leakedIps
                               .map((ip) => formatDisplayIp(ip, maskIp))
                               .join(' · ')}
                           </td>
-                          <td className="px-4 py-2 text-right whitespace-nowrap">
+                          <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
                             <span
                               className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-semibold"
                               style={{
@@ -989,7 +1059,7 @@ export function DetailsSection({
                           >
                             DNS 递归服务器
                           </td>
-                          <td className="px-4 py-2">
+                          <td className="px-4 py-2" data-nosnippet>
                             <span className="font-mono-qc font-medium">
                               {scanState.dns.data.resolvers
                                 .slice(0, 2)
@@ -1000,7 +1070,7 @@ export function DetailsSection({
                                 .join(' / ')}
                             </span>
                           </td>
-                          <td className="px-4 py-2 text-right whitespace-nowrap">
+                          <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
                             <span
                               className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-medium"
                               style={{
@@ -1017,7 +1087,11 @@ export function DetailsSection({
                   </table>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-4">
+                <div
+                  className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-4"
+                  aria-hidden="true"
+                  data-nosnippet
+                >
                   {[0, 1, 2, 3].map((idx) => (
                     <div
                       key={idx}

@@ -1,14 +1,83 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { PageShell } from '@/components/layout/PageShell';
+import { JsonLd } from '@/components/seo/JsonLd';
+
+const PAGE_TITLE = '更新日志';
+const PAGE_DESCRIPTION =
+  '记录 IPQC 影响 IP 纯净度分数与判定口径的评分规则、开源数据源和检测能力版本迭代，便于随时回溯复核。';
 
 export const metadata: Metadata = {
-  title: '更新日志',
-  description:
-    '记录 IPQC 影响纯净度分数与判定口径的评分规则、数据源和检测能力更新，便于随时回溯复核。',
+  title: PAGE_TITLE,
+  description: PAGE_DESCRIPTION,
+  keywords: ['ipqc更新日志', 'ip纯净度规则迭代', 'ip检测版本历史', '评分模型v1.3', 'ipqc'],
   alternates: {
     canonical: '/changelog',
   },
+  openGraph: {
+    type: 'website',
+    locale: 'zh_CN',
+    siteName: 'IPQC',
+    url: 'https://ipqc.cc/changelog',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: [
+      {
+        url: '/og/og-home.png',
+        width: 1200,
+        height: 630,
+        alt: 'IPQC 更新日志与评分模型版本迭代',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: ['/og/og-home.png'],
+  },
+};
+
+const CHANGELOG_JSON_LD: Record<string, unknown> = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'BreadcrumbList',
+      '@id': 'https://ipqc.cc/changelog#breadcrumb',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: '首页',
+          item: 'https://ipqc.cc/',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: PAGE_TITLE,
+          item: 'https://ipqc.cc/changelog',
+        },
+      ],
+    },
+    {
+      '@type': 'WebPage',
+      '@id': 'https://ipqc.cc/changelog#webpage',
+      name: PAGE_TITLE,
+      description: PAGE_DESCRIPTION,
+      url: 'https://ipqc.cc/changelog',
+      inLanguage: 'zh-CN',
+      dateModified: '2026-12-09',
+      breadcrumb: {
+        '@id': 'https://ipqc.cc/changelog#breadcrumb',
+      },
+      isPartOf: {
+        '@id': 'https://ipqc.cc/#website',
+      },
+      publisher: {
+        '@id': 'https://ipqc.cc/#organization',
+      },
+    },
+  ],
 };
 
 const RELEASES = [
@@ -42,7 +111,26 @@ const RELEASES = [
 export default function ChangelogPage() {
   return (
     <PageShell>
+      <JsonLd data={CHANGELOG_JSON_LD} />
       <div className="mx-auto max-w-[780px] py-6">
+        <nav aria-label="面包屑" className="mb-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+          <ol className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0">
+            <li>
+              <Link
+                href="/"
+                className="transition-colors hover:text-[var(--ink-primary)] hover:underline hover:underline-offset-3"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                首页
+              </Link>
+            </li>
+            <li aria-hidden="true">&gt;</li>
+            <li className="font-medium" style={{ color: 'var(--ink-primary)' }} aria-current="page">
+              {PAGE_TITLE}
+            </li>
+          </ol>
+        </nav>
+
         <div className="mb-6">
           <h1 className="font-serif-qc m-0 text-[24px] leading-[1.25] font-bold sm:text-[28px]">
             更新日志

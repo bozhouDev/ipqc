@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { InspectionWorkbench } from '@/components/inspector/InspectionWorkbench';
 import { PageShell } from '@/components/layout/PageShell';
+import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput, getTierMeta } from '@/components/ui/theme-tokens';
 import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
@@ -39,45 +40,144 @@ export async function generateMetadata({
   }
 
   return {
-    title: 'IP 纯净度检测 · 中文 IP 风险与网络环境质检报告',
+    title: {
+      absolute: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
+    },
     description:
-      '打开即测的中文 IP 纯净度检测站：全透明公开评分算法、零广告免人机验证，一眼看清 IP 干不干净、家宽还是机房、原生/广播、同 /24 邻居污染、WebRTC/时区/中文痕迹与三大 AI 平台网络层状态。',
+      '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与 AI 平台风险。',
+    keywords: [
+      'ip纯净度',
+      'ip纯净度检测',
+      'ip纯净度查询',
+      'ip纯净度测试',
+      'ip检测',
+      '原生ip检测',
+      '家宽机房检测',
+      'ip风险检测',
+      'ipqc',
+    ],
     alternates: {
       canonical: '/',
+    },
+    openGraph: {
+      type: 'website',
+      locale: 'zh_CN',
+      siteName: 'IPQC',
+      url: 'https://ipqc.cc/',
+      title: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
+      description:
+        '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽/机房、原生/广播与传输泄露风险。',
+      images: [
+        {
+          url: '/og/og-home.png',
+          width: 1200,
+          height: 630,
+          alt: 'IPQC 中文 IP 纯净度检测与网络环境质检报告',
+        },
+      ],
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
+      description:
+        '全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽/机房、原生/广播与网络泄露风险。',
+      images: ['/og/og-home.png'],
     },
   };
 }
 
 const HOME_FAQS: FaqEntry[] = [
   {
-    q: '什么是 IP 纯净度？为什么纯净度分数不能只看单一来源？',
-    a: 'IP 纯净度用来衡量一个公网 IP 在公开威胁情报库、黑名单、匿名代理名单及同 /24 网段邻居中的历史信誉表现。单靠一个黑名单或只查机房属性极易误判：例如有些企业云段本身并无滥用，而部分热门 VPS 的同网段却有数十个扫描主机。IPQC 综合多份公开合规离线库与硬上限规则，并把每一笔扣分写清来源。',
+    q: 'IP 纯净度怎么查？单看一个黑名单准不准？',
+    a: '打开 ipqc.cc 首页即可自动完成当前出口的 IP纯净度查询，也可在上方搜索框输入任意 IPv4/IPv6 地址发起指定 IP检测。单靠一家黑名单或只看是否机房极易误判：有些新开云主机自身无滥用，同 /24 网段却聚集了大量扫描节点；也有动态住宅段被个别邮件反垃圾列表误伤。IPQC 结合 stamparm/ipsum、bitwire、Spamhaus DROP 与同网段邻居污染计算，并设立豁免规则，所有扣分均可逐笔核对来源。',
   },
   {
-    q: '显示「地区可访问」就代表账号一定安全吗？',
-    a: '不代表。全站所有 AI 平台标签严格限定为「地区可访问 / IP 有风险 / 地区不支持 / 测不到」，只反映当前网络与 IP 层面的实时信号；账号注册历史、验证记录、绑卡支付渠道以及后续使用行为均不在网络检测覆盖范围内。',
+    q: '显示「地区可访问」就代表账号绝对安全、不会触发风控吗？',
+    a: '不代表。全站所有平台状态严格限定在当前网络出口与浏览器环境层面，只反映可观测的连通与地区信号；账号注册方式、历史记录、手机号或身份验证、支付卡发卡行与后续使用行为均不在网络检测范围内，任何 IP 检测工具都不可能提供不封号保证。',
   },
   {
-    q: '为什么 IP 纯净度拿了 80+ 分，Claude 依然提示「接口已连通 · 机房出口」？',
-    a: '因为我们故意将「IP 本身干不干净」与「AI 平台风控敏感度」拆开。一台没有滥用记录的云厂商机房 IP 纯净度可以达到 80～86 分（纯净 · 低风险），实测接口也能正常连通认证层；但它仍属于数据中心 ASN，比普通住宅家宽更容易触发人机验证，因此平台栏会如实标为「接口已连通 · 机房出口」。',
-  },
-  {
-    q: '浏览器本地检测会上传我的指纹或国内 IP 吗？',
-    a: '不会。WebRTC、系统时区、首选语言和本地检测历史全部只在你的浏览器本地计算与保存，绝不回传服务器。服务端仅在查询公网 IP 信誉时按网段/单 IP 规则做短期缓存；匿名回报也只在你主动点击按钮时才会记录当前会话的出口 IP。',
+    q: '为什么 IP 纯净度高达 85 分，还是容易触发人机验证？',
+    a: '因为我们将「IP 自身历史是否清白」与「网络类型是否为机房 ASN」分开评估。一台没有滥用记录的云服务器 IP 纯净度可以拿到 80 至 86 分（纯净 · 低风险），但它本质仍是数据中心机房出口，相比家庭住宅宽带（ISP）更容易被外部网站要求完成人机验证，因此页面会同时清晰标出数据中心属性。',
   },
   {
     q: '原生 IP 和广播 IP 是怎么判定的？登记国一致就一定是原生吗？',
-    a: '我们通过全球五大区域互联网注册机构（RIR）每日发布的离线 delegated 登记文件，比对 IP 段的初始登记国家与多地理库定位国家。两者不同时大概率属于跨区广播或租赁段；但必须注意，登记国与定位国一致并不等于绝对原生，部分跨国托管商或云厂商也会在当地注册并使用托管段。',
+    a: '我们离线读取全球五大区域互联网注册机构（RIR）每日发布的 delegated 登记文件，比对 IP 段的初始登记国家与 DB-IP 等多地理库定位国家。两者不同时大概率属于跨区广播或租赁段；但登记国与定位国一致并不绝对等于原生住宅 IP，跨国云厂商或托管商同样可能在目标国本地注册并广播机房段。',
   },
   {
-    q: '为什么国内 STUN 看到了国内公网 IP，这是严重泄露吗？',
-    a: '不一定代表系统整体失效，它通常是网络分流规则让国内域名直连造成的正常现象。但当浏览器未限制 WebRTC 候选地址策略时，如果海外页面调用特定 STUN 节点，仍可能读取到额外公网候选 IP。我们分别列出国外与国内 STUN 实测结果，方便你快速定位成因。',
+    q: '浏览器端检测会上传我的指纹或真实国内 IP 吗？',
+    a: '不会。WebRTC 探测、系统时区、首选语言、浏览器特征以及本地检测历史均只在你的浏览器本地计算并存于本地存储，绝不回传服务器。服务端仅在查询公网 IP 信誉时按单 IP 或 /24 网段规则做短期缓存。',
   },
   {
-    q: '为什么有些 IP 不出总分，而是显示「证据不足」？',
-    a: '这是 IPQC 坚持的中立原则之一：当独立信号源返回数量低于阈值（例如内网/保留地址或刚启用缺少历史记录的冷门 IPv6 段）时，我们绝不把“没查到信息”强行包装成 100 分安全，而是如实标注「证据不足」并列出已收集到的客观事实。',
+    q: '为什么同 /24 邻居污染也会拉低我的 IP 纯净度分数？',
+    a: '在威胁情报实战中，扫描器、垃圾邮件主机和共享代理通常成批出现在同一个 /24（256 个 IP）或同一个 ASN 下。如果同一 /24 邻段存在大量被 ipsum 标记的恶意主机，即使单个 IP 暂未被直接点名，许多网站的防火墙也会对整个 /24 段采取连坐降权或拦截，因此 v1.3 模型会按命中数量对高污染邻段扣分并封顶。',
+  },
+  {
+    q: '为什么有些 IP 不给纯净度分数，而是显示「证据不足」？',
+    a: '这是 IPQC 坚持的中立原则：当独立开源信号源返回数量低于最低阈值（例如内网保留地址、刚广播启用的冷门 IPv6 段）时，我们绝不把「没查到风险记录」包装成 100 分满分，而是如实标注「证据不足」并列出已收集到的客观事实。',
   },
 ];
+
+const HOME_JSON_LD: Record<string, unknown> = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'Organization',
+      '@id': 'https://ipqc.cc/#organization',
+      name: 'IPQC',
+      url: 'https://ipqc.cc/',
+      logo: {
+        '@type': 'ImageObject',
+        url: 'https://ipqc.cc/icon-512.png',
+        width: 512,
+        height: 512,
+      },
+      description: '中立、无广告、评分算法公开的中文 IP 纯净度与网络环境检测站。',
+    },
+    {
+      '@type': 'WebSite',
+      '@id': 'https://ipqc.cc/#website',
+      url: 'https://ipqc.cc/',
+      name: 'IPQC · 中文 IP 纯净度检测',
+      inLanguage: 'zh-CN',
+      publisher: { '@id': 'https://ipqc.cc/#organization' },
+    },
+    {
+      '@type': 'WebApplication',
+      '@id': 'https://ipqc.cc/#app',
+      name: 'IPQC IP 纯净度检测工具',
+      url: 'https://ipqc.cc/',
+      applicationCategory: 'UtilitiesApplication',
+      operatingSystem: 'Web',
+      inLanguage: 'zh-CN',
+      isAccessibleForFree: true,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'CNY',
+      },
+      featureList: [
+        'IP 纯净度 0–100 公开加权评分（模型 v1.3）',
+        '家宽/住宅与数据中心机房 ASN 识别',
+        '五大 RIR 登记国与地理库交叉比对（原生/广播判定）',
+        '同 /24 邻居污染密度与公开黑名单溯源',
+        'WebRTC / DNS / IPv6 与时区语言一致性本地检测',
+      ],
+      provider: { '@id': 'https://ipqc.cc/#organization' },
+    },
+    {
+      '@type': 'FAQPage',
+      '@id': 'https://ipqc.cc/#faq',
+      mainEntity: HOME_FAQS.map((item) => ({
+        '@type': 'Question',
+        name: item.q,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.a,
+        },
+      })),
+    },
+  ],
+};
 
 export default async function HomePage({ searchParams }: HomePageProps) {
   const params = await searchParams;
@@ -85,9 +185,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
 
   return (
     <PageShell>
+      <JsonLd data={HOME_JSON_LD} />
+
       <InspectionWorkbench
         heading="IP 纯净度检测"
-        subheading="算法公开 · 免登录 · 查清出口 IP 信誉、分流落点与三大 AI 平台网络状态"
+        subheading="IP 纯净度查询与测试：算法公开 · 免登录 · 一眼查清出口 IP 信誉、家宽机房、原生/广播与多平台分流状态"
         initialLookupIp={lookupIp}
         showSearchBar
       />
@@ -101,7 +203,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="font-serif-qc m-0 text-[18px] font-bold sm:text-[19px]">
-            怎么读懂这份 IP 纯净度报告
+            IP 纯净度查询与测试指南：分数怎么看、家宽与原生怎么判
           </h2>
           <Link
             href="/methodology"
@@ -112,17 +214,47 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </Link>
         </div>
 
+        <p
+          className="m-0 mt-3 text-[13px] leading-[1.75]"
+          style={{ color: 'var(--ink-secondary)' }}
+        >
+          进行 <strong style={{ color: 'var(--ink-primary)' }}>IP 纯净度检测</strong>
+          （也常被称为 <strong style={{ color: 'var(--ink-primary)' }}>IP纯净度查询</strong> 或{' '}
+          <strong style={{ color: 'var(--ink-primary)' }}>IP检测</strong>
+          ）的核心目的，是核实当前公网出口在公开威胁情报库、同{' '}
+          <code className="font-mono-qc">/24</code> 网段邻居以及网络属性上的客观信誉。IPQC 采用全透明的{' '}
+          <code className="font-mono-qc">v1.3</code>{' '}
+          开源加权评分模型，不设黑盒系数、不接代理商广告，在浏览器端与服务端把「IP 本身干不干净」「网络环境有没有泄露」「各站点分流落点」拆开呈现；如需排查特定平台连接特征，可按需前往{' '}
+          <Link href="/claude" className="font-semibold underline underline-offset-3">
+            Claude IP 检测
+          </Link>
+          、
+          <Link href="/chatgpt" className="font-semibold underline underline-offset-3">
+            ChatGPT 检测
+          </Link>{' '}
+          或{' '}
+          <Link href="/gemini" className="font-semibold underline underline-offset-3">
+            Gemini 检测
+          </Link>{' '}
+          专页，或在顶部输入框直接完成指定 IP纯净度测试。
+        </p>
+
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Card 1: Six-tier purity & risk legend synced directly from SCORING_TIERS */}
           <article className="panel-surface p-5">
             <h3 className="font-serif-qc m-0 mb-2 text-[15.5px] font-bold">
-              六档纯净度与风控速查（纯净度 + 风控值 = 100）
+              六档 IP 纯净度与风控速查（纯净度 + 风控值 = 100）
             </h3>
             <p
               className="m-0 mb-3 text-[12.5px] leading-[1.68]"
               style={{ color: 'var(--ink-secondary)' }}
             >
-              纯净度越高越干净，对应风控值越低越安全；总分综合黑名单、同网段邻居污染、匿名网络与网络类型并设硬上限，每笔扣分均可在上方账单核对来源。
+              纯净度越高代表公网历史越干净，对应风控值越低。评分从 100 分起算，综合公开黑名单（
+              <code className="font-mono-qc">stamparm/ipsum</code>、
+              <code className="font-mono-qc">bitwire</code>、
+              <code className="font-mono-qc">Spamhaus DROP</code>）、Tor 出口、代理/VPN 特征、同{' '}
+              <code className="font-mono-qc">/24</code> 邻居污染与网络类型并叠加强硬上限（Hard
+              Cap），且遵守「独立信号源低于 2 条时标记证据不足、不出总分」的中立规则。
             </p>
             <div className="grid gap-1.5">
               {SCORING_TIERS.map((tier) => {
@@ -169,54 +301,59 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </div>
           </article>
 
-          {/* Card 2: Practical Reading Guide (Concrete Example + Next Steps) */}
+          {/* Card 2: Practical Reading Guide */}
           <article className="panel-surface p-5">
             <h3 className="font-serif-qc m-0 mb-2 text-[15.5px] font-bold">
-              为什么干净云机房能拿 85 分，AI 平台会标「接口已连通 · 机房出口」？
+              为什么干净云机房能拿 85 分，却不是住宅家宽 IP？
             </h3>
             <p
               className="m-0 mb-2.5 text-[12.5px] leading-[1.7]"
               style={{ color: 'var(--ink-secondary)' }}
             >
-              举个常见例子：一台刚开的 AWS / Google Cloud 主机本身没有恶意记录，纯净度分可以达到{' '}
+              一台刚开通且没有扫描滥用记录的云厂商 VPS，在没有任何黑名单命中时，
+              <code className="font-mono-qc">v1.3</code> 模型仅对数据中心（Datacenter）属性扣 15
+              分，因此 <strong style={{ color: 'var(--ink-primary)' }}>IP 纯净度</strong> 仍可达到{' '}
               <strong style={{ color: 'var(--ink-primary)' }}>85 分（纯净 · 低风险）</strong>
-              ，且实测可直连官方接口；但它属于数据中心机房 ASN，在 Claude、ChatGPT、Gemini 的网络风控眼里依然比普通家宽更容易触发人机验证。因此我们故意把「IP 自身纯净度」和「AI 平台实测连通与出口属性」拆开显示，既不误报高危，也不隐瞒机房特征。
+              。这说明该 IP 自身历史信誉良好，但因为它的 ASN
+              明确归属数据中心机房而非家庭宽带（ISP/住宅），在严格识别访客来源的在线服务上依然比普通住宅宽带更容易触发人机验证。
             </p>
             <p
               className="m-0 mb-2.5 text-[12.5px] leading-[1.7]"
               style={{ color: 'var(--ink-secondary)' }}
             >
-              实际排查时建议按顺序看三件事：先看出口 IP 是否命中黑名单、商业 VPN 或高污染邻居段；再看多站出口对照表里访问本站、AI 站点与 WebRTC 是否走了不同地址；最后按需要核对{' '}
-              <Link href="/claude" className="font-semibold underline underline-offset-3">
-                Claude
-              </Link>
-              、
-              <Link href="/chatgpt" className="font-semibold underline underline-offset-3">
-                ChatGPT
-              </Link>
-              、
-              <Link href="/gemini" className="font-semibold underline underline-offset-3">
-                Gemini
-              </Link>{' '}
-              专页或{' '}
-              <Link href="/cli" className="font-semibold underline underline-offset-3">
-                网页 vs 终端出口对比
-              </Link>
-              。
-            </p>
-            <p className="m-0 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-              所有检测均以客观网络信号为准；若发现某个 IP 分类或地区有误，欢迎直接前往{' '}
-              <Link href="/corrections" className="underline underline-offset-3">
+              做日常 <strong style={{ color: 'var(--ink-primary)' }}>IP 纯净度测试</strong>{' '}
+              时建议按三步阅读上方质检报告：先看「打分账单」是否命中高危黑名单或高污染{' '}
+              <code className="font-mono-qc">/24</code>{' '}
+              邻段；再看「原生 / 广播」与「多库归属地」是否存在跨区登记或地理分歧；最后核对「多站出口对照」与
+              WebRTC/DNS 是否漏出本地直连地址。若发现某个 IP 分类或定位存在偏差，欢迎随时前往{' '}
+              <Link href="/corrections" className="font-semibold underline underline-offset-3">
                 误判纠错页
               </Link>{' '}
-              提交校准样本。
+              提交核查样本，或在{' '}
+              <Link href="/methodology" className="font-semibold underline underline-offset-3">
+                公开评分方法
+              </Link>{' '}
+              对照完整源码常数。
             </p>
           </article>
         </div>
 
-        {/* 7 SSR FAQ Accordions (collapsed by default to reduce scroll fatigue; full SSR HTML kept for SEO) */}
+        {/* Diagram */}
+        <img
+          src="/images/ipqc-scoring-pipeline.webp"
+          width={1200}
+          height={480}
+          loading="lazy"
+          alt="IPQC 中文 IP 纯净度检测评分模型 v1.3 与三层独立判定流程图解"
+          className="mt-4 w-full rounded-xl border"
+          style={{ borderColor: 'var(--border-default)' }}
+        />
+
+        {/* 7 SSR FAQ Accordions */}
         <div className="mt-6">
-          <h3 className="font-serif-qc m-0 mb-3 text-[15.5px] font-bold">常见问题（FAQ）</h3>
+          <h3 className="font-serif-qc m-0 mb-3 text-[15.5px] font-bold">
+            IP 纯净度检测常见问题（FAQ）
+          </h3>
           <FaqAccordion items={HOME_FAQS} />
         </div>
       </section>

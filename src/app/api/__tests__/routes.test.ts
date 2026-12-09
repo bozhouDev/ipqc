@@ -262,12 +262,23 @@ describe('API route handlers & middleware integration', () => {
     expect(rootRule?.destination).toBe('/api/cli-text');
     expect(cliRule?.destination).toBe('/api/cli-text');
     const uaHas = rootRule?.has?.find((h) => h.type === 'header' && h.key === 'user-agent');
+    const uaMissing = rootRule?.missing?.find((m) => m.type === 'header' && m.key === 'user-agent');
     expect(uaHas && 'value' in uaHas ? uaHas.value : '').toBeTruthy();
-    const re = new RegExp(`^${uaHas && 'value' in uaHas ? uaHas.value : ''}$`);
-    expect(re.test('curl/8.7.1')).toBe(true);
-    expect(re.test('Wget/1.21.4')).toBe(true);
-    expect(re.test('HTTPie/3.2.2')).toBe(true);
-    expect(re.test('Mozilla/5.0 Chrome/131.0.0.0')).toBe(false);
+    expect(uaMissing && 'value' in uaMissing ? uaMissing.value : '').toBeTruthy();
+
+    const hasRe = new RegExp(`^${uaHas && 'value' in uaHas ? uaHas.value : ''}$`);
+    const missingRe = new RegExp(`^${uaMissing && 'value' in uaMissing ? uaMissing.value : ''}$`);
+    const matchesRewrite = (ua: string) => hasRe.test(ua) && !missingRe.test(ua);
+
+    expect(matchesRewrite('curl/8.7.1')).toBe(true);
+    expect(matchesRewrite('Wget/1.21.4')).toBe(true);
+    expect(matchesRewrite('HTTPie/3.2.2')).toBe(true);
+    expect(matchesRewrite('xh/0.22.2')).toBe(true);
+    expect(matchesRewrite('Go-http-client/2.0')).toBe(false);
+    expect(matchesRewrite('python-requests/2.31.0')).toBe(false);
+    expect(matchesRewrite('node-fetch/1.0')).toBe(false);
+    expect(matchesRewrite('Mozilla/5.0 Chrome/131.0.0.0')).toBe(false);
+    expect(matchesRewrite('Googlebot/2.1 (+http://www.google.com/bot.html)')).toBe(false);
 
     const curlReq = new NextRequest('https://ipqc.cc/cli?t=abcd1234', {
       headers: { 'user-agent': 'curl/8.7.1' },
@@ -285,5 +296,14 @@ describe('API route handlers & middleware integration', () => {
     const browserRes = middleware(browserLookupReq);
     expect(browserRes.headers.get('x-middleware-rewrite')).toBeNull();
     expect(browserRes.headers.get('x-robots-tag')).toBe('noindex, follow');
+
+    const claudeLookupReq = new NextRequest('https://ipqc.cc/claude?ip=45.76.1.1', {
+      headers: {
+        'user-agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+      },
+    });
+    const claudeLookupRes = middleware(claudeLookupReq);
+    expect(claudeLookupRes.headers.get('x-robots-tag')).toBe('noindex, follow');
+    expect(claudeLookupRes.headers.get('vary')).toBe('User-Agent');
   });
 });

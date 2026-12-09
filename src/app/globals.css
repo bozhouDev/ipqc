@@ -88,12 +88,12 @@
   --scan-glow: color-mix(in srgb, var(--active-vivid) 22%, transparent);
   --page-glow-strength: 13%;
 
-  /* Fonts — 纯无衬线现代排版（数字与 IP 用等宽数字无衬线，告别衬线感） */
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  /* Fonts — 纯无衬线现代排版（Inter / IBM Plex Mono 本地自托管 + 系统中文无衬线回退栈） */
+  --font-display: var(--font-inter), -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-serif: var(--font-display);
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
-  --font-code: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
+  --font-code: var(--font-ibm-plex-mono), "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace;
 
   /* Radii */
   --r-cert: 16px;
@@ -236,7 +236,7 @@ pre {
 }
 
 .font-display-num {
-  font-family: "Inter", var(--font-display);
+  font-family: var(--font-inter), var(--font-display);
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum", "cv11";
   letter-spacing: -0.045em;

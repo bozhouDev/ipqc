@@ -218,6 +218,7 @@ describe('export', () => {
     expect(md).toContain('公开规则 v1.3');
     expect(md).toContain('DB-IP');
     expect(md).toContain(PLATFORM_DISCLAIMER);
+    expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc)');
     expect(md).not.toContain('能用');
   });
 
@@ -323,6 +324,7 @@ describe('export', () => {
     expect(md).toContain('网页 420ms / API 3.20s（出口一致）');
     expect(md).toContain('多域名排障提示');
     expect(md).not.toContain('203.0.113.42');
+    expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc)');
     expect(md).not.toContain('能用');
 
     const summary = generateStructuredSummary(state);
@@ -390,6 +392,7 @@ describe('export', () => {
     expect(md).not.toContain('198.51.100.240');
     expect(md).toContain('203.0.113.***');
     expect(md).toContain('198.51.100.***');
+    expect(md).toContain('[ipqc.cc Claude IP 检测](https://ipqc.cc/claude)');
     expect(md).not.toContain('能用');
 
     // Even when maskPrimaryIp=false, secondary IP inside risk factor MUST stay masked
@@ -423,6 +426,7 @@ describe('export', () => {
 
     // Structured summary + highlights
     const summary = generateStructuredSummary(state, { focusPlatform: 'claude' });
+    expect(summary.sourceUrl).toBe('https://ipqc.cc/claude');
     expect(summary.focusedAssessment?.score).toBe(44);
     expect(summary.focusedAssessment?.banLikelihoodLabel).toBe('高风控风险');
     expect(summary.focusedAssessment?.topRiskFactors).toHaveLength(2);
@@ -430,5 +434,35 @@ describe('export', () => {
     expect(summary.focusedAssessment?.summary).not.toContain('198.51.100.240');
 
     expect(buildAiExportHighlights(state, 'gemini')).toBeNull();
+  });
+
+  it('points Markdown source link to focused platform path unless exporting plaintext primary-IP lookup', () => {
+    const claudeSelfMd = generateMarkdownCard(makeSampleState({ mode: 'self' }), {
+      siteUrl: 'https://ipqc.cc',
+      focusPlatform: 'claude',
+      maskPrimaryIp: false,
+    });
+    expect(claudeSelfMd).toContain('[ipqc.cc Claude IP 检测](https://ipqc.cc/claude)');
+
+    const chatgptMaskedLookupMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
+      siteUrl: 'https://ipqc.cc',
+      focusPlatform: 'chatgpt',
+      maskPrimaryIp: true,
+    });
+    expect(chatgptMaskedLookupMd).toContain('[ipqc.cc ChatGPT IP 检测](https://ipqc.cc/chatgpt)');
+    expect(chatgptMaskedLookupMd).not.toContain('/?ip=');
+
+    const geminiSelfMd = generateMarkdownCard(makeSampleState({ mode: 'self' }), {
+      siteUrl: 'https://ipqc.cc',
+      focusPlatform: 'gemini',
+    });
+    expect(geminiSelfMd).toContain('[ipqc.cc Gemini IP 检测](https://ipqc.cc/gemini)');
+
+    const plainLookupMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
+      siteUrl: 'https://ipqc.cc',
+      focusPlatform: 'claude',
+      maskPrimaryIp: false,
+    });
+    expect(plainLookupMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/?ip=203.0.113.42)');
   });
 });

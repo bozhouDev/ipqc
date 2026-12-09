@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  ClipboardCopy,
   Copy,
   Eye,
   EyeOff,
@@ -14,6 +15,8 @@ import {
   History,
   RefreshCw,
   Search,
+  Share2,
+  Terminal,
   X,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -47,6 +50,7 @@ import {
 } from '@/components/ui/theme-tokens';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { extractConciseScoreTags } from '@/lib/scoring/engine';
+import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 import type { FeedbackPlatform, FullScanState, IpReport, PlatformId } from '@/types/ipqc';
 
 export interface DedicatedRenderContext {
@@ -87,6 +91,14 @@ interface InspectionWorkbenchProps {
 
 type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
 
+const SSR_PLATFORM_LINKS: Array<{ id: PlatformId; name: string; href: string }> = [
+  { id: 'claude', name: 'Claude', href: '/claude' },
+  { id: 'chatgpt', name: 'ChatGPT', href: '/chatgpt' },
+  { id: 'gemini', name: 'Gemini', href: '/gemini' },
+];
+
+const SSR_SCALE_TICKS = ['100', '90', '80', '65', '50', '30', '0'] as const;
+
 const TONE_STYLE: Record<Tone, { color: string; background: string; dot: string }> = {
   ok: { color: 'var(--tone-ok)', background: 'var(--tone-ok-bg)', dot: 'var(--vivid-tier6)' },
   warn: { color: 'var(--tone-warn)', background: 'var(--tone-warn-bg)', dot: 'var(--vivid-tier3)' },
@@ -119,6 +131,7 @@ export function InspectionWorkbench({
     autoStart: true,
   });
 
+  const [mounted, setMounted] = useState(false);
   const [searchOpen, setSearchOpen] = useState(Boolean(initialLookupIp));
   const [searchInput, setSearchInput] = useState(initialLookupIp ?? '');
   const [inputError, setInputError] = useState<string | null>(null);
@@ -127,6 +140,10 @@ export function InspectionWorkbench({
   const [copiedIp, setCopiedIp] = useState(false);
   const [cliModalOpen, setCliModalOpen] = useState(false);
   const [detailsExpanded, setDetailsExpanded] = useState(!collapseDetailsByDefault);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   const isLookup = state.mode === 'lookup';
   const isScanning =
@@ -618,8 +635,8 @@ export function InspectionWorkbench({
             <button
               type="button"
               onClick={handleRetest}
-              disabled={isScanning}
-              aria-label={isScanning ? '检测中' : '重新检测'}
+              disabled={!mounted || isScanning}
+              aria-label={mounted && isScanning ? '检测中' : '重新检测'}
               className="lift-hover inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold disabled:cursor-default disabled:opacity-60 sm:px-3.5"
               style={{
                 background: 'var(--bg-glass)',
@@ -628,8 +645,12 @@ export function InspectionWorkbench({
                 backdropFilter: 'blur(8px)',
               }}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-              <span className="max-sm:hidden">{isScanning ? '检测中…' : '重新检测'}</span>
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${mounted && isScanning ? 'animate-spin' : ''}`}
+              />
+              <span className="max-sm:hidden">
+                {mounted && isScanning ? '检测中…' : '重新检测'}
+              </span>
             </button>
           </div>
         </section>
@@ -667,7 +688,10 @@ export function InspectionWorkbench({
 
         {/* ==================== Primary Result Card ==================== */}
         <div className="animate-rise-in" style={certStyleVars}>
-          <section className="cert-card-surface" data-nosnippet aria-label="IP 纯净度检测结果">
+          <section
+            className="cert-card-surface"
+            aria-label={focusPlatform ? `${heading}结果` : 'IP 纯净度检测结果'}
+          >
             {/* 2px streaming progress beam */}
             <div className="absolute inset-x-0 top-0 z-[2] h-[2px] overflow-hidden">
               <div
@@ -706,24 +730,39 @@ export function InspectionWorkbench({
                     </span>
                   )}
 
-                  <span
-                    className="inline-flex min-w-0 items-center gap-1.5 text-[12px]"
-                    style={{ color: 'var(--ink-muted)' }}
-                  >
-                    <span className="relative inline-flex h-1.5 w-1.5 shrink-0">
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ background: TONE_STYLE[statusLine.tone].dot }}
-                      />
-                      {isScanning ? (
+                  {mounted ? (
+                    <span
+                      data-nosnippet
+                      className="inline-flex min-w-0 items-center gap-1.5 text-[12px]"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      <span className="relative inline-flex h-1.5 w-1.5 shrink-0">
                         <span
-                          className="animate-radar-ring absolute -inset-[3px] rounded-full border"
-                          style={{ borderColor: 'var(--active-vivid)' }}
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ background: TONE_STYLE[statusLine.tone].dot }}
                         />
-                      ) : null}
+                        {isScanning ? (
+                          <span
+                            className="animate-radar-ring absolute -inset-[3px] rounded-full border"
+                            style={{ borderColor: 'var(--active-vivid)' }}
+                          />
+                        ) : null}
+                      </span>
+                      <span className="truncate">{statusLine.text}</span>
                     </span>
-                    <span className="truncate">{statusLine.text}</span>
-                  </span>
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      data-nosnippet
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ background: 'var(--vivid-tier0)' }}
+                      />
+                      <span className="skeleton-shimmer h-3.5 w-24 rounded" />
+                    </span>
+                  )}
 
                   {isLookup ? (
                     <button
@@ -739,8 +778,12 @@ export function InspectionWorkbench({
                 </div>
 
                 {/* Big IP (NEVER renders 127.0.0.1 / private IP in self mode!) */}
-                <div className="mt-1 flex min-w-0 items-center gap-1">
-                  {displayIpRaw ? (
+                <div className="mt-1 flex min-w-0 items-center gap-1" data-nosnippet>
+                  {!mounted ? (
+                    <div aria-hidden="true" className="flex items-center py-0.5">
+                      <span className="skeleton-shimmer h-[28px] w-48 rounded-md sm:h-[36px] sm:w-64" />
+                    </div>
+                  ) : displayIpRaw ? (
                     <p
                       className="font-mono-qc m-0 min-w-0 truncate text-[24px] leading-[1.2] font-bold tracking-[-0.02em] sm:text-[32px]"
                       style={{ color: 'var(--ink-primary)' }}
@@ -770,7 +813,7 @@ export function InspectionWorkbench({
                     </div>
                   )}
 
-                  {displayIpRaw ? (
+                  {mounted && displayIpRaw ? (
                     <div className="ml-1 inline-flex shrink-0 items-center gap-0.5">
                       <button
                         type="button"
@@ -805,10 +848,11 @@ export function InspectionWorkbench({
 
                 {/* Geo · ASN */}
                 <div
+                  data-nosnippet
                   className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13.5px] sm:text-[14px]"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
-                  {report ? (
+                  {mounted && report ? (
                     <>
                       <span className="break-words">
                         {countryCodeToFlag(report.geo.primary.countryCode)} {geoSummary}
@@ -824,12 +868,12 @@ export function InspectionWorkbench({
                         </span>
                       ) : null}
                     </>
-                  ) : isStageError ? (
+                  ) : mounted && isStageError ? (
                     <span className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
                       请检查网络连接，或直接在右侧输入任意公网 IP 查询
                     </span>
                   ) : (
-                    <div className="skeleton-shimmer mt-1 h-4 w-48 rounded" />
+                    <div aria-hidden="true" className="skeleton-shimmer mt-1 h-4 w-48 rounded" />
                   )}
                 </div>
 
@@ -977,13 +1021,47 @@ export function InspectionWorkbench({
                 })}
                 {!dedicatedRendersExport ? (
                   <div className="mt-4">
-                    <ExportActions
-                      scanState={state}
-                      isLookupMode={isLookup}
-                      disabled={!hasRealIpReport || isScanning}
-                      focusPlatform={focusPlatform}
-                      onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
-                    />
+                    {mounted ? (
+                      <ExportActions
+                        scanState={state}
+                        isLookupMode={isLookup}
+                        disabled={!hasRealIpReport || isScanning}
+                        focusPlatform={focusPlatform}
+                        onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
+                      />
+                    ) : (
+                      <div
+                        className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
+                        style={{ borderColor: 'var(--border-default)' }}
+                      >
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-4 text-[13px] font-semibold whitespace-nowrap opacity-45"
+                          style={{
+                            borderColor: 'var(--bg-inverse)',
+                            background: 'var(--bg-inverse)',
+                            color: 'var(--ink-inverse)',
+                          }}
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                          <span>分享结果</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-paper)',
+                            color: 'var(--ink-primary)',
+                          }}
+                        >
+                          <ClipboardCopy className="h-3.5 w-3.5" />
+                          <span>复制 Markdown 卡</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : null}
               </div>
@@ -994,25 +1072,138 @@ export function InspectionWorkbench({
                   className="border-b px-4 py-3.5 sm:px-5 sm:py-4.5 lg:col-start-1 lg:row-start-1 lg:border-r lg:border-b-0 lg:pb-2"
                   style={{ borderColor: 'var(--border-default)' }}
                 >
-                  <PrecisionGauge
-                    score={report?.score.value ?? null}
-                    grade={report?.score.grade ?? 'insufficient'}
-                    riskScore={report?.score.riskScore ?? null}
-                    riskLabel={report?.score.riskLabel}
-                    rangeLabel={report?.score.rangeLabel}
-                    loading={isStage0}
-                    error={isStageError}
-                    insufficient={Boolean(report?.score.insufficientEvidence)}
-                    loadingLabel={isLookup ? '查询中' : '识别中'}
-                    loadingHint={
-                      isLookup
-                        ? '正在查询目标 IP 的信誉库与归属记录…'
-                        : '正在识别公网出口并查询信誉库…'
-                    }
-                    basisTags={basisTags}
-                    actualBasis={actualBasis}
-                    onInspectScore={report ? scrollToScoreLedger : undefined}
-                  />
+                  {mounted ? (
+                    <div data-nosnippet>
+                      <PrecisionGauge
+                        score={report?.score.value ?? null}
+                        grade={report?.score.grade ?? 'insufficient'}
+                        riskScore={report?.score.riskScore ?? null}
+                        riskLabel={report?.score.riskLabel}
+                        rangeLabel={report?.score.rangeLabel}
+                        loading={isStage0}
+                        error={isStageError}
+                        insufficient={Boolean(report?.score.insufficientEvidence)}
+                        loadingLabel={isLookup ? '查询中' : '识别中'}
+                        loadingHint={
+                          isLookup
+                            ? '正在查询目标 IP 的信誉库与归属记录…'
+                            : '正在识别公网出口并查询信誉库…'
+                        }
+                        basisTags={basisTags}
+                        actualBasis={actualBasis}
+                        onInspectScore={report ? scrollToScoreLedger : undefined}
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex flex-col">
+                      <div className="flex items-center gap-3.5 sm:gap-4">
+                        <div
+                          aria-hidden="true"
+                          data-nosnippet
+                          className="relative h-[98px] w-[98px] shrink-0 sm:h-[108px] sm:w-[108px]"
+                        >
+                          <svg viewBox="0 0 132 132" className="h-full w-full overflow-visible">
+                            <circle
+                              cx="66"
+                              cy="66"
+                              r={54}
+                              fill="none"
+                              strokeWidth={10}
+                              strokeLinecap="round"
+                              strokeDasharray={`${54 * 2 * Math.PI * 0.75} ${54 * 2 * Math.PI}`}
+                              transform="rotate(135 66 66)"
+                              style={{ stroke: 'var(--gauge-track)' }}
+                            />
+                          </svg>
+                          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-0.5">
+                            <span className="skeleton-shimmer h-7 w-11 rounded-lg" />
+                            <span className="skeleton-shimmer mt-1.5 h-3 w-10 rounded" />
+                          </div>
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <span
+                            className="text-[11px] font-medium"
+                            style={{ color: 'var(--ink-muted)' }}
+                          >
+                            IP 纯净度
+                          </span>
+                          <div aria-hidden="true" data-nosnippet className="mt-1.5 space-y-2">
+                            <div className="skeleton-shimmer h-6 w-24 rounded-full" />
+                            <div className="skeleton-shimmer h-3.5 w-40 rounded" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="mt-3.5 border-t pt-3"
+                        style={{ borderColor: 'var(--border-hairline)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                          <span style={{ color: 'var(--ink-muted)' }}>6 档纯净度区间</span>
+                          <span
+                            aria-hidden="true"
+                            data-nosnippet
+                            className="skeleton-shimmer h-3 w-14 rounded"
+                          />
+                        </div>
+                        <div className="mt-2 grid grid-cols-6 gap-[3px]">
+                          {SCORING_TIERS.map((item) => {
+                            const visual = getTierMeta(item.grade);
+                            return (
+                              <div
+                                key={item.grade}
+                                className="h-[7px] rounded-[2px] first:rounded-l-full last:rounded-r-full"
+                                style={{ background: visual.vividVar, opacity: 0.22 }}
+                              />
+                            );
+                          })}
+                        </div>
+                        <div className="mt-1.5 grid grid-cols-6 gap-[3px] text-center leading-none">
+                          {SCORING_TIERS.map((item) => (
+                            <span
+                              key={item.grade}
+                              className="text-[10px] font-medium"
+                              style={{ color: 'var(--ink-muted)' }}
+                            >
+                              {item.shortLabel}
+                            </span>
+                          ))}
+                        </div>
+                        <div
+                          className="font-mono-qc tabular-nums-qc relative mt-1.5 h-3 text-[9.5px] leading-none"
+                          style={{ color: 'var(--ink-muted)' }}
+                          aria-hidden="true"
+                        >
+                          {SSR_SCALE_TICKS.map((tick, idx) => {
+                            if (idx === 0) {
+                              return (
+                                <span key={tick} className="absolute top-0 left-0">
+                                  {tick}
+                                </span>
+                              );
+                            }
+                            if (idx === SSR_SCALE_TICKS.length - 1) {
+                              return (
+                                <span key={tick} className="absolute top-0 right-0">
+                                  {tick}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span
+                                key={tick}
+                                className="absolute top-0 -translate-x-1/2"
+                                style={{ left: `${(idx / (SSR_SCALE_TICKS.length - 1)) * 100}%` }}
+                              >
+                                {tick}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Right column: Stage 3 Error Card OR Stage 0/1/2 Verdict + Progress/Findings + Platforms + Actions */}
@@ -1020,8 +1211,149 @@ export function InspectionWorkbench({
                   className="flex min-w-0 flex-col border-b px-4 py-4 sm:px-6 sm:py-5 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:border-b-0"
                   style={{ borderColor: 'var(--border-default)' }}
                 >
-                  {isStageError ? (
+                  {!mounted ? (
+                    <>
+                      <div className="mb-3.5" aria-hidden="true" data-nosnippet>
+                        <div className="space-y-2 py-0.5">
+                          <div className="skeleton-shimmer h-[22px] w-4/5 rounded-md" />
+                          <div className="skeleton-shimmer h-[18px] w-2/5 rounded-md opacity-75" />
+                        </div>
+                      </div>
+
+                      <div
+                        className="overflow-hidden rounded-xl border"
+                        style={{
+                          borderColor: 'var(--border-default)',
+                          background: 'var(--bg-elevated)',
+                        }}
+                      >
+                        <div
+                          className="flex items-center justify-between gap-3 border-b px-4 py-2.5 text-[14px] leading-normal"
+                          style={{ borderColor: 'var(--border-default)' }}
+                        >
+                          <span
+                            className="shrink-0 font-semibold whitespace-nowrap"
+                            style={{ color: 'var(--ink-primary)' }}
+                          >
+                            建议处理
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            data-nosnippet
+                            className="skeleton-shimmer h-3.5 w-14 rounded"
+                          />
+                        </div>
+                        <div
+                          aria-hidden="true"
+                          data-nosnippet
+                          className="flex flex-wrap items-center gap-1.5 px-3.5 py-3"
+                          style={{ background: 'var(--bg-paper)' }}
+                        >
+                          <span className="skeleton-shimmer h-6 w-16 rounded-full" />
+                          <span className="skeleton-shimmer h-6 w-20 rounded-full" />
+                          <span className="skeleton-shimmer h-6 w-18 rounded-full" />
+                          <span className="skeleton-shimmer h-6 w-20 rounded-full" />
+                          <span className="skeleton-shimmer h-6 w-18 rounded-full" />
+                        </div>
+                      </div>
+
+                      <div className="my-4" id="ai-row">
+                        <div className="mb-2.5 flex items-center justify-between gap-2">
+                          <span
+                            className="inline-flex items-center gap-1.5 text-[14px] font-semibold"
+                            style={{ color: 'var(--ink-secondary)' }}
+                          >
+                            <span>AI 平台</span>
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          {SSR_PLATFORM_LINKS.map((card) => (
+                            <Link
+                              key={card.id}
+                              href={
+                                initialLookupIp
+                                  ? `${card.href}?ip=${encodeURIComponent(initialLookupIp)}`
+                                  : card.href
+                              }
+                              className="lift-hover group relative flex flex-col gap-1.5 rounded-xl border px-3.5 py-3"
+                              style={{
+                                borderColor: 'var(--border-default)',
+                                background: 'var(--bg-elevated)',
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span
+                                  className="text-[15px] font-semibold"
+                                  style={{ color: 'var(--ink-primary)' }}
+                                >
+                                  {card.name}
+                                </span>
+                                <span
+                                  aria-hidden="true"
+                                  data-nosnippet
+                                  className="skeleton-shimmer h-[22px] w-14 rounded-full"
+                                />
+                              </div>
+                              <div
+                                aria-hidden="true"
+                                data-nosnippet
+                                className="skeleton-shimmer h-[19px] w-32 rounded"
+                              />
+                            </Link>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div
+                        className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
+                        style={{ borderColor: 'var(--border-default)' }}
+                      >
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-4 text-[13px] font-semibold whitespace-nowrap opacity-45"
+                          style={{
+                            borderColor: 'var(--bg-inverse)',
+                            background: 'var(--bg-inverse)',
+                            color: 'var(--ink-inverse)',
+                          }}
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                          <span>分享结果</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-paper)',
+                            color: 'var(--ink-primary)',
+                          }}
+                        >
+                          <ClipboardCopy className="h-3.5 w-3.5" />
+                          <span>复制 Markdown 卡</span>
+                        </button>
+                        {!isLookup ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="inline-flex h-9 items-center justify-center gap-2 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45 sm:ml-auto"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              background: 'var(--bg-paper)',
+                              color: 'var(--ink-primary)',
+                            }}
+                          >
+                            <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--ink-secondary)' }} />
+                            <span>网页 vs 终端出口对比</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </>
+                  ) : isStageError ? (
                     <div
+                      data-nosnippet
                       className="mb-4 flex flex-col gap-3 rounded-xl border p-4"
                       style={{
                         borderColor: 'color-mix(in srgb, var(--tone-warn) 32%, var(--border-default))',
@@ -1079,7 +1411,7 @@ export function InspectionWorkbench({
                     </div>
                   ) : (
                     <>
-                      <div className="mb-3.5">
+                      <div className="mb-3.5" data-nosnippet>
                         <VerdictHeadline
                           headline={effectiveHeadline}
                           loading={isStage0}
@@ -1087,14 +1419,16 @@ export function InspectionWorkbench({
                         />
                       </div>
 
-                      <ChecklistSection
-                        suggestions={hasRealIpReport ? state.suggestions : []}
-                        isScanning={isScanning}
-                        phase={state.phase}
-                        isLookupMode={isLookup}
-                        maskIp={maskIp}
-                        channelSteps={channelSteps}
-                      />
+                      <div data-nosnippet>
+                        <ChecklistSection
+                          suggestions={hasRealIpReport ? state.suggestions : []}
+                          isScanning={isScanning}
+                          phase={state.phase}
+                          isLookupMode={isLookup}
+                          maskIp={maskIp}
+                          channelSteps={channelSteps}
+                        />
+                      </div>
 
                       <PlatformStatusRow
                         platforms={state.platforms}
@@ -1107,13 +1441,15 @@ export function InspectionWorkbench({
                     </>
                   )}
 
-                  <ExportActions
-                    scanState={state}
-                    isLookupMode={isLookup}
-                    disabled={!hasRealIpReport || isScanning}
-                    focusPlatform={focusPlatform}
-                    onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
-                  />
+                  {mounted ? (
+                    <ExportActions
+                      scanState={state}
+                      isLookupMode={isLookup}
+                      disabled={!hasRealIpReport || isScanning}
+                      focusPlatform={focusPlatform}
+                      onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
+                    />
+                  ) : null}
                 </div>
 
                 {/* Fact table (mobile: below verdict/actions; desktop: left column under score) */}
@@ -1122,7 +1458,7 @@ export function InspectionWorkbench({
                   style={{ borderColor: 'var(--border-default)' }}
                 >
                   <dl className="m-0 grid gap-0">
-                    {facts.length > 0 ? (
+                    {mounted && facts.length > 0 ? (
                       facts.map((f, idx) => {
                         const st = TONE_STYLE[f.tone];
                         return (
@@ -1145,7 +1481,7 @@ export function InspectionWorkbench({
                             >
                               {f.k}
                             </dt>
-                            <dd className="m-0 flex min-w-0 justify-end">
+                            <dd className="m-0 flex min-w-0 justify-end" data-nosnippet>
                               <span
                                 className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-[2px] text-[11.5px] font-medium"
                                 style={{ background: st.background, color: st.color }}
@@ -1160,7 +1496,7 @@ export function InspectionWorkbench({
                           </motion.div>
                         );
                       })
-                    ) : isStageError ? (
+                    ) : mounted && isStageError ? (
                       ['网络类型', '归属登记', '黑名单', '匿名网络', '多库归属地'].map((label) => (
                         <div
                           key={label}
@@ -1170,7 +1506,11 @@ export function InspectionWorkbench({
                           <dt className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
                             {label}
                           </dt>
-                          <dd className="m-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                          <dd
+                            data-nosnippet
+                            className="m-0 text-[11.5px]"
+                            style={{ color: 'var(--ink-muted)' }}
+                          >
                             —
                           </dd>
                         </div>
@@ -1186,7 +1526,7 @@ export function InspectionWorkbench({
                           <dt className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
                             {label}
                           </dt>
-                          <dd className="m-0">
+                          <dd className="m-0" aria-hidden="true" data-nosnippet>
                             <span className="skeleton-shimmer block h-5 w-24 rounded-full" />
                           </dd>
                         </div>
@@ -1204,14 +1544,12 @@ export function InspectionWorkbench({
 
         {/* Optional Secondary Platform Panel */}
         {renderPlatformPanel ? (
-          <div className="mt-5" data-nosnippet>
-            {renderPlatformPanel(state, maskIp)}
-          </div>
+          <div className="mt-5">{renderPlatformPanel(state, maskIp)}</div>
         ) : null}
 
         {/* Full Details Section */}
         {collapseDetailsByDefault ? (
-          <div className="mt-6" data-nosnippet>
+          <div className="mt-6">
             <button
               type="button"
               onClick={() => setDetailsExpanded((v) => !v)}

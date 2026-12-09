@@ -1,31 +1,107 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { PageShell } from '@/components/layout/PageShell';
+import { JsonLd } from '@/components/seo/JsonLd';
+
+const PAGE_TITLE = '关于我们';
+const PAGE_DESCRIPTION =
+  '了解 IPQC（ipqc.cc）的创立初衷、中立无广告与不绑定代理商承诺、透明公开评分算法理念与网络检测技术边界。';
 
 export const metadata: Metadata = {
-  title: '关于我们',
-  description:
-    '了解 IPQC（ipqc.cc）的创立初衷、中立无广承诺、透明算法理念与技术边界。',
+  title: PAGE_TITLE,
+  description: PAGE_DESCRIPTION,
+  keywords: ['关于ipqc', 'ip纯净度检测站', '中立ip检测', '开源ip情报', 'ipqc'],
   alternates: {
     canonical: '/about',
   },
+  openGraph: {
+    type: 'website',
+    locale: 'zh_CN',
+    siteName: 'IPQC',
+    url: 'https://ipqc.cc/about',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: [
+      {
+        url: '/og/og-home.png',
+        width: 1200,
+        height: 630,
+        alt: '关于 IPQC 中文 IP 纯净度检测站',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: ['/og/og-home.png'],
+  },
+};
+
+const ABOUT_JSON_LD: Record<string, unknown> = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'BreadcrumbList',
+      '@id': 'https://ipqc.cc/about#breadcrumb',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: '首页',
+          item: 'https://ipqc.cc/',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: PAGE_TITLE,
+          item: 'https://ipqc.cc/about',
+        },
+      ],
+    },
+    {
+      '@type': 'WebPage',
+      '@id': 'https://ipqc.cc/about#webpage',
+      name: PAGE_TITLE,
+      description: PAGE_DESCRIPTION,
+      url: 'https://ipqc.cc/about',
+      inLanguage: 'zh-CN',
+      dateModified: '2026-12-09',
+      breadcrumb: {
+        '@id': 'https://ipqc.cc/about#breadcrumb',
+      },
+      isPartOf: {
+        '@id': 'https://ipqc.cc/#website',
+      },
+      publisher: {
+        '@id': 'https://ipqc.cc/#organization',
+      },
+    },
+  ],
 };
 
 export default function AboutPage() {
   return (
     <PageShell>
+      <JsonLd data={ABOUT_JSON_LD} />
       <div className="mx-auto max-w-[780px] py-6">
-        {/* Mandatory Draft Review Banner */}
-        <div
-          className="mb-5 rounded-[10px] border px-4 py-2.5 text-[12.5px] font-medium"
-          style={{
-            background: 'var(--tone-warn-bg)',
-            borderColor: 'color-mix(in srgb, var(--tone-warn) 38%, transparent)',
-            color: 'var(--ink-primary)',
-          }}
-        >
-          温馨提示：本页为草稿内容，<strong>上线前由站长最终审阅</strong>。
-        </div>
+        <nav aria-label="面包屑" className="mb-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+          <ol className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0">
+            <li>
+              <Link
+                href="/"
+                className="transition-colors hover:text-[var(--ink-primary)] hover:underline hover:underline-offset-3"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                首页
+              </Link>
+            </li>
+            <li aria-hidden="true">&gt;</li>
+            <li className="font-medium" style={{ color: 'var(--ink-primary)' }} aria-current="page">
+              {PAGE_TITLE}
+            </li>
+          </ol>
+        </nav>
 
         <h1 className="font-serif-qc m-0 text-[24px] leading-[1.25] font-bold sm:text-[28px]">
           关于 IPQC（ipqc.cc）

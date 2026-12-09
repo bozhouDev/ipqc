@@ -1,36 +1,113 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { PageShell } from '@/components/layout/PageShell';
+import { JsonLd } from '@/components/seo/JsonLd';
+
+const PAGE_TITLE = '使用条款';
+const PAGE_DESCRIPTION =
+  'IPQC 使用条款与免责声明：检测结果仅代表当前网络与 IP 层面的客观信号，不构成任何第三方平台账号安全或服务可用性担保。';
 
 export const metadata: Metadata = {
-  title: '使用条款',
-  description:
-    'IPQC 使用条款与免责声明：检测结果仅代表网络与 IP 层面的客观参考信号，不构成任何第三方平台账号安全或服务可用性担保。',
+  title: PAGE_TITLE,
+  description: PAGE_DESCRIPTION,
+  keywords: ['ipqc使用条款', 'ip检测免责声明', '网络诊断边界声明', '开源数据许可', 'ipqc'],
   alternates: {
     canonical: '/terms',
   },
+  openGraph: {
+    type: 'website',
+    locale: 'zh_CN',
+    siteName: 'IPQC',
+    url: 'https://ipqc.cc/terms',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: [
+      {
+        url: '/og/og-home.png',
+        width: 1200,
+        height: 630,
+        alt: 'IPQC 使用条款与免责声明',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: ['/og/og-home.png'],
+  },
+};
+
+const TERMS_JSON_LD: Record<string, unknown> = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'BreadcrumbList',
+      '@id': 'https://ipqc.cc/terms#breadcrumb',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: '首页',
+          item: 'https://ipqc.cc/',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: PAGE_TITLE,
+          item: 'https://ipqc.cc/terms',
+        },
+      ],
+    },
+    {
+      '@type': 'WebPage',
+      '@id': 'https://ipqc.cc/terms#webpage',
+      name: PAGE_TITLE,
+      description: PAGE_DESCRIPTION,
+      url: 'https://ipqc.cc/terms',
+      inLanguage: 'zh-CN',
+      dateModified: '2026-12-09',
+      breadcrumb: {
+        '@id': 'https://ipqc.cc/terms#breadcrumb',
+      },
+      isPartOf: {
+        '@id': 'https://ipqc.cc/#website',
+      },
+      publisher: {
+        '@id': 'https://ipqc.cc/#organization',
+      },
+    },
+  ],
 };
 
 export default function TermsPage() {
   return (
     <PageShell>
+      <JsonLd data={TERMS_JSON_LD} />
       <div className="mx-auto max-w-[780px] py-6">
-        {/* Mandatory Draft Review Banner */}
-        <div
-          className="mb-5 rounded-[10px] border px-4 py-2.5 text-[12.5px] font-medium"
-          style={{
-            background: 'var(--tone-warn-bg)',
-            borderColor: 'color-mix(in srgb, var(--tone-warn) 38%, transparent)',
-            color: 'var(--ink-primary)',
-          }}
-        >
-          温馨提示：本页为草稿内容，<strong>上线前由站长最终审阅</strong>。
-        </div>
+        <nav aria-label="面包屑" className="mb-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+          <ol className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0">
+            <li>
+              <Link
+                href="/"
+                className="transition-colors hover:text-[var(--ink-primary)] hover:underline hover:underline-offset-3"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                首页
+              </Link>
+            </li>
+            <li aria-hidden="true">&gt;</li>
+            <li className="font-medium" style={{ color: 'var(--ink-primary)' }} aria-current="page">
+              {PAGE_TITLE}
+            </li>
+          </ol>
+        </nav>
 
         <h1 className="font-serif-qc m-0 text-[24px] leading-[1.25] font-bold sm:text-[28px]">
           使用条款与免责声明
         </h1>
         <p className="font-mono-qc m-0 mt-1.5 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-          草稿日期：2026-12-09 · 适用站点：ipqc.cc
+          生效与更新日期：2026-12-09 · 适用站点：ipqc.cc
         </p>
 
         <div className="mt-6 space-y-5 text-[13.5px] leading-[1.78]" style={{ color: 'var(--ink-secondary)' }}>

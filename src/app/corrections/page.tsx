@@ -2,19 +2,88 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { CorrectionForm } from '@/components/corrections/CorrectionForm';
 import { PageShell } from '@/components/layout/PageShell';
+import { JsonLd } from '@/components/seo/JsonLd';
 import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
 
 interface CorrectionsPageProps {
   searchParams: Promise<{ ip?: string | string[] }>;
 }
 
+const PAGE_TITLE = '公开纠错与误判提交';
+const PAGE_DESCRIPTION =
+  '向 IPQC 提交 IP 归属地、网络类型或纯净度评分误判样本，并查看每一笔经核实的算法与数据集校准公开记录。';
+
 export const metadata: Metadata = {
-  title: '公开纠错与误判提交',
-  description:
-    '向 IPQC 直接提交 IP 归属、类型或评分误判线索，并查看每一笔经核实的算法与数据校准公开归档记录。',
+  title: PAGE_TITLE,
+  description: PAGE_DESCRIPTION,
+  keywords: ['ip误判纠错', 'ip归属地纠错', 'ip纯净度校准', 'ip类型反馈', 'ipqc'],
   alternates: {
     canonical: '/corrections',
   },
+  openGraph: {
+    type: 'website',
+    locale: 'zh_CN',
+    siteName: 'IPQC',
+    url: 'https://ipqc.cc/corrections',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: [
+      {
+        url: '/og/og-home.png',
+        width: 1200,
+        height: 630,
+        alt: 'IPQC 公开纠错与误判提交',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: ['/og/og-home.png'],
+  },
+};
+
+const CORRECTIONS_JSON_LD: Record<string, unknown> = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'BreadcrumbList',
+      '@id': 'https://ipqc.cc/corrections#breadcrumb',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: '首页',
+          item: 'https://ipqc.cc/',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: PAGE_TITLE,
+          item: 'https://ipqc.cc/corrections',
+        },
+      ],
+    },
+    {
+      '@type': 'WebPage',
+      '@id': 'https://ipqc.cc/corrections#webpage',
+      name: PAGE_TITLE,
+      description: PAGE_DESCRIPTION,
+      url: 'https://ipqc.cc/corrections',
+      inLanguage: 'zh-CN',
+      dateModified: '2026-12-09',
+      breadcrumb: {
+        '@id': 'https://ipqc.cc/corrections#breadcrumb',
+      },
+      isPartOf: {
+        '@id': 'https://ipqc.cc/#website',
+      },
+      publisher: {
+        '@id': 'https://ipqc.cc/#organization',
+      },
+    },
+  ],
 };
 
 const CALIBRATION_LOGS = [
@@ -59,7 +128,26 @@ export default async function CorrectionsPage({ searchParams }: CorrectionsPageP
 
   return (
     <PageShell>
+      <JsonLd data={CORRECTIONS_JSON_LD} />
       <div className="mx-auto max-w-[780px] py-6">
+        <nav aria-label="面包屑" className="mb-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+          <ol className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0">
+            <li>
+              <Link
+                href="/"
+                className="transition-colors hover:text-[var(--ink-primary)] hover:underline hover:underline-offset-3"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                首页
+              </Link>
+            </li>
+            <li aria-hidden="true">&gt;</li>
+            <li className="font-medium" style={{ color: 'var(--ink-primary)' }} aria-current="page">
+              {PAGE_TITLE}
+            </li>
+          </ol>
+        </nav>
+
         <div className="mb-6">
           <div
             className="font-mono-qc mb-1.5 text-[11px] font-semibold tracking-[0.06em] uppercase"

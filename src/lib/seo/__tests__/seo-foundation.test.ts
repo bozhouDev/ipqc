@@ -1,0 +1,231 @@
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { NextRequest } from 'next/server';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import robots from '@/app/robots';
+import sitemap from '@/app/sitemap';
+import { JsonLd } from '@/components/seo/JsonLd';
+import { FaqAccordion } from '@/components/ui/FaqAccordion';
+import { config as middlewareConfig, middleware } from '@/middleware';
+import nextConfig from '../../../../next.config';
+
+const require = createRequire(import.meta.url);
+const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destination.js') as {
+  matchHas: (
+    req: { headers: Record<string, string | undefined> },
+    query: Record<string, string | undefined>,
+    has?: Array<{ type: string; key?: string; value?: string }>,
+    missing?: Array<{ type: string; key?: string; value?: string }>,
+  ) => Record<string, string> | false;
+};
+
+describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
+  it('sitemap() emits exactly the 11 canonical static URLs with stable lastModified and no ?ip=', () => {
+    const entries = sitemap();
+    expect(entries).toHaveLength(11);
+
+    const expected = [
+      { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/claude', priority: 0.9, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/chatgpt', priority: 0.8, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/gemini', priority: 0.8, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/cli', priority: 0.8, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/methodology', priority: 0.6, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/changelog', priority: 0.6, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/corrections', priority: 0.6, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/about', priority: 0.3, changeFrequency: 'monthly' },
+      { url: 'https://ipqc.cc/privacy', priority: 0.3, changeFrequency: 'monthly' },
+      { url: 'https://ipqc.cc/terms', priority: 0.3, changeFrequency: 'monthly' },
+    ];
+
+    expect(entries.map((item) => item.url)).toEqual(expected.map((item) => item.url));
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      expect(entry.lastModified).toBe('2026-12-09');
+      expect(entry.priority).toBe(expected[i].priority);
+      expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
+      expect(entry.url).not.toContain('?ip=');
+      expect(entry.url).not.toContain('/api/');
+    }
+  });
+
+  it('robots() allows /, disallows /api/ and /_next/, points to sitemap, and never disallows /*?ip=', () => {
+    const result = robots();
+    expect(result.sitemap).toBe('https://ipqc.cc/sitemap.xml');
+
+    const rules = Array.isArray(result.rules) ? result.rules : [result.rules];
+    expect(rules).toHaveLength(1);
+    const rule = rules[0];
+    expect(rule.userAgent).toBe('*');
+    expect(rule.allow).toBe('/');
+    expect(rule.disallow).toEqual(['/api/', '/_next/']);
+
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('?ip=');
+  });
+
+  it('next.config beforeFiles rewrites only explicit CLI tools and lets crawlers/browsers/HTTP clients pass', async () => {
+    const rewrites = await nextConfig.rewrites?.();
+    const beforeFiles = Array.isArray(rewrites) ? rewrites : (rewrites?.beforeFiles ?? []);
+
+    const rootRule = beforeFiles.find((r) => r.source === '/');
+    const cliRule = beforeFiles.find((r) => r.source === '/cli');
+    expect(rootRule?.destination).toBe('/api/cli-text');
+    expect(cliRule?.destination).toBe('/api/cli-text');
+
+    for (const rule of [rootRule, cliRule]) {
+      expect(rule?.has?.length).toBeGreaterThan(0);
+      expect(rule?.missing?.length).toBeGreaterThan(0);
+
+      const matches = (ua: string) =>
+        Boolean(matchHas({ headers: { 'user-agent': ua } }, {}, rule?.has, rule?.missing));
+
+      // 显式 CLI 工具放行重写到 /api/cli-text
+      expect(matches('curl/8.7.1')).toBe(true);
+      expect(matches('curl')).toBe(true);
+      expect(matches('curl 8.7.1')).toBe(true);
+      expect(matches('Wget/1.21.4 (linux-gnu)')).toBe(true);
+      expect(matches('HTTPie/3.2.2')).toBe(true);
+      expect(matches('xh/0.22.2')).toBe(true);
+
+      // 非目标前缀或通用 HTTP 客户端必须返回完整 HTML
+      expect(matches('Go-http-client/2.0')).toBe(false);
+      expect(matches('python-requests/2.31.0')).toBe(false);
+      expect(matches('node-fetch/1.0')).toBe(false);
+      expect(matches('fetch/1.0')).toBe(false);
+      expect(matches('aria2/1.37.0')).toBe(false);
+      expect(matches('PowerShell/7.4.0')).toBe(false);
+      expect(matches('Invoke-WebRequest')).toBe(false);
+      expect(matches('lwp-request/6.67')).toBe(false);
+      expect(matches('libwww-perl/6.67')).toBe(false);
+      expect(matches('curling/1.0')).toBe(false);
+      expect(matches('my-custom-fetch-agent/1.0')).toBe(false);
+
+      // 搜索引擎、AI 爬虫、社交预览爬虫与浏览器必须通过 missing 放行
+      const allowedBotsAndBrowsers = [
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+        'Mozilla/5.0 (compatible; Bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+        'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; Google-InspectionTool/1.0;)',
+        'AdsBot-Google (+http://www.google.com/adsbot.html)',
+        'Baiduspider/2.0',
+        'YandexBot/3.0',
+        'DuckDuckBot/1.1',
+        'Slurp',
+        'Sogou web spider/4.0',
+        'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)',
+        'OAI-SearchBot/1.0',
+        'ClaudeBot/1.0',
+        'PerplexityBot/1.0',
+        'Meta-ExternalFetcher/1.0',
+        'facebookexternalhit/1.1',
+        'Twitterbot/1.0',
+        'LinkedInBot/1.0',
+        'TelegramBot (like TwitterBot)',
+        'WhatsApp/2.23.20.0',
+        'Slackbot-LinkExpanding 1.0',
+        'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
+        'Applebot/0.1',
+        'curl/8.7.1 (compatible; Googlebot/2.1)',
+      ];
+      for (const ua of allowedBotsAndBrowsers) {
+        expect(matches(ua)).toBe(false);
+      }
+    }
+  });
+
+  it('middleware covers all 5 core routes, enforces X-Robots-Tag on ?ip=, and scopes CLI cache headers', () => {
+    expect(middlewareConfig.matcher).toEqual(['/', '/claude', '/chatgpt', '/gemini', '/cli']);
+
+    const routes = ['/', '/claude', '/chatgpt', '/gemini', '/cli'];
+    for (const route of routes) {
+      const withIp = middleware(
+        new NextRequest(`https://ipqc.cc${route}?ip=1.1.1.1`, {
+          headers: { 'user-agent': 'Googlebot/2.1' },
+        }),
+      );
+      expect(withIp.headers.get('x-robots-tag')).toBe('noindex, follow');
+      expect(withIp.headers.get('vary')).toBe('User-Agent');
+
+      const withoutIp = middleware(
+        new NextRequest(`https://ipqc.cc${route}`, {
+          headers: { 'user-agent': 'Googlebot/2.1' },
+        }),
+      );
+      expect(withoutIp.headers.get('x-robots-tag')).toBeNull();
+      expect(withoutIp.headers.get('vary')).toBe('User-Agent');
+    }
+
+    // CLI client on / & /cli with ?ip= still preserves X-Robots-Tag: noindex, follow and private no-store
+    const curlLookup = middleware(
+      new NextRequest('https://ipqc.cc/?ip=1.1.1.1', {
+        headers: { 'user-agent': 'curl/8.7.1' },
+      }),
+    );
+    expect(curlLookup.headers.get('x-robots-tag')).toBe('noindex, follow');
+    expect(curlLookup.headers.get('cache-control')).toContain('no-store');
+    expect(curlLookup.headers.get('vary')).toBe('User-Agent');
+
+    // Go-http-client / python-requests on / should NOT get CLI private cache-control
+    const goClient = middleware(
+      new NextRequest('https://ipqc.cc/', {
+        headers: { 'user-agent': 'Go-http-client/2.0' },
+      }),
+    );
+    expect(goClient.headers.get('cache-control')).toBeNull();
+    expect(goClient.headers.get('vary')).toBe('User-Agent');
+  });
+
+  it('JsonLd escapes < to \\u003c and FaqAccordion wraps questions in <h3>', () => {
+    const jsonLdHtml = renderToStaticMarkup(
+      React.createElement(JsonLd, {
+        data: {
+          '@context': 'https://schema.org',
+          name: 'IPQC </script><script>alert(1)</script>',
+        },
+      }),
+    );
+    expect(jsonLdHtml).toContain('<script type="application/ld+json">');
+    expect(jsonLdHtml).not.toContain('</script><script>');
+    expect(jsonLdHtml).toContain('\\u003c/script>');
+
+    const faqHtml = renderToStaticMarkup(
+      React.createElement(FaqAccordion, {
+        items: [
+          { q: 'IP 纯净度怎么查？', a: '打开首页即可检测。' },
+          { q: '是否支持 IPv6？', a: '支持完整 IPv4 与 IPv6。' },
+        ],
+      }),
+    );
+    expect(faqHtml).toMatch(/<h3[^>]*class="m-0 font-inherit"[^>]*><button[^>]*>.*IP 纯净度怎么查？/);
+    expect(faqHtml).toContain('打开首页即可检测。');
+    expect(faqHtml).toContain('支持完整 IPv4 与 IPv6。');
+  });
+
+  it('public/llms.txt and IndexNow key file exist and follow compliance boundaries', () => {
+    const llmsPath = path.join(process.cwd(), 'public', 'llms.txt');
+    expect(fs.existsSync(llmsPath)).toBe(true);
+    const llms = fs.readFileSync(llmsPath, 'utf8');
+    expect(llms).toContain('https://ipqc.cc/');
+    expect(llms).toContain('https://ipqc.cc/claude');
+    expect(llms).toContain('https://ipqc.cc/chatgpt');
+    expect(llms).toContain('https://ipqc.cc/gemini');
+    expect(llms).toContain('https://ipqc.cc/cli');
+    expect(llms).toContain('https://ipqc.cc/methodology');
+    expect(llms).not.toContain('能用');
+    expect(llms).not.toContain('保证不封');
+    expect(llms).not.toContain('保活');
+
+    const publicFiles = fs.readdirSync(path.join(process.cwd(), 'public'));
+    const keyFiles = publicFiles.filter((name) => /^[0-9a-f]{32}\.txt$/.test(name));
+    expect(keyFiles).toHaveLength(1);
+    const keyContent = fs
+      .readFileSync(path.join(process.cwd(), 'public', keyFiles[0]), 'utf8')
+      .trim();
+    expect(keyContent).toBe(keyFiles[0].replace(/\.txt$/, ''));
+  });
+});

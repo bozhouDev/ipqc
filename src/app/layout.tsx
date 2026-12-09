@@ -1,7 +1,21 @@
 import type { Metadata, Viewport } from 'next';
+import { IBM_Plex_Mono, Inter } from 'next/font/google';
 import Script from 'next/script';
 import type { ReactNode } from 'react';
 import './globals.css';
+
+const inter = Inter({
+  subsets: ['latin'],
+  display: 'swap',
+  variable: '--font-inter',
+});
+
+const ibmPlexMono = IBM_Plex_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  display: 'swap',
+  variable: '--font-ibm-plex-mono',
+});
 
 const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'https://ipqc.cc';
 const umamiWebsiteId = process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID;
@@ -10,29 +24,45 @@ const umamiScriptUrl = process.env.NEXT_PUBLIC_UMAMI_SCRIPT_URL;
 export const metadata: Metadata = {
   metadataBase: new URL(baseUrl),
   title: {
-    default: 'IPQC · 中文 IP 纯净度检测与网络环境质检报告',
-    template: '%s | IPQC · IP 纯净度质检',
+    default: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
+    template: '%s | IPQC',
   },
   description:
-    '打开即出的中文 IP 纯净度质检站：全透明公开评分算法、家宽/机房与原生/广播判定、同 /24 邻居污染度、Claude / ChatGPT / Gemini 网络层检测、WebRTC / 时区 / 中文痕迹排查与网页终端出口联动对比。',
+    '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与 AI 平台风险。',
   keywords: [
     'ip纯净度',
     'ip纯净度检测',
+    'ip纯净度查询',
+    'ip纯净度测试',
     'ip检测',
-    'claude ip检测',
-    'chatgpt ip检测',
-    'gemini ip检测',
     '原生ip检测',
     '家宽机房检测',
+    'ip风险检测',
     'ipqc',
   ],
   openGraph: {
     type: 'website',
     locale: 'zh_CN',
     siteName: 'IPQC',
-    title: 'IPQC · 中文 IP 纯净度检测与网络环境质检报告',
+    url: 'https://ipqc.cc/',
+    title: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
     description:
-      '全透明公开评分算法，无广告、免验证，一眼看清 IP 纯净度、网络类型、环境暴露与怎么改。',
+      '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽/机房、原生/广播与传输泄露风险。',
+    images: [
+      {
+        url: '/og/og-home.png',
+        width: 1200,
+        height: 630,
+        alt: 'IPQC 中文 IP 纯净度检测与网络环境质检报告',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
+    description:
+      '全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽/机房、原生/广播与网络泄露风险。',
+    images: ['/og/og-home.png'],
   },
   alternates: {
     canonical: '/',
@@ -58,18 +88,12 @@ const THEME_INIT_SCRIPT = `(function(){try{var s=localStorage.getItem('ipqc-them
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="zh-CN" suppressHydrationWarning>
+    <html
+      lang="zh-CN"
+      className={`${inter.variable} ${ibmPlexMono.variable}`}
+      suppressHydrationWarning
+    >
       <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link
-          rel="preconnect"
-          href="https://fonts.gstatic.com"
-          crossOrigin="anonymous"
-        />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;600;700&display=swap"
-          rel="stylesheet"
-        />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen antialiased selection:bg-teal-200/60 dark:selection:bg-teal-500/30">

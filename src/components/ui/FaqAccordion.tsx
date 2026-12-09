@@ -37,22 +37,24 @@ export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionPr
               borderColor: 'var(--border-default)',
             }}
           >
-            <button
-              type="button"
-              onClick={() => toggle(idx)}
-              aria-expanded={isOpen}
-              className="flex w-full cursor-pointer items-center justify-between gap-2.5 px-4 py-3.5 text-left text-[13.5px] font-semibold transition-colors hover:bg-[var(--bg-elevated)]"
-              style={{ color: 'var(--ink-primary)' }}
-            >
-              <span>{item.q}</span>
-              <ChevronDown
-                className="h-4 w-4 shrink-0 transition-transform duration-220"
-                style={{
-                  color: 'var(--ink-muted)',
-                  transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)',
-                }}
-              />
-            </button>
+            <h3 className="m-0 font-inherit">
+              <button
+                type="button"
+                onClick={() => toggle(idx)}
+                aria-expanded={isOpen}
+                className="flex w-full cursor-pointer items-center justify-between gap-2.5 px-4 py-3.5 text-left text-[13.5px] font-semibold transition-colors hover:bg-[var(--bg-elevated)]"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                <span>{item.q}</span>
+                <ChevronDown
+                  className="h-4 w-4 shrink-0 transition-transform duration-220"
+                  style={{
+                    color: 'var(--ink-muted)',
+                    transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                  }}
+                />
+              </button>
+            </h3>
             <div className="accordion-grid" data-open={isOpen ? 'true' : 'false'}>
               <div className="accordion-inner">
                 <p

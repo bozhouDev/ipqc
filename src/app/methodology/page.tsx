@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { LiveDatasetStatus } from '@/components/methodology/LiveDatasetStatus';
 import { PageShell } from '@/components/layout/PageShell';
+import { JsonLd } from '@/components/seo/JsonLd';
 import { SAMPLE_IP_PRESETS, getTierMeta } from '@/components/ui/theme-tokens';
 import {
   AI_RISK_DISCLAIMER,
@@ -30,13 +31,112 @@ const AI_COLOR_TOKEN_STYLE: Record<
   critical: { tone: 'var(--tone-tier1)', bg: 'var(--tone-tier1-bg)', dot: 'var(--vivid-tier1)' },
 };
 
+const PAGE_TITLE = '公开评分方法与数据源说明';
+const PAGE_DESCRIPTION =
+  '完整公开 IPQC IP 纯净度评分模型 v1.3 与 AI 环境评估 ai-v1.0：加权扣分细则、硬上限封顶规则、证据不足不出分原则、原生/广播判定及开源数据许可。';
+
 export const metadata: Metadata = {
-  title: '评分方法与公开算法说明',
-  description:
-    '完整公开 IPQC 的 IP 纯净度评分模型、加权扣分细则、硬上限触发条件、证据不足规则、原生/广播判定方式与合规开源数据源许可清单。',
+  title: PAGE_TITLE,
+  description: PAGE_DESCRIPTION,
+  keywords: [
+    'ip纯净度评分算法',
+    'ip纯净度模型',
+    'ip风险评分规则',
+    'ai环境风控评估',
+    'rir原生ip判定',
+    '开源ip数据源',
+    'ipqc',
+  ],
   alternates: {
     canonical: '/methodology',
   },
+  openGraph: {
+    type: 'article',
+    locale: 'zh_CN',
+    siteName: 'IPQC',
+    url: 'https://ipqc.cc/methodology',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: [
+      {
+        url: '/og/og-home.png',
+        width: 1200,
+        height: 630,
+        alt: 'IPQC 公开评分方法与数据源说明',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${PAGE_TITLE} | IPQC`,
+    description: PAGE_DESCRIPTION,
+    images: ['/og/og-home.png'],
+  },
+};
+
+const METHODOLOGY_JSON_LD: Record<string, unknown> = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'BreadcrumbList',
+      '@id': 'https://ipqc.cc/methodology#breadcrumb',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: '首页',
+          item: 'https://ipqc.cc/',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: PAGE_TITLE,
+          item: 'https://ipqc.cc/methodology',
+        },
+      ],
+    },
+    {
+      '@type': 'TechArticle',
+      '@id': 'https://ipqc.cc/methodology#article',
+      headline: PAGE_TITLE,
+      description: PAGE_DESCRIPTION,
+      url: 'https://ipqc.cc/methodology',
+      mainEntityOfPage: {
+        '@type': 'WebPage',
+        '@id': 'https://ipqc.cc/methodology',
+      },
+      image: {
+        '@type': 'ImageObject',
+        url: 'https://ipqc.cc/og/og-home.png',
+        width: 1200,
+        height: 630,
+      },
+      inLanguage: 'zh-CN',
+      datePublished: '2026-12-09',
+      dateModified: '2026-12-09',
+      author: {
+        '@type': 'Organization',
+        '@id': 'https://ipqc.cc/#organization',
+        name: 'IPQC',
+        url: 'https://ipqc.cc/',
+      },
+      publisher: {
+        '@type': 'Organization',
+        '@id': 'https://ipqc.cc/#organization',
+        name: 'IPQC',
+        url: 'https://ipqc.cc/',
+        logo: {
+          '@type': 'ImageObject',
+          url: 'https://ipqc.cc/icon-512.png',
+          width: 512,
+          height: 512,
+        },
+      },
+      isPartOf: {
+        '@id': 'https://ipqc.cc/#website',
+      },
+    },
+  ],
 };
 
 const GROUP_SECTIONS: Array<{
@@ -69,7 +169,26 @@ const GROUP_SECTIONS: Array<{
 export default function MethodologyPage() {
   return (
     <PageShell>
+      <JsonLd data={METHODOLOGY_JSON_LD} />
       <div className="mx-auto max-w-[900px] py-6">
+        <nav aria-label="面包屑" className="mb-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+          <ol className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0">
+            <li>
+              <Link
+                href="/"
+                className="transition-colors hover:text-[var(--ink-primary)] hover:underline hover:underline-offset-3"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                首页
+              </Link>
+            </li>
+            <li aria-hidden="true">&gt;</li>
+            <li className="font-medium" style={{ color: 'var(--ink-primary)' }} aria-current="page">
+              {PAGE_TITLE}
+            </li>
+          </ol>
+        </nav>
+
         <div className="mb-6">
           <div
             className="font-mono-qc mb-1.5 text-[11px] font-semibold tracking-[0.06em] uppercase"

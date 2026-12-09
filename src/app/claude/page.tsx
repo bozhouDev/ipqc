@@ -1,7 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ClaudeWorkbench } from '@/components/inspector/AiPlatformWorkbenches';
+import {
+  ClaudeWorkbench,
+  SiblingPlatformLinks,
+} from '@/components/inspector/AiPlatformWorkbenches';
 import { PageShell } from '@/components/layout/PageShell';
+import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
 
@@ -17,44 +21,149 @@ export async function generateMetadata({
   const extracted = rawIp ? extractIpFromUserInput(rawIp)?.ip : null;
 
   if (extracted || (rawIp && rawIp.trim())) {
+    const cleanIp = extracted || rawIp!.trim();
     return {
-      title: `Claude 综合环境与 IP 专检 · ${extracted || rawIp!.trim()}`,
-      description: `查看 ${extracted || rawIp!.trim()} 在 Claude 网络层面的地区合规性、出口信誉与综合环境风控诊断结果。`,
+      title: `Claude IP 检测 · ${cleanIp}`,
+      description: `查看 ${cleanIp} 在 Claude 网络层面的地区合规性、出口信誉与 9 维综合环境风控诊断结果。`,
       robots: { index: false, follow: true },
       alternates: { canonical: '/claude' },
     };
   }
 
   return {
-    title: 'Claude 综合环境检测与风控风险排查',
+    title: {
+      absolute: 'Claude IP 检测 - Claude AI IP 纯净度与封号风险排查 | IPQC',
+    },
     description:
-      '专为 Claude 与 Claude Code 用户打造的综合环境与风控检测页：实测 4 域名出口与耗时、9 维整体环境核查（地区、IP 信誉、DNS、WebRTC、IPv6、时区语言、浏览器自洽与 7 日稳定性）、5 档风控评估与网页/终端出口联动对比。',
+      '免费在线 Claude IP 检测与环境风控排查：实测多域名出口与耗时，查清 IP 纯净度、家宽/机房、原生/广播、同 /24 污染，并对比网页与 Claude Code 终端出口。',
+    keywords: [
+      'claude ip检测',
+      'claude检测',
+      'claude环境检测',
+      'claude ai ip 风险检测',
+      'claude封号检测',
+      'claude code ip检测',
+      'claude中国人检测',
+      'claude ip纯净度检测',
+      'ipqc',
+    ],
     alternates: { canonical: '/claude' },
+    openGraph: {
+      type: 'website',
+      locale: 'zh_CN',
+      siteName: 'IPQC',
+      url: 'https://ipqc.cc/claude',
+      title: 'Claude IP 检测 - Claude AI IP 纯净度与封号风险排查 | IPQC',
+      description:
+        '一键实测 Claude 4 域名出口与 9 维环境风控：查清 IP 纯净度、家宽/机房、原生/广播、DNS/WebRTC 泄露及网页 vs Claude Code 终端出口一致性。',
+      images: [
+        {
+          url: '/og/og-claude.png',
+          width: 1200,
+          height: 630,
+          alt: 'IPQC Claude IP 检测与 9 维环境风控专检',
+        },
+      ],
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: 'Claude IP 检测 - Claude AI IP 纯净度与封号风险排查 | IPQC',
+      description:
+        '一键实测 Claude 4 域名出口、9 维环境风控与网页 vs Claude Code 终端出口一致性。',
+      images: ['/og/og-claude.png'],
+    },
   };
 }
 
 const CLAUDE_FAQS: FaqEntry[] = [
   {
-    q: 'Claude 综合环境分（0–100）与 5 档风控等级是怎么算出来的？',
-    a: '综合环境分从 100 分起算，结合 Anthropic 平台特点，综合评估地区合规、出口 IP 类型与黑名单、同 /24 邻居与 ASN 污染、多域名与终端出口一致性、DNS/WebRTC/IPv6 传输泄露、浏览器环境自洽度及 7 日出口稳定性共 9 个维度，并在命中受限地区、Tor 或高危黑名单时施加硬上限封顶，最终映射为「环境自然 · 极低风控风险」至「极高封号/风控风险」共 5 档。所有权重均公开在评分方法页。',
+    q: 'Claude IP 检测主要看哪几项？怎么判断当前 IP 适不适合用 Claude？',
+    a: '完整的 Claude IP 检测不能只看归属国。本页从 100 分起算，结合 Anthropic 平台特点评估地区合规、出口 IP 纯净度与家宽/机房类型、同 /24 邻居与 ASN 污染、4 个核心域名实测（claude.ai、api.anthropic.com、控制台等）、DNS/WebRTC/IPv6 泄露、时区语言自洽度、7 日出口稳定性以及网页与 Claude Code 终端出口一致性共 9 个维度，并映射为 5 档风控等级（从「环境自然 · 极低风控风险」到「极高受限风险」）。',
   },
   {
-    q: '为什么浏览器请求 api.anthropic.com 返回 401 反而代表「地区可访问信号」？',
-    a: '因为我们在检测时不传递任何 API Key。如果当前出口 IP 处于 Anthropic 支持地区且未被边缘防火墙拦截，请求会顺利通过区域检查并到达认证层，服务器便会返回标准的 HTTP 401（缺少鉴权凭证）；反之若返回 403，则说明在网络层已触发地区限制或边缘风控拦截。',
+    q: '为什么探测 api.anthropic.com 返回 401 反而属于「地区可访问」信号？',
+    a: '因为我们在浏览器端发送的是不带任何 API Key 的公开只读请求。当出口 IP 位于 Anthropic 支持地区且通过边缘防火墙时，请求会顺利抵达平台认证层并返回标准的 HTTP 401（缺少鉴权凭证）；反之若返回 403，则说明网络层已触发地区限制或边缘风控拦截。',
   },
   {
-    q: 'Claude 网页端显示正常，为什么 Claude Code 命令行仍然被拒？',
-    a: '这是桌面端开发者最高频的隐蔽问题：浏览器和终端进程往往读取不同的系统网络路径，导致网页走了支持的海外出口，终端却落回了不受支持的地区或高风险公共段。使用本页内嵌的「网页 vs 终端出口联动」即可在 10 秒内验证两边是否一致，且结果会实时参与上方综合环境分计算。',
+    q: 'Claude 封号前，IP 与环境通常有哪些高危信号？',
+    a: '最常见的高危特征包括：命中 Tor 出口或高危黑名单（触发硬上限封顶）、出口频繁在多国或高复用脏机房段间跳变、海外 STUN 或 DNS 出现跨区泄露、浏览器存在自动化控制特征，以及网页端与 Claude Code 命令行落到不同国家出口。建议按上方核查列表逐项把严重告警项先处理干净。',
   },
   {
-    q: '中文系统用户配合干净海外住宅宽带，会被误判成高风控风险吗？',
-    a: '不会。很多海外华人与双语开发者日常就使用中文系统与浏览器。本页对正常中文界面、国内 STUN 分流保持温和克制——国内 STUN 分流仅作提示（0 扣分），时区与语言对齐差异严格限制总扣分上限且绝不触发红牌，不会把正常中文用户误判为高危。真正重权重的是受限地区、黑名单、商业 VPN、国外 STUN 泄露、DNS 泄露以及设备内部时钟或自动化特征矛盾。',
+    q: 'Claude Code 终端的 IP 检测和网页端有什么区别？',
+    a: '桌面端开发者最常遇到「网页打开正常、终端 Claude Code 报错」的割裂情况，本质是浏览器和命令行进程读取了不同的网络路由。使用本页内嵌的只读终端联动命令，可直接核对两边访问本站的出口是否一致，并额外验证终端侧直连 api.anthropic.com 是返回 401 还是 403。',
   },
   {
-    q: '网页检测和桌面端排查有什么边界？满分是否代表绝对不会封号？',
-    a: '绝不能划等号。浏览器端可以客观观测出口 IP、多域名路由、DNS/WebRTC/IPv6、时区语言、定位权限与浏览器指纹自洽性；但本机 .claude/ 本地配置与残留文件、系统级定位开关、账号注册邮箱信誉、手机号验证、绑卡发卡行地区与实际对话行为均属于网页不可见的范畴。本页评估仅代表当前网络与浏览器环境层面的风控风险，不构成不封号保证。',
+    q: '中文系统配合干净的海外家宽 IP，会被识别成高风险吗？',
+    a: '不会。正常使用中文浏览器、中文时区或国内域名直连分流时，IPQC 不会把这些正常双语使用特征打成高危（国内 STUN 仅做提示、0 扣分）。真正重扣分的是受限地区、黑名单、商业 VPN、高污染网段、海外 STUN 泄露与浏览器自洽矛盾。',
+  },
+  {
+    q: '怎么看我的出口 IP 是原生家宽还是机房广播 IP？',
+    a: '在页面结果区与明细中，我们结合 ipverse、origin-asn、detect-radar 等离线数据集判定家宽（ISP/住宅）与机房（Hosting）属性，并通过五大 RIR delegated 登记文件对比登记国与地理定位国是否一致来识别跨区广播段。你也可以随时回到 IP 纯净度检测首页查看完整的六档纯净度账单。',
+  },
+  {
+    q: 'Claude IP 检测拿了高分，就能保证一定不触发验证或封号吗？',
+    a: '不能。任何网络与浏览器层面的检测都只代表当前出口 IP 与环境本身的风险水平；账号注册邮箱信誉、手机号验证、绑卡发卡行地区、账单信息以及日常交互行为均在网页不可见范围内，高分不构成不封号保证。',
   },
 ];
+
+const CLAUDE_JSON_LD: Record<string, unknown> = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'BreadcrumbList',
+      '@id': 'https://ipqc.cc/claude#breadcrumb',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: 'IP 纯净度检测',
+          item: 'https://ipqc.cc/',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'Claude IP 检测',
+          item: 'https://ipqc.cc/claude',
+        },
+      ],
+    },
+    {
+      '@type': 'WebApplication',
+      '@id': 'https://ipqc.cc/claude#app',
+      name: 'IPQC Claude IP 检测与 9 维风控排查工具',
+      url: 'https://ipqc.cc/claude',
+      applicationCategory: 'UtilitiesApplication',
+      operatingSystem: 'Web',
+      inLanguage: 'zh-CN',
+      isAccessibleForFree: true,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'CNY',
+      },
+      featureList: [
+        'Claude 4 核心域名出口与耗时实测',
+        'api.anthropic.com 认证层 401/403 网络探测',
+        '9 维综合环境核查与 5 档风控等级（ai-v1.0）',
+        '网页 vs Claude Code 终端出口只读联动对比',
+        'DNS / WebRTC / IPv6 传输泄露与 7 日稳定性核验',
+      ],
+      isPartOf: { '@id': 'https://ipqc.cc/#website' },
+    },
+    {
+      '@type': 'FAQPage',
+      '@id': 'https://ipqc.cc/claude#faq',
+      mainEntity: CLAUDE_FAQS.map((item) => ({
+        '@type': 'Question',
+        name: item.q,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.a,
+        },
+      })),
+    },
+  ],
+};
 
 export default async function ClaudePage({ searchParams }: ClaudePageProps) {
   const params = await searchParams;
@@ -63,66 +172,190 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
 
   return (
     <PageShell>
+      <JsonLd data={CLAUDE_JSON_LD} />
+
+      <nav
+        aria-label="面包屑"
+        className="flex items-center gap-1.5 pt-3 -mb-1 text-[12px] sm:pt-4 sm:-mb-3"
+        style={{ color: 'var(--ink-muted)' }}
+      >
+        <Link href="/" className="transition-colors hover:text-[var(--ink-primary)]">
+          首页
+        </Link>
+        <span aria-hidden="true">/</span>
+        <span style={{ color: 'var(--ink-secondary)' }}>Claude IP 检测</span>
+      </nav>
+
       <ClaudeWorkbench initialLookupIp={lookupIp} />
 
       {/* Differentiated SSR Diagnostic Guide for Claude */}
       <section
         className="mt-10 border-t pt-7"
         style={{ borderColor: 'var(--border-default)' }}
-        aria-label="Claude 综合环境与风控排查说明"
+        id="guide"
+        aria-label="Claude IP 检测与风控排查说明"
       >
         <h2 className="font-serif-qc m-0 text-[18px] font-bold sm:text-[20px]">
-          Claude 综合环境排查指南：9 维核查、5 档风控与网页检测边界
+          Claude IP 检测怎么看？9 维风控、5 档分级与家宽/机房区别
         </h2>
+
+        <p
+          className="m-0 mt-3 text-[13px] leading-[1.75]"
+          style={{ color: 'var(--ink-secondary)' }}
+        >
+          一次可靠的 <strong style={{ color: 'var(--ink-primary)' }}>Claude IP 检测</strong>
+          （也常搜作 <strong style={{ color: 'var(--ink-primary)' }}>Claude AI IP 风险检测</strong>{' '}
+          或 <strong style={{ color: 'var(--ink-primary)' }}>Claude 环境检测</strong>
+          ），绝不只是把出口 IP 拿去查一次静态国家表。IPQC 基于公开透明的{' '}
+          <code className="font-mono-qc">ai-v1.0</code> 模型，针对 Anthropic 的访问链路同步核查{' '}
+          <strong style={{ color: 'var(--ink-primary)' }}>4 个核心域名真实响应与耗时</strong>、
+          <strong style={{ color: 'var(--ink-primary)' }}>9 维浏览器与传输环境</strong>，并输出
+          0–100 综合环境分与 5 档风控等级（每笔扣分均可前往{' '}
+          <Link href="/methodology" className="font-semibold underline underline-offset-3">
+            公开评分方法
+          </Link>{' '}
+          核对常数），助你在登录前先完成完整网络层质检。
+        </p>
+
+        <img
+          src="/images/claude-ip-check-flow.webp"
+          width={1200}
+          height={460}
+          loading="lazy"
+          alt="Claude IP 检测 9 维环境核查与 Claude Code 网页终端出口联动示意图"
+          className="mt-4 w-full rounded-xl border"
+          style={{ borderColor: 'var(--border-default)' }}
+        />
 
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
             <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
-              为什么只查单一 IP 归属国远远不够？
+              为什么做 Claude IP 检测不能只查归属国？家宽、机房与广播段差异
             </h3>
-            <p className="m-0 mb-2.5" style={{ color: 'var(--ink-secondary)' }}>
-              多数传统检测页仅把一个 IP 拿去比对静态国家表，就草率给出“支持”结论。但在实际使用 Claude 与 Claude Code 时，风控信号往往来自多个维度的叠加：访问{' '}
-              <code className="font-mono-qc">claude.ai</code>、
-              <code className="font-mono-qc">api.anthropic.com</code> 与控制台是否落在不同出口；IPv6 双栈或本地 DNS 解析是否落在受限地区；所属机房网段同 /24 邻居是否存在密集黑名单；以及近期出口 IP 是否在多国或机房段间频繁跳变。
-            </p>
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
-              IPQC 将上述 9 项可验证维度整合为透明的 0–100 综合环境分与 5 档风控等级（每项扣分与硬上限均可逐条核对），详细算法可直接参阅{' '}
-              <Link href="/methodology" className="font-semibold underline underline-offset-3">
-                公开评分方法
-              </Link>
-              。
+              同样显示为「美国」的 Claude IP，在风控层面的稳定性差距极大。第一看
+              <strong style={{ color: 'var(--ink-primary)' }}>网络类型</strong>
+              ：家庭住宅宽带（ISP/家宽）在 ASN
+              和用户画像上更贴近真实个人设备，而公共云数据中心（机房 IP）即使自身纯净度达到
+              80+ 分，由于 ASN 特征明显且容易被多人复用，仍然更容易触发额外校验；第二看
+              <strong style={{ color: 'var(--ink-primary)' }}>原生与广播</strong>
+              ：通过五大 RIR
+              登记库与地理定位交叉比对，跨区广播段或被多层代理商转租的网段更容易出现地区识别滞后；第三看
+              <strong style={{ color: 'var(--ink-primary)' }}>同 /24 邻居污染与双栈一致性</strong>
+              ：同网段存在密集黑名单扫描节点，或{' '}
+              <code className="font-mono-qc">claude.ai</code>、
+              <code className="font-mono-qc">api.anthropic.com</code>、控制台及 IPv6
+              落到不同国家出口，都会显著拉升风控风险分。
             </p>
           </article>
 
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
             <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
-              客观区分「网页可观测信号」与「桌面 / 账号侧边界」
+              Claude 封号前与触发验证时，网络与 IP 有哪些共同风险特征？
+            </h3>
+            <p className="m-0 mb-2" style={{ color: 'var(--ink-secondary)' }}>
+              围绕用户高频关心的{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>Claude 封号风险检测</strong>{' '}
+              需求，我们对公开案例与网络层拦截信号做了长期归因，以下 4 类高危特征最常见于异常校验前夕：
+            </p>
+            <ol
+              className="m-0 mb-2.5 list-decimal space-y-1.5 pl-4.5"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>
+                  命中公开黑名单、Tor 或商业 VPN 共享出口
+                </strong>
+                ：属于 <code className="font-mono-qc">ai-v1.0</code> 中的硬封顶（Hard
+                Cap）项，极易直接触发边缘 403 拒绝；
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>多域名与多路径出口分裂</strong>
+                ：例如网页端进入支持区，而认证接口或静默心跳落在高危段或受限地区；
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>
+                  海外 STUN WebRTC 泄露与 DNS 泄露
+                </strong>
+                ：当页面通过海外 STUN 节点拿到非预期候选地址，或 DNS
+                递归解析落回不一致地区时，环境自洽度会急剧下降；
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>
+                  7 日出口高频跳变与浏览器自动化特征
+                </strong>
+                ：短时间内在多个跨洲机房段频繁切换，或浏览器暴露异常自动化标记与底层时钟矛盾。
+              </li>
+            </ol>
+            <p className="m-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
+              需要严格说明的是，<strong style={{ color: 'var(--ink-secondary)' }}>Claude IP 检测</strong>{' '}
+              仅客观反映当前网络与浏览器环境层面的风控风险；账号注册邮箱、手机验证、支付卡发卡行与实际对话使用行为不在网络检测覆盖范围内，任何工具都不能提供不封号保证。
+            </p>
+          </article>
+
+          <article className="panel-surface p-5 text-[13px] leading-[1.75]">
+            <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
+              Claude Code 的 IP 检测怎么查（网页 vs 终端出口联动对比）
             </h3>
             <p className="m-0 mb-2.5" style={{ color: 'var(--ink-secondary)' }}>
-              排查异常验证或风控拦截时，建议先借助本页确认所有网页侧可观测信号，再按需核对本机与账号侧因素：
+              许多传统在线工具在页面上提示「无法读取本地命令行出口」，导致大量开发者踩进同一个坑：
+              <strong style={{ color: 'var(--ink-primary)' }}>
+                浏览器访问 Claude 网页正常，但本机终端里的 Claude Code 依然报错或触发地区限制
+              </strong>
+              。原因是桌面浏览器通常走系统网络设置，而终端里的 CLI 进程、脚本与{' '}
+              <code className="font-mono-qc">curl</code>{' '}
+              可能走了另一条底层路由或未命中相同环境变量。
             </p>
-            <ul className="m-0 list-disc space-y-1.5 pl-4.5" style={{ color: 'var(--ink-secondary)' }}>
-              <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>网页可直接核验（本页覆盖）</strong>：三路径出口对比、4 个 Claude 核心域名实测、IP 类型与同 /24 污染、DNS/WebRTC/IPv6、时区与语言对齐、浏览器定位权限与自动化特征、本机 7 日出口稳定性，以及{' '}
-                <Link href="/cli" className="font-semibold underline underline-offset-3">
-                  网页 vs 终端出口联动
-                </Link>
-                ；
-              </li>
-              <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>本机与账号侧因素（网页不可见）</strong>：桌面端本地{' '}
-                <code className="font-mono-qc">.claude/</code> 配置与会话缓存、操作系统级定位服务状态、账号注册与历史风控记录、发卡行与账单地址一致性。
-              </li>
-            </ul>
+            <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
+              本页内嵌的「
+              <Link href="/cli" className="font-semibold underline underline-offset-3">
+                网页 vs 终端出口联动
+              </Link>
+              」就是为 <strong style={{ color: 'var(--ink-primary)' }}>Claude Code IP 检测</strong>{' '}
+              设计的只读排查工具：在网页一键生成 2 分钟有效的临时命令（不下载、不执行任何远端脚本），本机终端执行后，10
+              秒内即可把浏览器出口 IP 与终端出口 IP 并排比对，并实时重新参与上方 9
+              维综合环境分计算；同时附带一条直接探测{' '}
+              <code className="font-mono-qc">api.anthropic.com</code>{' '}
+              认证层的只读命令（返回 401 代表到达认证层，403 代表网络层受限）。
+            </p>
+          </article>
+
+          <article className="panel-surface p-5 text-[13px] leading-[1.75]">
+            <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
+              我的环境会被识别成中国用户吗？中文系统与分流识别边界
+            </h3>
+            <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
+              针对常见的{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>Claude 中国人检测</strong>{' '}
+              自查担忧，需要把「真泄露风险」与「正常双语使用习惯」拆开看。大量海外华人与双语开发者日常同样使用简体中文系统与浏览器界面，因此
+              IPQC 的 <code className="font-mono-qc">ai-v1.0</code>{' '}
+              模型对中文语言、本地时区偏差以及国内域名直连造成的国内 STUN 分流保持克制——国内 STUN
+              分流仅作客观提示（0 扣分），系统语言与时区差异设有严格扣分上限且绝不触发高危红牌。真正需要优先修复的，是受限地区出口、黑名单或高污染机房
+              IP、海外 STUN 暴露真实地址、DNS 泄露，以及系统时钟偏差或浏览器自动化指纹矛盾。
+            </p>
           </article>
         </div>
 
         <div className="mt-6">
-          <h3 className="font-serif-qc m-0 mb-3 text-[16px] font-bold">
-            Claude 综合环境检测常见问题
-          </h3>
+          <h2 className="font-serif-qc m-0 mb-3 text-[17px] font-bold">
+            Claude IP 检测常见问题（FAQ）
+          </h2>
           <FaqAccordion items={CLAUDE_FAQS} />
+          <p className="m-0 mt-3 text-[12.5px]" style={{ color: 'var(--ink-secondary)' }}>
+            如需查看当前出口 IP 的完整六档信誉分、同 <code className="font-mono-qc">/24</code>{' '}
+            邻居与 RIR 原生/广播明细，也可前往{' '}
+            <Link href="/" className="font-semibold underline underline-offset-3">
+              IP 纯净度检测
+            </Link>{' '}
+            首页交叉核对。
+          </p>
         </div>
+
+        <SiblingPlatformLinks
+          current="claude"
+          isLookup={Boolean(lookupIp)}
+          targetIp={lookupIp}
+        />
       </section>
     </PageShell>
   );

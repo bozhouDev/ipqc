@@ -1,0 +1,74 @@
+import type { MetadataRoute } from 'next';
+
+const LAST_MODIFIED = '2026-12-09';
+
+export default function sitemap(): MetadataRoute.Sitemap {
+  return [
+    {
+      url: 'https://ipqc.cc',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 1.0,
+    },
+    {
+      url: 'https://ipqc.cc/claude',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.9,
+    },
+    {
+      url: 'https://ipqc.cc/chatgpt',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.8,
+    },
+    {
+      url: 'https://ipqc.cc/gemini',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.8,
+    },
+    {
+      url: 'https://ipqc.cc/cli',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.8,
+    },
+    {
+      url: 'https://ipqc.cc/methodology',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.6,
+    },
+    {
+      url: 'https://ipqc.cc/changelog',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.6,
+    },
+    {
+      url: 'https://ipqc.cc/corrections',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.6,
+    },
+    {
+      url: 'https://ipqc.cc/about',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.3,
+    },
+    {
+      url: 'https://ipqc.cc/privacy',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.3,
+    },
+    {
+      url: 'https://ipqc.cc/terms',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.3,
+    },
+  ];
+}

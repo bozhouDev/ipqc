@@ -6,14 +6,23 @@ import {
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
+  ClipboardCopy,
+  Clock,
+  Cpu,
+  GitFork,
   Globe2,
+  History,
   Info,
   Layers,
+  Network,
+  Radio,
+  Share2,
   ShieldCheck,
   Terminal,
+  Wifi,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { AiEnvironmentMatrix } from '@/components/inspector/AiEnvironmentMatrix';
 import { AiRiskHeroCard } from '@/components/inspector/AiRiskHeroCard';
 import {
@@ -41,7 +50,9 @@ import {
   recordPlatformExit,
 } from '@/lib/probes/platform-history';
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
+import { AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
 import type {
+  AiEnvCheckKey,
   AiEnvironmentAssessment,
   BrowserAuthenticitySignals,
   CliLinkageFeedback,
@@ -107,6 +118,30 @@ const PLATFORM_CLI_COPY: Record<
   },
 };
 
+const SSR_AI_TIER_SHORT_LABELS: Record<string, { shortLabel: string; vividVar: string }> = {
+  minimal: { shortLabel: '极低', vividVar: 'var(--vivid-tier6)' },
+  low: { shortLabel: '较低', vividVar: 'var(--vivid-tier4)' },
+  elevated: { shortLabel: '中等', vividVar: 'var(--vivid-tier3)' },
+  high: { shortLabel: '较高', vividVar: 'var(--vivid-tier2)' },
+  critical: { shortLabel: '极高', vividVar: 'var(--vivid-tier1)' },
+};
+
+const SSR_AI_ENV_KEYS: Array<{
+  key: AiEnvCheckKey;
+  title: string;
+  Icon: ComponentType<{ className?: string }>;
+}> = [
+  { key: 'region', title: '地区支持', Icon: Globe2 },
+  { key: 'ip_reputation', title: 'IP 类型与信誉', Icon: ShieldCheck },
+  { key: 'routing_parity', title: '线路一致性', Icon: GitFork },
+  { key: 'dns_leak', title: 'DNS 泄露', Icon: Network },
+  { key: 'webrtc_leak', title: 'WebRTC 泄露', Icon: Radio },
+  { key: 'ipv6_stack', title: 'IPv6 双栈', Icon: Wifi },
+  { key: 'locale_timezone', title: '时区与语言', Icon: Clock },
+  { key: 'browser_integrity', title: '浏览器特征', Icon: Cpu },
+  { key: 'ip_stability', title: '7 日 IP 稳定', Icon: History },
+];
+
 /** Multi-domain Egress & Latency Diagnostic Matrix */
 function PlatformEndpointMatrix({
   verdict,
@@ -115,6 +150,7 @@ function PlatformEndpointMatrix({
   hasRealIpReport,
   isErrorNoReport,
   compact = false,
+  mounted = true,
 }: {
   verdict: PlatformVerdict | null;
   placeholderHosts: Array<{ id: string; role: string; host: string }>;
@@ -122,6 +158,7 @@ function PlatformEndpointMatrix({
   hasRealIpReport: boolean;
   isErrorNoReport: boolean;
   compact?: boolean;
+  mounted?: boolean;
 }) {
   const endpoints: PlatformEndpointProbe[] | null = verdict?.endpoints ?? null;
   const diag = verdict?.diagnostics ?? null;
@@ -164,8 +201,22 @@ function PlatformEndpointMatrix({
             <div className="font-medium">{diag.summary}</div>
           </div>
         </div>
+      ) : !mounted ? (
+        <div
+          aria-hidden="true"
+          data-nosnippet
+          className="flex items-center gap-2 rounded-lg border px-3 py-2"
+          style={{
+            borderColor: 'var(--border-default)',
+            background: 'var(--bg-paper)',
+          }}
+        >
+          <span className="skeleton-shimmer h-3.5 w-3.5 shrink-0 rounded-full" />
+          <span className="skeleton-shimmer h-3.5 w-52 rounded" />
+        </div>
       ) : !isErrorNoReport ? (
         <div
+          data-nosnippet
           className="flex items-center gap-2 rounded-lg border px-3 py-2 text-[11.5px]"
           style={{
             borderColor: 'var(--border-default)',
@@ -357,25 +408,31 @@ function PlatformEndpointMatrix({
 }
 
 /** Shared compact cross-links to sibling AI pages (preserving ?ip= in lookup mode!) */
-function SiblingPlatformLinks({
+export function SiblingPlatformLinks({
   current,
-  isLookup,
-  targetIp,
+  isLookup = false,
+  targetIp = null,
 }: {
   current: PlatformId;
-  isLookup: boolean;
-  targetIp: string | null;
+  isLookup?: boolean;
+  targetIp?: string | null;
 }) {
   const allPlatforms: Array<{ id: PlatformId; label: string; href: string }> = [
-    { id: 'claude', label: 'Claude 专检', href: '/claude' },
-    { id: 'chatgpt', label: 'ChatGPT 专检', href: '/chatgpt' },
-    { id: 'gemini', label: 'Gemini 专检', href: '/gemini' },
+    { id: 'claude', label: 'Claude IP 检测', href: '/claude' },
+    { id: 'chatgpt', label: 'ChatGPT IP 检测', href: '/chatgpt' },
+    { id: 'gemini', label: 'Gemini IP 检测', href: '/gemini' },
   ];
   const siblings = allPlatforms.filter((item) => item.id !== current);
   const suffix = isLookup && targetIp ? `?ip=${encodeURIComponent(targetIp)}` : '';
 
   return (
-    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+    <div
+      className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-[12px]"
+      style={{
+        borderColor: 'var(--border-default)',
+        background: 'var(--bg-elevated)',
+      }}
+    >
       <span style={{ color: 'var(--ink-muted)' }}>
         顺便核对同一{isLookup ? '目标 IP' : '网络'}在其他平台的状态：
       </span>
@@ -387,7 +444,7 @@ function SiblingPlatformLinks({
             className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
             style={{
               borderColor: 'var(--border-default)',
-              background: 'var(--bg-elevated)',
+              background: 'var(--bg-paper)',
               color: 'var(--ink-secondary)',
             }}
           >
@@ -400,11 +457,11 @@ function SiblingPlatformLinks({
           className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
           style={{
             borderColor: 'var(--border-default)',
-            background: 'var(--bg-elevated)',
+            background: 'var(--bg-paper)',
             color: 'var(--ink-secondary)',
           }}
         >
-          <span>总览检测</span>
+          <span>IP 纯净度总览</span>
           <ArrowUpRight className="h-3 w-3" />
         </Link>
       </div>
@@ -509,6 +566,7 @@ function PlatformEndpointDiagnosticSection({
   isLookup,
   isErrorNoReport,
   maskIp,
+  mounted = true,
 }: {
   platform: PlatformId;
   verdict: PlatformVerdict | null;
@@ -517,13 +575,24 @@ function PlatformEndpointDiagnosticSection({
   isLookup: boolean;
   isErrorNoReport: boolean;
   maskIp: boolean;
+  mounted?: boolean;
 }) {
   const seenCountry = verdict?.seenCountry || report?.geo.primary.countryCode || null;
 
   const renderGeminiSupportBadge = (supported: boolean | null | undefined) => {
+    if (!mounted) {
+      return (
+        <span
+          aria-hidden="true"
+          data-nosnippet
+          className="skeleton-shimmer inline-block h-[22px] w-14 rounded-full"
+        />
+      );
+    }
     if (supported === true) {
       return (
         <span
+          data-nosnippet
           className="rounded-full px-2.5 py-[2px] text-[11.5px] font-semibold whitespace-nowrap"
           style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
         >
@@ -534,6 +603,7 @@ function PlatformEndpointDiagnosticSection({
     if (supported === false) {
       return (
         <span
+          data-nosnippet
           className="rounded-full px-2.5 py-[2px] text-[11.5px] font-semibold whitespace-nowrap"
           style={{ background: 'var(--tone-bad-bg)', color: 'var(--tone-bad)' }}
         >
@@ -543,6 +613,7 @@ function PlatformEndpointDiagnosticSection({
     }
     return (
       <span
+        data-nosnippet
         className="rounded-full px-2.5 py-[2px] text-[11.5px] font-semibold whitespace-nowrap"
         style={{ background: 'var(--tone-neutral-bg)', color: 'var(--tone-neutral)' }}
       >
@@ -619,6 +690,7 @@ function PlatformEndpointDiagnosticSection({
               hasRealIpReport={hasRealIpReport}
               isErrorNoReport={isErrorNoReport}
               compact
+              mounted={mounted}
             />
           ) : (
             <div
@@ -732,6 +804,7 @@ function PlatformEndpointDiagnosticSection({
           maskIp={maskIp}
           hasRealIpReport={hasRealIpReport}
           isErrorNoReport={isErrorNoReport}
+          mounted={mounted}
         />
       )}
 
@@ -808,7 +881,12 @@ function AiPlatformDedicatedBody({
     onRetest,
   } = ctx;
 
+  const [mounted, setMounted] = useState(false);
   const [cliLinkage, setCliLinkage] = useState<CliLinkageFeedback | null>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
   const [fallbackBrowserSignals, setFallbackBrowserSignals] =
     useState<BrowserAuthenticitySignals | null>(null);
   const [fallbackStability, setFallbackStability] =
@@ -1031,42 +1109,314 @@ function AiPlatformDedicatedBody({
   return (
     <div>
       {/* 1. 结论卡：先给分数、风险等级、出口线路与核心影响项 */}
-      <AiRiskHeroCard
-        platform={platform}
-        platformName={platformName}
-        assessment={effectiveAssessment}
-        verdict={verdict}
-        report={report}
-        egress={state.egress?.data ?? null}
-        hasRealIpReport={hasRealIpReport}
-        isLookup={isLookup}
-        isScanning={isScanning}
-        isErrorNoReport={isErrorNoReport}
-        maskIp={maskIp}
-        onToggleMaskIp={onToggleMaskIp}
-        onInspectScore={onInspectScore}
-        onRetest={onRetest}
-      />
+      {mounted ? (
+        <div data-nosnippet>
+          <AiRiskHeroCard
+            platform={platform}
+            platformName={platformName}
+            assessment={effectiveAssessment}
+            verdict={verdict}
+            report={report}
+            egress={state.egress?.data ?? null}
+            hasRealIpReport={hasRealIpReport}
+            isLookup={isLookup}
+            isScanning={isScanning}
+            isErrorNoReport={isErrorNoReport}
+            maskIp={maskIp}
+            onToggleMaskIp={onToggleMaskIp}
+            onInspectScore={onInspectScore}
+            onRetest={onRetest}
+          />
+        </div>
+      ) : (
+        <div
+          className="mb-4 overflow-hidden rounded-xl border"
+          style={{ borderColor: 'var(--border-default)', background: 'var(--bg-paper)' }}
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12">
+            {/* Left SSR Skeleton Column */}
+            <div
+              className="flex flex-col justify-between gap-3.5 border-b p-4 sm:p-5 lg:col-span-5 lg:border-r lg:border-b-0"
+              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+            >
+              <div>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <span
+                    className="inline-flex items-center gap-1.5 text-[14px] font-semibold"
+                    style={{ color: 'var(--ink-secondary)' }}
+                  >
+                    <span>{platformName} 环境评分</span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    data-nosnippet
+                    className="skeleton-shimmer h-3.5 w-12 rounded"
+                  />
+                </div>
+
+                <div className="flex items-center gap-3.5 sm:gap-4">
+                  <div
+                    aria-hidden="true"
+                    data-nosnippet
+                    className="relative h-[108px] w-[108px] shrink-0 sm:h-[120px] sm:w-[120px]"
+                  >
+                    <svg viewBox="0 0 132 132" className="h-full w-full overflow-visible">
+                      <circle
+                        cx="66"
+                        cy="66"
+                        r={52}
+                        fill="none"
+                        strokeWidth={10}
+                        strokeLinecap="round"
+                        strokeDasharray={`${52 * 2 * Math.PI * 0.75} ${52 * 2 * Math.PI}`}
+                        transform="rotate(135 66 66)"
+                        style={{ stroke: 'var(--gauge-track)' }}
+                      />
+                    </svg>
+                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-0.5">
+                      <span className="skeleton-shimmer h-7 w-11 rounded-lg" />
+                      <span className="skeleton-shimmer mt-1.5 h-3 w-10 rounded" />
+                    </div>
+                  </div>
+
+                  <div aria-hidden="true" data-nosnippet className="min-w-0 flex-1">
+                    <div className="skeleton-shimmer h-7 w-36 rounded-full" />
+                    <div className="mt-2 space-y-1.5">
+                      <div className="skeleton-shimmer h-3.5 w-36 rounded" />
+                      <div className="skeleton-shimmer h-3 w-full max-w-[210px] rounded" />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-2" aria-label="5 档 AI 环境风控标尺">
+                  <div className="grid grid-cols-5 gap-[3px]">
+                    {AI_RISK_TIERS.map((tierItem) => {
+                      const meta = SSR_AI_TIER_SHORT_LABELS[tierItem.tier];
+                      return (
+                        <div
+                          key={tierItem.tier}
+                          className="h-[7px] rounded-[2px] first:rounded-l-full last:rounded-r-full"
+                          style={{ background: meta?.vividVar ?? 'var(--vivid-tier0)', opacity: 0.2 }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div className="mt-2 grid grid-cols-5 gap-[3px] text-center leading-none">
+                    {AI_RISK_TIERS.map((tierItem) => (
+                      <span
+                        key={tierItem.tier}
+                        className="text-[12px] font-medium"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        {SSR_AI_TIER_SHORT_LABELS[tierItem.tier]?.shortLabel ?? tierItem.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Right SSR Skeleton Column */}
+            <div className="flex flex-col justify-between gap-4 p-5 sm:p-6 lg:col-span-7">
+              <div aria-hidden="true" data-nosnippet className="flex items-center justify-between gap-2">
+                <div className="skeleton-shimmer h-7 w-28 rounded-full" />
+                <div className="skeleton-shimmer h-7 w-24 rounded-full" />
+              </div>
+
+              <div
+                className="rounded-xl border p-3.5"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                  <span
+                    className="inline-flex items-center gap-1.5 font-semibold"
+                    style={{ color: 'var(--ink-secondary)' }}
+                  >
+                    <GitFork className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
+                    <span>{isLookup ? '查询目标 IP' : '出口线路对比'}</span>
+                  </span>
+                </div>
+
+                {isLookup ? (
+                  <div
+                    aria-hidden="true"
+                    data-nosnippet
+                    className="rounded-lg border px-3 py-2.5"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      background: 'var(--bg-paper)',
+                    }}
+                  >
+                    <div className="skeleton-shimmer h-5 w-44 rounded" />
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {['国内出口', '本站出口', `${platformName} 出口`].map((label) => (
+                      <div
+                        key={label}
+                        className="rounded-xl border px-3.5 py-3"
+                        style={{
+                          borderColor: 'var(--border-hairline)',
+                          background: 'var(--bg-paper)',
+                        }}
+                      >
+                        <div className="text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
+                          {label}
+                        </div>
+                        <div aria-hidden="true" data-nosnippet>
+                          <div className="skeleton-shimmer mt-1.5 h-5 w-28 rounded" />
+                          <div className="skeleton-shimmer mt-2 h-3.5 w-16 rounded" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-1">
+                <div
+                  className="mb-2.5 flex items-center gap-1.5 text-[13px] font-semibold"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  <span>主要影响项</span>
+                </div>
+                <div aria-hidden="true" data-nosnippet className="flex flex-wrap gap-2">
+                  <div className="skeleton-shimmer h-7 w-36 rounded-lg" />
+                  <div className="skeleton-shimmer h-7 w-32 rounded-lg" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 2. 建议处理：紧跟结论卡，一眼看懂要不要处理 */}
       <div className="mt-5">
-        <ChecklistSection
-          suggestions={effectiveAssessment?.priorityActions ?? []}
-          isScanning={isScanning}
-          phase={state.phase}
-          isLookupMode={isLookup}
-          maskIp={maskIp}
-          channelSteps={channelSteps}
-        />
+        {mounted ? (
+          <div data-nosnippet>
+            <ChecklistSection
+              suggestions={effectiveAssessment?.priorityActions ?? []}
+              isScanning={isScanning}
+              phase={state.phase}
+              isLookupMode={isLookup}
+              maskIp={maskIp}
+              channelSteps={channelSteps}
+            />
+          </div>
+        ) : (
+          <div
+            className="overflow-hidden rounded-xl border"
+            style={{
+              borderColor: 'var(--border-default)',
+              background: 'var(--bg-elevated)',
+            }}
+          >
+            <div
+              className="flex items-center justify-between gap-3 border-b px-4 py-2.5 text-[14px] leading-normal"
+              style={{ borderColor: 'var(--border-default)' }}
+            >
+              <span
+                className="shrink-0 font-semibold whitespace-nowrap"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                建议处理
+              </span>
+              <span
+                aria-hidden="true"
+                data-nosnippet
+                className="skeleton-shimmer h-3.5 w-14 rounded"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              data-nosnippet
+              className="flex flex-wrap items-center gap-1.5 px-3.5 py-3"
+              style={{ background: 'var(--bg-paper)' }}
+            >
+              <span className="skeleton-shimmer h-6 w-16 rounded-full" />
+              <span className="skeleton-shimmer h-6 w-20 rounded-full" />
+              <span className="skeleton-shimmer h-6 w-18 rounded-full" />
+              <span className="skeleton-shimmer h-6 w-20 rounded-full" />
+              <span className="skeleton-shimmer h-6 w-18 rounded-full" />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 3. 环境体检：清爽 3x3 卡片，点击任意一项展开建议 */}
-      <AiEnvironmentMatrix
-        checks={effectiveAssessment?.checks ?? null}
-        isLoading={isAssessmentLoading}
-        isLookup={isLookup}
-        maskIp={maskIp}
-      />
+      {mounted ? (
+        <AiEnvironmentMatrix
+          checks={effectiveAssessment?.checks ?? null}
+          isLoading={isAssessmentLoading}
+          isLookup={isLookup}
+          maskIp={maskIp}
+        />
+      ) : (
+        <section
+          className="mt-5 rounded-2xl border p-4 sm:p-5"
+          style={{
+            borderColor: 'var(--border-default)',
+            background: 'var(--bg-elevated)',
+          }}
+          aria-label="环境体检"
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Activity className="h-4.5 w-4.5" style={{ color: 'var(--active-tone)' }} />
+              <h2 className="m-0 text-[16px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+                环境体检
+              </h2>
+            </div>
+            <span
+              aria-hidden="true"
+              data-nosnippet
+              className="skeleton-shimmer h-5 w-16 rounded-full"
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {SSR_AI_ENV_KEYS.map(({ key, title, Icon }) => (
+              <div
+                key={key}
+                className="flex flex-col gap-2 rounded-xl border p-3.5"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-paper)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <span
+                      className="flex h-6 w-6 items-center justify-center rounded-md"
+                      style={{ background: 'var(--bg-subtle)', color: 'var(--ink-muted)' }}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                    </span>
+                    <span
+                      className="text-[13px] font-semibold"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      {title}
+                    </span>
+                  </span>
+                  <div
+                    aria-hidden="true"
+                    data-nosnippet
+                    className="skeleton-shimmer h-4 w-10 rounded-full"
+                  />
+                </div>
+                <div
+                  aria-hidden="true"
+                  data-nosnippet
+                  className="skeleton-shimmer h-4 w-3/4 rounded"
+                />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 4. 各网站访问速度与进阶工具（默认折叠，异常自动展开） */}
       <div
@@ -1117,6 +1467,7 @@ function AiPlatformDedicatedBody({
               isLookup={isLookup}
               isErrorNoReport={isErrorNoReport}
               maskIp={maskIp}
+              mounted={mounted}
             />
 
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -1179,18 +1530,65 @@ function AiPlatformDedicatedBody({
         ) : null}
       </div>
 
-      {/* 5. Export Actions + Sibling Links */}
+      {/* 5. Export Actions */}
       <div className="mt-5">
-        <ExportActions
-          scanState={enrichedExportState}
-          isLookupMode={isLookup}
-          disabled={!hasRealIpReport || isScanning}
-          focusPlatform={platform}
-          onOpenCliModal={!isLookup ? onOpenCliModal : undefined}
-        />
+        {mounted ? (
+          <ExportActions
+            scanState={enrichedExportState}
+            isLookupMode={isLookup}
+            disabled={!hasRealIpReport || isScanning}
+            focusPlatform={platform}
+            onOpenCliModal={!isLookup ? onOpenCliModal : undefined}
+          />
+        ) : (
+          <div
+            className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
+            style={{ borderColor: 'var(--border-default)' }}
+          >
+            <button
+              type="button"
+              disabled
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-4 text-[13px] font-semibold whitespace-nowrap opacity-45"
+              style={{
+                borderColor: 'var(--bg-inverse)',
+                background: 'var(--bg-inverse)',
+                color: 'var(--ink-inverse)',
+              }}
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>分享结果</span>
+            </button>
+            <button
+              type="button"
+              disabled
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45"
+              style={{
+                borderColor: 'var(--border-default)',
+                background: 'var(--bg-paper)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              <ClipboardCopy className="h-3.5 w-3.5" />
+              <span>复制 Markdown 卡</span>
+            </button>
+            {!isLookup ? (
+              <button
+                type="button"
+                disabled
+                className="inline-flex h-9 items-center justify-center gap-2 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45 sm:ml-auto"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-paper)',
+                  color: 'var(--ink-primary)',
+                }}
+              >
+                <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--ink-secondary)' }} />
+                <span>网页 vs 终端出口对比</span>
+              </button>
+            ) : null}
+          </div>
+        )}
       </div>
-
-      <SiblingPlatformLinks current={platform} isLookup={isLookup} targetIp={targetIp} />
     </div>
   );
 }
@@ -1209,8 +1607,8 @@ export function ClaudeWorkbench({
 
   return (
     <InspectionWorkbench
-      heading="Claude 环境检测"
-      subheading="一眼看清当前网络与浏览器环境对 Claude 的风控风险"
+      heading="Claude IP 检测"
+      subheading="一键排查 Claude AI IP 纯净度、家宽/机房属性、9 维环境风控与 Claude Code 终端出口一致性"
       initialLookupIp={initialLookupIp}
       focusPlatform="claude"
       showSearchBar
@@ -1235,8 +1633,8 @@ export function ChatGptWorkbench({
 
   return (
     <InspectionWorkbench
-      heading="ChatGPT 环境检测"
-      subheading="一眼看清当前网络与浏览器环境对 ChatGPT 与 API 的风控风险"
+      heading="ChatGPT IP 检测"
+      subheading="一键排查 ChatGPT / OpenAI 与 Codex 的多域名分流、机房风控与终端出口一致性"
       initialLookupIp={initialLookupIp}
       focusPlatform="chatgpt"
       showSearchBar
@@ -1261,8 +1659,8 @@ export function GeminiWorkbench({
 
   return (
     <InspectionWorkbench
-      heading="Gemini 环境检测"
-      subheading="一眼看清当前网络对 Gemini 网页与 API 的地区与风控状态"
+      heading="Gemini IP 检测"
+      subheading="一键核对 Gemini App / API 双轨地区、IPv6 双栈优先级与跨区广播风险"
       initialLookupIp={initialLookupIp}
       focusPlatform="gemini"
       showSearchBar
