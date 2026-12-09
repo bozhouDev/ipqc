@@ -35,6 +35,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 0.8,
     },
     {
+      url: 'https://ipqc.cc/card',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.7,
+    },
+    {
       url: 'https://ipqc.cc/methodology',
       lastModified: LAST_MODIFIED,
       changeFrequency: 'weekly',

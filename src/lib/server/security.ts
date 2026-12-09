@@ -129,6 +129,19 @@ export function checkRateLimit(
   };
 }
 
+/** 仅用于单测隔离滑动窗口限流桶，生产代码不调用 */
+export function clearRateLimitBuckets(prefix?: string): void {
+  if (!prefix) {
+    rateBuckets.clear();
+    return;
+  }
+  for (const key of rateBuckets.keys()) {
+    if (key.startsWith(prefix)) {
+      rateBuckets.delete(key);
+    }
+  }
+}
+
 // ============================================================================
 // 会话级反馈防投毒签名令牌（仅接受当前会话测过的 IP）
 // ============================================================================

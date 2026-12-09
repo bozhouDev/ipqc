@@ -1519,3 +1519,170 @@ export async function renderCliOgImage(): Promise<ImageResponse> {
     />,
   );
 }
+
+export async function renderCardOgImage(): Promise<ImageResponse> {
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(16, 185, 129, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/card',
+        badgeText: '纯离线 SVG · 零存储',
+        badgeBg: '#ECFDF5',
+        badgeColor: '#047857',
+        badgeBorder: '#A7F3D0',
+        badgeDot: '#10B981',
+        title: '访客 IP 信息卡片',
+        subtitle: '嵌入博客侧边栏、论坛签名与 README · 默认脱敏无广告',
+        pills: [
+          { dotColor: '#10B981', label: '纯离线 1ms 渲染' },
+          { dotColor: '#0EA5E9', label: '默认 mask=1 脱敏' },
+          { dotColor: '#14B8A6', label: '深浅色自动适配' },
+          { dotColor: '#64748B', label: 'HTML / MD / BBCode' },
+        ],
+        footnote: 'CDN-Cache-Control: no-store 防串号 · 超限静态降级永不裂图',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 16 }}>
+          {/* Light SVG Preview Mock */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: 18,
+              borderRadius: 16,
+              backgroundColor: '#FFFFFF',
+              border: '1.5px solid #E2E6EC',
+              boxShadow: '0 8px 20px -10px rgba(15, 23, 42, 0.12)',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 700, color: '#0B0C0E' }}>ipqc.cc</span>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: '#374151',
+                    backgroundColor: '#F3F4F6',
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                  }}
+                >
+                  算法公开 · 无广告
+                </span>
+              </div>
+              <div style={{ display: 'flex', fontSize: 20, fontWeight: 700, color: '#0B0C0E' }}>
+                73.158.x.x
+              </div>
+              <div style={{ display: 'flex', fontSize: 12.5, fontWeight: 500, color: '#4B5361' }}>
+                美国 · 住宅家宽 · 疑似原生
+              </div>
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 500, color: '#6B7280' }}>
+                AS7922 · Comcast Cable
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 6,
+                paddingLeft: 14,
+                borderLeft: '1px solid #EEF0F3',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 56,
+                  height: 56,
+                  borderRadius: 999,
+                  border: '4px solid #10B981',
+                  fontSize: 20,
+                  fontWeight: 700,
+                  color: '#0B0C0E',
+                }}
+              >
+                100
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  padding: '3px 9px',
+                  borderRadius: 999,
+                  backgroundColor: '#ECFDF5',
+                  color: '#047857',
+                  fontSize: 11,
+                  fontWeight: 700,
+                }}
+              >
+                极度纯净
+              </div>
+            </div>
+          </div>
+
+          {/* Dark SVG Preview Mock */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: 18,
+              borderRadius: 16,
+              backgroundColor: '#0F1114',
+              border: '1.5px solid #262B33',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: '#EDEEF0' }}>ipqc.cc</span>
+                <span style={{ fontSize: 11, fontWeight: 500, color: '#858D9B' }}>
+                  · 紧凑徽章 / 深色模式
+                </span>
+              </div>
+              <div style={{ display: 'flex', fontSize: 18, fontWeight: 700, color: '#EDEEF0' }}>
+                2606:4700::xxxx
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 500, color: '#A3A9B3' }}>
+                澳大利亚 · 数据中心/机房 · Anycast
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 5,
+                paddingLeft: 14,
+                borderLeft: '1px solid #1F242C',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 48,
+                  height: 48,
+                  borderRadius: 999,
+                  border: '3.5px solid #2DD4BF',
+                  fontSize: 17,
+                  fontWeight: 700,
+                  color: '#EDEEF0',
+                }}
+              >
+                85
+              </div>
+              <span style={{ fontSize: 11, fontWeight: 700, color: '#2DD4BF' }}>纯净</span>
+            </div>
+          </div>
+        </div>
+      }
+    />,
+  );
+}

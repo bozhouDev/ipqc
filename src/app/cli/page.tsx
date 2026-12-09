@@ -314,6 +314,13 @@ export default function CliPage() {
             网页 vs 终端出口对比常见问题（FAQ）
           </h2>
           <FaqAccordion items={CLI_FAQS} />
+          <p className="m-0 mt-4 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
+            需要把 IP 纯净度徽章嵌入博客侧边栏、论坛签名或 GitHub README？使用{' '}
+            <Link href="/card" className="font-semibold underline underline-offset-3">
+              访客 IP 信息卡片
+            </Link>
+            ，纯离线瞬时渲染、默认隐私脱敏。
+          </p>
         </div>
       </section>
     </PageShell>

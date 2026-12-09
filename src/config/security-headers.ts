@@ -34,5 +34,15 @@ export function buildHeaderRules(): HeaderRule[] {
         { key: 'Cache-Control', value: 'no-store, no-cache, must-revalidate' },
       ],
     },
+    {
+      source: '/api/card',
+      headers: [
+        { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+        { key: 'CDN-Cache-Control', value: 'no-store' },
+        { key: 'Cloudflare-CDN-Cache-Control', value: 'no-store' },
+        { key: 'Cache-Control', value: 'private, max-age=60, must-revalidate' },
+        { key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' },
+      ],
+    },
   ];
 }

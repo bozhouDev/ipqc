@@ -1,6 +1,7 @@
 import Link from 'next/link';
 
 const FOOTER_LINKS = [
+  { href: '/card', label: 'IP 卡片' },
   { href: '/methodology', label: '评分方法' },
   { href: '/changelog', label: '更新日志' },
   { href: '/corrections', label: '纠错记录' },

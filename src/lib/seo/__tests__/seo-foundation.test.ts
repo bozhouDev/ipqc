@@ -5,6 +5,8 @@ import { NextRequest } from 'next/server';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import CardOgImage from '@/app/card/opengraph-image';
+import CardTwitterImage from '@/app/card/twitter-image';
 import ChatGptOgImage from '@/app/chatgpt/opengraph-image';
 import ChatGptTwitterImage from '@/app/chatgpt/twitter-image';
 import ClaudeOgImage from '@/app/claude/opengraph-image';
@@ -55,9 +57,9 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 };
 
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
-  it('sitemap() emits exactly the 11 canonical static URLs with stable lastModified and no ?ip=', () => {
+  it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(11);
+    expect(entries).toHaveLength(12);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -65,6 +67,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { url: 'https://ipqc.cc/chatgpt', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/gemini', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/cli', priority: 0.8, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/card', priority: 0.7, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/methodology', priority: 0.6, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/changelog', priority: 0.6, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/corrections', priority: 0.6, changeFrequency: 'weekly' },
@@ -302,6 +305,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/chatgpt');
     expect(llms).toContain('https://ipqc.cc/gemini');
     expect(llms).toContain('https://ipqc.cc/cli');
+    expect(llms).toContain('https://ipqc.cc/card');
     expect(llms).toContain('https://ipqc.cc/methodology');
     expect(llms).not.toContain('能用');
     expect(llms).not.toContain('保证不封');
@@ -397,6 +401,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { name: 'gemini-twitter', fn: GeminiTwitterImage },
       { name: 'cli-og', fn: CliOgImage },
       { name: 'cli-twitter', fn: CliTwitterImage },
+      { name: 'card-og', fn: CardOgImage },
+      { name: 'card-twitter', fn: CardTwitterImage },
     ];
 
     const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

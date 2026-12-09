@@ -16,6 +16,7 @@ export type AnalyticsPageId =
   | 'chatgpt'
   | 'gemini'
   | 'cli'
+  | 'card'
   | 'methodology'
   | 'changelog'
   | 'corrections'
@@ -58,6 +59,8 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'gemini';
     case '/cli':
       return 'cli';
+    case '/card':
+      return 'card';
     case '/methodology':
       return 'methodology';
     case '/changelog':
