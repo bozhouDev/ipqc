@@ -27,6 +27,10 @@ import type {
   WebRtcReport,
 } from '@/types/ipqc';
 import { getObservedIpv6Detail } from './egress';
+import {
+  compareLanguageAlignment,
+  compareTimezoneAlignment,
+} from './locale-alignment';
 import { formatStunServerLabel } from './webrtc';
 import {
   countryCodeToZh,
@@ -264,6 +268,7 @@ export interface BrowserEnvironmentSnapshot {
 export interface EnvironmentEvaluationContext {
   ipCountry?: string | null;
   ipTimezone?: string | null;
+  ipReport?: IpReport | null;
   webrtc?: WebRtcReport | null;
   dns?: DnsLeakReport | null;
   egress?: EgressReport | null;
@@ -574,10 +579,25 @@ export function evaluateEnvironment(
   snapshot: BrowserEnvironmentSnapshot,
   context: EnvironmentEvaluationContext = {},
 ): EnvironmentReport {
-  const ipCountry = normalizeCountryCode(context.ipCountry);
+  const ipCountry = normalizeCountryCode(
+    context.ipCountry ?? context.ipReport?.geo.primary.countryCode,
+  );
+  const explicitExitTz =
+    context.ipTimezone ?? context.ipReport?.geo.primary.timezone ?? null;
   const expectedTz =
-    context.ipTimezone || (ipCountry ? COUNTRY_FALLBACK_TIMEZONE[ipCountry] ?? null : null);
+    explicitExitTz || (ipCountry ? COUNTRY_FALLBACK_TIMEZONE[ipCountry] ?? null : null);
   const expectedOffset = expectedTz ? getOffsetMinutesForTimeZone(expectedTz) : null;
+  const tzForAlignment =
+    explicitExitTz ??
+    (snapshot.timezone && ipCountry && TIMEZONE_TO_COUNTRY[snapshot.timezone] === ipCountry
+      ? snapshot.timezone
+      : expectedTz);
+  const timezoneAlignment = compareTimezoneAlignment(
+    snapshot.timezone,
+    tzForAlignment,
+    ipCountry,
+  );
+  const languageAlignment = compareLanguageAlignment(snapshot.languages, ipCountry);
   const isGreaterChinaIp =
     ipCountry === 'CN' || ipCountry === 'HK' || ipCountry === 'MO' || ipCountry === 'TW';
   const isChineseSpokenIp = isGreaterChinaIp || ipCountry === 'SG' || ipCountry === 'MY';
@@ -1132,6 +1152,8 @@ export function evaluateEnvironment(
     headline,
     items,
     suggestions,
+    timezoneAlignment,
+    languageAlignment,
     latencyMs: context.latencyMs ?? 0,
   };
 }

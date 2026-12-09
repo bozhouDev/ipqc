@@ -233,4 +233,66 @@ describe('environment', () => {
     expect(selfHeadline).not.toContain('真实出口');
     expect(selfHeadline).not.toContain('露馅');
   });
+
+  it('populates timezoneAlignment and languageAlignment while preserving zero-punishment rules for Chinese users', () => {
+    const usAligned = evaluateEnvironment(makeSnapshot(), {
+      ipCountry: 'US',
+      ipTimezone: 'America/Los_Angeles',
+    });
+    expect(usAligned.timezoneAlignment?.status).toBe('aligned');
+    expect(usAligned.timezoneAlignment?.offsetDiffMinutes).toBe(0);
+    expect(usAligned.timezoneAlignment?.isChinaMainlandTimezone).toBe(false);
+    expect(usAligned.languageAlignment?.status).toBe('aligned');
+    expect(usAligned.languageAlignment?.isChinesePrimary).toBe(false);
+
+    const cnSnapshot = makeSnapshot({
+      timezone: 'Asia/Shanghai',
+      dateOffsetMinutes: -480,
+      intlOffsetMinutes: -480,
+      languages: ['zh-CN', 'en'],
+      intlLocale: 'zh-CN',
+    });
+    const cnOnUs = evaluateEnvironment(cnSnapshot, {
+      ipCountry: 'US',
+      ipTimezone: 'America/Los_Angeles',
+    });
+    expect(cnOnUs.timezoneAlignment?.status).toBe('mismatch');
+    expect(cnOnUs.timezoneAlignment?.isChinaMainlandTimezone).toBe(true);
+    expect(cnOnUs.languageAlignment?.status).toBe('mismatch');
+    expect(cnOnUs.languageAlignment?.isChinesePrimary).toBe(true);
+    // 仍严格维持温和提示与零恐吓红线
+    expect(cnOnUs.status).toBe('notice');
+    expect(cnOnUs.consistencyScore).toBeGreaterThanOrEqual(80);
+    expect(cnOnUs.suggestions).toHaveLength(0);
+
+    // 直接传入 ipReport（新加坡多语地区 + 同偏移时区）：语言对齐，时区 offset-match
+    const sgReport = makeDatacenterReport({
+      geo: {
+        primary: {
+          source: 'dbip',
+          countryCode: 'SG',
+          countryName: '新加坡',
+          timezone: 'Asia/Singapore',
+        },
+        sources: [],
+        hasDiscrepancy: false,
+      },
+    });
+    const cnOnSg = evaluateEnvironment(cnSnapshot, { ipReport: sgReport });
+    expect(cnOnSg.timezoneAlignment?.status).toBe('offset-match');
+    expect(cnOnSg.timezoneAlignment?.offsetDiffMinutes).toBe(0);
+    expect(cnOnSg.languageAlignment?.status).toBe('aligned');
+    expect(cnOnSg.languageAlignment?.exitCountry).toBe('SG');
+
+    // 当多时区国家缺少显式 ipTimezone 时，同国其他时区（如纽约）不应被 LA 兜底误判为 mismatch
+    const nyOnUsNoTz = evaluateEnvironment(
+      makeSnapshot({
+        timezone: 'America/New_York',
+        dateOffsetMinutes: 300,
+        intlOffsetMinutes: 300,
+      }),
+      { ipCountry: 'US', ipTimezone: null },
+    );
+    expect(nyOnUsNoTz.timezoneAlignment?.status).toBe('aligned');
+  });
 });

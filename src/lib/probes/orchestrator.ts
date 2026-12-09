@@ -15,14 +15,20 @@
  */
 
 import type {
+  AiEnvironmentAssessment,
+  AiPlatformKey,
+  BrowserAuthenticitySignals,
+  CliLinkageFeedback,
   FullScanState,
   HistoryEntry,
   IpReport,
+  PlatformStabilitySummary,
   PlatformVerdict,
   ProbeResult,
   ScanMode,
   WhoamiResponse,
 } from '@/types/ipqc';
+import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
 import {
   evaluateChatGptVerdict,
   evaluateClaudeVerdict,
@@ -36,6 +42,7 @@ import {
   type GeminiRawProbe,
   type RiskOverlayContext,
 } from './ai-platforms';
+import { collectBrowserAuthenticitySignals } from './browser-signals';
 import { reevaluateDnsProbe, runDnsLeakProbe } from './dns';
 import { resolveFastPublicIpv4, runEgressProbe } from './egress';
 import {
@@ -54,8 +61,145 @@ import {
   saveHistoryEntry,
   type StorageLike,
 } from './history';
+import {
+  compareLanguageAlignment,
+  compareTimezoneAlignment,
+} from './locale-alignment';
+import {
+  clearPlatformHistory,
+  readPlatformStability,
+  recordPlatformExit,
+} from './platform-history';
 import { reevaluateWebRtcProbe, runWebRtcProbe } from './webrtc';
-import { fetchWithTimeout, isPublicIp, isValidIp, nowIso } from './utils';
+import {
+  countryCodeToZh,
+  fetchWithTimeout,
+  isPublicIp,
+  isValidIp,
+  nowIso,
+} from './utils';
+
+const AI_PLATFORMS: readonly AiPlatformKey[] = ['claude', 'chatgpt', 'gemini'];
+
+function resolveEffectivePlatformIpReport(
+  verdict: PlatformVerdict | null,
+  siteIpReport: IpReport | null,
+  extraReports: Map<string, IpReport | null>,
+): IpReport | null {
+  const validSiteReport =
+    siteIpReport && !siteIpReport.isPrivate && isPublicIp(siteIpReport.ip)
+      ? siteIpReport
+      : null;
+  const targetIp = verdict?.targetIp ?? verdict?.seenIp ?? null;
+
+  if (
+    targetIp &&
+    validSiteReport &&
+    targetIp !== validSiteReport.ip &&
+    isPublicIp(targetIp)
+  ) {
+    return extraReports.get(targetIp) ?? null;
+  }
+
+  if (verdict?.usesDifferentEgress) {
+    if (targetIp && isPublicIp(targetIp)) {
+      return extraReports.get(targetIp) ?? null;
+    }
+    return null;
+  }
+
+  return validSiteReport;
+}
+
+function collectSecondaryCrossEgressIps(
+  ips: Array<string | null | undefined>,
+  primarySiteIp: string | null,
+  primarySeenIp: string | null,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const ip of ips) {
+    if (!ip || !isPublicIp(ip)) continue;
+    if (primarySiteIp && ip === primarySiteIp) continue;
+    if (primarySeenIp && ip === primarySeenIp) continue;
+    if (seen.has(ip)) continue;
+    seen.add(ip);
+    result.push(ip);
+    if (result.length >= 2) break;
+  }
+  return result;
+}
+
+function enrichVerdictWithSecondaryReports(
+  verdict: PlatformVerdict | null,
+  primarySiteIp: string | null,
+  extraReports: Map<string, IpReport | null>,
+): PlatformVerdict | null {
+  if (!verdict || !verdict.endpoints || verdict.endpoints.length === 0) {
+    return verdict;
+  }
+
+  const primaryIp = verdict.targetIp ?? verdict.seenIp ?? primarySiteIp;
+  const secondaryNotes: string[] = [];
+  let endpointsChanged = false;
+
+  const updatedEndpoints = verdict.endpoints.map((ep) => {
+    if (!ep.ip || !isPublicIp(ep.ip)) return ep;
+    if (ep.ip === primarySiteIp || ep.ip === primaryIp) return ep;
+    const rep = extraReports.get(ep.ip);
+    if (!rep) return ep;
+
+    const scorePart =
+      rep.score.value !== null ? `纯净度 ${rep.score.value} 分` : rep.score.label;
+    const verifiedNote = `${ep.host} 独立出口已核实为${rep.ipTypeLabel}（${scorePart}）`;
+    if (!secondaryNotes.includes(verifiedNote)) {
+      secondaryNotes.push(verifiedNote);
+    }
+
+    const nextCountry = ep.country ?? rep.geo.primary.countryCode ?? null;
+    const detailSuffix = ` · 独立出口（${rep.ipTypeLabel}）`;
+    const nextDetail = ep.detail.includes('独立出口')
+      ? ep.detail
+      : `${ep.detail}${detailSuffix}`;
+
+    if (nextCountry !== ep.country || nextDetail !== ep.detail) {
+      endpointsChanged = true;
+      return {
+        ...ep,
+        country: nextCountry,
+        detail: nextDetail,
+      };
+    }
+    return ep;
+  });
+
+  if (!endpointsChanged && secondaryNotes.length === 0) {
+    return verdict;
+  }
+
+  const nextDiagnostics = verdict.diagnostics
+    ? {
+        ...verdict.diagnostics,
+        splitRoutingNote:
+          secondaryNotes.length > 0
+            ? verdict.diagnostics.splitRoutingNote
+              ? `${verdict.diagnostics.splitRoutingNote}（${secondaryNotes.join('；')}）`
+              : `${secondaryNotes.join('；')}。`
+            : verdict.diagnostics.splitRoutingNote,
+        summary:
+          secondaryNotes.length > 0 &&
+          !verdict.diagnostics.summary.includes('独立出口已核实')
+            ? `${verdict.diagnostics.summary}（${secondaryNotes.join('；')}）`
+            : verdict.diagnostics.summary,
+      }
+    : verdict.diagnostics;
+
+  return {
+    ...verdict,
+    endpoints: updatedEndpoints,
+    diagnostics: nextDiagnostics,
+  };
+}
 
 export interface ScanOrchestratorOptions {
   /** 后端 API 基址（默认空字符串，即同源相对路径 `/api/...`） */
@@ -74,6 +218,8 @@ export interface ScanOrchestratorOptions {
   storage?: StorageLike | null;
   /** 是否覆盖浏览器端环境快照采集（一般仅测试用） */
   collectEnvironmentSnapshot?: () => Promise<BrowserEnvironmentSnapshot>;
+  /** 是否覆盖浏览器真实性信号采集（一般仅测试用） */
+  collectBrowserSignals?: () => Promise<BrowserAuthenticitySignals>;
   /** 可覆盖各浏览器探针实现（便于单元测试流式编排逻辑） */
   probeRunners?: {
     fastPublicIpv4?: typeof resolveFastPublicIpv4;
@@ -99,6 +245,11 @@ export interface ScanOrchestrator {
   startSelfScan(options?: ScanRunOptions): Promise<FullScanState>;
   lookupIp(ip: string, options?: { refresh?: boolean }): Promise<FullScanState>;
   rescan(options?: ScanRunOptions): Promise<FullScanState>;
+  updateCliLinkage(
+    platform: AiPlatformKey,
+    feedback: CliLinkageFeedback,
+  ): FullScanState;
+  clearPlatformStability(platform?: AiPlatformKey): FullScanState;
   abort(): void;
 }
 
@@ -126,6 +277,9 @@ export function createInitialScanState(
     headline: mode === 'lookup' ? '输入或查询指定 IP 即可生成纯净度报告。' : '',
     historyDiff: null,
     feedbackToken: null,
+    browserSignals: null,
+    aiAssessments: {},
+    platformStability: {},
     startedAt: null,
     completedAt: null,
     error: null,
@@ -151,10 +305,15 @@ export function createScanOrchestrator(
   const geminiRunner = options.probeRunners?.gemini ?? probeGeminiRaw;
   const envCollector =
     options.collectEnvironmentSnapshot ?? collectBrowserEnvironmentSnapshot;
+  const browserSignalsCollector =
+    options.collectBrowserSignals ?? collectBrowserAuthenticitySignals;
 
   let state: FullScanState = createInitialScanState('self', null);
   let activeRunId = 0;
   let activeController: AbortController | null = null;
+  let lastExtraEgressReports = new Map<string, IpReport | null>();
+  let lastEnvSnapshot: BrowserEnvironmentSnapshot | null = null;
+  let cliLinkageByPlatform: Partial<Record<AiPlatformKey, CliLinkageFeedback>> = {};
 
   const emit = (next: FullScanState) => {
     state = next;
@@ -172,6 +331,7 @@ export function createScanOrchestrator(
   const fetchJsonApi = async <T>(
     path: string,
     signal: AbortSignal,
+    timeoutMs: number = apiTimeoutMs,
   ): Promise<T | null> => {
     try {
       const { response } = await fetchWithTimeout(
@@ -180,7 +340,7 @@ export function createScanOrchestrator(
           method: 'GET',
           headers: { Accept: 'application/json' },
           cache: 'no-store',
-          timeoutMs: apiTimeoutMs,
+          timeoutMs,
           signal,
         },
         fetchImpl,
@@ -190,6 +350,56 @@ export function createScanOrchestrator(
     } catch {
       return null;
     }
+  };
+
+  const computeAssessmentForPlatform = (
+    platform: AiPlatformKey,
+    current: FullScanState,
+    extraReports: Map<string, IpReport | null>,
+    snapshot: BrowserEnvironmentSnapshot | null,
+  ): AiEnvironmentAssessment | null => {
+    if (!current.ipReport || current.ipReport.isPrivate) return null;
+    const verdict = current.platforms[platform];
+    const effectiveIpReport =
+      current.mode === 'lookup'
+        ? current.ipReport
+        : resolveEffectivePlatformIpReport(verdict, current.ipReport, extraReports);
+
+    let timezoneAlignment = current.environment?.data?.timezoneAlignment ?? null;
+    let languageAlignment = current.environment?.data?.languageAlignment ?? null;
+    if (current.mode === 'self' && snapshot && verdict?.usesDifferentEgress) {
+      const platCountry =
+        verdict.seenCountry ?? effectiveIpReport?.geo.primary.countryCode ?? null;
+      const platTz = effectiveIpReport?.geo.primary.timezone ?? null;
+      if (platTz || platCountry !== current.ipReport.geo.primary.countryCode) {
+        timezoneAlignment = compareTimezoneAlignment(
+          snapshot.timezone,
+          platTz,
+          platCountry,
+        );
+        languageAlignment = compareLanguageAlignment(
+          snapshot.languages,
+          platCountry,
+        );
+      }
+    }
+
+    return evaluateAiEnvironmentRisk({
+      platform,
+      mode: current.mode,
+      ipReport: effectiveIpReport,
+      verdict,
+      egress: current.mode === 'self' ? current.egress : null,
+      webrtc: current.mode === 'self' ? current.webrtc : null,
+      dns: current.mode === 'self' ? current.dns : null,
+      environment: current.mode === 'self' ? current.environment : null,
+      timezoneAlignment: current.mode === 'self' ? timezoneAlignment : null,
+      languageAlignment: current.mode === 'self' ? languageAlignment : null,
+      browserSignals: current.mode === 'self' ? (current.browserSignals ?? null) : null,
+      cliLinkage: current.mode === 'self' ? (cliLinkageByPlatform[platform] ?? null) : null,
+      platformStability:
+        current.mode === 'self' ? (current.platformStability?.[platform] ?? null) : null,
+    });
   };
 
   /**
@@ -204,6 +414,9 @@ export function createScanOrchestrator(
     const runId = activeRunId;
     const controller = new AbortController();
     activeController = controller;
+    lastExtraEgressReports = new Map();
+    lastEnvSnapshot = null;
+    cliLinkageByPlatform = {};
 
     if (!isValidIp(ip)) {
       const errState: FullScanState = {
@@ -259,6 +472,16 @@ export function createScanOrchestrator(
       isComplete: true,
     });
 
+    const aiAssessments: Partial<Record<AiPlatformKey, AiEnvironmentAssessment>> = {};
+    for (const platform of AI_PLATFORMS) {
+      aiAssessments[platform] = evaluateAiEnvironmentRisk({
+        platform,
+        mode: 'lookup',
+        ipReport: report,
+        verdict: platforms[platform],
+      });
+    }
+
     const doneState: FullScanState = {
       ...state,
       phase: 'complete',
@@ -269,6 +492,9 @@ export function createScanOrchestrator(
       platforms,
       suggestions,
       headline,
+      browserSignals: null,
+      platformStability: {},
+      aiAssessments,
       completedAt: nowIso(),
       error: null,
     };
@@ -312,6 +538,10 @@ export function createScanOrchestrator(
     // 跨出口独立离线信誉缓存：当某 AI 平台回显了与本站不同的公网 IP B 时，异步查 /api/ip/${B}?offline=1
     const extraEgressReports = new Map<string, IpReport | null>();
     const extraEgressInflight = new Map<string, Promise<void>>();
+    lastExtraEgressReports = extraEgressReports;
+    lastEnvSnapshot = null;
+    cliLinkageByPlatform = {};
+    let completionPersisted = false;
 
     const doneUnits = new Set<string>();
     const UNIT_WEIGHTS: Record<string, number> = {
@@ -376,6 +606,7 @@ export function createScanOrchestrator(
     const ensureExtraEgressVerified = (
       seenIp: string | null | undefined,
       primarySiteIp: string | null,
+      timeoutMs: number = apiTimeoutMs,
     ): Promise<void> | null => {
       if (!seenIp || !isPublicIp(seenIp)) return null;
       if (!primarySiteIp || seenIp === primarySiteIp) return null;
@@ -386,6 +617,7 @@ export function createScanOrchestrator(
       const task = fetchJsonApi<IpReport>(
         `/api/ip/${encodeURIComponent(seenIp)}?offline=1`,
         controller.signal,
+        timeoutMs,
       )
         .then((rep) => {
           if (runId !== activeRunId) return;
@@ -540,6 +772,7 @@ export function createScanOrchestrator(
         const envReport = evaluateEnvironment(envSnapshot, {
           ipCountry: primaryCountry,
           ipTimezone: next.ipReport?.geo.primary.timezone ?? null,
+          ipReport: next.ipReport,
           webrtc: next.webrtc?.data ?? null,
           dns: next.dns?.data ?? null,
           egress: next.egress?.data ?? null,
@@ -552,14 +785,72 @@ export function createScanOrchestrator(
       }
 
       // 4. 若发现跨出口，按需触发轻量 /api/ip/${B}?offline=1（仅在拿到真实主出口后触发）
-      const claudeSeenIp = rawClaude?.traceIp ?? rawClaude?.apiTrace?.ip ?? null;
-      const chatgptSeenIp = rawChatGpt?.traceIp ?? rawChatGpt?.apiTrace?.ip ?? null;
+      const claudeSeenIp =
+        rawClaude?.traceIp ??
+        rawClaude?.apiTrace?.ip ??
+        rawClaude?.platformTrace?.ip ??
+        null;
+      const chatgptSeenIp =
+        rawChatGpt?.traceIp ??
+        rawChatGpt?.apiTrace?.ip ??
+        rawChatGpt?.platformTrace?.ip ??
+        null;
       if (primarySiteIp) {
         if (claudeSeenIp) ensureExtraEgressVerified(claudeSeenIp, primarySiteIp);
         if (chatgptSeenIp) ensureExtraEgressVerified(chatgptSeenIp, primarySiteIp);
+
+        // 次级子域名（api.anthropic.com / platform.claude.com / console.anthropic.com / api.openai.com / platform.openai.com）
+        // 若出现与主出口和主 traceIp 均不同的公网 IP，使用快速超时预算独立核实，绝不拖慢主流程
+        const secondaryTimeoutMs = Math.min(apiTimeoutMs, 2000);
+        const claudeSecondaryIps = collectSecondaryCrossEgressIps(
+          [
+            rawClaude?.apiTrace?.ip,
+            rawClaude?.platformTrace?.ip,
+            rawClaude?.consoleTrace?.ip,
+          ],
+          primarySiteIp,
+          claudeSeenIp,
+        );
+        for (const secIp of claudeSecondaryIps) {
+          ensureExtraEgressVerified(secIp, primarySiteIp, secondaryTimeoutMs);
+        }
+        const chatgptSecondaryIps = collectSecondaryCrossEgressIps(
+          [rawChatGpt?.apiTrace?.ip, rawChatGpt?.platformTrace?.ip],
+          primarySiteIp,
+          chatgptSeenIp,
+        );
+        for (const secIp of chatgptSecondaryIps) {
+          ensureExtraEgressVerified(secIp, primarySiteIp, secondaryTimeoutMs);
+        }
       }
 
       // 5. 门控重算三大 AI 平台标签（杜绝先绿后橙与跨出口错扣）
+      const hydrateTrace = <T extends { ip: string | null; country: string | null }>(
+        trace: T | null | undefined,
+      ): T | null | undefined => {
+        if (!trace || trace.country || !trace.ip) return trace;
+        const rep = extraEgressReports.get(trace.ip);
+        const cc = rep?.geo.primary.countryCode ?? null;
+        return cc ? { ...trace, country: cc } : trace;
+      };
+
+      const hydratedClaude: ClaudeRawProbe | null = rawClaude
+        ? {
+            ...rawClaude,
+            apiTrace: hydrateTrace(rawClaude.apiTrace),
+            platformTrace: hydrateTrace(rawClaude.platformTrace),
+            consoleTrace: hydrateTrace(rawClaude.consoleTrace),
+          }
+        : null;
+
+      const hydratedChatGpt: ChatGptRawProbe | null = rawChatGpt
+        ? {
+            ...rawChatGpt,
+            apiTrace: hydrateTrace(rawChatGpt.apiTrace),
+            platformTrace: hydrateTrace(rawChatGpt.platformTrace),
+          }
+        : null;
+
       const geminiWithFallback: GeminiRawProbe | null = rawGemini
         ? {
             ...rawGemini,
@@ -568,30 +859,42 @@ export function createScanOrchestrator(
           }
         : null;
 
+      const claudeVerdict = enrichVerdictWithSecondaryReports(
+        computeSafePlatformVerdict(
+          hydratedClaude,
+          claudeSeenIp,
+          evaluateClaudeVerdict,
+          next,
+          finalize,
+        ),
+        primarySiteIp,
+        extraEgressReports,
+      );
+      const chatgptVerdict = enrichVerdictWithSecondaryReports(
+        computeSafePlatformVerdict(
+          hydratedChatGpt,
+          chatgptSeenIp,
+          evaluateChatGptVerdict,
+          next,
+          finalize,
+        ),
+        primarySiteIp,
+        extraEgressReports,
+      );
+      const geminiVerdict = computeSafePlatformVerdict(
+        geminiWithFallback,
+        geminiWithFallback?.seenIp ?? null,
+        evaluateGeminiVerdict,
+        next,
+        finalize,
+      );
+
       next = {
         ...next,
         platforms: {
-          claude: computeSafePlatformVerdict(
-            rawClaude,
-            claudeSeenIp,
-            evaluateClaudeVerdict,
-            next,
-            finalize,
-          ),
-          chatgpt: computeSafePlatformVerdict(
-            rawChatGpt,
-            chatgptSeenIp,
-            evaluateChatGptVerdict,
-            next,
-            finalize,
-          ),
-          gemini: computeSafePlatformVerdict(
-            geminiWithFallback,
-            geminiWithFallback?.seenIp ?? null,
-            evaluateGeminiVerdict,
-            next,
-            finalize,
-          ),
+          claude: claudeVerdict,
+          chatgpt: chatgptVerdict,
+          gemini: geminiVerdict,
         },
       };
 
@@ -644,6 +947,100 @@ export function createScanOrchestrator(
           ? 'probing'
           : 'initializing';
 
+      const completedAt = finalize ? (next.completedAt ?? nowIso()) : next.completedAt;
+
+      // 8. 仅在全部通道收口（phase === 'complete'）后一次性记录分平台 7 日稳定性并计算 AI 综合环境评估，
+      //    彻底杜绝扫描中途抢跑输出 minimal/low 导致的先绿后橙翻脸闪烁！
+      let platformStability: Partial<Record<AiPlatformKey, PlatformStabilitySummary>> = {};
+      let aiAssessments: Partial<Record<AiPlatformKey, AiEnvironmentAssessment>> = {};
+
+      if (finalize && next.ipReport && !next.ipReport.isPrivate && isPublicIp(next.ipReport.ip)) {
+        const nowMs = Date.now();
+        if (!completionPersisted) {
+          completionPersisted = true;
+          for (const platform of AI_PLATFORMS) {
+            const verdict = next.platforms[platform];
+            const effectiveReport = resolveEffectivePlatformIpReport(
+              verdict,
+              next.ipReport,
+              extraEgressReports,
+            );
+            const effectiveIp =
+              verdict?.targetIp ??
+              verdict?.seenIp ??
+              (verdict?.usesDifferentEgress ? null : next.ipReport.ip);
+            if (effectiveIp && isPublicIp(effectiveIp)) {
+              const exitCountry =
+                verdict?.seenCountry ?? effectiveReport?.geo.primary.countryCode ?? null;
+              recordPlatformExit(
+                platform,
+                {
+                  ip: effectiveIp,
+                  countryCode: exitCountry,
+                  countryName:
+                    effectiveReport?.geo.primary.countryName ??
+                    (exitCountry ? countryCodeToZh(exitCountry) : null),
+                  ipType: effectiveReport?.ipType ?? null,
+                  asn: effectiveReport?.asn.asn ?? null,
+                },
+                nowMs,
+                options.storage,
+              );
+            }
+          }
+
+          const finalEntry = createHistoryEntry(next.ipReport, {
+            envStatus: next.environment?.status,
+            claudeStatus: next.platforms.claude?.status,
+            webrtcHasExtraIp: next.webrtc?.data
+              ? next.webrtc.data.leakedIps.length > 0
+              : undefined,
+            hasSplitEgress: next.egress?.data
+              ? next.egress.data.splitRoutingDetected
+              : undefined,
+            timestamp: completedAt ?? nowIso(),
+          });
+          saveHistoryEntry(finalEntry, options.storage);
+        }
+
+        for (const platform of AI_PLATFORMS) {
+          const verdict = next.platforms[platform];
+          const effectiveReport = resolveEffectivePlatformIpReport(
+            verdict,
+            next.ipReport,
+            extraEgressReports,
+          );
+          const isDc = Boolean(
+            effectiveReport &&
+              (effectiveReport.ipType === 'datacenter' ||
+                effectiveReport.flags.isDatacenter),
+          );
+          platformStability[platform] = readPlatformStability(
+            platform,
+            isDc,
+            nowMs,
+            options.storage,
+          );
+        }
+
+        const stateForAssessment: FullScanState = {
+          ...next,
+          phase,
+          platformStability,
+        };
+        for (const platform of AI_PLATFORMS) {
+          const assessment = computeAssessmentForPlatform(
+            platform,
+            stateForAssessment,
+            extraEgressReports,
+            envSnapshot,
+          );
+          if (assessment) {
+            aiAssessments[platform] = assessment;
+          }
+        }
+      }
+
       next = {
         ...next,
         phase,
@@ -651,7 +1048,9 @@ export function createScanOrchestrator(
         suggestions,
         headline,
         historyDiff,
-        completedAt: finalize ? nowIso() : next.completedAt,
+        platformStability,
+        aiAssessments,
+        completedAt,
       };
 
       emit(next);
@@ -789,8 +1188,10 @@ export function createScanOrchestrator(
       const t0 = Date.now();
       try {
         envSnapshot = await envCollector();
+        lastEnvSnapshot = envSnapshot;
       } catch {
         envSnapshot = null;
+        lastEnvSnapshot = null;
       }
       doneUnits.add('environment');
       if (runId !== activeRunId) return;
@@ -798,12 +1199,27 @@ export function createScanOrchestrator(
         const envReport = evaluateEnvironment(envSnapshot, {
           ipCountry: getPrimaryCountry(),
           ipTimezone: state.ipReport?.geo.primary.timezone ?? null,
+          ipReport: state.ipReport,
           latencyMs: Date.now() - t0,
         });
         recomputeDerivedAndEmit({
           environment: wrapEnvironmentProbeResult(envReport),
         });
       } else {
+        recomputeDerivedAndEmit();
+      }
+    })();
+
+    // B1.5: 浏览器真实性与指纹自洽信号（纯本地异步采集，内置 300ms 超时保护）
+    const browserSignalsTask = (async () => {
+      try {
+        const signals = await browserSignalsCollector();
+        doneUnits.add('browserSignals');
+        if (runId !== activeRunId) return;
+        recomputeDerivedAndEmit({ browserSignals: signals });
+      } catch {
+        doneUnits.add('browserSignals');
+        if (runId !== activeRunId) return;
         recomputeDerivedAndEmit();
       }
     })();
@@ -951,6 +1367,7 @@ export function createScanOrchestrator(
     await Promise.allSettled([
       identityAndIpTask,
       envTask,
+      browserSignalsTask,
       egressTask,
       webrtcTask,
       dnsTask,
@@ -978,6 +1395,8 @@ export function createScanOrchestrator(
         targetIp: null,
         ipReport: null,
         platforms: { claude: null, chatgpt: null, gemini: null },
+        platformStability: {},
+        aiAssessments: {},
         suggestions: [],
         headline: '暂时未能识别公网出口 IP',
         error: '暂时未能识别公网出口 IP，请检查网络连接或直接输入指定 IP 查询。',
@@ -988,22 +1407,88 @@ export function createScanOrchestrator(
     }
 
     const completedAt = nowIso();
-    const finalEntry = createHistoryEntry(state.ipReport, {
-      envStatus: state.environment?.status,
-      claudeStatus: state.platforms.claude?.status,
-      webrtcHasExtraIp: state.webrtc?.data
-        ? state.webrtc.data.leakedIps.length > 0
-        : undefined,
-      hasSplitEgress: state.egress?.data
-        ? state.egress.data.splitRoutingDetected
-        : undefined,
-      timestamp: completedAt,
-    });
-    saveHistoryEntry(finalEntry, options.storage);
-
     recomputeDerivedAndEmit({ completedAt }, true);
 
     return state;
+  };
+
+  const updateCliLinkage = (
+    platform: AiPlatformKey,
+    feedback: CliLinkageFeedback,
+  ): FullScanState => {
+    cliLinkageByPlatform = {
+      ...cliLinkageByPlatform,
+      [platform]: feedback,
+    };
+    if (!state.ipReport || (state.mode === 'self' && state.phase !== 'complete')) {
+      return state;
+    }
+    const updated = computeAssessmentForPlatform(
+      platform,
+      state,
+      lastExtraEgressReports,
+      lastEnvSnapshot,
+    );
+    if (!updated) return state;
+    const next: FullScanState = {
+      ...state,
+      aiAssessments: {
+        ...(state.aiAssessments ?? {}),
+        [platform]: updated,
+      },
+    };
+    emit(next);
+    return next;
+  };
+
+  const clearPlatformStability = (platform?: AiPlatformKey): FullScanState => {
+    clearPlatformHistory(platform, options.storage);
+    const targets: readonly AiPlatformKey[] = platform ? [platform] : AI_PLATFORMS;
+    const nextStability: Partial<Record<AiPlatformKey, PlatformStabilitySummary>> = {
+      ...(state.platformStability ?? {}),
+    };
+    for (const p of targets) {
+      const verdict = state.platforms[p];
+      const effectiveReport = resolveEffectivePlatformIpReport(
+        verdict,
+        state.ipReport,
+        lastExtraEgressReports,
+      );
+      const isDc = Boolean(
+        effectiveReport &&
+          (effectiveReport.ipType === 'datacenter' || effectiveReport.flags.isDatacenter),
+      );
+      nextStability[p] = readPlatformStability(p, isDc, Date.now(), options.storage);
+    }
+
+    let next: FullScanState = {
+      ...state,
+      platformStability: nextStability,
+    };
+
+    if (state.ipReport && (state.mode === 'lookup' || state.phase === 'complete')) {
+      const nextAssessments: Partial<Record<AiPlatformKey, AiEnvironmentAssessment>> = {
+        ...(state.aiAssessments ?? {}),
+      };
+      for (const p of targets) {
+        const updated = computeAssessmentForPlatform(
+          p,
+          next,
+          lastExtraEgressReports,
+          lastEnvSnapshot,
+        );
+        if (updated) {
+          nextAssessments[p] = updated;
+        }
+      }
+      next = {
+        ...next,
+        aiAssessments: nextAssessments,
+      };
+    }
+
+    emit(next);
+    return next;
   };
 
   const rescan = async (runOpts: ScanRunOptions = {}): Promise<FullScanState> => {
@@ -1018,6 +1503,8 @@ export function createScanOrchestrator(
     startSelfScan,
     lookupIp,
     rescan,
+    updateCliLinkage,
+    clearPlatformStability,
     abort,
   };
 }

@@ -5,7 +5,12 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FullScanState, HistoryEntry } from '@/types/ipqc';
+import type {
+  AiPlatformKey,
+  CliLinkageFeedback,
+  FullScanState,
+  HistoryEntry,
+} from '@/types/ipqc';
 import {
   clearHistory,
   getRevisitMetrics,
@@ -35,6 +40,11 @@ export interface UseIpqcScanResult {
   startSelfScan: (opts?: ScanRunOptions) => Promise<FullScanState>;
   lookupIp: (ip: string, opts?: { refresh?: boolean }) => Promise<FullScanState>;
   rescan: (opts?: ScanRunOptions) => Promise<FullScanState>;
+  updateCliLinkage: (
+    platform: AiPlatformKey,
+    feedback: CliLinkageFeedback,
+  ) => FullScanState;
+  clearPlatformStability: (platform?: AiPlatformKey) => FullScanState;
   clearLocalHistory: () => void;
   abort: () => void;
 }
@@ -111,6 +121,19 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
     return result;
   }, [refreshHistoryFromStorage]);
 
+  const updateCliLinkage = useCallback(
+    (platform: AiPlatformKey, feedback: CliLinkageFeedback) => {
+      const orch = orchestratorRef.current!;
+      return orch.updateCliLinkage(platform, feedback);
+    },
+    [],
+  );
+
+  const clearPlatformStability = useCallback((platform?: AiPlatformKey) => {
+    const orch = orchestratorRef.current!;
+    return orch.clearPlatformStability(platform);
+  }, []);
+
   const clearLocalHistory = useCallback(() => {
     clearHistory();
     refreshHistoryFromStorage();
@@ -127,6 +150,8 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
     startSelfScan,
     lookupIp,
     rescan,
+    updateCliLinkage,
+    clearPlatformStability,
     clearLocalHistory,
     abort,
   };
