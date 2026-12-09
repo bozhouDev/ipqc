@@ -205,7 +205,8 @@ jobs:
           fi
           chmod 600 "${SSH_DIR}/known_hosts"
 
-          echo "Connecting to ${USER_NAME}@${DEPLOY_HOST}:${PORT} (forced command: /opt/ipqc/bin/update-app.sh)..."
+          TAG="app-${GITHUB_SHA::7}"
+          echo "Connecting to ${USER_NAME}@${DEPLOY_HOST}:${PORT} (deploying immutable tag ${TAG})..."
           ssh -i "${SSH_DIR}/id_ed25519" \
             -p "${PORT}" \
             -o BatchMode=yes \
@@ -214,7 +215,7 @@ jobs:
             -o ServerAliveInterval=15 \
             -o StrictHostKeyChecking="${HOST_CHECK}" \
             -o UserKnownHostsFile="${SSH_DIR}/known_hosts" \
-            "${USER_NAME}@${DEPLOY_HOST}"
+            "${USER_NAME}@${DEPLOY_HOST}" "${TAG}"
 
       - name: Verify live production commit
         shell: bash
