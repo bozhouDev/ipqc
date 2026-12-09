@@ -176,7 +176,7 @@ export const ASN_PTR_OWNERSHIP_RULES: Record<number, PtrOwnershipRule> = {
   },
 };
 
-const INFRA_TOKENS = new Set([
+export const PTR_INFRA_TOKENS: ReadonlySet<string> = new Set([
   'ns',
   'dns',
   'mx',
@@ -201,6 +201,8 @@ const INFRA_TOKENS = new Set([
   'server',
   'cloud',
 ]);
+
+const INFRA_TOKENS = PTR_INFRA_TOKENS;
 
 const INFRA_PREFIX_NUM_RE =
   /^(?:ns|dns|mx|mail|smtp|imap|pop|cr|er|core|gw|gateway|router|br|pe|ce|vassun|colo|vps|kvm|dedi|server|cloud)\d+$/;

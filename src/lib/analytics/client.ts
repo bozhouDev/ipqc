@@ -17,6 +17,7 @@ export type AnalyticsPageId =
   | 'gemini'
   | 'cli'
   | 'card'
+  | 'guide'
   | 'methodology'
   | 'changelog'
   | 'corrections'
@@ -74,7 +75,7 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
     case '/terms':
       return 'terms';
     default:
-      return 'other';
+      return clean.startsWith('/guides/') ? 'guide' : 'other';
   }
 }
 

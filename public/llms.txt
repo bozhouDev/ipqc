@@ -10,6 +10,7 @@
 - [Gemini IP 检测与双轨地区排查](https://ipqc.cc/gemini): 核对 Gemini 网页 App 与 API 双轨可用地区、IPv6 双栈优先级、跨区广播段滞后与多地理库国家分歧。
 - [网页 vs 终端出口对比（CLI）](https://ipqc.cc/cli): 生成 2 分钟有效的只读 curl 命令对比浏览器与终端出口 IP；命令行直接 `curl https://ipqc.cc` 返回纯文本报告。
 - [访客 IP 信息卡片](https://ipqc.cc/card): 免费生成可嵌入博客、论坛签名与 README 的动态访客 IP 纯净度 SVG 徽章，纯离线引擎即时渲染、零存储不留记录、默认隐藏末两段 IP。
+- [怎么识别假家宽：骨干网 ASN、未确认运营商与 PTR 实证](https://ipqc.cc/guides/fake-residential-backbone-ip): 基于 IPQC 自建 68 组公开基准样本实证拆解 Tier-1 纯骨干转接网（16 个纯骨干 ASN）、中小运营商未确认家宽过渡档与 FCrDNS PTR 正向回验。
 - [公开评分方法与数据源](https://ipqc.cc/methodology): 公开全部扣分、硬上限（Hard Cap）、证据不足不出分原则与 DB-IP Lite / ipverse / stamparm/ipsum 等开源数据集及许可。
 - [更新日志](https://ipqc.cc/changelog) 与 [公开纠错记录](https://ipqc.cc/corrections): 公开规则迭代与用户提交的误判校准记录。
 

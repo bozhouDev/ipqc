@@ -335,6 +335,18 @@ export default function MethodologyPage() {
                       </h3>
                       <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
                         {sec.subtitle}
+                        {sec.group === 'type_origin' ? (
+                          <>
+                            {' · '}
+                            <Link
+                              href="/guides/fake-residential-backbone-ip"
+                              className="font-semibold underline underline-offset-3"
+                              style={{ color: 'var(--ink-secondary)' }}
+                            >
+                              阅读假家宽与骨干网 IP 实证分析
+                            </Link>
+                          </>
+                        ) : null}
                       </p>
                     </div>
                     <div className="overflow-x-auto">

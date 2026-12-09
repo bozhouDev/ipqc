@@ -1686,3 +1686,132 @@ export async function renderCardOgImage(): Promise<ImageResponse> {
     />,
   );
 }
+
+export async function renderBackboneGuideOgImage(): Promise<ImageResponse> {
+  const sampleRows = [
+    { ip: '129.250.35.250', asn: 'AS2914 NTT', label: '骨干网 · 非家宽', score: '85', tone: '#B45309', bg: '#FFF8EB' },
+    { ip: '154.54.1.1', asn: 'AS174 Cogent', label: '骨干网 · 非家宽', score: '85', tone: '#B45309', bg: '#FFF8EB' },
+    { ip: '67.223.196.10', asn: 'AS11339 Haxtun', label: '未确认家宽', score: '96', tone: '#0369A1', bg: '#F0F9FF' },
+    { ip: '86.140.10.5', asn: 'AS2856 BT', label: '住宅家宽 (FCrDNS)', score: '100', tone: '#047857', bg: '#ECFDF5' },
+  ] as const;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(14, 165, 233, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/guides',
+        badgeText: '实证研究 · 68 IP 基准集',
+        badgeBg: '#F0F9FF',
+        badgeColor: '#0369A1',
+        badgeBorder: '#BAE6FD',
+        badgeDot: '#0EA5E9',
+        title: '怎么识别假家宽',
+        subtitle: '骨干网 ASN、未确认运营商与 PTR 正向回验实证拆解',
+        pills: [
+          { dotColor: '#F59E0B', label: '16 纯骨干 ASN' },
+          { dotColor: '#0EA5E9', label: '68 跨类样本' },
+          { dotColor: '#10B981', label: '22 组 PTR 归属规则' },
+          { dotColor: '#64748B', label: '源码单一真源' },
+        ],
+        footnote: '仅基于 IPQC 自建公开基准与规则源码 · 中立无广告',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingBottom: 12,
+              borderBottom: '1px solid #EAEDF1',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column' }}>
+              <span style={{ fontSize: 12.5, fontWeight: 500, color: '#6B7280' }}>
+                IPQC 自建基准集实测对照
+              </span>
+              <span style={{ fontSize: 17, fontWeight: 700, color: '#0B0C0E', marginTop: 2 }}>
+                骨干网 vs 未确认 ISP vs 真家宽
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                padding: '4px 10px',
+                borderRadius: 8,
+                backgroundColor: '#ECFDF5',
+                color: '#047857',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              0/6 误判家宽
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 14 }}>
+            {sampleRows.map((row) => (
+              <div
+                key={row.ip}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '10px 12px',
+                  borderRadius: 12,
+                  backgroundColor: '#F9FAFB',
+                  border: '1px solid #EAEDF1',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                  <span style={{ fontSize: 14, fontWeight: 700, color: '#0B0C0E' }}>
+                    {row.ip}
+                  </span>
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: '#6B7280', marginTop: 2 }}>
+                    {row.asn}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <span
+                    style={{
+                      display: 'flex',
+                      padding: '3px 9px',
+                      borderRadius: 999,
+                      backgroundColor: row.bg,
+                      color: row.tone,
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                    }}
+                  >
+                    {row.label}
+                  </span>
+                  <span style={{ fontSize: 15, fontWeight: 700, color: '#0B0C0E', width: 32, textAlign: 'right' }}>
+                    {row.score}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              marginTop: 14,
+              paddingTop: 10,
+              borderTop: '1px solid #EAEDF1',
+              fontSize: 12,
+              color: '#6B7280',
+            }}
+          >
+            <span>Tier-1 骨干固定 -15 分 · 绝不标家宽</span>
+            <span style={{ fontWeight: 700, color: '#0B0C0E' }}>ipqc.cc</span>
+          </div>
+        </div>
+      }
+    />,
+  );
+}

@@ -227,7 +227,14 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           <code className="font-mono-qc">AS2914</code>（NTT America）、
           <code className="font-mono-qc">AS3356</code>（Level 3）与{' '}
           <code className="font-mono-qc">AS174</code>（Cogent）这类纯骨干转接或批发传输网络，虽然在部分自治系统名录里归属运营商类别，但实际只承载骨干互联与政企传输、并不面向普通家庭提供宽带拨号，因此会被明确判为「骨干网 · 非家宽」。具体网络类型会按优先级综合以下信号确定：先核对已知云段、VPN 与 Tor 名单，再核对人工核实的纯骨干 ASN 名单、已确认家宽运营商白名单、<code className="font-mono-qc">ipverse</code> 的{' '}
-          <code className="font-mono-qc">access_provider</code> 角色，以及经正向 A/AAAA 回验并符合运营商域名归属的 PTR 反向解析记录；缺少家庭接入实证的运营商段会保守标为「运营商网络 · 未确认家宽」。
+          <code className="font-mono-qc">access_provider</code> 角色，以及经正向 A/AAAA 回验并符合运营商域名归属的 PTR 反向解析记录；缺少家庭接入实证的运营商段会保守标为「运营商网络 · 未确认家宽」。完整样本分析见{' '}
+          <Link
+            href="/guides/fake-residential-backbone-ip"
+            className="font-semibold underline underline-offset-3"
+          >
+            假家宽与骨干网 IP 实证
+          </Link>
+          。
         </p>
 
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">

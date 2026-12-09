@@ -257,6 +257,19 @@ export default async function CorrectionsPage({ searchParams }: CorrectionsPageP
                 style={{ color: 'var(--ink-secondary)' }}
               >
                 {item.detail}
+                {item.id === 'COR-2026-005' ? (
+                  <>
+                    {' '}
+                    完整样本与 16 个纯骨干 ASN 拆解见{' '}
+                    <Link
+                      href="/guides/fake-residential-backbone-ip"
+                      className="font-semibold underline underline-offset-3"
+                    >
+                      假家宽与骨干网 IP 实证
+                    </Link>
+                    。
+                  </>
+                ) : null}
               </p>
             </article>
           ))}

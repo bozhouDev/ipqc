@@ -15,6 +15,9 @@ import CliOgImage from '@/app/cli/opengraph-image';
 import CliTwitterImage from '@/app/cli/twitter-image';
 import GeminiOgImage from '@/app/gemini/opengraph-image';
 import GeminiTwitterImage from '@/app/gemini/twitter-image';
+import GuideBackboneOgImage from '@/app/guides/fake-residential-backbone-ip/opengraph-image';
+import { metadata as guideBackboneMetadata } from '@/app/guides/fake-residential-backbone-ip/page';
+import GuideBackboneTwitterImage from '@/app/guides/fake-residential-backbone-ip/twitter-image';
 import HomeOgImage from '@/app/opengraph-image';
 import HomeTwitterImage from '@/app/twitter-image';
 import { metadata as aboutMetadata } from '@/app/about/page';
@@ -32,6 +35,7 @@ import { GeminiDualTrackTable } from '@/components/seo/GeminiDualTrackTable';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
 import { FaqAccordion } from '@/components/ui/FaqAccordion';
+import { BACKBONE_TRANSIT_ASNS } from '@/lib/datasets/asn-classify';
 import {
   GEMINI_API_UNSUPPORTED_COUNTRIES,
   GEMINI_APP_UNSUPPORTED_COUNTRIES,
@@ -59,7 +63,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(12);
+    expect(entries).toHaveLength(13);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -68,6 +72,11 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { url: 'https://ipqc.cc/gemini', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/cli', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/card', priority: 0.7, changeFrequency: 'weekly' },
+      {
+        url: 'https://ipqc.cc/guides/fake-residential-backbone-ip',
+        priority: 0.7,
+        changeFrequency: 'monthly',
+      },
       { url: 'https://ipqc.cc/methodology', priority: 0.6, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/changelog', priority: 0.6, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/corrections', priority: 0.6, changeFrequency: 'weekly' },
@@ -306,6 +315,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/gemini');
     expect(llms).toContain('https://ipqc.cc/cli');
     expect(llms).toContain('https://ipqc.cc/card');
+    expect(llms).toContain('https://ipqc.cc/guides/fake-residential-backbone-ip');
     expect(llms).toContain('https://ipqc.cc/methodology');
     expect(llms).not.toContain('能用');
     expect(llms).not.toContain('保证不封');
@@ -403,6 +413,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { name: 'cli-twitter', fn: CliTwitterImage },
       { name: 'card-og', fn: CardOgImage },
       { name: 'card-twitter', fn: CardTwitterImage },
+      { name: 'guide-backbone-og', fn: GuideBackboneOgImage },
+      { name: 'guide-backbone-twitter', fn: GuideBackboneTwitterImage },
     ];
 
     const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -462,5 +474,35 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       expect(JSON.stringify(ogImages), `${route} og image url`).toContain('/opengraph-image');
       expect(JSON.stringify(twImages), `${route} twitter image url`).toContain('/opengraph-image');
     }
+  });
+
+  it('research guide /guides/fake-residential-backbone-ip enforces zero-competitor, zero-检测 TDH, zero-?ip= links, and single-source 16 ASNs', () => {
+    const titleStr = typeof guideBackboneMetadata.title === 'string' ? guideBackboneMetadata.title : '';
+    const descStr = guideBackboneMetadata.description ?? '';
+    expect(titleStr).not.toContain('检测');
+    expect(descStr).not.toContain('检测');
+    expect(guideBackboneMetadata.alternates?.canonical).toBe('/guides/fake-residential-backbone-ip');
+
+    const guideSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'guides', 'fake-residential-backbone-ip', 'page.tsx'),
+      'utf8',
+    );
+    expect(guideSrc).toContain('BACKBONE_TRANSIT_ASNS');
+    expect(guideSrc).toContain('ASN_PTR_OWNERSHIP_RULES');
+    expect(guideSrc).toContain('PTR_INFRA_TOKENS');
+    expect(guideSrc).toContain('data-seo-protect="ipqc-guide-backbone-research"'.replace('data-seo-protect=', 'protectKey='));
+    expect(guideSrc).not.toContain('/?ip=');
+    expect(guideSrc).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(guideSrc).not.toMatch(/ippure|ipok|net\.coffee|ipfinal|scamalytics|ipinfo|ipdata|ping0|ipapi\.is|ipquery/i);
+    expect(guideSrc).not.toMatch(/clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo/i);
+    expect(guideSrc).not.toMatch(/绕过|伪装|保活|保证不封|能用/);
+
+    // 确认 H1 常量不含「检测」二字
+    const h1Match = guideSrc.match(/const PAGE_H1\s*=\s*'([^']+)'/);
+    expect(h1Match?.[1]).toBeTruthy();
+    expect(h1Match?.[1]).not.toContain('检测');
+
+    // 确认纯骨干 ASN 单一真源为 16 个
+    expect(Object.keys(BACKBONE_TRANSIT_ASNS)).toHaveLength(16);
   });
 });
