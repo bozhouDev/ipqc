@@ -248,7 +248,6 @@ const RESIDENTIAL_ISP_KEYWORDS = [
   'XFINITY',
   'KDDI',
   'SOFTBANK',
-  'NTT',
   'CHINANET',
   'CHINA TELECOM',
   'CHINA UNICOM',
@@ -260,10 +259,6 @@ const RESIDENTIAL_ISP_KEYWORDS = [
   'CHUNGHWA',
   'BEELINE',
   'ROSTELECOM',
-  'BROADBAND',
-  'CABLE',
-  'FIBER',
-  'TELECOM',
 ];
 
 export function matchAsnOrgKeywords(org: string | null | undefined): {
