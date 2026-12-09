@@ -5,6 +5,7 @@ import {
   SiblingPlatformLinks,
 } from '@/components/inspector/AiPlatformWorkbenches';
 import { PageShell } from '@/components/layout/PageShell';
+import { GeminiDualTrackTable } from '@/components/seo/GeminiDualTrackTable';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
@@ -87,6 +88,14 @@ const GEMINI_FAQS: FaqEntry[] = [
   {
     q: 'Gemini IP 检测显示「跨区广播 IP」或「多库分歧」时应该重点核对什么？',
     a: '跨区广播指 IP 段的 RIR 初始登记国与当前商业地理库定位国不一致。由于 Google 自有 GeoIP 收敛跨区广播段往往存在数周至数月滞后，即使第三方测速或商业库已显示为支持地区，Google 侧仍可能按原登记地区限制访问。建议在下方核对多地理库国家是否一致，并留意双栈 IPv6 归属地。',
+  },
+  {
+    q: '访问 Gemini 提示「系统检测到您的计算机网络中存在异常流量」，通常在工具里能看到什么信号？',
+    a: '这类提示多与出口 IP 的网络信誉和共享密度有关，而非单纯的地区限制。在 IPQC 的检测报告中，通常对应以下可观测信号之一：出口归属高复用公共数据中心或 VPS 机房 ASN、同 /24 邻段存在大量被公开黑名单标记的扫描地址、命中商业 VPN 共享出口或实时 DNSBL，或同出口短时间内被大量并发请求共享。可先在上方核对 IP 类型、黑名单账单与 /24 邻居污染指标。',
+  },
+  {
+    q: '如何核对 Gemini 网页登录地区与 API 出口是否出现分流？',
+    a: '在打开本页自检后，系统会同步核对本站识别到的主出口、Google 接口只读探测信号以及 IPv4/IPv6 双栈地址，并将出口国家分别对照 Gemini 网页 App 与 API 两份独立地区名单；若发现 IPv6 出口与 IPv4 不在同一国家，或第三方地理库与 RIR 登记国存在分歧，页面会在 9 维体检中直接标出对应扣分项。',
   },
 ];
 
@@ -202,6 +211,8 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
           。
         </p>
 
+        <GeminiDualTrackTable />
+
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
             <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
@@ -246,6 +257,57 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
                 确认终端出口一致。
               </li>
             </ul>
+          </article>
+
+          <article className="panel-surface p-5 text-[13px] leading-[1.75]">
+            <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
+              「不支持你所在的地区」与「检测到异常流量」分别对应哪些网络信号？
+            </h3>
+            <p className="m-0 mb-2.5" style={{ color: 'var(--ink-secondary)' }}>
+              日常排查 <strong style={{ color: 'var(--ink-primary)' }}>Gemini 被检测不支持地区</strong>{' '}
+              或核对 <strong style={{ color: 'var(--ink-primary)' }}>检测 Gemini 登录地区</strong>{' '}
+              时，最容易混淆的两类报错在网络层对应完全不同的客观信号：
+            </p>
+            <ul className="m-0 list-disc space-y-1.5 pl-4.5" style={{ color: 'var(--ink-secondary)' }}>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>「不支持你所在的地区」</strong>
+                ：常见网络层信号是双栈环境下 IPv6 出口落回受限区（即使 IPv4 位于支持地区）、跨区广播段的 RIR 初始登记国仍在受限名单内，或 DB-IP 等多地理库存在国家归属分歧；此外还可能叠加网页不可见的 Google 账号关联地区或 Play 商店归属地。
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>
+                  「系统检测到您的计算机网络中存在异常流量」
+                </strong>
+                ：对应{' '}
+                <strong style={{ color: 'var(--ink-primary)' }}>Gemini 检测到异常流量</strong>{' '}
+                类提示，通常并非地区受限，而是出口归属高复用公共数据中心 / VPS 机房 ASN、同{' '}
+                <code className="font-mono-qc">/24</code>{' '}
+                网段邻居黑名单密度过高，或出口命中商业 VPN 与公开实时黑名单，导致触发硬封顶与高频人机验证。
+              </li>
+            </ul>
+          </article>
+
+          <article className="panel-surface p-5 text-[13px] leading-[1.75]">
+            <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
+              Gemini 分流检测与 Gemini CLI 终端一致性核对要点
+            </h3>
+            <p className="m-0 mb-2.5" style={{ color: 'var(--ink-secondary)' }}>
+              进行 <strong style={{ color: 'var(--ink-primary)' }}>Gemini 分流检测</strong> 与{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>Google Gemini IP 纯度检测</strong>{' '}
+              时，本页会在浏览器端同步核对本站主出口、Google 域响应、IPv4/IPv6 双栈地址以及{' '}
+              <code className="font-mono-qc">generativelanguage.googleapis.com</code>{' '}
+              只读接口返回信号，分别对照网页 App 与开发者 API（AI Studio）两份独立地区名单，帮助识别「网页端与 API 出口不一致」或「双轨支持状态不一致」的情况。
+            </p>
+            <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
+              在桌面开发场景下，若浏览器打开网页正常但本地 Gemini CLI 或脚本调用接口报错，可展开上方「各网站访问速度与进阶工具」中的只读终端联动，或前往{' '}
+              <Link href="/cli" className="font-semibold underline underline-offset-3">
+                网页 vs 终端出口对比
+              </Link>{' '}
+              在 10 秒内核清终端出口是否与浏览器一致，并结合{' '}
+              <Link href="/" className="font-semibold underline underline-offset-3">
+                IP 纯净度检测
+              </Link>{' '}
+              核查基础黑名单账单。
+            </p>
           </article>
         </div>
 

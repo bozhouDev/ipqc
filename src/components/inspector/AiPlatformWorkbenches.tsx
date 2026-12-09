@@ -102,6 +102,140 @@ const GEMINI_PLACEHOLDER_HOSTS = [
   { id: 'gemini-api', role: 'API 接口', host: 'generativelanguage.googleapis.com' },
 ];
 
+function getPlaceholderHostsForPlatform(
+  platform: PlatformId,
+): Array<{ id: string; role: string; host: string }> {
+  if (platform === 'claude') return CLAUDE_PLACEHOLDER_HOSTS;
+  if (platform === 'chatgpt') return CHATGPT_PLACEHOLDER_HOSTS;
+  return GEMINI_PLACEHOLDER_HOSTS;
+}
+
+/** 折叠态首屏 1 行紧凑核心域名状态胶囊条（SSR 直出静态域名，不输出「检测中…」占位文字） */
+function PlatformDomainPillStrip({
+  platform,
+  verdict,
+  mounted,
+  onExpand,
+}: {
+  platform: PlatformId;
+  verdict: PlatformVerdict | null;
+  mounted: boolean;
+  onExpand: () => void;
+}) {
+  const hosts = getPlaceholderHostsForPlatform(platform);
+  const endpointById = new Map((verdict?.endpoints ?? []).map((ep) => [ep.id, ep]));
+
+  const dualTrackReady =
+    mounted &&
+    platform === 'gemini' &&
+    typeof verdict?.appSupported === 'boolean' &&
+    typeof verdict?.apiSupported === 'boolean';
+
+  const dualTrackDot = !dualTrackReady
+    ? 'var(--vivid-tier0)'
+    : verdict.appSupported && verdict.apiSupported
+      ? 'var(--vivid-tier5)'
+      : !verdict.appSupported && !verdict.apiSupported
+        ? 'var(--vivid-tier1)'
+        : 'var(--vivid-tier3)';
+
+  const dualTrackBadge = !dualTrackReady
+    ? null
+    : verdict.appSupported && verdict.apiSupported
+      ? '双轨未受限'
+      : !verdict.appSupported && !verdict.apiSupported
+        ? '双轨受限'
+        : '单轨受限';
+
+  const containerClass =
+    platform === 'claude'
+      ? 'grid grid-cols-2 gap-1.5 border-t px-4 py-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:px-5'
+      : 'flex flex-wrap items-center gap-1.5 border-t px-4 py-2.5 sm:gap-2 sm:px-5';
+
+  return (
+    <div
+      data-domain-pill-strip={platform}
+      className={containerClass}
+      style={{ borderColor: 'var(--border-hairline)', background: 'var(--bg-paper)' }}
+    >
+      {hosts.map((item) => {
+        const ep = mounted ? (endpointById.get(item.id) ?? null) : null;
+        const dotColor = ep ? ENDPOINT_STATUS_STYLE[ep.status].dot : 'var(--vivid-tier0)';
+        const latencyText =
+          ep && ep.latencyMs !== null && ep.latencyMs >= 0
+            ? formatEndpointLatency(ep.latencyMs)
+            : null;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={onExpand}
+            title={`展开查看 ${item.host} 详细实测矩阵`}
+            className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-left transition-colors hover:bg-[var(--bg-subtle)]"
+            style={{
+              borderColor: 'var(--border-default)',
+              background: 'var(--bg-elevated)',
+              color: 'var(--ink-primary)',
+            }}
+          >
+            <span
+              aria-hidden="true"
+              data-nosnippet
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ background: dotColor }}
+            />
+            <span className="font-mono-qc truncate text-[11px] font-medium sm:text-[11.5px]">
+              {item.host}
+            </span>
+            {latencyText ? (
+              <span
+                data-nosnippet
+                className="font-mono-qc tabular-nums-qc shrink-0 text-[10.5px]"
+                style={{ color: 'var(--ink-muted)' }}
+              >
+                {latencyText}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
+
+      {platform === 'gemini' ? (
+        <button
+          type="button"
+          onClick={onExpand}
+          title="展开查看 Gemini App 与 API 双轨地区核对明细"
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-left transition-colors hover:bg-[var(--bg-subtle)]"
+          style={{
+            borderColor: 'var(--border-default)',
+            background: 'var(--bg-elevated)',
+            color: 'var(--ink-primary)',
+          }}
+        >
+          <span
+            aria-hidden="true"
+            data-nosnippet
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ background: dualTrackDot }}
+          />
+          <span className="truncate text-[11px] font-medium sm:text-[11.5px]">
+            App / API 双轨
+          </span>
+          {dualTrackBadge ? (
+            <span
+              data-nosnippet
+              className="shrink-0 text-[10.5px]"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              {dualTrackBadge}
+            </span>
+          ) : null}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 const PLATFORM_CLI_COPY: Record<
   PlatformId,
   { title: string; subtitle: string }
@@ -1533,6 +1667,21 @@ function AiPlatformDedicatedBody({
             />
           </button>
         </div>
+
+        {!showAdvanced ? (
+          <PlatformDomainPillStrip
+            platform={platform}
+            verdict={verdict}
+            mounted={mounted}
+            onExpand={() => {
+              setAdvancedOpen(true);
+              trackEvent('details_interact', {
+                page: platform,
+                action: 'expand_advanced',
+              });
+            }}
+          />
+        ) : null}
 
         {showAdvanced ? (
           <div

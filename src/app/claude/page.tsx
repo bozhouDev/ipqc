@@ -85,8 +85,8 @@ const CLAUDE_FAQS: FaqEntry[] = [
     a: '桌面端开发者最常遇到「网页打开正常、终端 Claude Code 报错」的割裂情况，本质是浏览器和命令行进程读取了不同的网络路由。使用本页内嵌的只读终端联动命令，可直接核对两边访问本站的出口是否一致，并额外验证终端侧直连 api.anthropic.com 是返回 401 还是 403。',
   },
   {
-    q: '中文系统配合干净的海外家宽 IP，会被识别成高风险吗？',
-    a: '不会。正常使用中文浏览器、中文时区或国内域名直连分流时，IPQC 不会把这些正常双语使用特征打成高危（国内 STUN 仅做提示、0 扣分）。真正重扣分的是受限地区、黑名单、商业 VPN、高污染网段、海外 STUN 泄露与浏览器自洽矛盾。',
+    q: '中文系统、中文时区或国内 STUN 分流，在 Claude IP 检测里会被怎么计分？',
+    a: '在 IPQC 的公开规则里，中文浏览器语言（-2 分）与时区偏差（-3 分）合并扣分上限严格封顶为 5 分，国内 STUN 直连分流仅作客观提示（0 扣分），不会将正常双语桌面环境打成高危。工具真正重扣分并触发硬上限的，是受限地区出口、公开黑名单、商业 VPN/Tor、高污染机房网段、海外 STUN 或 DNS 跨区泄露以及浏览器自动化/时钟矛盾等客观网络信号。',
   },
   {
     q: '怎么看我的出口 IP 是原生家宽还是机房广播 IP？',
@@ -199,9 +199,13 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
           style={{ color: 'var(--ink-secondary)' }}
         >
           一次可靠的 <strong style={{ color: 'var(--ink-primary)' }}>Claude IP 检测</strong>
-          （也常搜作 <strong style={{ color: 'var(--ink-primary)' }}>Claude AI IP 风险检测</strong>{' '}
-          或 <strong style={{ color: 'var(--ink-primary)' }}>Claude 环境检测</strong>
-          ），绝不只是把出口 IP 拿去查一次静态国家表。IPQC 基于公开透明的评分规则，针对 Anthropic 的访问链路同步核查{' '}
+          （也常搜作 <strong style={{ color: 'var(--ink-primary)' }}>Claude AI IP 风险检测</strong>、
+          <strong style={{ color: 'var(--ink-primary)' }}>Claude 环境检测</strong> 或{' '}
+          <strong style={{ color: 'var(--ink-primary)' }}>Claude 检测器</strong>
+          ），绝不只是把出口 IP 拿去查一次静态国家表。作为专注{' '}
+          <strong style={{ color: 'var(--ink-primary)' }}>Claude 网络环境检测</strong> 与{' '}
+          <strong style={{ color: 'var(--ink-primary)' }}>Claude API 检测</strong>{' '}
+          的只读诊断工具，IPQC 基于公开透明的评分规则，针对 Anthropic 的访问链路同步核查{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>4 个核心域名真实响应与耗时</strong>、
           <strong style={{ color: 'var(--ink-primary)' }}>9 维浏览器与传输环境</strong>，并输出
           0–100 综合环境分与 5 档风控等级（每笔扣分均可前往{' '}
@@ -307,12 +311,17 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
 
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
             <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
-              我的环境会被识别成中国用户吗？中文系统与分流识别边界
+              所谓的「Claude 中国人检测」在工具侧究竟检查哪些网络与环境信号？
             </h3>
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
-              大量海外华人与双语开发者日常同样使用简体中文系统与浏览器界面，因此 IPQC 的公开风控规则对中文语言、本地时区偏差以及国内域名直连造成的国内 STUN 分流保持克制——国内 STUN
-              分流仅作客观提示（0 扣分），系统语言与时区差异设有严格扣分上限且绝不触发高危红牌。真正需要优先修复的，是受限地区出口、黑名单或高污染机房
-              IP、海外 STUN 暴露真实地址、DNS 泄露，以及系统时钟偏差或浏览器自动化指纹矛盾。
+              当用户搜索「Claude 中国人检测」或排查本地环境一致性时，本工具不会对国籍或个人身份作任何推断，而是严格按公开规则逐项核查可观测的
+              <strong style={{ color: 'var(--ink-primary)' }}>网络传输信号</strong>与
+              <strong style={{ color: 'var(--ink-primary)' }}>浏览器只读参数</strong>
+              ：① 网络层检查出口 IP 归属国是否落在受限地区名单、出口是否命中黑名单/Tor/商业 VPN、同{' '}
+              <code className="font-mono-qc">/24</code> 邻居污染密度、海外 STUN WebRTC 候选地址以及 DNS 递归解析归属国；② 浏览器只读层检查系统时钟是否与网络时间存在底层矛盾、是否存在自动化控制特征，并对比{' '}
+              <code className="font-mono-qc">Intl</code> 时区与语言偏好是否与出口地区一致。考虑到大量海外双语开发者日常同样使用中文界面与国内网站直连，IPQC 明确规定
+              <strong style={{ color: 'var(--ink-primary)' }}>国内 STUN 分流仅作客观展示（0 扣分）</strong>
+              ，系统语言与时区差异设有严格合并扣分上限（≤5 分）且绝不触发高危红牌——这些只读信号仅用于帮助理解当前网络环境特征，不构成平台判定依据。
             </p>
           </article>
         </div>

@@ -24,10 +24,16 @@ import { metadata as termsMetadata } from '@/app/terms/page';
 import robots from '@/app/robots';
 import sitemap from '@/app/sitemap';
 import { SiteFooter } from '@/components/layout/SiteFooter';
+import { ChatGptSignalTable } from '@/components/seo/ChatGptSignalTable';
 import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
+import { GeminiDualTrackTable } from '@/components/seo/GeminiDualTrackTable';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
 import { FaqAccordion } from '@/components/ui/FaqAccordion';
+import {
+  GEMINI_API_UNSUPPORTED_COUNTRIES,
+  GEMINI_APP_UNSUPPORTED_COUNTRIES,
+} from '@/lib/probes/ai-platforms';
 import { AI_RISK_PLATFORM_WEIGHTS, AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
 import { SCORING_CONSTANTS, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 import {
@@ -351,6 +357,32 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(claudeFlowHtml).toContain(
       `≤ ${AI_RISK_PLATFORM_WEIGHTS.claude.cliMismatch.cap}`,
     );
+
+    const geminiTableHtml = renderToStaticMarkup(React.createElement(GeminiDualTrackTable));
+    expect(geminiTableHtml).not.toMatch(/<h[12][\s>]/i);
+    expect(geminiTableHtml).not.toMatch(/v1\.\d|ai-v\d/i);
+    const bothCount = [...GEMINI_APP_UNSUPPORTED_COUNTRIES].filter((code) =>
+      GEMINI_API_UNSUPPORTED_COUNTRIES.has(code),
+    ).length;
+    const apiOnlyCodes = [...GEMINI_API_UNSUPPORTED_COUNTRIES].filter(
+      (code) => !GEMINI_APP_UNSUPPORTED_COUNTRIES.has(code),
+    );
+    expect(geminiTableHtml).toContain(`App + API 共 ${bothCount} 个`);
+    expect(geminiTableHtml).toContain(`API − App 差集 ${apiOnlyCodes.length} 个`);
+    for (const code of [...GEMINI_APP_UNSUPPORTED_COUNTRIES, ...apiOnlyCodes]) {
+      expect(geminiTableHtml).toContain(`(${code})`);
+    }
+    expect(geminiTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.gemini.ipv6CrossCountry.delta}`);
+    expect(geminiTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.gemini.broadcastIp.delta}`);
+
+    const chatgptTableHtml = renderToStaticMarkup(React.createElement(ChatGptSignalTable));
+    expect(chatgptTableHtml).not.toMatch(/<h[12][\s>]/i);
+    expect(chatgptTableHtml).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(chatgptTableHtml).toContain('Cloudflare Turnstile');
+    expect(chatgptTableHtml).toContain('api.openai.com/compliance/cookie_requirements');
+    expect(chatgptTableHtml).toContain('降智检测');
+    expect(chatgptTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.chatgpt.datacenterClean.delta}`);
+    expect(chatgptTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.chatgpt.cliMismatch.delta}`);
   });
 
   it('route opengraph-image and twitter-image handlers render valid 1200x630 PNG bytes', async () => {

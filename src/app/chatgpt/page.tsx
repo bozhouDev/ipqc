@@ -5,6 +5,7 @@ import {
   SiblingPlatformLinks,
 } from '@/components/inspector/AiPlatformWorkbenches';
 import { PageShell } from '@/components/layout/PageShell';
+import { ChatGptSignalTable } from '@/components/seo/ChatGptSignalTable';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
@@ -87,6 +88,14 @@ const CHATGPT_FAQS: FaqEntry[] = [
   {
     q: '为什么在机房出口上做 GPT IP 检测，往往只有 65 至 78 分？',
     a: '由于 OpenAI 与 Cloudflare 对公共云数据中心及高复用 VPS 网段天然更为敏感，在公开风控规则中，干净数据中心机房会按规则扣除基础机房分并触发分数上限；若所属 ASN 或同 /24 网段同时存在较多恶意邻居，则会进一步下探至中度或高危风控区间。如条件允许，优先选用低复用或已确认住宅接入的家庭宽带出口有助于降低人机验证频率。',
+  },
+  {
+    q: '做 Codex IP 检测时，重点需要核对哪些网络指标？',
+    a: 'Codex CLI 与 OpenAI API 请求主要发往 api.openai.com，常与浏览器访问 chatgpt.com 走不同出口。核对 Codex 网络环境时建议重点关注三项：一是用本页或 /cli 终端对比功能确认命令行出口与浏览器出口一致；二是确认终端出口不在 OpenAI 受限地区名单内且 api.openai.com 合规探测有正常响应；三是排查出口是否命中黑名单、商业 VPN 或高污染 /24 机房网段。',
+  },
+  {
+    q: 'ChatGPT 网络环境检测里的浏览器只读特征会上传到服务器吗？',
+    a: '不会。浏览器自动化特征、UA 与平台一致性、系统时钟偏差、时区语言以及 WebRTC 探测均在你的浏览器本地完成计算，绝不上传至 IPQC 服务器。工具只客观展示这些只读信号是否存在矛盾，不涉及账号层检测。',
   },
 ];
 
@@ -191,7 +200,11 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
           style={{ color: 'var(--ink-secondary)' }}
         >
           开展一次精准的 <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT IP 检测</strong>
-          （或日常搜作 <strong style={{ color: 'var(--ink-primary)' }}>GPT IP 检测</strong>），重点在于核查当前网络出口访问 OpenAI 网页与接口时的分流及风控诱因。IPQC 基于公开评分规则，针对{' '}
+          （也常搜作 <strong style={{ color: 'var(--ink-primary)' }}>GPT IP 检测</strong>、
+          <strong style={{ color: 'var(--ink-primary)' }}>Codex IP 检测</strong>、
+          <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT 网络环境检测</strong> 或{' '}
+          <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT IP 风险检测</strong>
+          ），重点在于核查当前网络出口访问 OpenAI 网页与接口时的分流及风控诱因。IPQC 基于公开评分规则，针对{' '}
           <code className="font-mono-qc">chatgpt.com</code>、<code className="font-mono-qc">api.openai.com</code> 与{' '}
           <code className="font-mono-qc">platform.openai.com</code> 同步实测，综合评估机房 ASN、商业 VPN、同{' '}
           <code className="font-mono-qc">/24</code> 邻段与 ASN 污染密度、浏览器自动化特征以及 Codex 终端一致性；本页仅做客观网络与环境层面的风控排查，不提供无统计可复现依据的所谓「降智检测」，详细常量见{' '}
@@ -200,6 +213,8 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
           </Link>
           。
         </p>
+
+        <ChatGptSignalTable />
 
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
@@ -252,6 +267,54 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
                   公开评分方法
                 </Link>
                 。
+              </li>
+            </ul>
+          </article>
+
+          <article className="panel-surface p-5 text-[13px] leading-[1.75]">
+            <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
+              Codex IP 检测：为什么 OpenAI 网页与命令行出口必须分开核对？
+            </h3>
+            <p className="m-0 mb-2.5" style={{ color: 'var(--ink-secondary)' }}>
+              在桌面开发场景下，做 <strong style={{ color: 'var(--ink-primary)' }}>Codex IP 检测</strong>{' '}
+              与常规网页版 <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT 网络环境检测</strong>{' '}
+              的最大差异在于承载链路不同：<code className="font-mono-qc">chatgpt.com</code> 网页端部署在 Cloudflare 边缘节点之后，而 Codex CLI 与脚本请求的{' '}
+              <code className="font-mono-qc">api.openai.com</code> 以及控制台{' '}
+              <code className="font-mono-qc">platform.openai.com</code> 大量经由 Azure 基础设施承载。
+            </p>
+            <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
+              当桌面浏览器与本机 Shell 会话命中不同网络路由或环境变量时，就会出现网页对话顺畅但 Codex CLI 报错或触发地区受限的割裂现象。开展{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT IP 风险检测</strong> 时，可直接展开上方内嵌只读终端联动或前往{' '}
+              <Link href="/cli" className="font-semibold underline underline-offset-3">
+                网页 vs 终端出口对比
+              </Link>
+              ，在 10 秒内比对浏览器与命令行出口是否落在同一合规地址，并实时刷新 9 维综合环境分。
+            </p>
+          </article>
+
+          <article className="panel-surface p-5 text-[13px] leading-[1.75]">
+            <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
+              ChatGPT 浏览器环境与只读指纹信号检查清单
+            </h3>
+            <p className="m-0 mb-2" style={{ color: 'var(--ink-secondary)' }}>
+              围绕用户常见的 <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT 指纹检测</strong>{' '}
+              排查需求，IPQC 严格坚持只读诊断原则：以下四类环境信号均在你的浏览器本地实时读取与比对，100% 不上传至服务器，仅用于客观展示环境是否存在底层矛盾：
+            </p>
+            <ul className="m-0 list-disc space-y-1.5 pl-4.5" style={{ color: 'var(--ink-secondary)' }}>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>自动化控制与无头特征</strong>：读取{' '}
+                <code className="font-mono-qc">navigator.webdriver</code> 及常见无头浏览器接口标记，识别自动化脚本环境信号；
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>UA 与平台属性一致性</strong>：核对 User-Agent 字符串与{' '}
+                <code className="font-mono-qc">navigator.platform</code> 等底层平台声明是否存在明显冲突；
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>系统时钟与网络时间差</strong>：比对本地{' '}
+                <code className="font-mono-qc">Date</code> 偏移与 <code className="font-mono-qc">Intl</code> 时区解析是否存在底层自相矛盾；
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>WebRTC 与 DNS 本地状态</strong>：检查海外 STUN 候选地址与递归 DNS 解析归属是否偏离当前主出口。
               </li>
             </ul>
           </article>
