@@ -14,8 +14,10 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { usePathname } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
+import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -96,6 +98,9 @@ export function ExportActions({
   const [exportingImg, setExportingImg] = useState(false);
   const [imgSuccess, setImgSuccess] = useState(false);
   const [mdSuccess, setMdSuccess] = useState(false);
+  const pathname = usePathname() || '/';
+  const analyticsPage = resolveAnalyticsPage(pathname);
+  const shareMode = isLookupMode ? 'lookup' : 'self';
 
   const report = scanState.ipReport;
   const isScanning =
@@ -286,8 +291,20 @@ export function ExportActions({
       }
 
       if (copied) {
+        trackEvent('share_export', {
+          page: analyticsPage,
+          format: 'png_copy',
+          mask_ip: !revealTargetIp,
+          mode: shareMode,
+        });
         showToast('已复制 2× 高清质检图，可直接 Ctrl/Cmd+V 粘贴');
       } else {
+        trackEvent('share_export', {
+          page: analyticsPage,
+          format: 'png_download',
+          mask_ip: !revealTargetIp,
+          mode: shareMode,
+        });
         triggerDownload(blob, filename);
         showToast(`已下载高清质检图 ${filename}`);
       }
@@ -306,6 +323,12 @@ export function ExportActions({
     if (!publicMarkdown) return;
     try {
       await navigator.clipboard.writeText(publicMarkdown);
+      trackEvent('share_export', {
+        page: analyticsPage,
+        format: 'markdown_copy',
+        mask_ip: !revealTargetIp,
+        mode: shareMode,
+      });
       setMdSuccess(true);
       showToast(
         revealTargetIp
@@ -355,6 +378,7 @@ export function ExportActions({
           onClick={() => {
             setActiveTab('image');
             setShareOpen(true);
+            trackEvent('share_modal_open', { page: analyticsPage, mode: shareMode });
           }}
           className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border px-4 text-[13px] font-semibold whitespace-nowrap transition-all duration-170 hover:-translate-y-[1px] hover:shadow-[0_6px_16px_-8px_rgba(0,0,0,0.45)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:shadow-none"
           style={{

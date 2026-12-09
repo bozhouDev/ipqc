@@ -4,7 +4,9 @@ import { motion } from 'framer-motion';
 import { Check, ChevronDown, Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { maskIpsInText } from '@/components/ui/theme-tokens';
+import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import type { FixSuggestion, FullScanState } from '@/types/ipqc';
+import { usePathname } from 'next/navigation';
 
 export interface ProbeChannelStep {
   id: string;
@@ -92,6 +94,7 @@ export function ChecklistSection({
   maskIp = false,
   channelSteps = [],
 }: ChecklistSectionProps) {
+  const pathname = usePathname() || '/';
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
 
   const signature = suggestions.map((s) => s.id).join('|');
@@ -104,8 +107,16 @@ export function ChecklistSection({
   const isComplete = phase === 'complete' && !isPending;
   const isError = phase === 'error';
 
-  const toggleExpand = (id: string) => {
-    setOpenIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleExpand = (item: FixSuggestion) => {
+    const nextOpen = !openIds[item.id];
+    setOpenIds((prev) => ({ ...prev, [item.id]: nextOpen }));
+    if (nextOpen) {
+      trackEvent('suggestion_click', {
+        page: resolveAnalyticsPage(pathname),
+        suggestion_id: item.id.slice(0, 60),
+        severity: item.severity,
+      });
+    }
   };
 
   // Stage 3 error with no suggestions: handled cleanly by Workbench error card
@@ -298,7 +309,7 @@ export function ChecklistSection({
 
                     <button
                       type="button"
-                      onClick={() => toggleExpand(item.id)}
+                      onClick={() => toggleExpand(item)}
                       aria-expanded={isOpen}
                       className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-2 py-1 text-[11.5px] whitespace-nowrap transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
                       style={{ color: 'var(--ink-muted)' }}

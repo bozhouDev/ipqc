@@ -1,7 +1,9 @@
 'use client';
 
 import { ChevronDown } from 'lucide-react';
+import { usePathname } from 'next/navigation';
 import { useState } from 'react';
+import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 
 export interface FaqEntry {
   q: string;
@@ -14,6 +16,7 @@ interface FaqAccordionProps {
 }
 
 export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionProps) {
+  const pathname = usePathname() || '/';
   const [openSet, setOpenSet] = useState<Record<number, boolean>>(() => {
     const initial: Record<number, boolean> = {};
     if (defaultOpenFirst) initial[0] = true;
@@ -21,7 +24,14 @@ export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionPr
   });
 
   const toggle = (idx: number) => {
-    setOpenSet((prev) => ({ ...prev, [idx]: !prev[idx] }));
+    const nextOpen = !openSet[idx];
+    setOpenSet((prev) => ({ ...prev, [idx]: nextOpen }));
+    if (nextOpen) {
+      trackEvent('faq_expand', {
+        page: resolveAnalyticsPage(pathname),
+        question_index: idx + 1,
+      });
+    }
   };
 
   return (

@@ -1,8 +1,10 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { InfoTip } from '@/components/ui/InfoTip';
+import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import {
   countryCodeToZhName,
   formatEndpointLatency,
@@ -137,6 +139,8 @@ export function PlatformStatusRow({
   targetIp = null,
   highlightPlatform,
 }: PlatformStatusRowProps) {
+  const pathname = usePathname() || '/';
+  const fromPage = resolveAnalyticsPage(pathname);
   const prevStatusRef = useRef<Record<PlatformId, string | null>>({
     claude: null,
     chatgpt: null,
@@ -235,6 +239,14 @@ export function PlatformStatusRow({
             <Link
               key={card.id}
               href={linkHref}
+              onClick={() =>
+                trackEvent('ai_nav_click', {
+                  from: fromPage,
+                  to: card.id,
+                  source: 'home_card',
+                  is_lookup: isLookupMode,
+                })
+              }
               className={`lift-hover group relative flex flex-col gap-1.5 rounded-xl border px-3.5 py-3 ${
                 flashing[card.id] ? 'animate-card-flash' : ''
               }`}

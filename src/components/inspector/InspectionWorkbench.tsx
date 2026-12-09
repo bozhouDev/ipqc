@@ -41,6 +41,13 @@ import { PlatformStatusRow } from '@/components/ui/PlatformStatusRow';
 import { PrecisionGauge } from '@/components/ui/PrecisionGauge';
 import { VerdictHeadline } from '@/components/ui/VerdictHeadline';
 import {
+  bucketFirstPaintMs,
+  bucketRevisitDays,
+  bucketScanLatencyMs,
+  resolveAnalyticsPage,
+  trackEvent,
+} from '@/lib/analytics/client';
+import {
   countryCodeToFlag,
   countryCodeToZhName,
   extractIpFromUserInput,
@@ -128,10 +135,16 @@ export function InspectionWorkbench({
   const { openHistory, bumpHistory, showToast } = useUi();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const { state, history, startSelfScan, lookupIp, rescan } = useIpqcScan({
+  const { state, history, revisitMetrics, startSelfScan, lookupIp, rescan } = useIpqcScan({
     initialLookupIp,
     autoStart: true,
   });
+
+  const analyticsPage = resolveAnalyticsPage(pathname);
+  const firstPaintTrackedRef = useRef<string | null>(null);
+  const completedTrackedRef = useRef<string | null>(null);
+  const errorTrackedRef = useRef<string | null>(null);
+  const urlLookupTrackedRef = useRef<string | null>(null);
 
   const [mounted, setMounted] = useState(false);
   const [searchOpen, setSearchOpen] = useState(Boolean(initialLookupIp));
@@ -174,12 +187,89 @@ export function InspectionWorkbench({
     }
   }, [isStageError, showSearchBar]);
 
-  // Bump header history badge whenever scan completes
+  // Bump header history badge whenever scan completes + emit analytics funnel events
   useEffect(() => {
     if (state.phase === 'complete') {
       bumpHistory();
     }
   }, [state.phase, state.completedAt, bumpHistory]);
+
+  useEffect(() => {
+    if (!initialLookupIp || urlLookupTrackedRef.current === initialLookupIp) return;
+    urlLookupTrackedRef.current = initialLookupIp;
+    trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'url_param' });
+  }, [initialLookupIp, analyticsPage]);
+
+  useEffect(() => {
+    if (!hasRealIpReport || !state.startedAt || firstPaintTrackedRef.current === state.startedAt) {
+      return;
+    }
+    firstPaintTrackedRef.current = state.startedAt;
+    const startedMs = Date.parse(state.startedAt);
+    const elapsed = Number.isNaN(startedMs) ? -1 : Date.now() - startedMs;
+    trackEvent('scan_first_paint', {
+      page: analyticsPage,
+      mode: state.mode,
+      first_paint_bucket: bucketFirstPaintMs(elapsed),
+    });
+  }, [hasRealIpReport, state.startedAt, state.mode, analyticsPage]);
+
+  useEffect(() => {
+    if (
+      state.phase !== 'complete' ||
+      !report ||
+      !state.startedAt ||
+      completedTrackedRef.current === state.startedAt
+    ) {
+      return;
+    }
+    completedTrackedRef.current = state.startedAt;
+    const startedMs = Date.parse(state.startedAt);
+    const completedMs = state.completedAt ? Date.parse(state.completedAt) : Date.now();
+    const elapsed =
+      Number.isNaN(startedMs) || Number.isNaN(completedMs) ? -1 : completedMs - startedMs;
+    const hasUnavailable = (['claude', 'chatgpt', 'gemini'] as const).some(
+      (id) => state.platforms[id]?.status === 'unavailable',
+    );
+    trackEvent(
+      'scan_completed',
+      {
+        page: analyticsPage,
+        mode: state.mode,
+        score_grade: report.score.grade,
+        ip_type: report.ipType,
+        ip_type_reason: report.ipTypeReasonCode ?? 'unknown',
+        ptr_status: report.ptr?.status ?? 'not_queried',
+        has_split_egress: Boolean(state.egress?.data?.splitRoutingDetected),
+        has_unavailable: hasUnavailable,
+        latency_bucket: bucketScanLatencyMs(elapsed),
+        revisit_bucket: bucketRevisitDays(revisitMetrics.days_since_last),
+      },
+      { includeFirstTouch: true },
+    );
+  }, [
+    state.phase,
+    state.startedAt,
+    state.completedAt,
+    state.mode,
+    state.egress?.data?.splitRoutingDetected,
+    state.platforms,
+    report,
+    revisitMetrics.days_since_last,
+    analyticsPage,
+  ]);
+
+  useEffect(() => {
+    if (state.phase !== 'error' || !state.startedAt || errorTrackedRef.current === state.startedAt) {
+      return;
+    }
+    errorTrackedRef.current = state.startedAt;
+    trackEvent('scan_error', {
+      page: analyticsPage,
+      mode: state.mode,
+      stage: !report ? 'ip_report' : 'probes',
+    });
+  }, [state.phase, state.startedAt, state.mode, report, analyticsPage]);
 
   // Escape closes CLI modal
   useEffect(() => {
@@ -486,6 +576,7 @@ export function InspectionWorkbench({
     if (showSearchBar) {
       router.push(`${pathname}?ip=${encodeURIComponent(cleanedIp)}`, { scroll: false });
     }
+    trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
     void lookupIp(cleanedIp);
     showToast(
       cleaned ? `已自动提取 IP：${cleanedIp}，正在检测…` : `正在检测指定 IP：${cleanedIp}`,
@@ -500,24 +591,33 @@ export function InspectionWorkbench({
     if (showSearchBar) {
       router.push(pathname, { scroll: false });
     }
+    trackEvent('retest_click', { page: analyticsPage, mode: 'back_to_self' });
     void startSelfScan();
   };
 
   const handleRetest = () => {
+    trackEvent('retest_click', { page: analyticsPage, mode: state.mode });
     void rescan({ refresh: true });
     showToast('已重新发起检测', 'info');
   };
 
-  const handleToggleMaskIp = useCallback(() => {
-    setMaskIp((prev) => {
-      const next = !prev;
+  const handleToggleMaskIp = useCallback(
+    (source: 'top_switch' | 'inline_eye' = 'top_switch') => {
+      const next = !maskIp;
+      setMaskIp(next);
       showToast(
         next ? '已在当前页面隐藏 IP 中间段' : '已恢复页面显示完整 IP',
         'info',
       );
-      return next;
-    });
-  }, [showToast]);
+      trackEvent('hide_ip_toggle', { page: analyticsPage, enabled: next, source });
+    },
+    [maskIp, showToast, analyticsPage],
+  );
+
+  const openCliModal = useCallback(() => {
+    setCliModalOpen(true);
+    trackEvent('cli_modal_open', { page: analyticsPage });
+  }, [analyticsPage]);
 
   const handleCopyIp = async () => {
     if (!displayIpRaw) return;
@@ -619,7 +719,7 @@ export function InspectionWorkbench({
               type="button"
               role="switch"
               aria-checked={maskIp}
-              onClick={handleToggleMaskIp}
+              onClick={() => handleToggleMaskIp('top_switch')}
               title={maskIp ? '点击恢复完整 IP 显示' : '一键隐藏页面中所有 IP 地址，方便截图分享'}
               className="lift-hover inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border px-3 text-[13px] font-medium transition-colors sm:px-3.5"
               style={{
@@ -849,7 +949,7 @@ export function InspectionWorkbench({
                       </button>
                       <button
                         type="button"
-                        onClick={handleToggleMaskIp}
+                        onClick={() => handleToggleMaskIp('inline_eye')}
                         title={maskIp ? '恢复显示完整 IP' : '在当前屏幕隐藏 IP 中间段（分享导出默认脱敏）'}
                         aria-label={maskIp ? '恢复显示完整 IP' : '隐藏 IP 中间段'}
                         className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle)]"
@@ -1034,7 +1134,7 @@ export function InspectionWorkbench({
                   geoSummary,
                   actualBasis,
                   onInspectScore: scrollToScoreLedger,
-                  onOpenCliModal: () => setCliModalOpen(true),
+                  onOpenCliModal: openCliModal,
                   onRetest: handleRetest,
                 })}
                 {!dedicatedRendersExport ? (
@@ -1045,7 +1145,7 @@ export function InspectionWorkbench({
                         isLookupMode={isLookup}
                         disabled={!hasRealIpReport || isScanning}
                         focusPlatform={focusPlatform}
-                        onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
+                        onOpenCliModal={!isLookup ? openCliModal : undefined}
                       />
                     ) : (
                       <div
@@ -1465,7 +1565,7 @@ export function InspectionWorkbench({
                       isLookupMode={isLookup}
                       disabled={!hasRealIpReport || isScanning}
                       focusPlatform={focusPlatform}
-                      onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
+                      onOpenCliModal={!isLookup ? openCliModal : undefined}
                     />
                   ) : null}
                 </div>
@@ -1581,7 +1681,14 @@ export function InspectionWorkbench({
           <div className="mt-6">
             <button
               type="button"
-              onClick={() => setDetailsExpanded((v) => !v)}
+              onClick={() => {
+                const next = !detailsExpanded;
+                setDetailsExpanded(next);
+                trackEvent('details_interact', {
+                  page: analyticsPage,
+                  action: next ? 'expand_details' : 'collapse_details',
+                });
+              }}
               aria-expanded={detailsExpanded}
               className="panel-surface lift-hover flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left"
             >

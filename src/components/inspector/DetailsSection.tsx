@@ -1,8 +1,10 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { FeedbackBar } from '@/components/ui/FeedbackBar';
+import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -437,6 +439,7 @@ export function DetailsSection({
   feedbackPlatform = 'general',
   onBackToSelf,
 }: DetailsSectionProps) {
+  const pathname = usePathname() || '/';
   const [mounted, setMounted] = useState(false);
   const [filter, setFilter] = useState<DetailFilter>('all');
 
@@ -743,7 +746,14 @@ export function DetailsSection({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setFilter(tab.id)}
+                onClick={() => {
+                  setFilter(tab.id);
+                  trackEvent('details_interact', {
+                    page: resolveAnalyticsPage(pathname),
+                    action: 'filter_tab',
+                    tab: tab.id,
+                  });
+                }}
                 className="cursor-pointer rounded-full px-3 py-1 text-[12px] transition-all"
                 style={{
                   background: active ? 'var(--bg-paper)' : 'transparent',

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
+import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import { loadHistory } from '@/lib/probes/history';
 
 const DESKTOP_NAV = [
@@ -146,6 +147,15 @@ export function SiteHeader() {
                 key={item.href}
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
+                onClick={() => {
+                  if (item.href !== '/') {
+                    trackEvent('ai_nav_click', {
+                      from: resolveAnalyticsPage(pathname),
+                      to: item.href.slice(1),
+                      source: 'header',
+                    });
+                  }
+                }}
                 className="relative whitespace-nowrap rounded-full px-3.5 py-1.5 text-[14px] transition-colors duration-150 hover:text-[var(--ink-primary)]"
                 style={{
                   background: active ? 'var(--bg-subtle)' : 'transparent',
@@ -211,7 +221,14 @@ export function SiteHeader() {
                       key={sub.href}
                       href={sub.href}
                       role="menuitem"
-                      onClick={() => setAiMenuOpen(false)}
+                      onClick={() => {
+                        setAiMenuOpen(false);
+                        trackEvent('ai_nav_click', {
+                          from: resolveAnalyticsPage(pathname),
+                          to: sub.href.slice(1),
+                          source: 'header',
+                        });
+                      }}
                       className="block rounded-lg px-2.5 py-2 transition-colors hover:bg-[var(--bg-subtle)]"
                       style={{
                         background: active ? 'var(--bg-elevated)' : 'transparent',
@@ -236,6 +253,13 @@ export function SiteHeader() {
           <Link
             href="/cli"
             aria-current={pathname.startsWith('/cli') ? 'page' : undefined}
+            onClick={() =>
+              trackEvent('ai_nav_click', {
+                from: resolveAnalyticsPage(pathname),
+                to: 'cli',
+                source: 'header',
+              })
+            }
             className="whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
             style={{
               background: pathname.startsWith('/cli') ? 'var(--bg-subtle)' : 'transparent',

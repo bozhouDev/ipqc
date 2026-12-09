@@ -4,6 +4,7 @@ import { CheckCircle2, Loader2, Send } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
+import { trackEvent } from '@/lib/analytics/client';
 import type { FeedbackResponse } from '@/types/ipqc';
 
 interface CorrectionFormProps {
@@ -65,6 +66,9 @@ export function CorrectionForm({ initialIp = '' }: CorrectionFormProps) {
       });
       const data = (await res.json().catch(() => null)) as FeedbackResponse | null;
       if (res.ok && data?.ok) {
+        trackEvent('correction_submit', {
+          expected_type: suggestedType || 'unspecified',
+        });
         setReceipt({
           id: data.id || '已入库',
           ip: extracted.ip,

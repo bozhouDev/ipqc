@@ -33,6 +33,7 @@ import { PlatformStabilityCard } from '@/components/inspector/PlatformStabilityC
 import { ChecklistSection } from '@/components/ui/ChecklistSection';
 import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
 import { ExportActions } from '@/components/ui/ExportActions';
+import { trackEvent } from '@/lib/analytics/client';
 import { InfoTip } from '@/components/ui/InfoTip';
 import {
   countryCodeToFlag,
@@ -445,6 +446,14 @@ export function SiblingPlatformLinks({
           <Link
             key={item.id}
             href={`${item.href}${suffix}`}
+            onClick={() =>
+              trackEvent('ai_nav_click', {
+                from: current,
+                to: item.id,
+                source: 'sibling_link',
+                is_lookup: isLookup,
+              })
+            }
             className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
             style={{
               borderColor: 'var(--border-default)',
@@ -1480,7 +1489,16 @@ function AiPlatformDedicatedBody({
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => setAdvancedOpen((prev) => !prev)}
+              onClick={() =>
+                setAdvancedOpen((prev) => {
+                  const next = !prev;
+                  trackEvent('details_interact', {
+                    page: platform,
+                    action: next ? 'expand_advanced' : 'collapse_advanced',
+                  });
+                  return next;
+                })
+              }
               aria-expanded={showAdvanced}
               className="cursor-pointer text-left text-[15px] font-bold"
               style={{ color: 'var(--ink-primary)' }}
@@ -1495,7 +1513,16 @@ function AiPlatformDedicatedBody({
           </div>
           <button
             type="button"
-            onClick={() => setAdvancedOpen((prev) => !prev)}
+            onClick={() =>
+              setAdvancedOpen((prev) => {
+                const next = !prev;
+                trackEvent('details_interact', {
+                  page: platform,
+                  action: next ? 'expand_advanced' : 'collapse_advanced',
+                });
+                return next;
+              })
+            }
             aria-expanded={showAdvanced}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
             style={{ color: 'var(--ink-secondary)' }}

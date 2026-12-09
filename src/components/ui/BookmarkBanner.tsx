@@ -3,6 +3,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { Star, X } from 'lucide-react';
 import { useUi } from '@/components/layout/ToastProvider';
+import { trackEvent } from '@/lib/analytics/client';
 
 interface BookmarkBannerProps {
   /** 仅在用户第 2 次及以上完成复测对比时轻提示一次（首次检测不打扰） */
@@ -74,7 +75,10 @@ export function BookmarkBanner({ visible }: BookmarkBannerProps) {
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={openBookmark}
+              onClick={() => {
+                trackEvent('bookmark_banner_action', { action: 'open' });
+                openBookmark();
+              }}
               className="inline-flex h-[28px] cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
               style={{
                 borderColor: 'var(--border-default)',
@@ -86,7 +90,10 @@ export function BookmarkBanner({ visible }: BookmarkBannerProps) {
             </button>
             <button
               type="button"
-              onClick={dismissBookmarkBanner}
+              onClick={() => {
+                trackEvent('bookmark_banner_action', { action: 'dismiss' });
+                dismissBookmarkBanner();
+              }}
               aria-label="不再提示收藏"
               className="inline-flex h-[28px] cursor-pointer items-center gap-0.5 rounded-full px-2 text-[11.5px] transition-colors hover:bg-[var(--bg-subtle)]"
               style={{ color: 'var(--ink-muted)' }}

@@ -10,9 +10,11 @@ import {
   Terminal,
   Timer,
 } from 'lucide-react';
+import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { formatDisplayIp, isPrivateOrLoopbackIp } from '@/components/ui/theme-tokens';
+import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import type { CliLinkageFeedback, CliSession } from '@/types/ipqc';
 
 type CliLinkagePlatform = 'claude' | 'chatgpt' | 'gemini';
@@ -101,6 +103,9 @@ export function CliLinkageWidget({
   browserIpRef.current = browserIp;
   browserGeoRef.current = browserGeo;
   onLinkageResultRef.current = onLinkageResult;
+  const pathname = usePathname() || '/cli';
+  const analyticsPage = resolveAnalyticsPage(pathname);
+  const linkageTrackedTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.origin) {
@@ -194,6 +199,13 @@ export function CliLinkageWidget({
             currentBrowserIp && next.cliIp
               ? currentBrowserIp === next.cliIp
               : next.isSameEgress;
+          if (linkageTrackedTokenRef.current !== next.token) {
+            linkageTrackedTokenRef.current = next.token;
+            trackEvent('cli_linkage_result', {
+              page: analyticsPage,
+              same_egress: Boolean(computedSame),
+            });
+          }
           onLinkageResultRef.current?.({
             status: computedSame ? 'matched' : 'mismatch',
             browserIp: currentBrowserIp ?? null,
@@ -254,18 +266,26 @@ export function CliLinkageWidget({
   const directProbe = PLATFORM_DIRECT_PROBE[platform];
   const directProbeCmd = directProbe.command;
 
+  const handleManualRefreshSession = () => {
+    trackEvent('cli_session_refresh', { page: analyticsPage });
+    void createSession();
+  };
+
   const copyText = async (text: string, which: 'cli' | 'claude-code' | 'direct') => {
     try {
       await navigator.clipboard.writeText(text);
       if (which === 'cli') {
+        trackEvent('cli_cmd_copy', { page: analyticsPage, kind: 'curl' });
         setCopiedCmd(true);
         showToast('已复制对比命令（2 分钟内有效）');
         setTimeout(() => setCopiedCmd(false), 1800);
       } else if (which === 'claude-code') {
+        trackEvent('cli_cmd_copy', { page: analyticsPage, kind: 'claude_code' });
         setCopiedClaudeCode(true);
         showToast('已复制给 Claude Code 的对比指令（2 分钟内有效）');
         setTimeout(() => setCopiedClaudeCode(false), 1800);
       } else {
+        trackEvent('cli_cmd_copy', { page: analyticsPage, kind: 'anthropic_direct' });
         setCopiedAnthropic(true);
         showToast(directProbe.toastLabel);
         setTimeout(() => setCopiedAnthropic(false), 1800);
@@ -289,7 +309,7 @@ export function CliLinkageWidget({
           <button
             type="button"
             disabled={loading}
-            onClick={createSession}
+            onClick={handleManualRefreshSession}
             className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
             style={{
               borderColor: 'var(--border-default)',
@@ -541,7 +561,7 @@ export function CliLinkageWidget({
               <button
                 type="button"
                 disabled={loading}
-                onClick={createSession}
+                onClick={handleManualRefreshSession}
                 className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
                 style={{ color: 'var(--ink-secondary)' }}
               >

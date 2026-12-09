@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react'
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
+import { trackEvent } from '@/lib/analytics/client';
 import type { FeedbackOutcome, FeedbackPlatform } from '@/types/ipqc';
 
 interface FeedbackBarProps {
@@ -62,6 +63,10 @@ export function FeedbackBar({
 
       if (res.ok && data?.ok !== false) {
         setSubmitted(outcome);
+        trackEvent('feedback_submit', {
+          platform: selectedPlatform,
+          outcome,
+        });
         const toastMap: Record<FeedbackOutcome, string> = {
           normal: '已匿名记录「一直正常」校准样本，谢谢反馈',
           challenge: '已匿名记录「遇到人机验证」校准样本，谢谢反馈',

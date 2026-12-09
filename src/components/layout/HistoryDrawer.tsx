@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { countryCodeToFlag, countryCodeToZhName, getTierMeta } from '@/components/ui/theme-tokens';
+import { bucketHistoryCount, trackEvent } from '@/lib/analytics/client';
 import { clearHistory, getHistoryEntryEnvBadges, loadHistory } from '@/lib/probes/history';
 import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import type { HistoryEntry } from '@/types/ipqc';
@@ -29,7 +30,13 @@ export function HistoryDrawer() {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
 
   useEffect(() => {
-    setEntries(loadHistory());
+    const loaded = loadHistory();
+    setEntries(loaded);
+    if (historyOpen) {
+      trackEvent('history_open', {
+        entry_count_bucket: bucketHistoryCount(loaded.length),
+      });
+    }
   }, [historyOpen, historyVersion]);
 
   useEffect(() => {
@@ -45,6 +52,7 @@ export function HistoryDrawer() {
     clearHistory();
     setEntries([]);
     bumpHistory();
+    trackEvent('history_clear');
     showToast('已清空本机浏览器检测历史', 'info');
   };
 
