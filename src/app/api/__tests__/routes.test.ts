@@ -132,6 +132,7 @@ describe('API route handlers & middleware integration', () => {
     expect(txt).toContain('45.76.1.1');
     expect(txt).toContain('访问本站');
     expect(txt).toContain('不一致');
+    expect(txt).toContain('/?format=md"');
 
     // 网页轮询拿到亮灯结果
     const pollRes = await getCliSession(
@@ -166,6 +167,7 @@ describe('API route handlers & middleware integration', () => {
     expect(explicitText).not.toContain('此为当前终端【访问本站】的出口 IP');
     expect(explicitText).toMatch(/同 \/24 有 \d+ 个地址被标记/);
     expect(explicitText).not.toMatch(/\/\s*254/);
+    expect(explicitText).toContain('/?ip=45.76.1.1&format=md');
   });
 
   it('POST /api/feedback rejects forged tokens and accepts valid session-bound tokens', async () => {

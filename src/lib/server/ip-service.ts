@@ -320,8 +320,11 @@ export function formatCliReport(
   lines.push('  ── 透明直测 Anthropic API（本机直接运行，无需执行远程脚本）──');
   lines.push(`  ${ANTHROPIC_DIRECT_CHECK_CMD}`);
   lines.push('');
+  const mdUrl = opts.isExplicitLookup
+    ? `${opts.siteOrigin}/?ip=${encodeURIComponent(report.ip)}&format=md`
+    : `${opts.siteOrigin}/?format=md`;
   lines.push(`  完整报告与环境检测: ${opts.siteOrigin}/?ip=${encodeURIComponent(report.ip)}`);
-  lines.push(`  一键复制 Markdown 卡: curl -s "${opts.siteOrigin}/?format=md"`);
+  lines.push(`  一键复制 Markdown 卡: curl -s "${mdUrl}"`);
   lines.push('  数据署名: IP Geolocation by DB-IP (https://db-ip.com)');
   lines.push('');
   return lines.join('\n');
