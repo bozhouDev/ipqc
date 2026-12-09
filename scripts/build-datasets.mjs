@@ -211,6 +211,59 @@ function lookupRangeArraysV4(starts, ends, values, ipInt) {
   return null;
 }
 
+function getAlignedView(buf) {
+  if (buf.byteOffset % 8 === 0) {
+    return { buffer: buf.buffer, byteOffset: buf.byteOffset };
+  }
+  const ab = new ArrayBuffer(buf.byteLength);
+  new Uint8Array(ab).set(buf);
+  return { buffer: ab, byteOffset: 0 };
+}
+
+function decodeRangeIndexV4Buffer(raw) {
+  if (raw.byteLength < 16 || raw.toString('ascii', 0, 4) !== 'IPQ4') {
+    throw new Error('asn-v4.bin 二进制魔数异常');
+  }
+  const count = raw.readUInt32LE(8);
+  if (count === 0 || raw.byteLength < 16 + count * 12) {
+    throw new Error(`asn-v4.bin 截断或为空 (count=${count}, bytes=${raw.byteLength})`);
+  }
+  const { buffer: ab, byteOffset: base } = getAlignedView(raw);
+  return {
+    starts: new Uint32Array(ab, base + 16, count),
+    ends: new Uint32Array(ab, base + 16 + count * 4, count),
+    values: new Uint32Array(ab, base + 16 + count * 8, count),
+  };
+}
+
+function decodeRangeIndexV6HiBuffer(raw) {
+  if (raw.byteLength < 16 || raw.toString('ascii', 0, 4) !== 'IPQ6') {
+    throw new Error('asn-v6.bin 二进制魔数异常');
+  }
+  const count = raw.readUInt32LE(8);
+  if (count === 0 || raw.byteLength < 16 + count * 20) {
+    throw new Error(`asn-v6.bin 截断或为空 (count=${count}, bytes=${raw.byteLength})`);
+  }
+  const { buffer: ab, byteOffset: base } = getAlignedView(raw);
+  return {
+    startHi: new BigUint64Array(ab, base + 16, count),
+    endHi: new BigUint64Array(ab, base + 16 + count * 8, count),
+    values: new Uint32Array(ab, base + 16 + count * 16, count),
+  };
+}
+
+function lookupRangeArraysV6Hi(startHi, endHi, values, ipv6Hi) {
+  let lo = 0;
+  let hi = startHi.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ipv6Hi < startHi[mid]) hi = mid - 1;
+    else if (ipv6Hi > endHi[mid]) lo = mid + 1;
+    else return values[mid];
+  }
+  return null;
+}
+
 function encodeRangeIndexV6Hi(startHi, endHi, values) {
   const count = startHi.length;
   const buf = Buffer.allocUnsafe(16 + count * 20);
@@ -517,8 +570,8 @@ async function buildAsnDatasets(manifestSources) {
   }
 
   let ipverseCount = 0;
+  let curAsn = null;
   try {
-    let curAsn = null;
     await streamLines(URLS.ipverseAsMeta, {}, (line) => {
       const mAsn = /"asn":\s*(\d+)/.exec(line);
       if (mAsn) {
@@ -547,7 +600,12 @@ async function buildAsnDatasets(manifestSources) {
       }
     });
   } catch (err) {
-    console.warn('  [warn] ipverse/as-metadata 失败:', err.message);
+    throw new Error(`ipverse/as-metadata 拉取失败: ${err.message}`, { cause: err });
+  }
+  if (ipverseCount < 80000) {
+    throw new Error(
+      `ipverse/as-metadata 记录数不足: ${ipverseCount} (要求 >= 80000)`
+    );
   }
 
   // Spamhaus ASN-DROP
@@ -1251,6 +1309,98 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
   );
 }
 
+/**
+ * 覆盖目标目录前对暂存区数据集执行覆盖率与代表样本硬门槛自检。
+ */
+function verifyStagedDatasets(stagingDir, asnMeta) {
+  const metaEntries = Object.values(asnMeta);
+  const totalMeta = metaEntries.length;
+  if (totalMeta === 0) {
+    throw new Error('质量门禁失败: asnMeta 为空');
+  }
+
+  let catCount = 0;
+  let rCount = 0;
+  for (const entry of metaEntries) {
+    if (typeof entry?.cat === 'string' && entry.cat.length > 0) catCount++;
+    if (typeof entry?.r === 'string' && entry.r.length > 0) rCount++;
+  }
+  const catRatio = catCount / totalMeta;
+  const rRatio = rCount / totalMeta;
+
+  if (catCount < 80000 || catRatio < 0.7) {
+    throw new Error(
+      `质量门禁失败: asnMeta.cat 覆盖不足 (${catCount}/${totalMeta} = ${(catRatio * 100).toFixed(2)}%, 要求 >= 80,000 且 >= 70%)`
+    );
+  }
+  if (rCount < 50000 || rRatio < 0.5) {
+    throw new Error(
+      `质量门禁失败: asnMeta.r 覆盖不足 (${rCount}/${totalMeta} = ${(rRatio * 100).toFixed(2)}%, 要求 >= 50,000 且 >= 50%)`
+    );
+  }
+
+  const asnV4 = decodeRangeIndexV4Buffer(
+    fs.readFileSync(path.join(stagingDir, 'asn-v4.bin'))
+  );
+  const asnV6 = decodeRangeIndexV6HiBuffer(
+    fs.readFileSync(path.join(stagingDir, 'asn-v6.bin'))
+  );
+
+  const probe2914 = lookupRangeArraysV4(
+    asnV4.starts,
+    asnV4.ends,
+    asnV4.values,
+    ipv4ToInt('129.250.35.250')
+  );
+  const meta2914 = asnMeta[2914];
+  if (
+    probe2914 !== 2914 ||
+    meta2914?.cat !== 'isp' ||
+    meta2914?.r !== 'tier1_transit'
+  ) {
+    throw new Error(
+      `质量门禁失败: 骨干样本 129.250.35.250 校验异常 (asn=${probe2914}, cat=${meta2914?.cat}, r=${meta2914?.r})`
+    );
+  }
+
+  const probe9506 = lookupRangeArraysV4(
+    asnV4.starts,
+    asnV4.ends,
+    asnV4.values,
+    ipv4ToInt('116.14.10.5')
+  );
+  const meta9506 = asnMeta[9506];
+  if (
+    probe9506 !== 9506 ||
+    meta9506?.cat !== 'isp' ||
+    meta9506?.r !== 'access_provider'
+  ) {
+    throw new Error(
+      `质量门禁失败: 接入运营商样本 116.14.10.5 校验异常 (asn=${probe9506}, cat=${meta9506?.cat}, r=${meta9506?.r})`
+    );
+  }
+
+  const probe13335 = lookupRangeArraysV6Hi(
+    asnV6.startHi,
+    asnV6.endHi,
+    asnV6.values,
+    ipv6ToHi('2606:4700:4700::1111')
+  );
+  const meta13335 = asnMeta[13335];
+  if (probe13335 !== 13335 || meta13335?.cat !== 'hosting') {
+    throw new Error(
+      `质量门禁失败: IPv6 样本 2606:4700:4700::1111 校验异常 (asn=${probe13335}, cat=${meta13335?.cat})`
+    );
+  }
+
+  console.log(
+    `  ✓ 离线质量门禁通过: asnMeta=${totalMeta}, cat=${catCount} (${(catRatio * 100).toFixed(2)}%), r=${rCount} (${(rRatio * 100).toFixed(2)}%)`
+  );
+  console.log(
+    `  ✓ 代表样本校验通过: 129.250.35.250->AS2914(${meta2914.cat}/${meta2914.r}), 116.14.10.5->AS9506(${meta9506.cat}/${meta9506.r}), 2606:4700:4700::1111->AS13335(${meta13335.cat})`
+  );
+}
+
 async function main() {
   const t0 = Date.now();
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -1303,6 +1453,8 @@ async function main() {
       path.join(STAGING_DIR, 'manifest.json'),
       JSON.stringify(manifest, null, 2)
     );
+
+    verifyStagedDatasets(STAGING_DIR, asnBundle.asnMeta);
 
     const files = fs.readdirSync(STAGING_DIR).filter((f) => f !== 'manifest.json');
     for (const file of files) {
