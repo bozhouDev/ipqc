@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { PLATFORM_DISCLAIMER, type FullScanState } from '@/types/ipqc';
 import {
+  buildAiExportHighlights,
+  buildMarkdownReport,
+  buildSafeExportFilename,
   generateMarkdownCard,
   generateStructuredSummary,
   getPendingDimensions,
   maskIpAddress,
+  renderExportCardDataUrl,
 } from '../export';
+import { AI_RISK_DISCLAIMER } from '@/lib/scoring';
 
 function makeSampleState(overrides: Partial<FullScanState> = {}): FullScanState {
   return {
@@ -324,5 +329,106 @@ describe('export', () => {
     expect(summary.platforms.claude?.displayLabel).toBe('接口已连通 · 机房出口');
     expect(summary.platforms.claude?.routingConsistent).toBe(true);
     expect(summary.platforms.claude?.endpoints).toHaveLength(2);
+  });
+
+  it('includes focused AI environment assessment in Markdown, SVG card, and structured summary with strict IP masking', () => {
+    const state = makeSampleState({
+      aiAssessments: {
+        claude: {
+          platform: 'claude',
+          score: 44,
+          riskIndex: 56,
+          tier: 'high',
+          tierLabel: '高危风控特征',
+          banLikelihoodLabel: '高风控风险',
+          summary: 'Claude 综合环境分 44，涉及主出口 203.0.113.42 与次级出口 198.51.100.240。',
+          disclaimer: AI_RISK_DISCLAIMER,
+          hardCapApplied: {
+            cap: 44,
+            reason: '高频公共 VPS 机房段（203.0.113.42），上限 ≤ 44',
+          },
+          factors: [
+            {
+              id: 'dirty_vps',
+              category: 'ip',
+              label: '高频公共 VPS 机房段（Vultr · 203.0.113.42）',
+              impact: -28,
+              hardCap: 44,
+              severity: 'high',
+              detail: '高频公共 VPS',
+            },
+            {
+              id: 'webrtc_global_leak',
+              category: 'leak',
+              label: '国外 WebRTC STUN 观察到 198.51.100.240',
+              impact: -22,
+              hardCap: 44,
+              severity: 'critical',
+              detail: '观察到额外公网地址',
+            },
+          ],
+          checks: [],
+          priorityActions: [],
+          evaluatedIp: '203.0.113.42',
+          mode: 'self',
+          isPartial: false,
+        },
+      },
+    });
+
+    // Markdown export with focusPlatform (default masked)
+    const md = buildMarkdownReport(state, {
+      siteUrl: 'https://ipqc.cc',
+      focusPlatform: 'claude',
+    });
+    expect(md).toContain('Claude 综合环境分');
+    expect(md).toContain('**44 / 100**（高危风控特征 · 高风控风险）');
+    expect(md).toContain('Claude 主要风控因子');
+    expect(md).toContain('风控上限触发');
+    expect(md).toContain(AI_RISK_DISCLAIMER);
+    expect(md).not.toContain('203.0.113.42');
+    expect(md).not.toContain('198.51.100.240');
+    expect(md).toContain('203.0.113.***');
+    expect(md).toContain('198.51.100.***');
+    expect(md).not.toContain('能用');
+
+    // Even when maskPrimaryIp=false, secondary IP inside risk factor MUST stay masked
+    const mdRevealPrimary = generateMarkdownCard(state, {
+      focusPlatform: 'claude',
+      maskPrimaryIp: false,
+    });
+    expect(mdRevealPrimary).toContain('203.0.113.42');
+    expect(mdRevealPrimary).not.toContain('198.51.100.240');
+    expect(mdRevealPrimary).toContain('198.51.100.***');
+
+    // Card data URL export
+    const cardUrl = renderExportCardDataUrl(state, { focusPlatform: 'claude' });
+    expect(cardUrl.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
+    const decodedSvg = decodeURIComponent(cardUrl.slice('data:image/svg+xml;charset=utf-8,'.length));
+    expect(decodedSvg).toContain('Claude 综合环境分：44 / 100');
+    expect(decodedSvg).toContain('高危风控特征 · 高风控风险');
+    expect(decodedSvg).toContain('风控上限：≤ 44');
+    expect(decodedSvg).toContain('IP Geolocation by DB-IP');
+    expect(decodedSvg).not.toContain('203.0.113.42');
+    expect(decodedSvg).not.toContain('198.51.100.240');
+    expect(decodedSvg).not.toContain('能用');
+
+    // Safe filenames never leak raw IP when masked
+    expect(buildSafeExportFilename(state, { focusPlatform: 'claude' })).toBe(
+      'ipqc-claude-report-20261209.png',
+    );
+    expect(
+      buildSafeExportFilename(state, { focusPlatform: 'claude', maskPrimaryIp: false }),
+    ).toBe('ipqc-claude-203.0.113.42.png');
+
+    // Structured summary + highlights
+    const summary = generateStructuredSummary(state, { focusPlatform: 'claude' });
+    expect(summary.focusedAssessment?.score).toBe(44);
+    expect(summary.focusedAssessment?.banLikelihoodLabel).toBe('高风控风险');
+    expect(summary.focusedAssessment?.topRiskFactors).toHaveLength(2);
+    expect(summary.focusedAssessment?.summary).not.toContain('203.0.113.42');
+    expect(summary.focusedAssessment?.summary).not.toContain('198.51.100.240');
+
+    expect(buildAiExportHighlights(state, 'gemini')).toBeNull();
   });
 });

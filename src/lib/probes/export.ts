@@ -13,6 +13,9 @@
 import {
   PLATFORM_DISCLAIMER,
   PLATFORM_STATUS_LABELS,
+  type AiEnvironmentAssessment,
+  type AiRiskFactor,
+  type AiRiskTier,
   type FullScanState,
   type PlatformId,
   type PlatformVerdict,
@@ -35,6 +38,37 @@ export interface MarkdownExportOptions {
   reportNo?: string;
   /** 是否附带本机环境与分流明细（默认 false，公开分享只导 IP 维度；lookup 模式始终忽略） */
   includeEnvironment?: boolean;
+  /** 聚焦平台（/claude /chatgpt /gemini 专属页导出时附带该平台综合环境分与主要风控因子） */
+  focusPlatform?: PlatformId;
+}
+
+export interface AiExportHighlight {
+  platform: PlatformId;
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  score: number;
+  riskIndex: number;
+  tier: AiRiskTier;
+  tierLabel: string;
+  banLikelihoodLabel: string;
+  hardCapApplied: { cap: number; reason: string } | null;
+  topRiskFactors: Array<{
+    id: string;
+    label: string;
+    impact: number;
+    hardCap?: number;
+    severity: AiRiskFactor['severity'];
+  }>;
+  summary: string;
+  disclaimer: string;
+  isPartial: boolean;
+}
+
+export interface ExportCardOptions {
+  focusPlatform?: PlatformId;
+  maskPrimaryIp?: boolean;
+  maskSecondaryIps?: boolean;
+  maskIp?: boolean;
+  theme?: 'light' | 'dark';
 }
 
 export interface StructuredExportSummary {
@@ -78,6 +112,7 @@ export interface StructuredExportSummary {
     headline: string;
   } | null;
   topSuggestions: Array<{ priority: number; title: string; action: string }>;
+  focusedAssessment?: AiExportHighlight | null;
   sourceUrl: string;
 }
 
@@ -228,6 +263,116 @@ function platformIcon(p: PlatformVerdict): string {
   return '⚪';
 }
 
+function platformDisplayName(platform: PlatformId): 'Claude' | 'ChatGPT' | 'Gemini' {
+  if (platform === 'claude') return 'Claude';
+  if (platform === 'chatgpt') return 'ChatGPT';
+  return 'Gemini';
+}
+
+function escapeXml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function formatCompactFileDate(iso?: string | null): string {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return 'report';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}${mm}${dd}`;
+}
+
+/**
+ * 生成隐私安全的导出文件名：默认脱敏时绝不在文件名中泄露完整 IP
+ */
+export function buildSafeExportFilename(
+  state: FullScanState,
+  options: {
+    focusPlatform?: PlatformId;
+    maskPrimaryIp?: boolean;
+    maskIp?: boolean;
+    ext?: 'png' | 'svg' | 'md';
+  } = {},
+): string {
+  const maskPrimaryIp = options.maskPrimaryIp ?? options.maskIp ?? true;
+  const ext = options.ext ?? 'png';
+  const rawIp = state.ipReport?.ip ?? state.targetIp ?? state.whoami?.ip ?? null;
+  const prefix = options.focusPlatform ? `ipqc-${options.focusPlatform}` : 'ipqc';
+  const dateStamp = formatCompactFileDate(
+    state.completedAt ?? state.startedAt ?? state.ipReport?.queriedAt,
+  );
+
+  if (!maskPrimaryIp && rawIp) {
+    const safeIp = rawIp.replace(/[^a-zA-Z0-9._-]/g, '_');
+    return `${prefix}-${safeIp}.${ext}`;
+  }
+  return `${prefix}-report-${dateStamp}.${ext}`;
+}
+
+/**
+ * 提取脱敏后的单平台综合环境风控摘要（供 Markdown 与 PNG/SVG 分享卡共用）
+ */
+export function buildAiExportHighlights(
+  state: FullScanState,
+  focusPlatform?: PlatformId,
+  options: {
+    maskPrimaryIp?: boolean;
+    maskSecondaryIps?: boolean;
+    maskIp?: boolean;
+  } = {},
+): AiExportHighlight | null {
+  if (!focusPlatform) return null;
+  const assessment: AiEnvironmentAssessment | undefined =
+    state.aiAssessments?.[focusPlatform];
+  if (!assessment) return null;
+
+  const maskPrimaryIp = options.maskPrimaryIp ?? options.maskIp ?? true;
+  const maskSecondaryIps = options.maskSecondaryIps ?? true;
+  const rawIp = state.ipReport?.ip ?? state.targetIp ?? state.whoami?.ip ?? null;
+  const sanitize = (input: string) =>
+    sanitizeTextForExport(input, {
+      primaryIp: rawIp,
+      maskPrimaryIp,
+      maskSecondaryIps,
+    });
+
+  const negativeFactors = assessment.factors.filter((f) => f.impact < 0);
+  const picked = (
+    negativeFactors.length > 0 ? negativeFactors : assessment.factors
+  ).slice(0, 3);
+
+  return {
+    platform: focusPlatform,
+    platformName: platformDisplayName(focusPlatform),
+    score: assessment.score,
+    riskIndex: assessment.riskIndex,
+    tier: assessment.tier,
+    tierLabel: assessment.tierLabel,
+    banLikelihoodLabel: assessment.banLikelihoodLabel,
+    hardCapApplied: assessment.hardCapApplied
+      ? {
+          cap: assessment.hardCapApplied.cap,
+          reason: sanitize(assessment.hardCapApplied.reason),
+        }
+      : null,
+    topRiskFactors: picked.map((f) => ({
+      id: f.id,
+      label: sanitize(f.label),
+      impact: f.impact,
+      ...(typeof f.hardCap === 'number' ? { hardCap: f.hardCap } : {}),
+      severity: f.severity,
+    })),
+    summary: sanitize(assessment.summary),
+    disclaimer: sanitize(assessment.disclaimer),
+    isPartial: assessment.isPartial,
+  };
+}
+
 /**
  * 生成适合 NodeSeek / linux.do VPS 评测帖的一键复制 Markdown 评测卡片
  */
@@ -270,12 +415,34 @@ export function generateMarkdownCard(
         ? '（城市细粒度略有差异）'
         : '';
 
+  const focusedAi = buildAiExportHighlights(state, options.focusPlatform, {
+    maskPrimaryIp,
+    maskSecondaryIps,
+  });
+
   const lines: string[] = [
-    `### IP 质检报告 · \`${displayIp}\`（${modeLabel} · ${reportDate}）`,
+    `### IP 质检报告${focusedAi ? ` · ${focusedAi.platformName}` : ''} · \`${displayIp}\`（${modeLabel} · ${reportDate}）`,
     '',
     '| 质检维度 | 结论 |',
     '| :--- | :--- |',
     `| **IP 纯净度** | ${scoreText} |`,
+    ...(focusedAi
+      ? [
+          `| **${focusedAi.platformName} 综合环境分** | **${focusedAi.score} / 100**（${focusedAi.tierLabel} · ${focusedAi.banLikelihoodLabel}）${focusedAi.isPartial ? '（仅含已测维度）' : ''} |`,
+          ...(focusedAi.topRiskFactors.length > 0
+            ? [
+                `| **${focusedAi.platformName} 主要风控因子** | ${focusedAi.topRiskFactors
+                  .map((f) => (f.impact < 0 ? `${f.label}（${f.impact}）` : f.label))
+                  .join('；')} |`,
+              ]
+            : []),
+          ...(focusedAi.hardCapApplied
+            ? [
+                `| **风控上限触发** | 上限 ≤ ${focusedAi.hardCapApplied.cap}（${focusedAi.hardCapApplied.reason}） |`,
+              ]
+            : []),
+        ]
+      : []),
     `| **网络类型** | ${report?.ipTypeLabel ?? '未知类型'} |`,
     `| **登记与定位** | ${report?.nativeCheck.label ?? '无法判定'}${nativeDetail} |`,
     `| **ASN / 机构** | ${formatAsn(state)} |`,
@@ -356,7 +523,9 @@ export function generateMarkdownCard(
     lines.push(`> *说明：导出时尚有部分异步检测未完成（未完成项：${pending.join('、')}）。*`);
   }
 
-  if (platformEntries.length > 0) {
+  if (focusedAi) {
+    lines.push(`> *注：${focusedAi.disclaimer}*`);
+  } else if (platformEntries.length > 0) {
     lines.push(`> *注：AI 平台标签${PLATFORM_DISCLAIMER}。*`);
   }
 
@@ -373,6 +542,105 @@ export function generateMarkdownCard(
   return lines.join('\n');
 }
 
+/** 别名导出：兼容 buildMarkdownReport 引用 */
+export const buildMarkdownReport = generateMarkdownCard;
+
+/**
+ * 渲染轻量、隐私安全的可分享卡片 Data URL（SVG 矢量卡片，Node 与浏览器通用）。
+ * 当传入 focusPlatform 且 state.aiAssessments?.[focusPlatform] 存在时，
+ * 自动展示该平台的综合环境分、风控分档标签、主要风控因子与边界声明，并严格遵循主/次 IP 脱敏。
+ */
+export function renderExportCardDataUrl(
+  state: FullScanState,
+  options: ExportCardOptions = {},
+): string {
+  const maskPrimaryIp = options.maskPrimaryIp ?? options.maskIp ?? true;
+  const maskSecondaryIps = options.maskSecondaryIps ?? true;
+  const isDark = options.theme === 'dark';
+
+  const report = state.ipReport;
+  const rawIp = report?.ip ?? state.targetIp ?? state.whoami?.ip ?? null;
+  const sanitize = (input: string) =>
+    sanitizeTextForExport(input, {
+      primaryIp: rawIp,
+      maskPrimaryIp,
+      maskSecondaryIps,
+    });
+
+  const displayIp = rawIp ? (maskPrimaryIp ? maskIpAddress(rawIp) : rawIp) : '未知 IP';
+  const reportDate = formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt);
+  const modelVersion = report?.score.modelVersion ?? 'v1.3';
+  const focusedAi = buildAiExportHighlights(state, options.focusPlatform, {
+    maskPrimaryIp,
+    maskSecondaryIps,
+  });
+
+  const bg = isDark ? '#0D1014' : '#FFFFFF';
+  const surface = isDark ? '#151921' : '#F6F8FA';
+  const border = isDark ? '#262C36' : '#E2E8F0';
+  const inkPrimary = isDark ? '#F1F5F9' : '#0F172A';
+  const inkMuted = isDark ? '#94A3B8' : '#64748B';
+
+  const scoreValue =
+    focusedAi !== null
+      ? `${focusedAi.score}`
+      : report?.score.value !== null && report?.score.value !== undefined
+        ? `${report.score.value}`
+        : '—';
+  const scoreBadge = focusedAi
+    ? `${focusedAi.tierLabel} · ${focusedAi.banLikelihoodLabel}`
+    : (report?.score.label ?? '证据不足');
+
+  const subtitle = focusedAi
+    ? `IP 纯净度质检 · ${focusedAi.platformName} 环境风控`
+    : 'IP 纯净度质检报告';
+
+  const locationText = sanitize(formatLocation(state));
+  const asnText = sanitize(formatAsn(state));
+  const factorLines = focusedAi
+    ? focusedAi.topRiskFactors.map((f) =>
+        f.impact < 0 ? `${f.label} (${f.impact})` : f.label,
+      )
+    : [sanitize(formatRiskSummary(state))];
+
+  const disclaimerText = focusedAi
+    ? focusedAi.disclaimer
+    : `AI 平台标签${PLATFORM_DISCLAIMER}。`;
+
+  const height = focusedAi ? 336 : 276;
+
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="680" height="${height}" viewBox="0 0 680 ${height}">`,
+    `<rect width="680" height="${height}" rx="16" fill="${bg}" stroke="${border}" stroke-width="1.5"/>`,
+    `<rect x="1" y="1" width="678" height="44" rx="15" fill="${surface}"/>`,
+    `<text x="24" y="29" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="${inkPrimary}">ipqc.cc · ${escapeXml(subtitle)}</text>`,
+    `<text x="656" y="29" text-anchor="end" font-family="ui-monospace, monospace" font-size="12" fill="${inkMuted}">${escapeXml(reportDate)} · ${escapeXml(modelVersion)}</text>`,
+    `<text x="24" y="84" font-family="ui-monospace, monospace" font-size="22" font-weight="700" fill="${inkPrimary}">${escapeXml(displayIp)}</text>`,
+    `<text x="24" y="108" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="${inkMuted}">${escapeXml(locationText)} · ${escapeXml(asnText)}</text>`,
+    `<rect x="492" y="58" width="164" height="68" rx="12" fill="${surface}" stroke="${border}"/>`,
+    `<text x="640" y="94" text-anchor="end" font-family="ui-monospace, monospace" font-size="30" font-weight="700" fill="${inkPrimary}">${escapeXml(scoreValue)}/100</text>`,
+    `<text x="640" y="114" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="${inkMuted}">${escapeXml(scoreBadge)}</text>`,
+    focusedAi
+      ? `<text x="24" y="152" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="${inkPrimary}">${escapeXml(focusedAi.platformName)} 综合环境分：${focusedAi.score} / 100（${escapeXml(focusedAi.tierLabel)} · ${escapeXml(focusedAi.banLikelihoodLabel)}）</text>`
+      : `<text x="24" y="152" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="${inkPrimary}">网络类型：${escapeXml(report?.ipTypeLabel ?? '未知类型')} · ${escapeXml(report?.nativeCheck.label ?? '无法判定')}</text>`,
+    ...factorLines.slice(0, 3).map(
+      (line, idx) =>
+        `<text x="24" y="${178 + idx * 22}" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="${inkMuted}">• ${escapeXml(line)}</text>`,
+    ),
+    focusedAi?.hardCapApplied
+      ? `<text x="24" y="250" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="${inkPrimary}">风控上限：≤ ${focusedAi.hardCapApplied.cap}（${escapeXml(focusedAi.hardCapApplied.reason)}）</text>`
+      : '',
+    `<text x="24" y="${height - 40}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">${escapeXml(disclaimerText)}</text>`,
+    `<text x="24" y="${height - 16}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">ipqc.cc · 评分算法公开 · 无代理广告</text>`,
+    `<text x="656" y="${height - 16}" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" fill="${inkMuted}">IP Geolocation by DB-IP</text>`,
+    `</svg>`,
+  ]
+    .filter(Boolean)
+    .join('');
+
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 /**
  * 生成结构化结果摘要对象（默认同样遵循主/次 IP 脱敏）
  */
@@ -382,6 +650,7 @@ export function generateStructuredSummary(
     siteUrl?: string;
     maskPrimaryIp?: boolean;
     maskSecondaryIps?: boolean;
+    focusPlatform?: PlatformId;
   } = {},
 ): StructuredExportSummary {
   const siteUrl = (options.siteUrl ?? 'https://ipqc.cc').replace(/\/+$/, '');
@@ -453,6 +722,10 @@ export function generateStructuredSummary(
       title: sanitize(item.title),
       action: sanitize(item.action),
     })),
+    focusedAssessment: buildAiExportHighlights(state, options.focusPlatform, {
+      maskPrimaryIp,
+      maskSecondaryIps,
+    }),
     sourceUrl: siteUrl,
   };
 }
