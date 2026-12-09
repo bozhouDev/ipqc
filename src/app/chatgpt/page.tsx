@@ -53,21 +53,12 @@ export async function generateMetadata({
       title: 'ChatGPT IP 检测 - OpenAI 与 Codex 出口风控排查 | IPQC',
       description:
         '在线 ChatGPT IP 检测与环境风控排查：实测 chatgpt.com 与 api.openai.com 分流，识别机房 ASN、邻段污染与 Turnstile 风险，核对网页与 Codex 终端出口。',
-      images: [
-        {
-          url: '/og/og-chatgpt.png',
-          width: 1200,
-          height: 630,
-          alt: 'IPQC ChatGPT IP 检测与 OpenAI / Codex 出口风控排查',
-        },
-      ],
     },
     twitter: {
       card: 'summary_large_image',
       title: 'ChatGPT IP 检测 - OpenAI 与 Codex 出口风控排查 | IPQC',
       description:
         '实测 chatgpt.com 与 api.openai.com 分流、机房 ASN 与 Turnstile 风险，核对网页与 Codex 终端出口。',
-      images: ['/og/og-chatgpt.png'],
     },
   };
 }
@@ -95,7 +86,7 @@ const CHATGPT_FAQS: FaqEntry[] = [
   },
   {
     q: '为什么在机房出口上做 GPT IP 检测，往往只有 65 至 78 分？',
-    a: '由于 OpenAI 与 Cloudflare 对公共云数据中心及高复用 VPS 网段天然更为敏感，在 ai-v1.0 模型中，干净数据中心机房会按规则扣除基础机房分并触发分数上限；若所属 ASN 或同 /24 网段同时存在较多恶意邻居，则会进一步下探至中度或高危风控区间。如条件允许，优先选用低复用或住宅 ISP 出口有助于降低人机验证频率。',
+    a: '由于 OpenAI 与 Cloudflare 对公共云数据中心及高复用 VPS 网段天然更为敏感，在公开风控规则中，干净数据中心机房会按规则扣除基础机房分并触发分数上限；若所属 ASN 或同 /24 网段同时存在较多恶意邻居，则会进一步下探至中度或高危风控区间。如条件允许，优先选用低复用或已确认住宅接入的家庭宽带出口有助于降低人机验证频率。',
   },
 ];
 
@@ -138,7 +129,7 @@ const CHATGPT_JSON_LD: Record<string, unknown> = {
         'chatgpt.com（Cloudflare）与 api.openai.com（Azure）分流实测',
         'api.openai.com 合规地区探测与机房 ASN 敏感度加权',
         '同 /24 邻居污染与 ASN 污染密度（Turnstile 诱因排查）',
-        '9 维浏览器与传输泄露核查（ai-v1.0）',
+        '9 维浏览器与传输泄露核查',
         '网页 vs Codex CLI 终端出口只读联动对比',
       ],
       isPartOf: { '@id': 'https://ipqc.cc/#website' },
@@ -197,8 +188,7 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
           style={{ color: 'var(--ink-secondary)' }}
         >
           开展一次精准的 <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT IP 检测</strong>
-          （或日常搜作 <strong style={{ color: 'var(--ink-primary)' }}>GPT IP 检测</strong>），重点在于核查当前网络出口访问 OpenAI 网页与接口时的分流及风控诱因。IPQC 基于公开{' '}
-          <code className="font-mono-qc">ai-v1.0</code> 模型，针对{' '}
+          （或日常搜作 <strong style={{ color: 'var(--ink-primary)' }}>GPT IP 检测</strong>），重点在于核查当前网络出口访问 OpenAI 网页与接口时的分流及风控诱因。IPQC 基于公开评分规则，针对{' '}
           <code className="font-mono-qc">chatgpt.com</code>、<code className="font-mono-qc">api.openai.com</code> 与{' '}
           <code className="font-mono-qc">platform.openai.com</code> 同步实测，综合评估机房 ASN、商业 VPN、同{' '}
           <code className="font-mono-qc">/24</code> 邻段与 ASN 污染密度、浏览器自动化特征以及 Codex 终端一致性；本页仅做客观网络与环境层面的风控排查，不提供无统计可复现依据的所谓「降智检测」，详细常量见{' '}

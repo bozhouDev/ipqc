@@ -1,0 +1,1521 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { ImageResponse } from 'next/og';
+import type { ReactElement, ReactNode } from 'react';
+import {
+  AI_RISK_TIERS,
+  type AiRiskColorToken,
+} from '@/lib/scoring/ai-risk-rules';
+import { SCORING_CONSTANTS, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
+import type { ScoreGrade } from '@/types/ipqc';
+
+export const OG_IMAGE_SIZE = {
+  width: 1200,
+  height: 630,
+} as const;
+
+export const OG_IMAGE_CONTENT_TYPE = 'image/png';
+
+interface OgFonts {
+  medium: ArrayBuffer;
+  bold: ArrayBuffer;
+}
+
+let cachedFontsPromise: Promise<OgFonts> | null = null;
+
+function toArrayBuffer(buf: Buffer): ArrayBuffer {
+  const copy = new Uint8Array(buf.byteLength);
+  copy.set(buf);
+  return copy.buffer;
+}
+
+function loadOgFonts(): Promise<OgFonts> {
+  if (!cachedFontsPromise) {
+    const fontsDir = join(process.cwd(), 'src', 'lib', 'og', 'fonts');
+    cachedFontsPromise = Promise.all([
+      readFile(join(fontsDir, 'noto-sans-sc-500.ttf')),
+      readFile(join(fontsDir, 'noto-sans-sc-700.ttf')),
+    ]).then(([mediumBuf, boldBuf]) => ({
+      medium: toArrayBuffer(mediumBuf),
+      bold: toArrayBuffer(boldBuf),
+    }));
+  }
+  return cachedFontsPromise;
+}
+
+const SCORING_TIER_COLORS: Record<Exclude<ScoreGrade, 'insufficient'>, string> = {
+  extremely_clean: '#10B981',
+  clean: '#14B8A6',
+  moderate: '#0EA5E9',
+  mild_risk: '#F59E0B',
+  risky: '#F97316',
+  high_risk: '#EF4444',
+};
+
+const AI_TIER_COLORS: Record<AiRiskColorToken, { bar: string; label: string }> = {
+  ok: { bar: '#10B981', label: '极低' },
+  info: { bar: '#38BDF8', label: '较低' },
+  warn: { bar: '#FBBF24', label: '中等' },
+  danger: { bar: '#FB923C', label: '较高' },
+  critical: { bar: '#EF4444', label: '极高' },
+};
+
+interface OgPill {
+  dotColor: string;
+  label: string;
+}
+
+interface OgLeftConfig {
+  pathLabel: string;
+  badgeText: string;
+  badgeBg: string;
+  badgeColor: string;
+  badgeBorder: string;
+  badgeDot?: string;
+  title: string;
+  subtitle: string;
+  pills: readonly OgPill[];
+  footnote: string;
+}
+
+function IpqcLogoMark() {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 40,
+        height: 40,
+        borderRadius: 10,
+        backgroundColor: '#1A1916',
+        border: '1px solid rgba(15, 23, 42, 0.14)',
+      }}
+    >
+      <svg viewBox="0 0 64 64" width="28" height="28" fill="none">
+        <circle cx="28" cy="28" r="14" stroke="#F5F2EB" strokeWidth="6.5" />
+        <line
+          x1="18.5"
+          y1="18.5"
+          x2="49"
+          y2="49"
+          stroke="#D9483B"
+          strokeWidth="7"
+          strokeLinecap="round"
+        />
+      </svg>
+    </div>
+  );
+}
+
+function ScoreRing({
+  score,
+  color,
+}: {
+  score: number;
+  color: string;
+}) {
+  const radius = 38;
+  const circumference = 2 * Math.PI * radius;
+  const arcLen = circumference * (Math.max(0, Math.min(100, score)) / 100);
+
+  return (
+    <div
+      style={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 96,
+        height: 96,
+      }}
+    >
+      <svg
+        width="96"
+        height="96"
+        viewBox="0 0 96 96"
+        style={{ position: 'absolute', top: 0, left: 0 }}
+      >
+        <circle
+          cx="48"
+          cy="48"
+          r={radius}
+          fill="none"
+          stroke="#E6E8EC"
+          strokeWidth="8"
+        />
+        <circle
+          cx="48"
+          cy="48"
+          r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth="8"
+          strokeLinecap="round"
+          strokeDasharray={`${arcLen} ${circumference}`}
+          transform="rotate(-90 48 48)"
+        />
+      </svg>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            fontSize: 30,
+            fontWeight: 700,
+            lineHeight: 1,
+            color: '#0B0C0E',
+          }}
+        >
+          {score}
+        </div>
+        <div
+          style={{
+            display: 'flex',
+            fontSize: 11,
+            fontWeight: 500,
+            marginTop: 3,
+            color: '#6B7280',
+          }}
+        >
+          / {SCORING_CONSTANTS.baseScore}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OgShell({
+  left,
+  right,
+  accentGlow,
+}: {
+  left: OgLeftConfig;
+  right: ReactNode;
+  accentGlow: string;
+}) {
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '44px 56px',
+        backgroundColor: '#F6F7F9',
+        backgroundImage: `radial-gradient(circle at 88% 14%, ${accentGlow}, transparent 52%), radial-gradient(circle at 10% 88%, rgba(16, 185, 129, 0.08), transparent 46%)`,
+        fontFamily: '"Noto Sans SC"',
+        color: '#0B0C0E',
+      }}
+    >
+      {/* Left Narrative Column */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'center',
+          width: 556,
+          paddingRight: 20,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <IpqcLogoMark />
+          <div
+            style={{
+              display: 'flex',
+              fontSize: 22,
+              fontWeight: 700,
+              color: '#0B0C0E',
+              letterSpacing: '-0.02em',
+            }}
+          >
+            {left.pathLabel}
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '5px 12px',
+              borderRadius: 999,
+              backgroundColor: left.badgeBg,
+              color: left.badgeColor,
+              border: `1px solid ${left.badgeBorder}`,
+              fontSize: 13,
+              fontWeight: 700,
+            }}
+          >
+            {left.badgeDot ? (
+              <div
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: 999,
+                  backgroundColor: left.badgeDot,
+                }}
+              />
+            ) : null}
+            <span>{left.badgeText}</span>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            fontSize: 50,
+            fontWeight: 700,
+            lineHeight: 1.14,
+            letterSpacing: '-0.03em',
+            color: '#0B0C0E',
+            marginTop: 22,
+          }}
+        >
+          {left.title}
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            fontSize: 20,
+            fontWeight: 500,
+            lineHeight: 1.48,
+            color: '#4B5361',
+            marginTop: 14,
+          }}
+        >
+          {left.subtitle}
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginTop: 24,
+          }}
+        >
+          {left.pills.map((pill) => (
+            <div
+              key={pill.label}
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                padding: '8px 16px',
+                borderRadius: 999,
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #E2E6EC',
+                fontSize: 15,
+                fontWeight: 700,
+                color: '#1F2937',
+                boxShadow: '0 2px 6px rgba(15, 23, 42, 0.04)',
+              }}
+            >
+              <div
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 999,
+                  backgroundColor: pill.dotColor,
+                }}
+              />
+              <span>{pill.label}</span>
+            </div>
+          ))}
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            fontSize: 15,
+            fontWeight: 500,
+            color: '#6B7280',
+            marginTop: 22,
+          }}
+        >
+          {left.footnote}
+        </div>
+      </div>
+
+      {/* Right Preview Card */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          width: 492,
+          backgroundColor: '#FFFFFF',
+          borderRadius: 22,
+          border: '1px solid #E2E6EC',
+          padding: 26,
+          boxShadow: '0 22px 54px -18px rgba(15, 23, 42, 0.14)',
+        }}
+      >
+        {right}
+      </div>
+    </div>
+  );
+}
+
+async function createOgPng(element: ReactElement): Promise<ImageResponse> {
+  const fonts = await loadOgFonts();
+  return new ImageResponse(element, {
+    ...OG_IMAGE_SIZE,
+    fonts: [
+      {
+        name: 'Noto Sans SC',
+        data: fonts.medium,
+        weight: 500,
+        style: 'normal',
+      },
+      {
+        name: 'Noto Sans SC',
+        data: fonts.bold,
+        weight: 700,
+        style: 'normal',
+      },
+    ],
+  });
+}
+
+export async function renderHomeOgImage(): Promise<ImageResponse> {
+  const topTier = SCORING_TIERS[0];
+  const sampleScore = 92;
+  const sampleRisk = SCORING_CONSTANTS.baseScore - sampleScore;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(20, 184, 166, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc',
+        badgeText: '公开算法 · 零广告',
+        badgeBg: '#ECFDF5',
+        badgeColor: '#047857',
+        badgeBorder: '#A7F3D0',
+        badgeDot: '#10B981',
+        title: 'IP 纯净度检测与查询',
+        subtitle: '全透明公开评分规则 · 零广告免验证',
+        pills: [
+          { dotColor: '#10B981', label: '家宽 / 骨干 / 机房' },
+          { dotColor: '#14B8A6', label: '原生 / 广播' },
+          { dotColor: '#0EA5E9', label: '同 /24 污染' },
+          { dotColor: '#F59E0B', label: 'WebRTC / DNS' },
+        ],
+        footnote: `打开即测 · 扣分逐笔溯源 · 证据不足不出分（< ${SCORING_CONSTANTS.minEvidenceCount} 源）`,
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {/* Card Header */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column' }}>
+              <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
+                出口 IP 质检报告
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  fontSize: 18,
+                  fontWeight: 700,
+                  color: '#0B0C0E',
+                  marginTop: 2,
+                }}
+              >
+                203.0.113.** · 美国 · 已确认家宽
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                padding: '4px 10px',
+                borderRadius: 8,
+                backgroundColor: '#F3F4F6',
+                color: '#4B5563',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              公开规则
+            </div>
+          </div>
+
+          {/* Score Panel */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginTop: 18,
+              padding: 16,
+              borderRadius: 16,
+              backgroundColor: '#F9FAFB',
+              border: '1px solid #EAEDF1',
+            }}
+          >
+            <ScoreRing score={sampleScore} color="#10B981" />
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                marginLeft: 18,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
+                  IP 纯净度
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    padding: '3px 9px',
+                    borderRadius: 8,
+                    backgroundColor: '#FFFFFF',
+                    border: '1px solid #E5E7EB',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: '#374151',
+                  }}
+                >
+                  风控值 {sampleRisk}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  alignSelf: 'flex-start',
+                  gap: 6,
+                  marginTop: 8,
+                  padding: '5px 12px',
+                  borderRadius: 999,
+                  backgroundColor: '#ECFDF5',
+                  color: '#047857',
+                  fontSize: 14,
+                  fontWeight: 700,
+                }}
+              >
+                <div
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 999,
+                    backgroundColor: '#10B981',
+                  }}
+                />
+                <span>
+                  {sampleScore} {topTier.label}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'row',
+                  gap: 8,
+                  marginTop: 10,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    padding: '4px 10px',
+                    borderRadius: 8,
+                    backgroundColor: '#FFFFFF',
+                    border: '1px solid #E5E7EB',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: '#4B5563',
+                  }}
+                >
+                  RIR 原生一致
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    padding: '4px 10px',
+                    borderRadius: 8,
+                    backgroundColor: '#FFFFFF',
+                    border: '1px solid #E5E7EB',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: '#4B5563',
+                  }}
+                >
+                  0 黑名单
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Six-Tier Scale */}
+          <div style={{ display: 'flex', flexDirection: 'column', marginTop: 18 }}>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: 12,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 4 }}>
+                <span style={{ color: '#6B7280', fontWeight: 500 }}>
+                  {SCORING_TIERS.length} 档纯净度标尺 ·
+                </span>
+                <span style={{ color: '#047857', fontWeight: 700 }}>
+                  {topTier.label} ({topTier.range})
+                </span>
+              </div>
+              <span style={{ color: '#6B7280', fontWeight: 500 }}>{topTier.riskLabel}</span>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                gap: 4,
+                marginTop: 8,
+              }}
+            >
+              {SCORING_TIERS.map((tier) => (
+                <div
+                  key={tier.grade}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    flex: 1,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: '100%',
+                      height: 8,
+                      borderRadius: 999,
+                      backgroundColor: SCORING_TIER_COLORS[tier.grade],
+                    }}
+                  />
+                  <div
+                    style={{
+                      display: 'flex',
+                      fontSize: 11,
+                      fontWeight: tier.grade === 'extremely_clean' ? 700 : 500,
+                      color: tier.grade === 'extremely_clean' ? '#047857' : '#6B7280',
+                      marginTop: 5,
+                    }}
+                  >
+                    {tier.shortLabel}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Evidence Summary Rows */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              marginTop: 18,
+              borderTop: '1px solid #EAEDF1',
+              paddingTop: 12,
+              gap: 10,
+              fontSize: 13,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <span style={{ color: '#6B7280', fontWeight: 500 }}>公开黑名单 &amp; 同 /24 邻段</span>
+              <span style={{ color: '#047857', fontWeight: 700 }}>
+                ipsum / DROP 0 命中 · 邻段洁净
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <span style={{ color: '#6B7280', fontWeight: 500 }}>传输泄露探测 (WebRTC / DNS)</span>
+              <span style={{ color: '#0B0C0E', fontWeight: 700 }}>无跨区泄露 · 时区语言自洽</span>
+            </div>
+          </div>
+        </div>
+      }
+    />,
+  );
+}
+
+export async function renderClaudeOgImage(): Promise<ImageResponse> {
+  const topTier = AI_RISK_TIERS[0];
+  const sampleScore = 91;
+
+  const domainRows = [
+    { host: 'claude.ai', region: 'US · SJC', status: '支持地区 · 118ms', ok: true },
+    { host: 'api.anthropic.com', region: 'US', status: '401 到达鉴权层', ok: true },
+    { host: 'platform.claude.com', region: 'US · SJC', status: '支持地区 · 124ms', ok: true },
+    { host: 'console.anthropic.com', region: 'US · SJC', status: '出口一致 · 129ms', ok: true },
+  ] as const;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(16, 185, 129, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/claude',
+        badgeText: 'AI 专检 · 9 维风控',
+        badgeBg: '#ECFDF5',
+        badgeColor: '#047857',
+        badgeBorder: '#A7F3D0',
+        title: 'Claude IP 检测',
+        subtitle: '9 维综合环境核查 · 网页 vs Claude Code 终端联动',
+        pills: [
+          { dotColor: '#10B981', label: '4 域名实测' },
+          { dotColor: '#14B8A6', label: '401 / 403 探针' },
+          { dotColor: '#0EA5E9', label: `${AI_RISK_TIERS.length} 档风控` },
+          { dotColor: '#64748B', label: '双端出口对比' },
+        ],
+        footnote: '仅评估网络与浏览器环境风控信号 · 不代表账号资格',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {/* Top Score */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+              <ScoreRing score={sampleScore} color="#0F766E" />
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
+                  Claude 综合环境评分
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 8,
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    backgroundColor: '#ECFDF5',
+                    color: '#047857',
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 999,
+                      backgroundColor: '#10B981',
+                    }}
+                  />
+                  <span>
+                    {topTier.label} · {topTier.banLikelihoodLabel}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                padding: '4px 10px',
+                borderRadius: 8,
+                backgroundColor: '#F3F4F6',
+                color: '#4B5563',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              9 维核查
+            </div>
+          </div>
+
+          {/* 5-Tier AI Risk Bar */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              marginTop: 14,
+              padding: 12,
+              borderRadius: 12,
+              backgroundColor: '#F9FAFB',
+              border: '1px solid #EAEDF1',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                fontSize: 12,
+              }}
+            >
+              <span style={{ color: '#4B5563', fontWeight: 700 }}>
+                {AI_RISK_TIERS.length} 档 AI 风控标尺
+              </span>
+              <span style={{ color: '#047857', fontWeight: 700 }}>
+                {topTier.range} · {topTier.banLikelihoodLabel}
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'row', gap: 4, marginTop: 8 }}>
+              {AI_RISK_TIERS.map((tier) => {
+                const token = AI_TIER_COLORS[tier.colorToken];
+                return (
+                  <div
+                    key={tier.tier}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      flex: 1,
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '100%',
+                        height: 6,
+                        borderRadius: 999,
+                        backgroundColor: token.bar,
+                      }}
+                    />
+                    <div
+                      style={{
+                        display: 'flex',
+                        fontSize: 11,
+                        fontWeight: tier.tier === 'minimal' ? 700 : 500,
+                        color: tier.tier === 'minimal' ? '#047857' : '#6B7280',
+                        marginTop: 4,
+                      }}
+                    >
+                      {token.label}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 4-Domain Table */}
+          <div style={{ display: 'flex', flexDirection: 'column', marginTop: 14 }}>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                fontSize: 12,
+                fontWeight: 500,
+                color: '#6B7280',
+                paddingBottom: 6,
+                borderBottom: '1px solid #EAEDF1',
+              }}
+            >
+              <span style={{ width: 178 }}>4 域名实测</span>
+              <span style={{ width: 82 }}>出口</span>
+              <span style={{ flex: 1, textAlign: 'right' }}>探针状态</span>
+            </div>
+            {domainRows.map((row) => (
+              <div
+                key={row.host}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingTop: 8,
+                  paddingBottom: 8,
+                  borderBottom: '1px solid #F1F3F6',
+                  fontSize: 12.5,
+                }}
+              >
+                <span style={{ width: 178, fontWeight: 700, color: '#0B0C0E' }}>{row.host}</span>
+                <span style={{ width: 82, fontWeight: 500, color: '#4B5563' }}>{row.region}</span>
+                <span
+                  style={{
+                    flex: 1,
+                    textAlign: 'right',
+                    fontWeight: 700,
+                    color: row.ok ? '#047857' : '#B45309',
+                  }}
+                >
+                  {row.status}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {/* CLI Footer */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginTop: 12,
+              padding: '9px 12px',
+              borderRadius: 10,
+              backgroundColor: '#ECFDF5',
+              border: '1px solid #A7F3D0',
+              fontSize: 12.5,
+              fontWeight: 700,
+              color: '#047857',
+            }}
+          >
+            <span>网页端 vs Claude Code 终端</span>
+            <span>198.51.100.** == 双端一致 ✓</span>
+          </div>
+        </div>
+      }
+    />,
+  );
+}
+
+export async function renderChatGptOgImage(): Promise<ImageResponse> {
+  const lowTier = AI_RISK_TIERS[1];
+  const sampleScore = 84;
+
+  const checks = [
+    { label: '机房 ASN & 同 /24 污染密度', value: '未见高频共享代理 / 邻段干净', tone: '#047857' },
+    { label: '浏览器自动化与自洽特征', value: '无 headless / 时钟矛盾', tone: '#047857' },
+    { label: '网页 vs Codex CLI 终端出口', value: '支持 2 分钟只读命令行核对', tone: '#0369A1' },
+  ] as const;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(14, 165, 233, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/chatgpt',
+        badgeText: 'OpenAI & Codex 排查',
+        badgeBg: '#F0F9FF',
+        badgeColor: '#0369A1',
+        badgeBorder: '#BAE6FD',
+        title: 'ChatGPT IP 检测',
+        subtitle: 'Cloudflare 网页 vs Azure API/Codex 分流 · Turnstile 诱因排查',
+        pills: [
+          { dotColor: '#0EA5E9', label: 'Cloudflare 边缘' },
+          { dotColor: '#10B981', label: 'Azure API / Codex' },
+          { dotColor: '#F59E0B', label: 'Turnstile 诱因' },
+          { dotColor: '#14B8A6', label: 'cookie_requirements' },
+        ],
+        footnote: '区分地区限制与机房风控 · 客观可复现网络指标',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {/* Top Score */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+              <ScoreRing score={sampleScore} color="#0EA5E9" />
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
+                  ChatGPT 环境评分
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 8,
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    backgroundColor: '#F0F9FF',
+                    color: '#0369A1',
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 999,
+                      backgroundColor: '#0EA5E9',
+                    }}
+                  />
+                  <span>
+                    {lowTier.label} · {lowTier.banLikelihoodLabel}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                padding: '4px 10px',
+                borderRadius: 8,
+                backgroundColor: '#F3F4F6',
+                color: '#4B5563',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              9 维核查
+            </div>
+          </div>
+
+          {/* Split-route cards */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              gap: 12,
+              marginTop: 18,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#F9FAFB',
+                border: '1px solid #EAEDF1',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#0369A1' }}>
+                WEB · CLOUDFLARE
+              </div>
+              <div style={{ display: 'flex', fontSize: 16, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                chatgpt.com
+              </div>
+              <div style={{ display: 'flex', fontSize: 12.5, fontWeight: 500, color: '#4B5361', marginTop: 6 }}>
+                出口 US · SJC
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#047857', marginTop: 4 }}>
+                ✓ 边缘节点一致
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#F9FAFB',
+                border: '1px solid #EAEDF1',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#047857' }}>
+                API / CODEX · AZURE
+              </div>
+              <div style={{ display: 'flex', fontSize: 16, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                api.openai.com
+              </div>
+              <div style={{ display: 'flex', fontSize: 12.5, fontWeight: 500, color: '#4B5361', marginTop: 6 }}>
+                合规 支持地区
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#047857', marginTop: 4 }}>
+                ✓ cookie_requirements
+              </div>
+            </div>
+          </div>
+
+          {/* Turnstile Checklist */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              marginTop: 16,
+              padding: 16,
+              borderRadius: 14,
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #EAEDF1',
+            }}
+          >
+            <div style={{ display: 'flex', fontSize: 13, fontWeight: 700, color: '#0B0C0E', marginBottom: 10 }}>
+              Turnstile 人机验证与 403 诱因核查
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {checks.map((item) => (
+                <div
+                  key={item.label}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <span style={{ color: '#4B5361', fontWeight: 500 }}>{item.label}</span>
+                  <span style={{ color: item.tone, fontWeight: 700 }}>{item.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      }
+    />,
+  );
+}
+
+export async function renderGeminiOgImage(): Promise<ImageResponse> {
+  const topTier = AI_RISK_TIERS[0];
+  const sampleScore = 88;
+
+  const signals = [
+    { label: 'IPv6 双栈优先级', value: 'IPv4 / IPv6 归属同区 (US)', tone: '#047857' },
+    { label: '跨区广播段滞后 (RIR vs Geo)', value: 'ARIN 登记一致 · 无跨区冲突', tone: '#047857' },
+    { label: '多地理库位置分歧', value: 'DB-IP / GeoIP 均一致', tone: '#0B0C0E' },
+  ] as const;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(14, 165, 233, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/gemini',
+        badgeText: 'Google 双轨排查',
+        badgeBg: '#F0F9FF',
+        badgeColor: '#0369A1',
+        badgeBorder: '#BAE6FD',
+        title: 'Gemini IP 检测',
+        subtitle: 'App / API 双轨地区名单 · IPv6 双栈优先级 · 跨区广播滞后',
+        pills: [
+          { dotColor: '#0EA5E9', label: 'App / API 双轨名单' },
+          { dotColor: '#F59E0B', label: 'IPv6 双栈优先' },
+          { dotColor: '#10B981', label: '跨区广播滞后' },
+          { dotColor: '#14B8A6', label: '多地理库交叉' },
+        ],
+        footnote: '排查 Google GeoIP 收敛滞后与双栈分流 · 网络层信号核验',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {/* Top Score */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+              <ScoreRing score={sampleScore} color="#0F766E" />
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
+                  Gemini 环境评分
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 8,
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    backgroundColor: '#ECFDF5',
+                    color: '#047857',
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 999,
+                      backgroundColor: '#10B981',
+                    }}
+                  />
+                  <span>{topTier.label} · 双轨地区一致</span>
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                padding: '4px 10px',
+                borderRadius: 8,
+                backgroundColor: '#F3F4F6',
+                color: '#4B5563',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              9 维核查
+            </div>
+          </div>
+
+          {/* Dual Tracks */}
+          <div style={{ display: 'flex', flexDirection: 'row', gap: 12, marginTop: 18 }}>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#ECFDF5',
+                border: '1px solid #A7F3D0',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#047857' }}>
+                轨道 A · 网页与 APP
+              </div>
+              <div style={{ display: 'flex', fontSize: 15, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                Gemini Web / App
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#047857', marginTop: 6 }}>
+                ✓ 支持地区名单内
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#F0F9FF',
+                border: '1px solid #BAE6FD',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#0369A1' }}>
+                轨道 B · 开发者 API
+              </div>
+              <div style={{ display: 'flex', fontSize: 15, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                Gemini API (googleapis)
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#0369A1', marginTop: 6 }}>
+                ✓ 400 到达鉴权层
+              </div>
+            </div>
+          </div>
+
+          {/* Google Ecosystem Signals */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              marginTop: 16,
+              padding: 16,
+              borderRadius: 14,
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #EAEDF1',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 10,
+              }}
+            >
+              <span style={{ fontSize: 13, fontWeight: 700, color: '#0B0C0E' }}>
+                Google 生态高敏感信号核查
+              </span>
+              <span
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: 6,
+                  backgroundColor: '#FFF8EB',
+                  color: '#B45309',
+                  fontSize: 11,
+                  fontWeight: 700,
+                }}
+              >
+                高权重项
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {signals.map((sig) => (
+                <div
+                  key={sig.label}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <span style={{ color: '#4B5361', fontWeight: 500 }}>{sig.label}</span>
+                  <span style={{ color: sig.tone, fontWeight: 700 }}>{sig.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      }
+    />,
+  );
+}
+
+export async function renderCliOgImage(): Promise<ImageResponse> {
+  const cliTools = ['Claude Code', 'Codex', 'Gemini CLI'] as const;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(20, 184, 166, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/cli',
+        badgeText: '只读终端联动',
+        badgeBg: '#F9FAFB',
+        badgeColor: '#374151',
+        badgeBorder: '#E2E6EC',
+        badgeDot: '#0B0C0E',
+        title: '网页 vs 终端出口对比',
+        subtitle: '2 分钟只读 curl 命令 · 10 秒核对 Claude Code / Codex / Gemini CLI 出口',
+        pills: [
+          { dotColor: '#10B981', label: '只读 HTTP GET' },
+          { dotColor: '#0EA5E9', label: '2 分钟临时令牌' },
+          { dotColor: '#14B8A6', label: '不执行远端脚本' },
+          { dotColor: '#64748B', label: '纯文本报告' },
+        ],
+        footnote: '解决「浏览器正常但命令行工具报地区受限」的路由割裂问题',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {/* Terminal Box */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              padding: 18,
+              borderRadius: 16,
+              backgroundColor: '#0D1117',
+              color: '#E6EDF3',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <div style={{ width: 9, height: 9, borderRadius: 999, backgroundColor: '#EF4444' }} />
+                <div style={{ width: 9, height: 9, borderRadius: 999, backgroundColor: '#F59E0B' }} />
+                <div style={{ width: 9, height: 9, borderRadius: 999, backgroundColor: '#10B981' }} />
+                <span style={{ fontSize: 12, color: '#9CA3AF', marginLeft: 6 }}>
+                  zsh · 只读出口探针
+                </span>
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  padding: '2px 8px',
+                  borderRadius: 6,
+                  backgroundColor: 'rgba(16, 185, 129, 0.16)',
+                  color: '#34D399',
+                  fontSize: 11,
+                  fontWeight: 700,
+                }}
+              >
+                TTL 01:48
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                fontSize: 14,
+                fontWeight: 700,
+                color: '#F9FAFB',
+                marginTop: 14,
+              }}
+            >
+              $ curl -s &quot;https://ipqc.cc/cli?t=9f2a8c&quot;
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                fontSize: 13,
+                fontWeight: 500,
+                color: '#D1D5DB',
+                marginTop: 8,
+              }}
+            >
+              &gt; CLI Exit : 198.51.100.** (US · 已确认家宽)
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'row',
+                gap: 6,
+                fontSize: 13,
+                fontWeight: 500,
+                color: '#D1D5DB',
+                marginTop: 4,
+              }}
+            >
+              <span>&gt; Anthropic:</span>
+              <span style={{ color: '#34D399', fontWeight: 700 }}>HTTP 401</span>
+              <span>(到达鉴权层)</span>
+            </div>
+          </div>
+
+          {/* Browser vs CLI comparison */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              marginTop: 16,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 12,
+                borderRadius: 12,
+                backgroundColor: '#F9FAFB',
+                border: '1px solid #EAEDF1',
+              }}
+            >
+              <span style={{ fontSize: 11.5, color: '#6B7280', fontWeight: 500 }}>
+                浏览器网页出口
+              </span>
+              <span style={{ fontSize: 15, color: '#0B0C0E', fontWeight: 700, marginTop: 3 }}>
+                198.51.100.**
+              </span>
+              <span style={{ fontSize: 11.5, color: '#6B7280', marginTop: 2 }}>
+                美国 · 92 分极净
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                padding: '6px 10px',
+                borderRadius: 999,
+                backgroundColor: '#ECFDF5',
+                border: '1px solid #A7F3D0',
+                color: '#047857',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              == 一致 ✓
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 12,
+                borderRadius: 12,
+                backgroundColor: '#F9FAFB',
+                border: '1px solid #EAEDF1',
+              }}
+            >
+              <span style={{ fontSize: 11.5, color: '#6B7280', fontWeight: 500 }}>
+                终端 CLI 出口
+              </span>
+              <span style={{ fontSize: 15, color: '#0B0C0E', fontWeight: 700, marginTop: 3 }}>
+                198.51.100.**
+              </span>
+              <span style={{ fontSize: 11.5, color: '#6B7280', marginTop: 2 }}>
+                美国 · 路由对齐
+              </span>
+            </div>
+          </div>
+
+          {/* Applicable Tools */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginTop: 16,
+              paddingTop: 12,
+              borderTop: '1px solid #EAEDF1',
+            }}
+          >
+            <span style={{ fontSize: 12.5, fontWeight: 500, color: '#6B7280' }}>
+              适用命令行对比场景
+            </span>
+            <div style={{ display: 'flex', flexDirection: 'row', gap: 6 }}>
+              {cliTools.map((tool) => (
+                <div
+                  key={tool}
+                  style={{
+                    display: 'flex',
+                    padding: '4px 9px',
+                    borderRadius: 7,
+                    backgroundColor: '#F3F4F6',
+                    color: '#111827',
+                    fontSize: 12,
+                    fontWeight: 700,
+                  }}
+                >
+                  {tool}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      }
+    />,
+  );
+}

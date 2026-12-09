@@ -30,21 +30,12 @@ export const metadata: Metadata = {
     title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测 | IPQC',
     description:
       '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致，排查 Claude Code、Codex 与 Gemini CLI 命令行分流异常。',
-    images: [
-      {
-        url: '/og/og-cli.png',
-        width: 1200,
-        height: 630,
-        alt: 'IPQC 网页 vs 终端 CLI 出口对比与命令行 IP 检测',
-      },
-    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测 | IPQC',
     description:
       '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致。',
-    images: ['/og/og-cli.png'],
   },
 };
 
@@ -254,7 +245,7 @@ export default function CliPage() {
               </li>
               <li>
                 <strong style={{ color: 'var(--ink-primary)' }}>直测 API 与 IPv4/IPv6</strong>
-                ：运行上方附带的只读接口命令核对 <code className="font-mono-qc">api.anthropic.com</code>（401 可达认证层 / 403 受限）、OpenAI 合规接口或 Gemini API（400 / 403）返回码，并用 <code className="font-mono-qc">curl -4</code> / <code className="font-mono-qc">curl -6</code> 排查双栈。
+                ：运行上方附带的只读接口命令核对 <code className="font-mono-qc">api.anthropic.com</code>（401 仅说明本次请求已到达鉴权层 / 403 仅说明本次请求在边缘或策略层被拒绝，不直接等同于整个 ASN 受限）、OpenAI 合规接口或 Gemini API（400 / 403）返回码，并用 <code className="font-mono-qc">curl -4</code> / <code className="font-mono-qc">curl -6</code> 排查双栈。
               </li>
               <li>
                 <strong style={{ color: 'var(--ink-primary)' }}>结合专页做 9 维评估</strong>

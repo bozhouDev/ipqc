@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { InspectionWorkbench } from '@/components/inspector/InspectionWorkbench';
 import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
+import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput, getTierMeta } from '@/components/ui/theme-tokens';
 import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
@@ -67,21 +68,12 @@ export async function generateMetadata({
       title: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
       description:
         '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽/机房、原生/广播与传输泄露风险。',
-      images: [
-        {
-          url: '/og/og-home.png',
-          width: 1200,
-          height: 630,
-          alt: 'IPQC 中文 IP 纯净度检测与网络环境质检报告',
-        },
-      ],
     },
     twitter: {
       card: 'summary_large_image',
       title: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
       description:
         '全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽/机房、原生/广播与网络泄露风险。',
-      images: ['/og/og-home.png'],
     },
   };
 }
@@ -97,7 +89,7 @@ const HOME_FAQS: FaqEntry[] = [
   },
   {
     q: '为什么 IP 纯净度高达 85 分，还是容易触发人机验证？',
-    a: '因为我们将「IP 自身历史是否清白」与「网络类型是否为机房 ASN」分开评估。一台没有滥用记录的云服务器 IP 纯净度可以拿到 80 至 86 分（纯净 · 低风险），但它本质仍是数据中心机房出口，相比家庭住宅宽带（ISP）更容易被外部网站要求完成人机验证，因此页面会同时清晰标出数据中心属性。',
+    a: '因为我们将「IP 自身历史是否清白」与「网络类型是否为机房 ASN」分开评估。一台没有滥用记录的云服务器 IP 纯净度可以拿到 80 至 86 分（纯净 · 低风险），但它本质仍是数据中心机房出口，相比已确认家庭接入的住宅宽带更容易被外部网站要求完成人机验证，因此页面会同时清晰标出数据中心属性。',
   },
   {
     q: '原生 IP 和广播 IP 是怎么判定的？登记国一致就一定是原生吗？',
@@ -109,11 +101,19 @@ const HOME_FAQS: FaqEntry[] = [
   },
   {
     q: '为什么同 /24 邻居污染也会拉低我的 IP 纯净度分数？',
-    a: '在威胁情报实战中，扫描器、垃圾邮件主机和共享代理通常成批出现在同一个 /24（256 个 IP）或同一个 ASN 下。如果同一 /24 邻段存在大量被 ipsum 标记的恶意主机，即使单个 IP 暂未被直接点名，许多网站的防火墙也会对整个 /24 段采取连坐降权或拦截，因此 v1.4 模型会按命中数量对高污染邻段扣分并封顶。',
+    a: '在威胁情报实战中，扫描器、垃圾邮件主机和共享代理通常成批出现在同一个 /24（256 个 IP）或同一个 ASN 下。如果同一 /24 邻段存在大量被 ipsum 标记的恶意主机，即使单个 IP 暂未被直接点名，许多网站的防火墙也会对整个 /24 段采取连坐降权或拦截，因此公开评分模型会按命中数量对高污染邻段扣分并封顶。',
   },
   {
     q: '为什么有些 IP 不给纯净度分数，而是显示「证据不足」？',
     a: '这是 IPQC 坚持的中立原则：当独立开源信号源返回数量低于最低阈值（例如内网保留地址、刚广播启用的冷门 IPv6 段）时，我们绝不把「没查到风险记录」包装成 100 分满分，而是如实标注「证据不足」并列出已收集到的客观事实。',
+  },
+  {
+    q: '同一个 IP 检测次数多了，分数会变差吗？',
+    a: '不会。IPQC 按公开威胁情报库（ipsum、bitwire、Spamhaus DROP）、RIR 登记信息、实时 DNSBL 与 PTR 记录的客观状态打分，服务器不保存用户查询次数或检测历史；同一个 IP 无论检测多少次，只要公开名单本身没有变化，分值都不会因为「被查过」而下降。',
+  },
+  {
+    q: '为什么网络类型会显示「运营商网络 · 未确认家宽」？',
+    a: '当目标 IP 所属的 ASN 登记为运营商（ISP），但暂时缺少可确认家庭宽带接入的实证（既不在已核实的住宅白名单内，ipverse 角色也未标注 access_provider，且未查到经过正向 A/AAAA 回验的运营商住宅 PTR 域名）时，IPQC 会保守标记为「运营商网络 · 未确认家宽」（纯净度扣 4 分，AI 平台风控按中性不扣分，并保留单家邮件策略类 DNSBL 豁免）而不贸然猜成家宽。这只说明缺少家庭接入证据，并不代表该 IP 存在滥用或违规记录。',
   },
 ];
 
@@ -156,7 +156,7 @@ const HOME_JSON_LD: Record<string, unknown> = {
         priceCurrency: 'CNY',
       },
       featureList: [
-        'IP 纯净度 0–100 公开加权评分（模型 v1.4）',
+        'IP 纯净度 0–100 公开加权评分',
         '家宽/住宅与数据中心机房 ASN 识别',
         '五大 RIR 登记国与地理库交叉比对（原生/广播判定）',
         '同 /24 邻居污染密度与公开黑名单溯源',
@@ -222,9 +222,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           （也常被称为 <strong style={{ color: 'var(--ink-primary)' }}>IP纯净度查询</strong> 或{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>IP检测</strong>
           ）的核心目的，是核实当前公网出口在公开威胁情报库、同{' '}
-          <code className="font-mono-qc">/24</code> 网段邻居以及网络属性上的客观信誉。IPQC 采用全透明的{' '}
-          <code className="font-mono-qc">v1.4</code>{' '}
-          开源加权评分模型，不设黑盒系数、不接代理商广告，在浏览器端与服务端把「IP 本身干不干净」「网络环境有没有泄露」「各站点分流落点」拆开呈现；如需排查特定平台连接特征，可按需前往{' '}
+          <code className="font-mono-qc">/24</code> 网段邻居以及网络属性上的客观信誉。IPQC 采用全透明的开源加权评分模型，不设黑盒系数、不接代理商广告，在浏览器端与服务端把「IP 本身干不干净」「网络环境有没有泄露」「各站点分流落点」拆开呈现；如需排查特定平台连接特征，可按需前往{' '}
           <Link href="/claude" className="font-semibold underline underline-offset-3">
             Claude IP 检测
           </Link>
@@ -237,6 +235,17 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             Gemini 检测
           </Link>{' '}
           专页，或在顶部输入框直接完成指定 IP纯净度测试。
+        </p>
+
+        <p
+          className="m-0 mt-2.5 text-[13px] leading-[1.75]"
+          style={{ color: 'var(--ink-secondary)' }}
+        >
+          判定「是不是真家宽」时，IPQC 不会因为机构名里带着电信或运营商字样就直接标成住宅宽带。像{' '}
+          <code className="font-mono-qc">AS2914</code>（NTT America）、
+          <code className="font-mono-qc">AS3356</code>（Level 3）与{' '}
+          <code className="font-mono-qc">AS174</code>（Cogent）这类纯骨干转接或批发传输网络，虽然在部分自治系统名录里归属运营商类别，但实际只承载骨干互联与政企传输、并不面向普通家庭提供宽带拨号，因此会被明确判为「骨干网 · 非家宽」。具体网络类型会按优先级综合以下信号确定：先核对已知云段、VPN 与 Tor 名单，再核对人工核实的纯骨干 ASN 名单、已确认家宽运营商白名单、<code className="font-mono-qc">ipverse</code> 的{' '}
+          <code className="font-mono-qc">access_provider</code> 角色，以及经正向 A/AAAA 回验并符合运营商域名归属的 PTR 反向解析记录；缺少家庭接入实证的运营商段会保守标为「运营商网络 · 未确认家宽」。
         </p>
 
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -310,12 +319,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               className="m-0 mb-2.5 text-[12.5px] leading-[1.7]"
               style={{ color: 'var(--ink-secondary)' }}
             >
-              一台刚开通且没有扫描滥用记录的云厂商 VPS，在没有任何黑名单命中时，
-              <code className="font-mono-qc">v1.4</code> 模型仅对数据中心（Datacenter）属性扣 15
-              分，因此 <strong style={{ color: 'var(--ink-primary)' }}>IP 纯净度</strong> 仍可达到{' '}
+              一台刚开通且没有扫描滥用记录的云厂商 VPS（数据中心 Datacenter）或纯骨干转接网（Backbone Transit）IP，在没有任何黑名单命中时，公开规则仅对其网络属性扣 15 分，因此{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>IP 纯净度</strong> 仍可达到{' '}
               <strong style={{ color: 'var(--ink-primary)' }}>85 分（纯净 · 低风险）</strong>
               。这说明该 IP 自身历史信誉良好，但因为它的 ASN
-              明确归属数据中心机房而非家庭宽带（ISP/住宅），在严格识别访客来源的在线服务上依然比普通住宅宽带更容易触发人机验证。
+              明确归属数据中心机房或骨干转接网络，而非能确认家庭接入的住宅宽带（并非所有运营商 ISP 段都默认判家宽），在严格识别访客来源的在线服务上依然比已确认住宅宽带更容易触发人机验证。
             </p>
             <p
               className="m-0 mb-2.5 text-[12.5px] leading-[1.7]"
@@ -339,17 +347,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
         </div>
 
         {/* Diagram */}
-        <img
-          src="/images/ipqc-scoring-pipeline.webp"
-          width={1200}
-          height={480}
-          loading="lazy"
-          alt="IPQC 中文 IP 纯净度检测评分模型 v1.4 与三层独立判定流程图解"
-          className="mt-4 w-full rounded-xl border"
-          style={{ borderColor: 'var(--border-default)' }}
-        />
+        <ScoringPipelineDiagram />
 
-        {/* 7 SSR FAQ Accordions */}
+        {/* 9 SSR FAQ Accordions */}
         <div className="mt-6">
           <h3 className="font-serif-qc m-0 mb-3 text-[15.5px] font-bold">
             IP 纯净度检测常见问题（FAQ）

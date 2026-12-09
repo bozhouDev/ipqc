@@ -27,20 +27,11 @@ export const metadata: Metadata = {
     url: 'https://ipqc.cc/corrections',
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
-    images: [
-      {
-        url: '/og/og-home.png',
-        width: 1200,
-        height: 630,
-        alt: 'IPQC 公开纠错与误判提交',
-      },
-    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
-    images: ['/og/og-home.png'],
   },
 };
 
@@ -88,12 +79,20 @@ const CORRECTIONS_JSON_LD: Record<string, unknown> = {
 
 const CALIBRATION_LOGS = [
   {
+    id: 'COR-2026-006',
+    date: '2026-12-09',
+    status: '已修正',
+    topic: '缺少家庭接入实证的运营商 ISP 段收紧家宽判定并引入 PTR 正向回验',
+    detail:
+      '复核地区性及中小型运营商（ISP）网段发现，仅凭 ASN 类别为 isp 且角色为空/stub 就默认判为「住宅家宽」，容易把托管专线、企业带宽或代理托管段误判成家宽；同时未经回验的 PTR 反向域名也可能存在伪造。现已引入「运营商网络 · 未确认家宽」（-4 分，保留单家邮件策略 DNSBL 豁免），仅当命中已核实家宽白名单、access_provider 角色或通过 Cloudflare DoH PTR 正向 A/AAAA 回验与运营商域名归属校验时才确认为住宅家宽，并在报告事实表直接展示网络类型判定依据。',
+  },
+  {
     id: 'COR-2026-005',
     date: '2026-12-09',
     status: '已修正',
     topic: '纯骨干转接 ASN（NTT/Level 3/Cogent 等）与泛化关键字误判为住宅家宽',
     detail:
-      '在 62 组实测基准样本复核中发现，AS2914/AS3356/AS174/AS6461/AS3257/AS1299 等纯 Tier-1 骨干网在 ipverse 中标注为 isp，叠加泛化关键字（NTT/TELECOM/FIBER/BROADBAND/CABLE）后被误判为住宅家宽；同时 NTT Plala (AS4713) 因机构名含 DOCOMO 被关键字误判为移动网络，且 218.2.2.2/202.175.3.8 为运营商 DNS 解析器。现已升级至 v1.4 模型：独立识别纯骨干转接网段为「骨干网 · 非家宽」（-15 分），重排白名单与关键字优先级，收窄住宅关键字并限定单家 DNSBL 豁免仅适用于接入网段的邮件策略列表。',
+      '在 62 组实测基准样本复核中发现，AS2914/AS3356/AS174/AS6461/AS3257/AS1299 等纯 Tier-1 骨干网在 ipverse 中标注为 isp，叠加泛化关键字（NTT/TELECOM/FIBER/BROADBAND/CABLE）后被误判为住宅家宽；同时 NTT Plala (AS4713) 因机构名含 DOCOMO 被关键字误判为移动网络，且 218.2.2.2/202.175.3.8 为运营商 DNS 解析器。现已校准判定口径：独立识别纯骨干转接网段为「骨干网 · 非家宽」（-15 分），重排白名单与关键字优先级，收窄住宅关键字并限定单家 DNSBL 豁免仅适用于接入网段的邮件策略列表。',
   },
   {
     id: 'COR-2026-004',

@@ -4,8 +4,8 @@
 
 ## 核心检测页
 
-- [IP 纯净度检测首页](https://ipqc.cc/): 查询公网出口 IP 纯净度分（0–100，模型 v1.4）、家宽/机房与原生/广播判定、同 /24 邻居污染、多库归属地对比、WebRTC/DNS/IPv6 泄露及三大 AI 平台网络状态。支持查询指定 IP 并一键生成隐藏敏感 IP 的质检图与 Markdown 评测卡。
-- [Claude IP 检测与环境风控排查](https://ipqc.cc/claude): 专为 Claude 与 Claude Code 设计的 9 维综合环境排查（模型 ai-v1.0）。实测 claude.ai、api.anthropic.com（401/403 判别）与 console.anthropic.com 分流出口，支持网页 vs Claude Code 终端出口联动对比。
+- [IP 纯净度检测首页](https://ipqc.cc/): 查询公网出口 IP 纯净度分（0–100）、家宽/机房与原生/广播判定、同 /24 邻居污染、多库归属地对比、WebRTC/DNS/IPv6 泄露及三大 AI 平台网络状态。支持查询指定 IP 并一键生成隐藏敏感 IP 的质检图与 Markdown 评测卡。
+- [Claude IP 检测与环境风控排查](https://ipqc.cc/claude): 专为 Claude 与 Claude Code 设计的 9 维综合环境排查。实测 claude.ai、api.anthropic.com（401/403 判别）与 console.anthropic.com 分流出口，支持网页 vs Claude Code 终端出口联动对比。
 - [ChatGPT IP 检测与 OpenAI 出口排查](https://ipqc.cc/chatgpt): 实测 chatgpt.com（Cloudflare）与 api.openai.com（Azure，含 cookie_requirements 合规探测）分流、邻段污染与 Turnstile 诱因。
 - [Gemini IP 检测与双轨地区排查](https://ipqc.cc/gemini): 核对 Gemini 网页 App 与 API 双轨可用地区、IPv6 双栈优先级、跨区广播段滞后与多地理库国家分歧。
 - [网页 vs 终端出口对比（CLI）](https://ipqc.cc/cli): 生成 2 分钟有效的只读 curl 命令对比浏览器与终端出口 IP；命令行直接 `curl https://ipqc.cc` 返回纯文本报告。
