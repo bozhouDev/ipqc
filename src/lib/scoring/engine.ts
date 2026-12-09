@@ -1280,7 +1280,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       if (nbFlagged >= C.neighbor24.catastrophic.minFlagged) {
         addItem({
           id: 'neighbor_catastrophic',
-          label: `同 /24 网段过半沦陷（${nbFlagged}/254 异常邻居）`,
+          label: `同 /24 网段过半沦陷（同 /24 有 ${nbFlagged} 个地址被标记）`,
           reason: `同 /24 网段超过半数地址命中公开恶意黑名单（高置信 ${nbHigh} 个），网段连坐风险极高。`,
           delta: Math.round(C.neighbor24.catastrophic.delta * nbScale),
           cap: C.neighbor24.catastrophic.cap,
@@ -1294,7 +1294,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       ) {
         addItem({
           id: 'neighbor_heavy',
-          label: `同 /24 网段重度污染（${nbFlagged}/254 异常邻居）`,
+          label: `同 /24 网段重度污染（同 /24 有 ${nbFlagged} 个地址被标记）`,
           reason: `同 /24 段内有 ${nbFlagged} 个 IP 命中公开黑名单（高置信 ${nbHigh} 个），极易触发整段连坐风控。`,
           delta: Math.round(C.neighbor24.heavy.delta * nbScale),
           cap: C.neighbor24.heavy.cap,
@@ -1623,7 +1623,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
                 : 'unknown',
       value:
         parsed.version === 4
-          ? `${nbFlagged} / 254（${(nbRatio * 100).toFixed(1)}%）`
+          ? `同 /24 有 ${nbFlagged} 个地址被标记`
           : 'IPv6 暂不适用',
       reason: nbSummary,
       source: neighbor.source,

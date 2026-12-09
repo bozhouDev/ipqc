@@ -809,4 +809,30 @@ describe('scoring engine unit rules', () => {
     });
     expect(extractConciseScoreTags(privReport)).toEqual(['内网/保留地址']);
   });
+
+  it('uses "同 /24 有 N 个地址被标记" without pseudo-precise /254 denominator while keeping neighbor.ratio', () => {
+    const catastrophic = evaluateIpReport({
+      parsed: parseIp('192.42.116.15')!,
+      offline: makeOffline({
+        neighbor24: { cidr24: '192.42.116.0/24', flaggedCount: 154, highConfidenceCount: 71 },
+      }),
+    });
+    const catItem = catastrophic.score.breakdown.find((b) => b.id === 'neighbor_catastrophic');
+    expect(catItem?.label).toContain('同 /24 有 154 个地址被标记');
+    expect(catItem?.label).not.toMatch(/\/\s*254/);
+    const catSig = catastrophic.signals.find((s) => s.id === 'sig-neighbor');
+    expect(catSig?.value).toBe('同 /24 有 154 个地址被标记');
+    expect(catSig?.value).not.toMatch(/\/\s*254/);
+    expect(catastrophic.neighbor.ratio).toBeGreaterThan(0.5);
+
+    const heavy = evaluateIpReport({
+      parsed: parseIp('45.76.1.1')!,
+      offline: makeOffline({
+        neighbor24: { cidr24: '45.76.1.0/24', flaggedCount: 70, highConfidenceCount: 30 },
+      }),
+    });
+    const heavyItem = heavy.score.breakdown.find((b) => b.id === 'neighbor_heavy');
+    expect(heavyItem?.label).toContain('同 /24 有 70 个地址被标记');
+    expect(heavyItem?.label).not.toMatch(/\/\s*254/);
+  });
 });

@@ -657,7 +657,7 @@ export function DetailsSection({
                     }}
                   >
                     {report.neighbor.cidr24
-                      ? `${report.neighbor.flaggedCount} 个命中（高置信 ${report.neighbor.highConfidenceCount}）`
+                      ? `同 /24 有 ${report.neighbor.flaggedCount} 个地址被标记（高置信 ${report.neighbor.highConfidenceCount}）`
                       : 'IPv6 暂不按 /24 统计'}
                   </span>
                 </div>

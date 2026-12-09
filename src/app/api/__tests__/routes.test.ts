@@ -152,6 +152,8 @@ describe('API route handlers & middleware integration', () => {
     const mdText = await mdRes.text();
     expect(mdText).toContain('### IPQC 质检报告');
     expect(mdText).toContain('45.76.1.1');
+    expect(mdText).toMatch(/同 \/24 有 \d+ 个地址被标记/);
+    expect(mdText).not.toMatch(/\/\s*254/);
 
     // 验证带 ?ip= 查询指定 IP 时的纯文本说明（绝不误写成“本机访问本站出口”）
     const explicitRes = await getCliText(
@@ -162,6 +164,8 @@ describe('API route handlers & middleware integration', () => {
     const explicitText = await explicitRes.text();
     expect(explicitText).toContain('指定 IP 查询结果（非本机出口）');
     expect(explicitText).not.toContain('此为当前终端【访问本站】的出口 IP');
+    expect(explicitText).toMatch(/同 \/24 有 \d+ 个地址被标记/);
+    expect(explicitText).not.toMatch(/\/\s*254/);
   });
 
   it('POST /api/feedback rejects forged tokens and accepts valid session-bound tokens', async () => {

@@ -283,7 +283,7 @@ export function formatCliReport(
     `  归属地     : ${loc}`,
     `  所属网络   : ${asnLine}`,
     `  原生/广播  : ${report.nativeCheck.label} (登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'})`,
-    `  邻居污染   : ${report.neighbor.cidr24 ? `${report.neighbor.cidr24} 命中 ${report.neighbor.flaggedCount}/254` : 'IPv6 暂不统计'}`,
+    `  邻居污染   : ${report.neighbor.cidr24 ? `${report.neighbor.cidr24} 同 /24 有 ${report.neighbor.flaggedCount} 个地址被标记` : 'IPv6 暂不统计'}`,
     '',
     '  扣分与证据明细:',
   ];
@@ -353,7 +353,7 @@ export function formatCliMarkdownCard(report: IpReport, siteOrigin: string): str
     `| 归属地 | ${loc} |`,
     `| ASN | ${asnLine} |`,
     `| 原生 / 广播 | ${report.nativeCheck.label}（登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'}） |`,
-    `| 同 /24 邻居污染 | ${report.neighbor.cidr24 ? `${report.neighbor.flaggedCount} / 254` : 'IPv6 暂不适用'} |`,
+    `| 同 /24 邻居污染 | ${report.neighbor.cidr24 ? `同 /24 有 ${report.neighbor.flaggedCount} 个地址被标记` : 'IPv6 暂不适用'} |`,
     '',
     `> 检测来源：[IPQC 中文 IP 纯净度质检](${siteOrigin}/?ip=${encodeURIComponent(report.ip)}) · 算法公开透明 · 数据署名 DB-IP`,
     '',
