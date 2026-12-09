@@ -38,7 +38,11 @@ import {
   countryCodeToFlag,
   countryCodeToZhName,
   formatDisplayIp,
+  formatDisplayPtr,
   formatEndpointLatency,
+  getIpTypeTone,
+  getToneColors,
+  maskIpsInText,
 } from '@/components/ui/theme-tokens';
 import { collectBrowserAuthenticitySignals } from '@/lib/probes/browser-signals';
 import {
@@ -470,7 +474,13 @@ export function SiblingPlatformLinks({
 }
 
 /** Compact target IP facts card shown during Lookup mode */
-function LookupTargetFactsCard({ report }: { report: IpReport | null }) {
+function LookupTargetFactsCard({
+  report,
+  maskIp,
+}: {
+  report: IpReport | null;
+  maskIp: boolean;
+}) {
   if (!report) {
     return (
       <div
@@ -488,8 +498,30 @@ function LookupTargetFactsCard({ report }: { report: IpReport | null }) {
       ? report.flags.blacklistHitCount
       : (report.flags.ipsumHits > 0 ? 1 : 0) + (report.flags.inBitwire ? 1 : 0);
 
-  const rows = [
-    { k: '网络类型', v: report.ipTypeLabel },
+  const typeBadgeStyle = getToneColors(
+    getIpTypeTone(report.ipType, report.ipTypeReasonCode),
+  );
+
+  const visibleEvidence = report.ipTypeEvidence
+    ? maskIpsInText(report.ipTypeEvidence, maskIp)
+    : null;
+
+  const rows: Array<{
+    k: string;
+    v: string;
+    subtext?: string | null;
+    badgeStyle?: { background: string; color: string };
+  }> = [
+    {
+      k: '网络类型',
+      v: report.ipTypeLabel,
+      subtext: visibleEvidence,
+      badgeStyle: typeBadgeStyle,
+    },
+    {
+      k: 'PTR 反向解析',
+      v: formatDisplayPtr(report.ptr, maskIp),
+    },
     {
       k: '归属登记',
       v:
@@ -539,13 +571,34 @@ function LookupTargetFactsCard({ report }: { report: IpReport | null }) {
           {rows.map((r) => (
             <div
               key={r.k}
-              className="flex items-baseline justify-between gap-3 border-b pb-1.5 last:border-b-0 last:pb-0"
+              className="border-b pb-1.5 last:border-b-0 last:pb-0"
               style={{ borderColor: 'var(--border-hairline)' }}
             >
-              <dt style={{ color: 'var(--ink-muted)' }}>{r.k}</dt>
-              <dd className="m-0 text-right font-medium" style={{ color: 'var(--ink-primary)' }}>
-                {r.v}
-              </dd>
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="shrink-0" style={{ color: 'var(--ink-muted)' }}>
+                  {r.k}
+                </dt>
+                <dd className="m-0 text-right font-medium" style={{ color: 'var(--ink-primary)' }}>
+                  {r.badgeStyle ? (
+                    <span
+                      className="inline-flex rounded-full px-2 py-[1px] text-[11.5px] font-semibold"
+                      style={r.badgeStyle}
+                    >
+                      {r.v}
+                    </span>
+                  ) : (
+                    <span className="break-all">{r.v}</span>
+                  )}
+                </dd>
+              </div>
+              {r.subtext ? (
+                <div
+                  className="mt-1 text-right text-[11px] leading-[1.45] break-words"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  {r.subtext}
+                </div>
+              ) : null}
             </div>
           ))}
         </dl>
@@ -1473,7 +1526,7 @@ function AiPlatformDedicatedBody({
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               <div className="lg:col-span-7">
                 {isLookup ? (
-                  <LookupTargetFactsCard report={report} />
+                  <LookupTargetFactsCard report={report} maskIp={maskIp} />
                 ) : (
                   <div
                     className="flex h-full flex-col rounded-xl border p-4"

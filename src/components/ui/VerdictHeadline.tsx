@@ -12,12 +12,12 @@ interface VerdictHeadlineProps {
 const HIGHLIGHT_RULES: Array<{ pattern: RegExp; className: string }> = [
   {
     pattern:
-      /(极度纯净|非常干净|整体较干净|高度一致|整体一致|挺干净|很干净|未发现明显露馅|低风险|住宅家宽)/g,
+      /(极度纯净|非常干净|整体较干净|高度一致|整体一致|挺干净|很干净|低风险|住宅家宽)/g,
     className: 'hl-good',
   },
   {
     pattern:
-      /(极高风险|高风险|风险很高|风险偏高|存在高危|明显风险信号|Tor 出口|命中黑名单|严重泄露|严重不一致|WebRTC 暴露了真实出口|WebRTC 暴露了与当前出口不同的公网 IP|重度污染)/g,
+      /(极高风险|高风险|风险很高|风险偏高|存在高危|明显风险信号|Tor 出口|命中黑名单|严重泄露|严重不一致|WebRTC 暴露了与当前出口不同的公网 IP|重度污染)/g,
     className: 'hl-bad',
   },
   {
@@ -25,13 +25,19 @@ const HIGHLIGHT_RULES: Array<{ pattern: RegExp; className: string }> = [
       /(纯净度偏杂|中度风控|纯净度中性|轻度风控|纯净度一般|轻微风险信号|数据中心\/机房|机房段|机房属性|机房 IP|商业 VPN|代理节点|广播 IP|有风险|轻度污染|分流差异|出口不同|不同出口)/g,
     className: 'hl-warn',
   },
+  {
+    pattern: /(骨干网 · 非家宽|运营商网络 · 未确认家宽)/g,
+    className: 'hl-neutral',
+  },
 ];
 
-function renderHighlightedSegments(text: string): ReactNode {
-  const combined =
-    /(极度纯净|非常干净|整体较干净|高度一致|整体一致|挺干净|很干净|未发现明显露馅|低风险|住宅家宽|极高风险|高风险|风险很高|风险偏高|存在高危|明显风险信号|Tor 出口|命中黑名单|严重泄露|严重不一致|WebRTC 暴露了真实出口|WebRTC 暴露了与当前出口不同的公网 IP|重度污染|纯净度偏杂|中度风控|纯净度中性|轻度风控|纯净度一般|轻微风险信号|数据中心\/机房|机房段|机房属性|机房 IP|商业 VPN|代理节点|广播 IP|有风险|轻度污染|分流差异|出口不同|不同出口)/g;
+const COMBINED_HIGHLIGHT_PATTERN = new RegExp(
+  `(${HIGHLIGHT_RULES.map((r) => r.pattern.source.slice(1, -1)).join('|')})`,
+  'g',
+);
 
-  const parts = text.split(combined);
+function renderHighlightedSegments(text: string): ReactNode {
+  const parts = text.split(COMBINED_HIGHLIGHT_PATTERN);
   return parts.map((part, idx) => {
     if (!part) return null;
     for (const rule of HIGHLIGHT_RULES) {

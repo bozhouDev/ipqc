@@ -2,6 +2,8 @@
  * 浏览器端探针通用工具函数（纯 TypeScript，兼容浏览器与 Node 测试环境）
  */
 
+import type { PtrInfo } from '@/types/ipqc';
+
 export interface FetchTimeoutResult {
   ok: boolean;
   status: number;
@@ -174,6 +176,153 @@ export function maskIpAddress(ip: string): string {
     return '****:****';
   }
   return ip;
+}
+
+const MULTI_PART_PUBLIC_SUFFIXES = new Set([
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'me.uk',
+  'net.uk',
+  'ltd.uk',
+  'plc.uk',
+  'ne.jp',
+  'or.jp',
+  'ad.jp',
+  'co.jp',
+  'gr.jp',
+  'ed.jp',
+  'go.jp',
+  'ac.jp',
+  'lg.jp',
+  'com.sg',
+  'net.sg',
+  'org.sg',
+  'edu.sg',
+  'gov.sg',
+  'com.cn',
+  'net.cn',
+  'org.cn',
+  'edu.cn',
+  'gov.cn',
+  'com.tw',
+  'net.tw',
+  'org.tw',
+  'edu.tw',
+  'idv.tw',
+  'com.hk',
+  'net.hk',
+  'org.hk',
+  'edu.hk',
+  'com.au',
+  'net.au',
+  'org.au',
+  'edu.au',
+  'co.kr',
+  'ne.kr',
+  'or.kr',
+  'com.br',
+  'net.br',
+  'com.mx',
+  'co.nz',
+  'net.nz',
+  'co.za',
+  'co.in',
+  'net.in',
+  'com.tr',
+  'com.my',
+  'net.my',
+  'com.ph',
+  'com.vn',
+  'co.id',
+  'net.id',
+  'co.th',
+]);
+
+const IP_FRAGMENT_LABEL_RE = /^(?:[a-z]{0,6}-)?\d{1,3}(?:[-.]\d{1,3}){2,3}$/i;
+
+/**
+ * 脱敏 PTR 反向解析主机名：隐藏左侧携带 IP 片段的主机标签，仅保留可注册父域后缀，
+ * 避免从 `c-73-158-20-5.hsd1.ca.comcast.net` 或 `p1234.ocn.ne.jp` 还原出真实 IP。
+ */
+export function maskPtrHostname(hostname: string, maskIp: boolean): string {
+  const trimmed = hostname.trim();
+  if (!trimmed) return '';
+  if (!maskIp) return trimmed;
+
+  const clean = trimmed.replace(/\.+$/, '');
+  if (!clean || isValidIp(clean)) {
+    return '***';
+  }
+
+  const labels = clean.split('.').filter(Boolean);
+  if (labels.length <= 1) {
+    return '***';
+  }
+
+  if (labels.length === 2) {
+    const joinedLower = `${labels[0]}.${labels[1]}`.toLowerCase();
+    if (
+      MULTI_PART_PUBLIC_SUFFIXES.has(joinedLower) ||
+      joinedLower === 'in-addr.arpa' ||
+      joinedLower === 'ip6.arpa' ||
+      /^\d+$/.test(labels[1])
+    ) {
+      return '***';
+    }
+    return `***.${labels[1]}`;
+  }
+
+  const last2Lower = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`.toLowerCase();
+  if (last2Lower === 'in-addr.arpa' || last2Lower === 'ip6.arpa') {
+    return `***.${last2Lower}`;
+  }
+
+  if (MULTI_PART_PUBLIC_SUFFIXES.has(last2Lower)) {
+    if (labels.length === 3) {
+      return `***.${last2Lower}`;
+    }
+    const registrableLabel = labels[labels.length - 3];
+    if (IP_FRAGMENT_LABEL_RE.test(registrableLabel)) {
+      return `***.${last2Lower}`;
+    }
+    return `***.${labels.slice(-3).join('.')}`;
+  }
+
+  const registrableLabel = labels[labels.length - 2];
+  if (IP_FRAGMENT_LABEL_RE.test(registrableLabel)) {
+    return `***.${labels[labels.length - 1]}`;
+  }
+  return `***.${labels.slice(-2).join('.')}`;
+}
+
+/**
+ * 格式化 PTR 反向解析展示文案，清晰区分四种查询状态并随隐私开关同步脱敏主机名。
+ */
+export function formatDisplayPtr(ptr: PtrInfo | undefined, maskIp: boolean): string {
+  if (!ptr || ptr.status === 'not_queried') {
+    return '未查询 PTR';
+  }
+  if (ptr.status === 'nxdomain') {
+    return '无 PTR 记录';
+  }
+  if (ptr.status === 'error') {
+    return 'PTR 查询超时/失败';
+  }
+
+  const displayHost = ptr.hostname ? maskPtrHostname(ptr.hostname, maskIp) : '有 PTR 记录';
+  let note: string;
+  if (ptr.ownershipVerified && ptr.forwardConfirmed) {
+    note = 'FCrDNS 正向回验通过 · 已核验运营商归属';
+  } else if (ptr.ownershipVerified) {
+    note = '已核验运营商归属';
+  } else if (ptr.forwardConfirmed) {
+    note = 'FCrDNS 正向回验通过';
+  } else {
+    note = '未通过正向回验';
+  }
+  return `${displayHost}（${note}）`;
 }
 
 /**

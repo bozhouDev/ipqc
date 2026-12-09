@@ -20,9 +20,8 @@ import {
   type PlatformId,
   type PlatformVerdict,
 } from '@/types/ipqc';
-import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import { resolvePlatformDisplayLabel } from './ai-platforms';
-import { maskIpAddress, sanitizeIpsInText } from './utils';
+import { formatDisplayPtr, maskIpAddress, sanitizeIpsInText } from './utils';
 
 export { maskIpAddress };
 
@@ -74,13 +73,14 @@ export interface ExportCardOptions {
 
 export interface StructuredExportSummary {
   reportDate: string;
-  modelVersion: string;
   generatedAt: string;
   mode: FullScanState['mode'];
   ip: string | null;
   score: number | null;
   gradeLabel: string;
   ipTypeLabel: string;
+  ipTypeEvidence: string | null;
+  ptr: string;
   nativeLabel: string;
   asn: string;
   location: string;
@@ -396,7 +396,6 @@ export function generateMarkdownCard(
 
   const displayIp = rawIp ? (maskPrimaryIp ? maskIpAddress(rawIp) : rawIp) : '未知 IP';
   const reportDate = formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt);
-  const modelVersion = report?.score.modelVersion ?? SCORING_MODEL_VERSION;
   const modeLabel = state.mode === 'lookup' ? '指定 IP 查询' : '本机出口自检';
 
   const scoreText =
@@ -445,6 +444,8 @@ export function generateMarkdownCard(
         ]
       : []),
     `| **网络类型** | ${report?.ipTypeLabel ?? '未知类型'} |`,
+    ...(report?.ipTypeEvidence ? [`| **判定依据** | ${sanitize(report.ipTypeEvidence)} |`] : []),
+    `| **PTR 反向解析** | ${sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp))} |`,
     `| **登记与定位** | ${report?.nativeCheck.label ?? '无法判定'}${nativeDetail} |`,
     `| **ASN / 机构** | ${formatAsn(state)} |`,
     `| **归属地** | ${formatLocation(state)}${geoDiscrepancyNote} |`,
@@ -544,7 +545,7 @@ export function generateMarkdownCard(
       : 'ipqc.cc 中文 IP 纯净度质检';
 
   lines.push(
-    `> 检测来源：[${sourceLabel}](${targetLink})（公开规则 ${modelVersion} · 地理数据 DB-IP · 中立无广）`,
+    `> 检测来源：[${sourceLabel}](${targetLink})（公开规则 · 地理数据 DB-IP · 中立无广）`,
   );
 
   return lines.join('\n');
@@ -577,7 +578,6 @@ export function renderExportCardDataUrl(
 
   const displayIp = rawIp ? (maskPrimaryIp ? maskIpAddress(rawIp) : rawIp) : '未知 IP';
   const reportDate = formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt);
-  const modelVersion = report?.score.modelVersion ?? SCORING_MODEL_VERSION;
   const focusedAi = buildAiExportHighlights(state, options.focusPlatform, {
     maskPrimaryIp,
     maskSecondaryIps,
@@ -605,24 +605,32 @@ export function renderExportCardDataUrl(
 
   const locationText = sanitize(formatLocation(state));
   const asnText = sanitize(formatAsn(state));
+  const ptrSummaryLine = `PTR 反向解析：${sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp))}`;
+  const evidenceLine = report?.ipTypeEvidence
+    ? `判定依据：${sanitize(report.ipTypeEvidence)}`
+    : null;
   const factorLines = focusedAi
     ? focusedAi.topRiskFactors.map((f) =>
         f.impact < 0 ? `${f.label} (${f.impact})` : f.label,
       )
-    : [sanitize(formatRiskSummary(state))];
+    : [
+        sanitize(formatRiskSummary(state)),
+        ...(evidenceLine ? [evidenceLine] : []),
+        ptrSummaryLine,
+      ];
 
   const disclaimerText = focusedAi
     ? focusedAi.disclaimer
     : `AI 平台标签${PLATFORM_DISCLAIMER}。`;
 
-  const height = focusedAi ? 336 : 276;
+  const height = focusedAi ? 356 : 276;
 
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="680" height="${height}" viewBox="0 0 680 ${height}">`,
     `<rect width="680" height="${height}" rx="16" fill="${bg}" stroke="${border}" stroke-width="1.5"/>`,
     `<rect x="1" y="1" width="678" height="44" rx="15" fill="${surface}"/>`,
     `<text x="24" y="29" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="${inkPrimary}">ipqc.cc · ${escapeXml(subtitle)}</text>`,
-    `<text x="656" y="29" text-anchor="end" font-family="ui-monospace, monospace" font-size="12" fill="${inkMuted}">${escapeXml(reportDate)} · ${escapeXml(modelVersion)}</text>`,
+    `<text x="656" y="29" text-anchor="end" font-family="ui-monospace, monospace" font-size="12" fill="${inkMuted}">${escapeXml(reportDate)}</text>`,
     `<text x="24" y="84" font-family="ui-monospace, monospace" font-size="22" font-weight="700" fill="${inkPrimary}">${escapeXml(displayIp)}</text>`,
     `<text x="24" y="108" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="${inkMuted}">${escapeXml(locationText)} · ${escapeXml(asnText)}</text>`,
     `<rect x="492" y="58" width="164" height="68" rx="12" fill="${surface}" stroke="${border}"/>`,
@@ -636,7 +644,10 @@ export function renderExportCardDataUrl(
         `<text x="24" y="${178 + idx * 22}" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="${inkMuted}">• ${escapeXml(line)}</text>`,
     ),
     focusedAi?.hardCapApplied
-      ? `<text x="24" y="250" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="${inkPrimary}">风控上限：≤ ${focusedAi.hardCapApplied.cap}（${escapeXml(focusedAi.hardCapApplied.reason)}）</text>`
+      ? `<text x="24" y="248" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="${inkPrimary}">风控上限：≤ ${focusedAi.hardCapApplied.cap}（${escapeXml(focusedAi.hardCapApplied.reason)}）</text>`
+      : '',
+    focusedAi
+      ? `<text x="24" y="272" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="${inkMuted}">${escapeXml(ptrSummaryLine)}</text>`
       : '',
     `<text x="24" y="${height - 40}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">${escapeXml(disclaimerText)}</text>`,
     `<text x="24" y="${height - 16}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">ipqc.cc · 评分算法公开 · 无代理广告</text>`,
@@ -703,13 +714,14 @@ export function generateStructuredSummary(
 
   return {
     reportDate: formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt),
-    modelVersion: report?.score.modelVersion ?? SCORING_MODEL_VERSION,
     generatedAt: state.completedAt ?? new Date().toISOString(),
     mode: state.mode,
     ip: rawIp ? (maskPrimaryIp ? maskIpAddress(rawIp) : rawIp) : null,
     score: report?.score.value ?? null,
     gradeLabel: report?.score.label ?? '证据不足',
     ipTypeLabel: report?.ipTypeLabel ?? '未知类型',
+    ipTypeEvidence: report?.ipTypeEvidence ? sanitize(report.ipTypeEvidence) : null,
+    ptr: sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp)),
     nativeLabel: report?.nativeCheck.label ?? '无法判定',
     asn: formatAsn(state),
     location: formatLocation(state),

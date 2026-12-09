@@ -16,9 +16,11 @@ import {
   countryCodeToFlag,
   countryCodeToZhName,
   formatDisplayIp,
+  getIpTypeTone,
   getPlatformDisplayLabel,
   getPlatformVisualStyle,
   getTierMeta,
+  getToneColors,
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
 import { AI_RISK_DISCLAIMER, AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
@@ -634,9 +636,19 @@ export function AiRiskHeroCard({
               </span>
 
               {report ? (
-                <span className="text-[14px]" style={{ color: 'var(--ink-secondary)' }}>
-                  {report.ipTypeLabel} · {report.nativeCheck.label}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className="inline-flex items-center rounded-full px-2.5 py-[2px] text-[12px] font-semibold"
+                    style={getToneColors(
+                      getIpTypeTone(report.ipType, report.ipTypeReasonCode),
+                    )}
+                  >
+                    {report.ipTypeLabel}
+                  </span>
+                  <span className="text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
+                    · {report.nativeCheck.label}
+                  </span>
+                </div>
               ) : null}
             </div>
 
@@ -659,6 +671,16 @@ export function AiRiskHeroCard({
               </button>
             ) : null}
           </div>
+
+          {report?.ipTypeEvidence ? (
+            <p
+              data-nosnippet
+              className="m-0 -mt-2 text-[11.5px] leading-[1.45] break-words"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              判定依据：{maskIpsInText(report.ipTypeEvidence, maskIp)}
+            </p>
+          ) : null}
 
           {/* 3-Path Egress Comparison Strip (airy, scannable) */}
           <div

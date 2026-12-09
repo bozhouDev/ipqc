@@ -306,7 +306,8 @@ kbd.kbd-qc {
 /* Inline verdict keyword chips */
 .hl-good,
 .hl-warn,
-.hl-bad {
+.hl-bad,
+.hl-neutral {
   display: inline;
   padding: 1px 5px;
   margin: 0 1px;
@@ -329,6 +330,12 @@ kbd.kbd-qc {
 .hl-bad {
   background: var(--highlight-bad);
   color: var(--tone-bad);
+}
+
+.hl-neutral {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  color: var(--ink-primary);
 }
 
 /* Panel card */

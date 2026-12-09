@@ -20,6 +20,7 @@ import {
   countryCodeToFlag,
   countryCodeToZhName,
   formatDisplayIp,
+  formatDisplayPtr,
   formatEndpointLatency,
   getPlatformDisplayLabel,
   getPlatformVisualStyle,
@@ -27,7 +28,6 @@ import {
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
 import { generateMarkdownCard, getPendingDimensions } from '@/lib/probes/export';
-import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import {
   PLATFORM_DISCLAIMER,
   PLATFORM_STATUS_LABELS,
@@ -63,19 +63,19 @@ function formatCompactDateFile(iso?: string | null): string {
 /**
  * 无论主 IP 是否展示，始终对正文中的额外公网 IP（如本机 WebRTC 第二 IP）强制脱敏
  */
-function sanitizePublicMarkdown(
-  rawMd: string,
+function sanitizePublicText(
+  rawText: string,
   primaryIp: string | null,
   revealTargetIp: boolean,
 ): string {
   if (!revealTargetIp) {
-    return maskIpsInText(rawMd, true);
+    return maskIpsInText(rawText, true);
   }
-  if (!primaryIp) return maskIpsInText(rawMd, true);
+  if (!primaryIp) return maskIpsInText(rawText, true);
   // Temporarily protect primaryIp while masking any other leaked secondary public IPs
   const placeholder = '__IPQC_PRIMARY_IP_TOKEN__';
-  const protectedMd = rawMd.split(primaryIp).join(placeholder);
-  const maskedOthers = maskIpsInText(protectedMd, true);
+  const protectedText = rawText.split(primaryIp).join(placeholder);
+  const maskedOthers = maskIpsInText(protectedText, true);
   return maskedOthers.split(placeholder).join(primaryIp);
 }
 
@@ -118,7 +118,6 @@ export function ExportActions({
 
   const primaryIp = report?.ip ?? scanState.targetIp ?? scanState.whoami?.ip ?? null;
   const shareDisplayIp = formatDisplayIp(primaryIp, !revealTargetIp);
-  const modelVersion = report?.score.modelVersion || SCORING_MODEL_VERSION;
   const dateLabel = formatDateOnly(scanState.completedAt ?? scanState.startedAt);
   const tier = getTierMeta(report?.score.grade ?? 'insufficient');
 
@@ -139,7 +138,7 @@ export function ExportActions({
       includeEnvironment: false,
       focusPlatform,
     });
-    return sanitizePublicMarkdown(baseMd, primaryIp, revealTargetIp);
+    return sanitizePublicText(baseMd, primaryIp, revealTargetIp);
   }, [ready, scanState, revealTargetIp, primaryIp, focusPlatform]);
 
   // Actual top 1-2 reasons from score breakdown for the clean PNG card
@@ -199,7 +198,7 @@ export function ExportActions({
             ? '国家一致 · 城市略有差异'
             : `${srcCount} 库一致`;
 
-    const rows = [
+    const rows: Array<{ k: string; v: string; fullWidth?: boolean }> = [
       { k: '网络类型', v: report.ipTypeLabel },
       { k: '归属登记', v: originText },
       { k: '黑名单', v: blText },
@@ -212,8 +211,20 @@ export function ExportActions({
         v: `${report.neighbor.flaggedCount} 个异常邻居`,
       });
     }
+    if (report.ipTypeEvidence) {
+      rows.push({
+        k: '判定依据',
+        v: sanitizePublicText(report.ipTypeEvidence, primaryIp, revealTargetIp),
+        fullWidth: true,
+      });
+    }
+    rows.push({
+      k: 'PTR 反向解析',
+      v: formatDisplayPtr(report.ptr, !revealTargetIp),
+      fullWidth: true,
+    });
     return rows;
-  }, [report]);
+  }, [report, primaryIp, revealTargetIp]);
 
   const triggerDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
@@ -575,9 +586,7 @@ export function ExportActions({
                                 : ''}
                             </span>
                           </span>
-                          <span className="font-mono-qc">
-                            {[dateLabel, `算法 ${modelVersion}`].filter(Boolean).join(' · ')}
-                          </span>
+                          {dateLabel ? <span className="font-mono-qc">{dateLabel}</span> : null}
                         </div>
 
                         {/* Identity + Score */}
@@ -656,11 +665,17 @@ export function ExportActions({
                           style={{ borderColor: 'var(--border-default)' }}
                         >
                           {publicFacts.map((row) => (
-                            <div key={row.k} className="flex items-baseline justify-between gap-2">
-                              <span style={{ color: 'var(--ink-muted)' }}>{row.k}</span>
+                            <div
+                              key={row.k}
+                              className={`flex items-baseline justify-between gap-2 ${row.fullWidth ? 'sm:col-span-2' : ''}`}
+                            >
+                              <span className="shrink-0" style={{ color: 'var(--ink-muted)' }}>
+                                {row.k}
+                              </span>
                               <span
-                                className="truncate text-right font-medium"
+                                className={`${row.fullWidth ? 'break-words' : 'truncate'} text-right font-medium`}
                                 style={{ color: 'var(--ink-primary)' }}
+                                title={row.v}
                               >
                                 {row.v}
                               </span>
