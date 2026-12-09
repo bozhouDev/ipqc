@@ -1473,23 +1473,27 @@ export function buildOverallHeadline(input: {
   } else if (scoreVal >= 90) {
     isPositiveAddress = true;
     addressClause = isDc
-      ? '该地址本身很干净（数据中心/机房段）'
+      ? '该地址极度纯净（数据中心/机房段）'
       : '该地址极度纯净，本次查询名单未见异常';
-  } else if (scoreVal >= 75) {
+  } else if (scoreVal >= 80) {
     isPositiveAddress = true;
     addressClause = isDc
       ? '该地址本身较干净，属于数据中心/机房段'
       : '该地址整体较干净，未见明显风险记录';
+  } else if (scoreVal >= 65) {
+    addressClause = isDc
+      ? '该地址属于机房段，纯净度中性（轻度风控）'
+      : '该地址纯净度中性，未命中公开黑名单';
   } else if (scoreVal >= 50) {
     addressClause = isDc
-      ? '该地址属于机房段，纯净度一般'
-      : '该地址纯净度一般，存在轻微风险信号';
-  } else if (scoreVal >= 25) {
+      ? '该地址属于机房段，纯净度偏杂（中度风控）'
+      : '该地址纯净度偏杂，存在中度风控信号';
+  } else if (scoreVal >= 30) {
     addressClause = hasBlacklist
-      ? '该地址命中公开风险记录，存在明显风险'
-      : '该地址存在明显风险信号';
+      ? '该地址命中公开风险记录，风险偏高'
+      : '该地址存在明显风险信号，风险偏高';
   } else {
-    addressClause = '该地址风险很高，命中多项高危记录';
+    addressClause = '该地址属极高风险，命中多项高危记录';
   }
 
   if (input.mode === 'lookup') {

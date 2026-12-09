@@ -283,7 +283,13 @@ export function CliLinkageWidget({
       ) : null}
 
       {/* Two-Side Comparison Cards */}
-      <div className="grid grid-cols-1 items-center gap-2.5 sm:grid-cols-[1fr_auto_1fr]">
+      <div
+        className={
+          variant === 'compact'
+            ? 'grid grid-cols-1 items-center gap-2'
+            : 'grid grid-cols-1 items-center gap-2.5 sm:grid-cols-[1fr_auto_1fr]'
+        }
+      >
         {/* Left: Browser Egress */}
         <div
           className="rounded-xl border p-3.5 transition-colors"
@@ -298,7 +304,7 @@ export function CliLinkageWidget({
           >
             <span>网页出口（当前浏览器）</span>
             <span
-              className="h-2 w-2 rounded-full"
+              className="h-2 w-2 shrink-0 rounded-full"
               style={{
                 background: effectiveBrowserIp ? 'var(--vivid-tier5)' : 'var(--vivid-tier0)',
               }}
@@ -319,31 +325,33 @@ export function CliLinkageWidget({
         </div>
 
         {/* Center Comparison Pill */}
-        <div className="flex flex-col items-center justify-center gap-1.5 py-1">
-          <svg
-            width="72"
-            height="14"
-            viewBox="0 0 72 14"
-            className="hidden sm:block"
-            aria-hidden="true"
-          >
-            <line
-              x1="4"
-              y1="7"
-              x2="68"
-              y2="7"
-              strokeWidth="2"
-              strokeDasharray={isMatched ? 'none' : '5 4'}
-              className={!isMatched && !isExpired ? 'animate-cli-dash' : ''}
-              style={{
-                stroke: isMatched
-                  ? sameEgress
-                    ? 'var(--vivid-tier5)'
-                    : 'var(--vivid-tier3)'
-                  : 'var(--border-strong)',
-              }}
-            />
-          </svg>
+        <div className="flex flex-col items-center justify-center gap-1.5 py-0.5">
+          {variant !== 'compact' ? (
+            <svg
+              width="72"
+              height="14"
+              viewBox="0 0 72 14"
+              className="hidden sm:block"
+              aria-hidden="true"
+            >
+              <line
+                x1="4"
+                y1="7"
+                x2="68"
+                y2="7"
+                strokeWidth="2"
+                strokeDasharray={isMatched ? 'none' : '5 4'}
+                className={!isMatched && !isExpired ? 'animate-cli-dash' : ''}
+                style={{
+                  stroke: isMatched
+                    ? sameEgress
+                      ? 'var(--vivid-tier5)'
+                      : 'var(--vivid-tier3)'
+                    : 'var(--border-strong)',
+                }}
+              />
+            </svg>
+          ) : null}
           <span
             className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-semibold whitespace-nowrap"
             style={

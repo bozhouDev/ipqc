@@ -335,7 +335,7 @@ function PlatformEndpointMatrix({
       >
         {/* Header row (desktop/tablet) */}
         <div
-          className="hidden border-b px-3 py-1.5 text-[10.5px] font-semibold tracking-[0.02em] sm:grid sm:grid-cols-[minmax(116px,1.1fr)_minmax(132px,1.25fr)_72px_minmax(124px,1.2fr)] sm:gap-2"
+          className="hidden border-b px-3 py-1.5 text-[10.5px] font-semibold tracking-[0.02em] sm:grid sm:grid-cols-[minmax(146px,1.35fr)_minmax(112px,1fr)_58px_minmax(150px,1.25fr)] sm:gap-2"
           style={{
             borderColor: 'var(--border-default)',
             background: 'var(--bg-subtle)',
@@ -359,7 +359,7 @@ function PlatformEndpointMatrix({
               return (
                 <div
                   key={ep.id}
-                  className="grid grid-cols-1 gap-1.5 px-3 py-2.5 text-[12px] sm:grid-cols-[minmax(116px,1.1fr)_minmax(132px,1.25fr)_72px_minmax(124px,1.2fr)] sm:items-center sm:gap-2"
+                  className="grid grid-cols-1 gap-1.5 px-3 py-2.5 text-[12px] sm:grid-cols-[minmax(146px,1.35fr)_minmax(112px,1fr)_58px_minmax(150px,1.25fr)] sm:items-center sm:gap-2"
                   style={{ borderColor: 'var(--border-hairline)' }}
                 >
                   {/* Col 1: Role & Host */}
@@ -779,7 +779,7 @@ export function ClaudeWorkbench({
                   </div>
                   <Link
                     href="/cli"
-                    className="text-[11.5px] font-medium underline underline-offset-3"
+                    className="shrink-0 whitespace-nowrap text-[11.5px] font-medium underline underline-offset-3"
                     style={{ color: 'var(--ink-secondary)' }}
                   >
                     完整页 →

@@ -537,7 +537,10 @@ export function InspectionWorkbench({
               >
                 <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
                 <span>
-                  {state.historyDiff.baselineLabel ? `${state.historyDiff.baselineLabel}：` : ''}
+                  {state.historyDiff.baselineLabel &&
+                  !state.historyDiff.summary.startsWith(state.historyDiff.baselineLabel)
+                    ? `${state.historyDiff.baselineLabel}：`
+                    : ''}
                   {state.historyDiff.summary}
                 </span>
                 {state.historyDiff.dimensionChanges &&
@@ -598,7 +601,10 @@ export function InspectionWorkbench({
             <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
               <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
               <span className="truncate">
-                {state.historyDiff.baselineLabel ? `${state.historyDiff.baselineLabel}：` : ''}
+                {state.historyDiff.baselineLabel &&
+                !state.historyDiff.summary.startsWith(state.historyDiff.baselineLabel)
+                  ? `${state.historyDiff.baselineLabel}：`
+                  : ''}
                 {state.historyDiff.summary}
                 {state.historyDiff.dimensionChanges?.[0]
                   ? ` · ${state.historyDiff.dimensionChanges[0]}`
