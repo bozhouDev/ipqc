@@ -34,6 +34,12 @@ const nextConfig: NextConfig = {
   env: {
     APP_BUILD_COMMIT: buildInfo.commit,
     APP_BUILD_TIME: buildInfo.builtAt,
+    ...(process.env.NEXT_PUBLIC_UMAMI_URL
+      ? { UMAMI_BUILD_URL: process.env.NEXT_PUBLIC_UMAMI_URL }
+      : {}),
+    ...(process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID
+      ? { UMAMI_BUILD_WEBSITE_ID: process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID }
+      : {}),
   },
   ...(process.env.DOCKER_BUILD === 'true' && { output: 'standalone' }),
   devIndicators: false,

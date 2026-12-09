@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { IBM_Plex_Mono, Inter } from 'next/font/google';
-import Script from 'next/script';
 import type { ReactNode } from 'react';
+import { UmamiAnalytics } from '@/components/analytics/UmamiAnalytics';
 import './globals.css';
 
 const inter = Inter({
@@ -18,8 +18,6 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'https://ipqc.cc';
-const umamiWebsiteId = process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID;
-const umamiScriptUrl = process.env.NEXT_PUBLIC_UMAMI_SCRIPT_URL;
 
 export const metadata: Metadata = {
   metadataBase: new URL(baseUrl),
@@ -89,13 +87,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       </head>
       <body className="min-h-screen antialiased selection:bg-teal-200/60 dark:selection:bg-teal-500/30">
         {children}
-        {umamiWebsiteId && umamiScriptUrl ? (
-          <Script
-            src={umamiScriptUrl}
-            data-website-id={umamiWebsiteId}
-            strategy="afterInteractive"
-          />
-        ) : null}
+        <UmamiAnalytics />
       </body>
     </html>
   );

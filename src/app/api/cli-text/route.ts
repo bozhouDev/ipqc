@@ -1,3 +1,7 @@
+import {
+  extractUmamiClientIp,
+  sendUmamiServerEvent,
+} from '@/lib/analytics/umami-server';
 import { parseIp } from '@/lib/datasets/ip-utils';
 import {
   formatCliMarkdownCard,
@@ -80,7 +84,22 @@ export async function GET(request: Request) {
     }
   }
 
-  if (format === 'md' || format === 'markdown') {
+  const isMarkdown = format === 'md' || format === 'markdown';
+
+  void sendUmamiServerEvent({
+    name: 'cli_text_hit',
+    url: ipParam ? '/?mode=lookup' : token ? '/cli' : '/',
+    data: {
+      format: isMarkdown ? 'md' : 'text',
+      is_lookup: Boolean(ipParam),
+      has_token: Boolean(token),
+      linked: Boolean(cliSessionLinked),
+    },
+    clientIp: extractUmamiClientIp(request.headers),
+    userAgent: request.headers.get('user-agent'),
+  });
+
+  if (isMarkdown) {
     return textNoStore(formatCliMarkdownCard(report, siteOrigin), {
       headers: { Vary: 'User-Agent' },
     });
