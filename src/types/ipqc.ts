@@ -339,11 +339,38 @@ export type PlatformRiskTone =
   | 'region-restricted'
   | 'unknown';
 
+export type PlatformEndpointStatus = 'ok' | 'slow' | 'restricted' | 'blocked' | 'error';
+
+export interface PlatformEndpointProbe {
+  id: string;
+  role: string;
+  host: string;
+  reachable: boolean;
+  ip: string | null;
+  country: string | null;
+  colo: string | null;
+  httpStatus: number | null;
+  latencyMs: number | null;
+  status: PlatformEndpointStatus;
+  detail: string;
+}
+
+export interface PlatformDiagnostics {
+  routingConsistent: boolean | null;
+  uniqueCountries: string[];
+  uniqueIps: string[];
+  splitRoutingNote: string | null;
+  latencyGapNote: string | null;
+  summary: string;
+}
+
 export interface PlatformVerdict {
   platform: PlatformId;
   name: 'Claude' | 'ChatGPT' | 'Gemini';
   status: PlatformStatus;
   label: PlatformStatusLabel;
+  /** 忠实于实测证据的展示标题（严禁标题比证据更吓人，绝不出现「能用」二字） */
+  displayLabel?: string;
   disclaimer: string;
   /** 明确标注本次结论针对哪个出口/目标 IP */
   targetIp?: string | null;
@@ -366,6 +393,10 @@ export interface PlatformVerdict {
   apiProbeStatus?: 'pass' | 'restricted' | 'blocked' | 'unverified' | 'error';
   apiHttpStatus?: number | null;
   apiDetail?: string | null;
+  /** 多域名实测排障矩阵（网页 / API / 开发者控制台 / Console 等独立出口、CF 节点与耗时） */
+  endpoints?: PlatformEndpointProbe[];
+  /** 基于多域名实测自动生成的跨出口分流与耗时落差排障诊断 */
+  diagnostics?: PlatformDiagnostics;
   reasons: string[];
   evidence: string;
   suggestion?: string | null;

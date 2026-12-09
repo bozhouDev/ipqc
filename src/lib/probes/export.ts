@@ -15,7 +15,9 @@ import {
   PLATFORM_STATUS_LABELS,
   type FullScanState,
   type PlatformId,
+  type PlatformVerdict,
 } from '@/types/ipqc';
+import { resolvePlatformDisplayLabel } from './ai-platforms';
 import { maskIpAddress, sanitizeIpsInText } from './utils';
 
 export { maskIpAddress };
@@ -52,7 +54,22 @@ export interface StructuredExportSummary {
   pendingDimensions: string[];
   platforms: Record<
     PlatformId,
-    { label: string; seenCountry: string | null; evidence: string } | null
+    {
+      label: string;
+      displayLabel: string;
+      seenCountry: string | null;
+      evidence: string;
+      routingConsistent?: boolean | null;
+      diagnosticsSummary?: string | null;
+      endpoints?: Array<{
+        role: string;
+        host: string;
+        country: string | null;
+        colo: string | null;
+        latencyMs: number | null;
+        status: string;
+      }>;
+    } | null
   >;
   environment: {
     status: string;
@@ -159,17 +176,56 @@ function formatRiskSummary(state: FullScanState): string {
   return hits.length > 0 ? hits.join(' / ') : '本次查询名单未见命中';
 }
 
-function platformIcon(status: string): string {
-  switch (status) {
-    case 'accessible':
-      return '🟢';
-    case 'risky':
-      return '🟡';
-    case 'unsupported':
-      return '🔴';
-    default:
-      return '⚪';
+function getPlatformExportLabel(p: PlatformVerdict): string {
+  if (p.displayLabel) return p.displayLabel;
+  if (p.evidenceBasis && p.riskTone) {
+    return resolvePlatformDisplayLabel({
+      status: p.status,
+      evidenceBasis: p.evidenceBasis,
+      apiProbeStatus: p.apiProbeStatus ?? 'unverified',
+      riskTone: p.riskTone,
+    });
   }
+  return PLATFORM_STATUS_LABELS[p.status];
+}
+
+function formatExportLatency(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms) || ms < 0) return '—';
+  const rounded = Math.round(ms);
+  return rounded >= 1000 ? `${(rounded / 1000).toFixed(2)}s` : `${rounded}ms`;
+}
+
+function formatEndpointMatrixSummary(p: PlatformVerdict): string | null {
+  if (!p.endpoints || p.endpoints.length === 0) return null;
+  const items = p.endpoints.map((ep) => {
+    const shortRole =
+      ep.role === '网页端'
+        ? '网页'
+        : ep.role === 'API 接口'
+          ? 'API'
+          : ep.role === '开发者控制台'
+            ? '控制台'
+            : ep.role === 'Console 控制台'
+              ? 'Console'
+              : ep.role;
+    const lat = ep.reachable && ep.latencyMs !== null ? formatExportLatency(ep.latencyMs) : '异常';
+    return `${shortRole} ${lat}`;
+  });
+  const routingTag =
+    p.diagnostics?.routingConsistent === true
+      ? '出口一致'
+      : p.diagnostics?.routingConsistent === false
+        ? '跨域名分流'
+        : null;
+  return `${p.name}：${items.join(' / ')}${routingTag ? `（${routingTag}）` : ''}`;
+}
+
+function platformIcon(p: PlatformVerdict): string {
+  if (p.status === 'accessible') return '🟢';
+  if (p.status === 'risky' && p.riskTone === 'datacenter-only') return '🔵';
+  if (p.status === 'risky') return '🟡';
+  if (p.status === 'unsupported') return '🔴';
+  return '⚪';
 }
 
 /**
@@ -237,13 +293,23 @@ export function generateMarkdownCard(
   if (platformEntries.length > 0) {
     const platSummary = platformEntries
       .map((p) => {
-        const label = PLATFORM_STATUS_LABELS[p.status];
+        const label = getPlatformExportLabel(p);
         const country = p.seenCountry ? ` · ${p.seenCountry}` : '';
         const basisTag = p.evidenceBasis === 'ip-inferred' ? '（按地区推断）' : '';
-        return `${platformIcon(p.status)} ${p.name}：${label}${country}${basisTag}`;
+        return `${platformIcon(p)} ${p.name}：${label}${country}${basisTag}`;
       })
       .join(' ｜ ');
     lines.push(`| **AI 平台（网络层）** | ${platSummary} |`);
+
+    // 多域名实测耗时与出口一致性明细（自检模式下有实测端点时展示）
+    if (state.mode === 'self') {
+      const endpointSummaries = platformEntries
+        .map((p) => formatEndpointMatrixSummary(p))
+        .filter((s): s is string => Boolean(s));
+      if (endpointSummaries.length > 0) {
+        lines.push(`| **多域名实测耗时** | ${sanitize(endpointSummaries.join(' ｜ '))} |`);
+      }
+    }
   }
 
   // 环境与分流明细：默认不随公开评测卡附带，显式开启时仍强制脱敏所有次级公网 IP
@@ -269,6 +335,20 @@ export function generateMarkdownCard(
 
   if (state.headline) {
     lines.push('', `> **核心结论**：${sanitize(state.headline)}`);
+  }
+
+  if (state.mode === 'self') {
+    const diagAlerts = platformEntries
+      .map((p) => {
+        const notes = [p.diagnostics?.splitRoutingNote, p.diagnostics?.latencyGapNote].filter(
+          (n): n is string => Boolean(n),
+        );
+        return notes.length > 0 ? `${p.name}：${notes.join(' ')}` : null;
+      })
+      .filter((n): n is string => Boolean(n));
+    if (diagAlerts.length > 0) {
+      lines.push(`> **多域名排障提示**：${sanitize(diagAlerts.join('；'))}`);
+    }
   }
 
   const pending = getPendingDimensions(state);
@@ -317,28 +397,31 @@ export function generateStructuredSummary(
       maskSecondaryIps,
     });
 
+  const buildStructuredPlatform = (p: PlatformVerdict | null) => {
+    if (!p) return null;
+    const displayLabel = getPlatformExportLabel(p);
+    return {
+      label: PLATFORM_STATUS_LABELS[p.status],
+      displayLabel,
+      seenCountry: p.seenCountry ?? null,
+      evidence: sanitize(p.evidence),
+      routingConsistent: p.diagnostics?.routingConsistent ?? null,
+      diagnosticsSummary: p.diagnostics?.summary ? sanitize(p.diagnostics.summary) : null,
+      endpoints: p.endpoints?.map((ep) => ({
+        role: ep.role,
+        host: ep.host,
+        country: ep.country,
+        colo: ep.colo,
+        latencyMs: ep.latencyMs,
+        status: ep.status,
+      })),
+    };
+  };
+
   const platforms: StructuredExportSummary['platforms'] = {
-    claude: state.platforms.claude
-      ? {
-          label: PLATFORM_STATUS_LABELS[state.platforms.claude.status],
-          seenCountry: state.platforms.claude.seenCountry ?? null,
-          evidence: sanitize(state.platforms.claude.evidence),
-        }
-      : null,
-    chatgpt: state.platforms.chatgpt
-      ? {
-          label: PLATFORM_STATUS_LABELS[state.platforms.chatgpt.status],
-          seenCountry: state.platforms.chatgpt.seenCountry ?? null,
-          evidence: sanitize(state.platforms.chatgpt.evidence),
-        }
-      : null,
-    gemini: state.platforms.gemini
-      ? {
-          label: PLATFORM_STATUS_LABELS[state.platforms.gemini.status],
-          seenCountry: state.platforms.gemini.seenCountry ?? null,
-          evidence: sanitize(state.platforms.gemini.evidence),
-        }
-      : null,
+    claude: buildStructuredPlatform(state.platforms.claude),
+    chatgpt: buildStructuredPlatform(state.platforms.chatgpt),
+    gemini: buildStructuredPlatform(state.platforms.gemini),
   };
 
   return {

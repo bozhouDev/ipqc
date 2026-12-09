@@ -20,7 +20,9 @@ import {
   countryCodeToFlag,
   countryCodeToZhName,
   formatDisplayIp,
-  getPlatformTone,
+  formatEndpointLatency,
+  getPlatformDisplayLabel,
+  getPlatformVisualStyle,
   getTierMeta,
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
@@ -675,24 +677,22 @@ export function ExportActions({
                           </div>
                           <div className="grid grid-cols-3 gap-2">
                             {platformSummaryList.map((p) => {
-                              const tone = p.verdict ? getPlatformTone(p.verdict.status) : 'neutral';
-                              const pill =
-                                tone === 'ok'
-                                  ? { background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }
-                                  : tone === 'warn'
-                                    ? {
-                                        background: 'var(--tone-warn-bg)',
-                                        color: 'var(--tone-warn)',
-                                      }
-                                    : tone === 'bad'
-                                      ? {
-                                          background: 'var(--tone-bad-bg)',
-                                          color: 'var(--tone-bad)',
-                                        }
-                                      : {
-                                          background: 'var(--tone-neutral-bg)',
-                                          color: 'var(--tone-neutral)',
-                                        };
+                              const visual = getPlatformVisualStyle(p.verdict);
+                              const pill = {
+                                background: visual.bg,
+                                color: visual.color,
+                              };
+                              const webEp = p.verdict?.endpoints?.find((e) => e.role === '网页端');
+                              const apiEp = p.verdict?.endpoints?.find((e) => e.role === 'API 接口');
+                              const latParts: string[] = [];
+                              if (!isLookupMode && webEp?.reachable && webEp.latencyMs !== null) {
+                                latParts.push(`网页 ${formatEndpointLatency(webEp.latencyMs, true)}`);
+                              }
+                              if (!isLookupMode && apiEp?.reachable && apiEp.latencyMs !== null) {
+                                latParts.push(`API ${formatEndpointLatency(apiEp.latencyMs, true)}`);
+                              }
+                              const subMeta = latParts.join(' · ');
+
                               return (
                                 <div
                                   key={p.id}
@@ -702,20 +702,38 @@ export function ExportActions({
                                     background: 'var(--bg-elevated)',
                                   }}
                                 >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span
+                                      className="text-[11.5px] font-semibold"
+                                      style={{ color: 'var(--ink-primary)' }}
+                                    >
+                                      {p.name}
+                                    </span>
+                                    {p.verdict?.seenCountry ? (
+                                      <span
+                                        className="font-mono-qc text-[10px]"
+                                        style={{ color: 'var(--ink-muted)' }}
+                                      >
+                                        {p.verdict.seenCountry}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                   <span
-                                    className="text-[11.5px] font-semibold"
-                                    style={{ color: 'var(--ink-primary)' }}
-                                  >
-                                    {p.name}
-                                  </span>
-                                  <span
-                                    className="inline-flex w-fit rounded-full px-1.5 py-[1px] text-[10.5px] font-semibold"
+                                    className="inline-flex w-fit rounded-full px-1.5 py-[1px] text-[10px] font-semibold"
                                     style={pill}
                                   >
                                     {p.verdict
-                                      ? PLATFORM_STATUS_LABELS[p.verdict.status]
+                                      ? getPlatformDisplayLabel(p.verdict)
                                       : PLATFORM_STATUS_LABELS.unavailable}
                                   </span>
+                                  {subMeta ? (
+                                    <span
+                                      className="font-mono-qc truncate text-[9.5px]"
+                                      style={{ color: 'var(--ink-muted)' }}
+                                    >
+                                      {subMeta}
+                                    </span>
+                                  ) : null}
                                 </div>
                               );
                             })}

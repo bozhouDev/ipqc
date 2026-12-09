@@ -100,6 +100,146 @@ export function getPlatformTone(status: PlatformStatus): 'ok' | 'warn' | 'bad' |
   }
 }
 
+export type PlatformVerdictLike = Pick<
+  import('@/types/ipqc').PlatformVerdict,
+  'status' | 'label' | 'displayLabel' | 'evidenceBasis' | 'apiProbeStatus' | 'riskTone'
+>;
+
+export interface PlatformVisualStyle {
+  tone: 'ok' | 'calm' | 'warn' | 'bad' | 'neutral';
+  bg: string;
+  color: string;
+  dot: string;
+}
+
+/**
+ * 忠实于实测证据的平台展示标题（严禁标题比证据更吓人，绝不出现「能用」二字）
+ */
+export function getPlatformDisplayLabel(
+  verdict: PlatformVerdictLike | null | undefined,
+): string {
+  if (!verdict) return '测不到';
+  if (verdict.displayLabel) return verdict.displayLabel;
+
+  if (verdict.status === 'unsupported' || verdict.riskTone === 'region-restricted') {
+    return '地区不支持';
+  }
+
+  if (verdict.evidenceBasis === 'ip-inferred') {
+    switch (verdict.riskTone) {
+      case 'clean':
+        return '地区可访问';
+      case 'datacenter-only':
+        return '地区可访问 · 机房段';
+      case 'elevated-risk':
+        return '出口有高危风险';
+      case 'unknown':
+      default:
+        return verdict.status === 'accessible'
+          ? '地区可访问'
+          : verdict.status === 'unavailable'
+            ? '暂无法推断'
+            : verdict.label;
+    }
+  }
+
+  if (verdict.apiProbeStatus === 'pass') {
+    if (verdict.riskTone === 'datacenter-only') return '接口已连通 · 机房出口';
+    if (verdict.riskTone === 'elevated-risk') return '接口已连通 · 出口高风险';
+    if (verdict.riskTone === 'clean' || verdict.status === 'accessible') {
+      return '接口已连通 · 地区放行';
+    }
+  }
+
+  if (verdict.status === 'unavailable') return '测不到';
+  return verdict.label || '测不到';
+}
+
+/**
+ * 区分 datacenter-only 的克制提示色（冷静青色）与 elevated-risk 的高危警告色（橙红）
+ */
+export function getPlatformVisualStyle(
+  verdict: PlatformVerdictLike | null | undefined,
+): PlatformVisualStyle {
+  if (!verdict) {
+    return {
+      tone: 'neutral',
+      bg: 'var(--tone-neutral-bg)',
+      color: 'var(--tone-neutral)',
+      dot: 'var(--vivid-tier0)',
+    };
+  }
+  if (verdict.status === 'unsupported' || verdict.riskTone === 'region-restricted') {
+    return {
+      tone: 'bad',
+      bg: 'var(--tone-bad-bg)',
+      color: 'var(--tone-bad)',
+      dot: 'var(--vivid-tier1)',
+    };
+  }
+  if (verdict.status === 'unavailable') {
+    return {
+      tone: 'neutral',
+      bg: 'var(--tone-neutral-bg)',
+      color: 'var(--tone-neutral)',
+      dot: 'var(--vivid-tier0)',
+    };
+  }
+  if (verdict.status === 'risky') {
+    if (verdict.riskTone === 'datacenter-only') {
+      return {
+        tone: 'calm',
+        bg: 'var(--tone-tier4-bg)',
+        color: 'var(--tone-tier4)',
+        dot: 'var(--vivid-tier4)',
+      };
+    }
+    if (verdict.riskTone === 'elevated-risk') {
+      return {
+        tone: 'warn',
+        bg: 'var(--tone-tier2-bg)',
+        color: 'var(--tone-tier2)',
+        dot: 'var(--vivid-tier2)',
+      };
+    }
+    return {
+      tone: 'warn',
+      bg: 'var(--tone-warn-bg)',
+      color: 'var(--tone-warn)',
+      dot: 'var(--vivid-tier3)',
+    };
+  }
+  return {
+    tone: 'ok',
+    bg: 'var(--tone-ok-bg)',
+    color: 'var(--tone-ok)',
+    dot: 'var(--vivid-tier5)',
+  };
+}
+
+/**
+ * 格式化多域名实测耗时：
+ * - detailed（排障矩阵）: <1000ms 显示 420ms，>=1000ms 显示 1.85s
+ * - compact（首页平台副行）: >=100ms 显示 0.4s / 1.9s，<100ms 显示 45ms
+ */
+export function formatEndpointLatency(
+  ms: number | null | undefined,
+  compact = false,
+): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms) || ms < 0) return '—';
+  const rounded = Math.round(ms);
+  if (compact) {
+    if (rounded >= 100) {
+      return `${(rounded / 1000).toFixed(1)}s`;
+    }
+    return `${rounded}ms`;
+  }
+  if (rounded >= 1000) {
+    return `${(rounded / 1000).toFixed(2)}s`;
+  }
+  return `${rounded}ms`;
+}
+
 export function getProbeTone(status: ProbeStatus): 'ok' | 'warn' | 'bad' | 'neutral' {
   switch (status) {
     case 'ok':
