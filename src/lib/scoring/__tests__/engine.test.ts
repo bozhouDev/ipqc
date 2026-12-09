@@ -311,27 +311,29 @@ describe('scoring engine unit rules', () => {
     expect(noEvidence.score.grade).toBe('insufficient');
   });
 
-  it('does NOT penalize clean residential IP for single SMTP DNSBL false positive (e.g. Barracuda)', () => {
-    const report = evaluateIpReport({
+  it('exempts clean access-network IP only for single mail-policy DNSBL (e.g. Barracuda), NOT attack lists like Blocklist.de', () => {
+    const singtelOffline = makeOffline({
+      asn: {
+        asn: 9506,
+        org: 'SingNet Pte Ltd',
+        country: 'SG',
+        category: 'isp',
+        networkRole: null,
+        handle: null,
+        domain: null,
+        pollutionRate: 0,
+        flaggedIps: 0,
+        totalIpv4: 500_000,
+        inAsnDrop: false,
+      },
+      geo: { countryCode: 'SG', region: null, city: 'Singapore', source: 'DB-IP Lite' },
+      secondaryGeoCountry: 'SG',
+      registeredCountry: 'SG',
+    });
+
+    const mailPolicyReport = evaluateIpReport({
       parsed: parseIp('116.14.10.5')!,
-      offline: makeOffline({
-        asn: {
-          asn: 9506,
-          org: 'SingNet Pte Ltd',
-          country: 'SG',
-          category: 'isp',
-          networkRole: null,
-          handle: null,
-          domain: null,
-          pollutionRate: 0,
-          flaggedIps: 0,
-          totalIpv4: 500_000,
-          inAsnDrop: false,
-        },
-        geo: { countryCode: 'SG', region: null, city: 'Singapore', source: 'DB-IP Lite' },
-        secondaryGeoCountry: 'SG',
-        registeredCountry: 'SG',
-      }),
+      offline: singtelOffline,
       online: {
         source: 'Cloudflare DoH DNSBL',
         fetchedAt: '2026-12-08T00:00:00Z',
@@ -339,10 +341,25 @@ describe('scoring engine unit rules', () => {
         dnsblChecked: 5,
       },
     });
-    expect(report.score.value).toBe(100);
-    expect(report.score.grade).toBe('extremely_clean');
-    expect(report.flags.isAbuser).toBe(false);
-    expect(report.score.appliedCap).toBeNull();
+    expect(mailPolicyReport.score.value).toBe(100);
+    expect(mailPolicyReport.score.grade).toBe('extremely_clean');
+    expect(mailPolicyReport.flags.isAbuser).toBe(false);
+    expect(mailPolicyReport.score.appliedCap).toBeNull();
+
+    const attackListReport = evaluateIpReport({
+      parsed: parseIp('116.14.10.5')!,
+      offline: singtelOffline,
+      online: {
+        source: 'Cloudflare DoH DNSBL',
+        fetchedAt: '2026-12-08T00:00:00Z',
+        dnsblHits: ['Blocklist.de'],
+        dnsblChecked: 5,
+      },
+    });
+    expect(attackListReport.flags.isAbuser).toBe(true);
+    expect(attackListReport.flags.effectiveDnsblHits).toEqual(['Blocklist.de']);
+    expect(attackListReport.score.value).toBeLessThanOrEqual(65);
+    expect(attackListReport.score.appliedCap?.cap).toBe(65);
   });
 
   it('attenuates correlated bitwire + DNSBL deductions when ipsum >= 3 to preserve dirty-VPS vs Tor gradient', () => {

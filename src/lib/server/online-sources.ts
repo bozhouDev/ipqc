@@ -17,12 +17,24 @@ import type { GeoLocation } from '@/types/ipqc';
 
 const USER_AGENT = 'ipqc.cc/1.0 (+https://ipqc.cc)';
 
-const DNSBL_ZONES = [
-  { id: 'spamcop', zone: 'bl.spamcop.net', name: 'SpamCop', weight: 1 },
-  { id: 'barracuda', zone: 'b.barracudacentral.org', name: 'Barracuda', weight: 1 },
-  { id: 'blocklist_de', zone: 'bl.blocklist.de', name: 'Blocklist.de', weight: 1 },
-  { id: 'uceprotect', zone: 'dnsbl-1.uceprotect.net', name: 'UCEPROTECT L1', weight: 0.5 },
-  { id: 's5h', zone: 'all.s5h.net', name: 'S5H', weight: 0.5 },
+export const DNSBL_ZONES = [
+  { id: 'spamcop', zone: 'bl.spamcop.net', name: 'SpamCop', weight: 1, kind: 'mail_policy' },
+  {
+    id: 'barracuda',
+    zone: 'b.barracudacentral.org',
+    name: 'Barracuda',
+    weight: 1,
+    kind: 'mail_policy',
+  },
+  { id: 'blocklist_de', zone: 'bl.blocklist.de', name: 'Blocklist.de', weight: 1, kind: 'attack' },
+  {
+    id: 'uceprotect',
+    zone: 'dnsbl-1.uceprotect.net',
+    name: 'UCEPROTECT L1',
+    weight: 0.5,
+    kind: 'mail_policy',
+  },
+  { id: 's5h', zone: 'all.s5h.net', name: 'S5H', weight: 0.5, kind: 'mail_policy' },
 ] as const;
 
 interface IpWhoDailyQuota {

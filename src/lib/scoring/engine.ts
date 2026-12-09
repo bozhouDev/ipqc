@@ -9,6 +9,7 @@ import {
 import { countryCodeToZh, type ParsedIp } from '@/lib/datasets/ip-utils';
 import type { OfflineLookupResult } from '@/lib/datasets/store';
 import {
+  MAIL_POLICY_DNSBL_NAMES,
   SCORING_CONSTANTS,
   SCORING_DATA_SOURCES,
   SCORING_MODEL_VERSION,
@@ -755,12 +756,15 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const isBackboneTransit = ipTypeReasonCode === 'backbone_transit';
   const isDatacenter = ipType === 'datacenter';
   const isMobile = ipType === 'mobile';
-  const isResidentialOrMobile = ipType === 'residential' || ipType === 'mobile';
+  const isAccessNetwork = ipType === 'residential' || ipType === 'mobile';
   const isDirtyVps = knownAsn?.kind === 'vps_dirty';
 
-  // 住宅/移动宽带单命中 1 家邮件类 DNSBL（如 Barracuda 屏蔽动态家宽直发 SMTP）属常见误报，不标为 abuser
+  // 仅住宅/移动接入网段单命中 1 家邮件策略类 DNSBL（如 Barracuda）且离线全清白时免扣分，攻击/扫描类名单（如 Blocklist.de）与骨干/机房不豁免
   const isResidentialSingleDnsblExempt =
-    dnsblHits.length === 1 && isResidentialOrMobile && !hasOfflineMalicious;
+    dnsblHits.length === 1 &&
+    MAIL_POLICY_DNSBL_NAMES.has(dnsblHits[0]) &&
+    isAccessNetwork &&
+    !hasOfflineMalicious;
   const effectiveDnsblHits =
     !isAnycastInfra && !isResidentialSingleDnsblExempt ? dnsblHits : [];
   const effectiveDnsblAbuse = effectiveDnsblHits.length > 0;

@@ -10,6 +10,17 @@ import type { ScoreGrade, ScoreGradeLabel } from '@/types/ipqc';
 
 export const SCORING_MODEL_VERSION = 'v1.3';
 
+export const MAIL_POLICY_DNSBL_NAMES: ReadonlySet<string> = new Set([
+  'SpamCop',
+  'Barracuda',
+  'UCEPROTECT L1',
+  'S5H',
+]);
+
+export const ATTACK_DNSBL_NAMES: ReadonlySet<string> = new Set([
+  'Blocklist.de',
+]);
+
 export const SCORING_CONSTANTS = {
   baseScore: 100,
   minEvidenceCount: 2,
@@ -363,13 +374,13 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
   {
     id: 'dnsbl_residential_exempt',
     group: 'exemption',
-    signal: '住宅/移动宽带单家邮件 DNSBL 误报豁免',
+    signal: '住宅/移动宽带单家邮件策略 DNSBL 误报豁免',
     delta: '0',
     cap: '不触发上限',
     numericDelta: 0,
     numericCap: null,
     source: 'Cloudflare DoH 实时 DNSBL',
-    reason: '宽带动态拨号段常被单家邮件列表（如 Barracuda）默认屏蔽直发 SMTP；若离线黑名单全清白且仅命中 1 家 DNSBL，仅作信息提示不扣分。',
+    reason: '宽带动态拨号段常被单家邮件策略列表（Barracuda / SpamCop / UCEPROTECT L1 / S5H）默认屏蔽直发 SMTP；仅当属于住宅/移动接入网络、离线黑名单全清白且仅命中 1 家邮件策略列表时免扣分提示。攻击/扫描类名单（如 Blocklist.de）与骨干网/机房均不豁免。',
   },
   {
     id: 'proxy_confirmed',

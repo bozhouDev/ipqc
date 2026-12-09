@@ -7,6 +7,8 @@ export {
   type ScoringInput,
 } from './engine';
 export {
+  ATTACK_DNSBL_NAMES,
+  MAIL_POLICY_DNSBL_NAMES,
   SCORING_CONSTANTS,
   SCORING_DATA_SOURCES,
   SCORING_MODEL_VERSION,
