@@ -588,4 +588,75 @@ describe('ai-platforms', () => {
     expect(gptGap.diagnostics?.latencyGapNote).toContain('api.openai.com');
     expect(JSON.stringify(gptGap)).not.toContain('能用');
   });
+
+  it('displays backbone labels instead of datacenter labels on backbone transit IPs for lookup and live probes', () => {
+    const backboneReport = makeReport({
+      ip: '129.250.35.250',
+      ipType: 'business',
+      ipTypeLabel: '骨干网 · 非家宽',
+      ipTypeReasonCode: 'backbone_transit',
+      asn: {
+        asn: 2914,
+        org: 'NTT America Inc.',
+        category: 'isp',
+        networkRole: 'transit',
+        source: 'ipverse',
+      },
+      flags: { ...makeReport().flags, isDatacenter: false, cloudProvider: null },
+    });
+
+    const lookupVerdicts = evaluatePlatformsForLookupIp(backboneReport);
+    expect(lookupVerdicts.claude.displayLabel).toBe('地区可访问 · 骨干段');
+    expect(lookupVerdicts.chatgpt.displayLabel).toBe('地区可访问 · 骨干段');
+    expect(lookupVerdicts.gemini.displayLabel).toBe('地区可访问 · 骨干段');
+    expect(lookupVerdicts.claude.displayLabel).not.toContain('机房');
+
+    const liveClaude = evaluateClaudeVerdict(
+      {
+        traceIp: '129.250.35.250',
+        traceCountry: 'US',
+        traceColo: 'ORD',
+        traceLatencyMs: 90,
+        traceReachable: true,
+        apiHttpStatus: 401,
+        apiBodySnippet: '{"type":"error"}',
+        apiError: null,
+        apiLatencyMs: 110,
+        apiTrace: {
+          reachable: true,
+          ip: '129.250.35.250',
+          country: 'US',
+          colo: 'ORD',
+          httpStatus: 200,
+          latencyMs: 95,
+          error: null,
+        },
+        platformTrace: {
+          reachable: true,
+          ip: '129.250.35.250',
+          country: 'US',
+          colo: 'ORD',
+          httpStatus: 200,
+          latencyMs: 100,
+          error: null,
+        },
+        consoleTrace: {
+          reachable: true,
+          ip: '129.250.35.250',
+          country: 'US',
+          colo: 'ORD',
+          httpStatus: 200,
+          latencyMs: 105,
+          error: null,
+        },
+        latencyMs: 150,
+      },
+      {
+        ipReport: backboneReport,
+        primarySiteIp: '129.250.35.250',
+      },
+    );
+    expect(liveClaude.displayLabel).toBe('接口已连通 · 骨干出口');
+    expect(liveClaude.displayLabel).not.toContain('机房');
+  });
 });

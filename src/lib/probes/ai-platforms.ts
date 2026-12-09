@@ -264,20 +264,30 @@ function formatLatencyText(ms: number | null | undefined): string {
   return `${rounded}ms`;
 }
 
+function isBackboneTransitOnly(report: IpReport | null | undefined): boolean {
+  return Boolean(
+    report &&
+      report.ipTypeReasonCode === 'backbone_transit' &&
+      report.ipType !== 'datacenter' &&
+      !report.flags.isDatacenter,
+  );
+}
+
 /**
  * 忠实于实测证据的展示标题规则：
- * - live-api pass: clean -> 接口已连通 · 地区放行 / datacenter-only -> 接口已连通 · 机房出口 / elevated-risk -> 接口已连通 · 出口高风险
+ * - live-api pass: clean -> 接口已连通 · 地区放行 / datacenter-only -> 接口已连通 · 机房出口（或骨干出口） / elevated-risk -> 接口已连通 · 出口高风险
  * - 地区受限 -> 地区不支持
  * - 接口未返回可读响应 / 403 原因未明 -> 测不到
- * - ip-inferred: clean -> 地区可访问 / datacenter-only -> 地区可访问 · 机房段 / elevated-risk -> 出口有高危风险 / region-restricted -> 地区不支持 / unknown -> 暂无法推断
+ * - ip-inferred: clean -> 地区可访问 / datacenter-only -> 地区可访问 · 机房段（或骨干段） / elevated-risk -> 出口有高危风险 / region-restricted -> 地区不支持 / unknown -> 暂无法推断
  */
 export function resolvePlatformDisplayLabel(params: {
   status: PlatformStatus;
   evidenceBasis: PlatformEvidenceBasis;
   apiProbeStatus: NonNullable<PlatformVerdict['apiProbeStatus']>;
   riskTone: PlatformRiskTone;
+  isBackboneOnly?: boolean;
 }): string {
-  const { status, evidenceBasis, apiProbeStatus, riskTone } = params;
+  const { status, evidenceBasis, apiProbeStatus, riskTone, isBackboneOnly } = params;
 
   if (status === 'unsupported' || riskTone === 'region-restricted') {
     return '地区不支持';
@@ -285,14 +295,18 @@ export function resolvePlatformDisplayLabel(params: {
 
   if (evidenceBasis === 'ip-inferred') {
     if (riskTone === 'clean') return '地区可访问';
-    if (riskTone === 'datacenter-only') return '地区可访问 · 机房段';
+    if (riskTone === 'datacenter-only') {
+      return isBackboneOnly ? '地区可访问 · 骨干段' : '地区可访问 · 机房段';
+    }
     if (riskTone === 'elevated-risk') return '出口有高危风险';
     if (riskTone === 'unknown' || status === 'unavailable') return '暂无法推断';
   }
 
   if (evidenceBasis === 'live-api' && apiProbeStatus === 'pass') {
     if (riskTone === 'clean') return '接口已连通 · 地区放行';
-    if (riskTone === 'datacenter-only') return '接口已连通 · 机房出口';
+    if (riskTone === 'datacenter-only') {
+      return isBackboneOnly ? '接口已连通 · 骨干出口' : '接口已连通 · 机房出口';
+    }
     if (riskTone === 'elevated-risk') return '接口已连通 · 出口高风险';
   }
 
@@ -804,6 +818,7 @@ export function evaluateClaudeVerdict(
     evidenceBasis,
     apiProbeStatus,
     riskTone,
+    isBackboneOnly: isBackboneTransitOnly(effectiveRiskContext.ipReport),
   });
 
   return {
@@ -1047,6 +1062,7 @@ export function evaluateChatGptVerdict(
     evidenceBasis,
     apiProbeStatus,
     riskTone,
+    isBackboneOnly: isBackboneTransitOnly(effectiveRiskContext.ipReport),
   });
 
   return {
@@ -1225,6 +1241,7 @@ export function evaluateGeminiVerdict(
     evidenceBasis,
     apiProbeStatus,
     riskTone,
+    isBackboneOnly: isBackboneTransitOnly(effectiveRiskContext.ipReport),
   });
 
   return {
@@ -1693,6 +1710,7 @@ export function evaluatePlatformsForLookupIp(
       evidenceBasis: 'ip-inferred',
       apiProbeStatus: 'unverified',
       riskTone,
+      isBackboneOnly: isBackboneTransitOnly(ipReport),
     });
 
     return {

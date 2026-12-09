@@ -243,7 +243,7 @@ export function PlatformStatusRow({
                 background: isHighlighted ? 'var(--active-tone-bg)' : 'var(--bg-elevated)',
               }}
             >
-              <div className="flex items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span
                   className="text-[15px] font-semibold"
                   style={{ color: 'var(--ink-primary)' }}
@@ -251,7 +251,7 @@ export function PlatformStatusRow({
                   {card.name}
                 </span>
                 <span
-                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-[3px] text-[12px] font-semibold whitespace-nowrap transition-colors"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-[3px] text-[11.5px] font-semibold whitespace-nowrap transition-colors"
                   style={pillStyles}
                 >
                   <span
