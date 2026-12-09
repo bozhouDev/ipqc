@@ -137,9 +137,10 @@ export function ExportActions({
       maskPrimaryIp: !revealTargetIp,
       maskSecondaryIps: true,
       includeEnvironment: false,
+      focusPlatform,
     });
     return sanitizePublicMarkdown(baseMd, primaryIp, revealTargetIp);
-  }, [ready, scanState, revealTargetIp, primaryIp]);
+  }, [ready, scanState, revealTargetIp, primaryIp, focusPlatform]);
 
   // Actual top 1-2 reasons from score breakdown for the clean PNG card
   const actualReasons = useMemo(() => {
