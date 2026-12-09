@@ -454,6 +454,8 @@ export interface EgressEndpointResult {
   country?: string | null;
   colo?: string | null;
   reachable: boolean;
+  /** 是否真实回显可比对的出口 IP；false 表示仅测连通性，不计入同族 IP 一致性分母 */
+  echoesIp?: boolean;
   status: ProbeStatus;
   latencyMs: number;
   source: string;
@@ -469,6 +471,14 @@ export interface EgressReport {
   splitRoutingDetected: boolean;
   uniqueIps: string[];
   summary: string;
+  /** 可达站点数（含仅测连通性的站点） */
+  reachableCount?: number;
+  /** 实际回显可比对公网 IPv4 的站点数 */
+  comparableIpv4Count?: number;
+  /** 实际回显可比对公网 IPv6 的站点数 */
+  comparableIpv6Count?: number;
+  /** 仅测连通、不回显 IP 的可达站点数 */
+  connectivityOnlyCount?: number;
 }
 
 export interface WebRtcCandidateResult {

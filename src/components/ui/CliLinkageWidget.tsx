@@ -42,7 +42,7 @@ const PLATFORM_DIRECT_PROBE: Record<
     name: 'Anthropic',
     command: 'curl -sS -o /dev/null -w "%{http_code}\\n" https://api.anthropic.com/v1/models',
     description:
-      '补充核对（仅核对 Anthropic 响应）：按域名分流时，可直接测本机终端访问 Anthropic 接口的状态码（401 代表到达认证层，403 代表被拒）',
+      '补充核对（仅核对 Anthropic 本次响应）：按域名分流时，可直接测本机终端访问 Anthropic 接口的状态码（401 仅说明本次无 Key 请求已到达鉴权层，403 仅说明本次请求被拒绝，不代表整个 ASN 受限）',
     toastLabel: '已复制 Anthropic 接口核对命令',
   },
   chatgpt: {
@@ -57,10 +57,19 @@ const PLATFORM_DIRECT_PROBE: Record<
     command:
       'curl -sS -o /dev/null -w "%{http_code}\\n" "https://generativelanguage.googleapis.com/v1beta/models?key=INVALID_TEST"',
     description:
-      '补充核对（仅核对 Gemini API 响应）：测试无效占位 Key 时的状态码（400 代表到达 Google 鉴权层，403 代表地区受限或被拒）',
+      '补充核对（仅核对 Gemini API 本次响应）：测试无效占位 Key 时的状态码（400 仅说明本次请求已到达 Google 鉴权层，403 仅说明本次请求被拒绝，需结合出口地区综合判断）',
     toastLabel: '已复制 Gemini 接口核对命令',
   },
 };
+
+export function buildClaudeCodePrompt(commandText: string): string {
+  return [
+    '请在我当前本机终端中于 2 分钟内运行下面这条只读 curl 命令，对比终端与浏览器访问 ipqc.cc 的出口 IP：',
+    commandText,
+    '说明：此命令仅发送一次只读 GET 查询，不下载也不执行任何远端脚本，不会改动本地配置；令牌 2 分钟后自动失效。',
+    '注意：请在本地终端运行；如果将此指令粘贴到云端 Agent（而非本机终端），它测得的是云端 Agent 自己运行环境的出口 IP，而非你的本机出口。',
+  ].join('\n');
+}
 
 export function CliLinkageWidget({
   platform = 'claude',
@@ -80,6 +89,7 @@ export function CliLinkageWidget({
   const [error, setError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedClaudeCode, setCopiedClaudeCode] = useState(false);
   const [copiedAnthropic, setCopiedAnthropic] = useState(false);
   const [stepsExpanded, setStepsExpanded] = useState(true);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -244,13 +254,17 @@ export function CliLinkageWidget({
   const directProbe = PLATFORM_DIRECT_PROBE[platform];
   const directProbeCmd = directProbe.command;
 
-  const copyText = async (text: string, which: 'cli' | 'direct') => {
+  const copyText = async (text: string, which: 'cli' | 'claude-code' | 'direct') => {
     try {
       await navigator.clipboard.writeText(text);
       if (which === 'cli') {
         setCopiedCmd(true);
         showToast('已复制对比命令（2 分钟内有效）');
         setTimeout(() => setCopiedCmd(false), 1800);
+      } else if (which === 'claude-code') {
+        setCopiedClaudeCode(true);
+        showToast('已复制给 Claude Code 的对比指令（2 分钟内有效）');
+        setTimeout(() => setCopiedClaudeCode(false), 1800);
       } else {
         setCopiedAnthropic(true);
         showToast(directProbe.toastLabel);
@@ -547,20 +561,48 @@ export function CliLinkageWidget({
             <code className="font-mono-qc min-w-0 flex-1 text-[12.5px] break-all">
               {loading ? '正在生成对比命令…' : commandText}
             </code>
-            <button
-              type="button"
-              disabled={loading || !session}
-              onClick={() => copyText(commandText, 'cli')}
-              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2.5 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-50"
-              style={{
-                background: copiedCmd ? 'var(--tone-ok)' : 'var(--bg-paper)',
-                color: copiedCmd ? '#fff' : 'var(--ink-primary)',
-              }}
-            >
-              {copiedCmd ? <Check className="h-3 w-3" /> : <ClipboardCopy className="h-3 w-3" />}
-              <span>{copiedCmd ? '已复制' : '复制命令'}</span>
-            </button>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={loading || !session}
+                onClick={() => copyText(commandText, 'cli')}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2.5 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                style={{
+                  background: copiedCmd ? 'var(--tone-ok)' : 'var(--bg-paper)',
+                  color: copiedCmd ? '#fff' : 'var(--ink-primary)',
+                }}
+              >
+                {copiedCmd ? <Check className="h-3 w-3" /> : <ClipboardCopy className="h-3 w-3" />}
+                <span>{copiedCmd ? '已复制' : '复制命令'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={loading || !session}
+                onClick={() => copyText(buildClaudeCodePrompt(commandText), 'claude-code')}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                style={{
+                  borderColor: copiedClaudeCode
+                    ? 'var(--tone-ok)'
+                    : 'color-mix(in srgb, var(--ink-inverse) 32%, transparent)',
+                  background: copiedClaudeCode ? 'var(--tone-ok)' : 'transparent',
+                  color: copiedClaudeCode ? '#fff' : 'var(--ink-inverse)',
+                }}
+              >
+                {copiedClaudeCode ? (
+                  <Check className="h-3 w-3" />
+                ) : (
+                  <ClipboardCopy className="h-3 w-3" />
+                )}
+                <span>{copiedClaudeCode ? '已复制指令' : '复制给 Claude Code'}</span>
+              </button>
+            </div>
           </div>
+          <p
+            className="m-0 mt-1.5 text-[11.5px] leading-[1.5]"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            提示：会话令牌 2 分钟内有效（只读查询，不执行远端脚本）；若将指令粘贴到云端 Agent，其测得的是云端 Agent 自己运行环境的出口 IP，而非你本机出口。
+          </p>
           {error ? (
             <p className="m-0 mt-1.5 text-[11.5px]" style={{ color: 'var(--tone-bad)' }}>
               {error}

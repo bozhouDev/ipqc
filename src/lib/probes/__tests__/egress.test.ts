@@ -1,4 +1,10 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import {
+  EgressComparisonPanel,
+  formatEgressHeaderStats,
+} from '@/components/inspector/DetailsSection';
 import {
   evaluateEgressEndpoints,
   getObservedIpv6Detail,
@@ -214,5 +220,327 @@ describe('egress', () => {
     });
     expect(cnRes?.ip).toBe('198.51.100.240');
     expect(cnRes?.country).toBe('CN');
+  });
+
+  it('expands runEgressProbe to 18 verified CORS endpoints, extracts trace & JSON IPs, and excludes non-CORS/broken targets', async () => {
+    const requestedUrls: string[] = [];
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+
+      if (url.includes('ipv4.icanhazip.com')) {
+        return makeResponse('203.0.113.16\n');
+      }
+      if (url.includes('ipv6.icanhazip.com') || url.includes('api6.ipify.org')) {
+        throw new Error('ECONNRESET');
+      }
+      if (url.includes('www.cloudflare-cn.com/cdn-cgi/trace')) {
+        return makeResponse('ip=198.51.100.240\nloc=CN\ncolo=JXG\n');
+      }
+      if (url.includes('myip.ipip.net/json')) {
+        return makeResponse(
+          JSON.stringify({
+            ret: 'ok',
+            data: { ip: '198.51.100.240', location: ['中国', '浙江', '杭州', '', '联通'] },
+          }),
+        );
+      }
+      if (url.includes('github.com/favicon.ico')) {
+        return makeResponse('');
+      }
+      if (url.includes('api64.ipify.org')) {
+        return makeResponse(JSON.stringify({ ip: '203.0.113.16' }), {
+          headers: { 'access-control-allow-origin': '*' },
+        });
+      }
+      if (url.includes('get.geojs.io/v1/ip.json')) {
+        return makeResponse(JSON.stringify({ ip: '203.0.113.16' }), {
+          headers: { 'access-control-allow-origin': '*' },
+        });
+      }
+      if (url.includes('/cdn-cgi/trace')) {
+        return makeResponse('ip=203.0.113.16\nloc=US\ncolo=LAX\nwarp=off\n', {
+          headers: { 'access-control-allow-origin': '*' },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const bundle = await runEgressProbe({
+      timeoutMs: 2000,
+      fetchImpl: mockFetch,
+    });
+
+    const forbiddenTargets = ['discord', 'pypi', 'seeip', 'huggingface', 'cursor', 'vercel'];
+    for (const target of forbiddenTargets) {
+      expect(requestedUrls.some((u) => u.includes(target))).toBe(false);
+    }
+
+    const data = bundle.probe.data!;
+    expect(data.endpoints).toHaveLength(18);
+    expect(data.reachableCount).toBe(17);
+    expect(data.connectivityOnlyCount).toBe(1);
+    expect(data.comparableIpv4Count).toBe(16);
+    expect(data.comparableIpv6Count).toBe(0);
+
+    const githubEp = data.endpoints.find((e) => e.id === 'github');
+    expect(githubEp?.reachable).toBe(true);
+    expect(githubEp?.echoesIp).toBe(false);
+    expect(githubEp?.ip).toBeNull();
+
+    for (const id of [
+      'anthropic',
+      'claude_com',
+      'openai',
+      'perplexity',
+      'npm',
+      'x',
+      'stackoverflow',
+      'notion',
+      'ipify_dual',
+      'geojs',
+    ]) {
+      const ep = data.endpoints.find((e) => e.id === id);
+      expect(ep, `missing endpoint ${id}`).toBeDefined();
+      expect(ep?.reachable).toBe(true);
+      expect(ep?.echoesIp).toBe(true);
+      expect(ep?.ip).toBe('203.0.113.16');
+    }
+  });
+
+  it('excludes connectivity-only (echoesIp: false) endpoints from comparable IP denominator while counting them in reachableCount', () => {
+    const result = evaluateEgressEndpoints([
+      {
+        id: 'claude',
+        label: 'Claude',
+        category: 'ai',
+        ip: '203.0.113.16',
+        country: 'US',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 120,
+        source: 'claude.ai/cdn-cgi/trace',
+      },
+      {
+        id: 'chatgpt',
+        label: 'ChatGPT',
+        category: 'ai',
+        ip: '203.0.113.16',
+        country: 'US',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 130,
+        source: 'chatgpt.com/cdn-cgi/trace',
+      },
+      {
+        id: 'github',
+        label: 'GitHub（连通性）',
+        category: 'global',
+        ip: null,
+        reachable: true,
+        echoesIp: false,
+        status: 'ok',
+        latencyMs: 140,
+        source: 'github.com/favicon.ico (no-cors)',
+      },
+      {
+        id: 'opaque_extra',
+        label: 'Opaque',
+        category: 'global',
+        ip: '198.51.100.99',
+        reachable: true,
+        echoesIp: false,
+        status: 'ok',
+        latencyMs: 150,
+        source: 'opaque',
+      },
+    ]);
+
+    const data = result.data!;
+    expect(data.reachableCount).toBe(4);
+    expect(data.connectivityOnlyCount).toBe(2);
+    expect(data.comparableIpv4Count).toBe(2);
+    expect(data.comparableIpv6Count).toBe(0);
+    expect(data.splitRoutingDetected).toBe(false);
+    expect(data.uniqueIps).toEqual(['203.0.113.16']);
+
+    const onlyConnectivity = evaluateEgressEndpoints([
+      {
+        id: 'github',
+        label: 'GitHub（连通性）',
+        category: 'global',
+        ip: null,
+        reachable: true,
+        echoesIp: false,
+        status: 'ok',
+        latencyMs: 100,
+        source: 'github.com/favicon.ico (no-cors)',
+      },
+    ]);
+    expect(onlyConnectivity.data?.reachableCount).toBe(1);
+    expect(onlyConnectivity.data?.connectivityOnlyCount).toBe(1);
+    expect(onlyConnectivity.data?.comparableIpv4Count).toBe(0);
+    expect(onlyConnectivity.data?.comparableIpv6Count).toBe(0);
+    expect(onlyConnectivity.conclusion).toContain('仅测连通');
+    expect(onlyConnectivity.conclusion).not.toContain('看到同一出口');
+  });
+
+  it('splits comparableIpv4Count vs comparableIpv6Count and compares only same-family IPs for egress consistency', () => {
+    // Dual-stack: 1 unique IPv4 + 1 unique IPv6 across AI/global probes must NOT trigger cross-family split routing
+    const dualStackConsistent = evaluateEgressEndpoints([
+      {
+        id: 'ipv4',
+        label: '国际 IPv4 出口',
+        category: 'ipv4',
+        ip: '203.0.113.16',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 100,
+        source: 'ipv4.icanhazip.com',
+      },
+      {
+        id: 'claude',
+        label: 'Claude',
+        category: 'ai',
+        ip: '203.0.113.16',
+        country: 'US',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 110,
+        source: 'claude.ai/cdn-cgi/trace',
+      },
+      {
+        id: 'ipv6',
+        label: '国际 IPv6 出口',
+        category: 'ipv6',
+        ip: '2606:4700:4700::1111',
+        country: 'US',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 120,
+        source: 'ipv6.icanhazip.com',
+      },
+      {
+        id: 'openai',
+        label: 'OpenAI 官网',
+        category: 'ai',
+        ip: '2606:4700:4700::1111',
+        country: 'US',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 130,
+        source: 'openai.com/cdn-cgi/trace',
+      },
+      {
+        id: 'github',
+        label: 'GitHub（连通性）',
+        category: 'global',
+        ip: null,
+        reachable: true,
+        echoesIp: false,
+        status: 'ok',
+        latencyMs: 140,
+        source: 'github.com/favicon.ico (no-cors)',
+      },
+    ]);
+
+    expect(dualStackConsistent.status).toBe('ok');
+    expect(dualStackConsistent.data?.reachableCount).toBe(5);
+    expect(dualStackConsistent.data?.connectivityOnlyCount).toBe(1);
+    expect(dualStackConsistent.data?.comparableIpv4Count).toBe(2);
+    expect(dualStackConsistent.data?.comparableIpv6Count).toBe(2);
+    expect(dualStackConsistent.data?.splitRoutingDetected).toBe(false);
+
+    // Same-family IPv6 split must still be detected
+    const v6Split = evaluateEgressEndpoints([
+      {
+        id: 'ipv6',
+        label: '国际 IPv6 出口',
+        category: 'ipv6',
+        ip: '2606:4700:4700::1111',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 100,
+        source: 'ipv6.icanhazip.com',
+      },
+      {
+        id: 'ipify_dual',
+        label: 'ipify 双栈',
+        category: 'global',
+        ip: '2001:4860:4860::8888',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 110,
+        source: 'api64.ipify.org',
+      },
+    ]);
+    expect(v6Split.data?.comparableIpv4Count).toBe(0);
+    expect(v6Split.data?.comparableIpv6Count).toBe(2);
+    expect(v6Split.data?.splitRoutingDetected).toBe(true);
+  });
+
+  it('renders split reachable vs comparable same-family IP stats and 仅测连通 badge in DetailsSection egress panel', () => {
+    const summary = formatEgressHeaderStats({
+      reachableCount: 17,
+      comparableIpv4Count: 16,
+      comparableIpv6Count: 0,
+      connectivityOnlyCount: 1,
+      primaryVersion: 4,
+    });
+    expect(summary).toContain('可达 17 站');
+    expect(summary).toContain('可比对同族 IP 16 站');
+    expect(summary).toContain('仅测连通 1 站');
+
+    const evaluated = evaluateEgressEndpoints([
+      {
+        id: 'claude',
+        label: 'Claude',
+        category: 'ai',
+        ip: '203.0.113.16',
+        country: 'US',
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 120,
+        source: 'claude.ai/cdn-cgi/trace',
+      },
+      {
+        id: 'github',
+        label: 'GitHub（连通性）',
+        category: 'global',
+        ip: null,
+        reachable: true,
+        echoesIp: false,
+        status: 'ok',
+        latencyMs: 140,
+        source: 'github.com/favicon.ico (no-cors)',
+        note: '仅测网络连通（不回显出口 IP）',
+      },
+    ]);
+
+    const html = renderToStaticMarkup(
+      React.createElement(EgressComparisonPanel, {
+        egress: evaluated.data,
+        reportIp: '203.0.113.16',
+        reportVersion: 4,
+        maskIp: false,
+        filter: 'all',
+        mounted: true,
+      }),
+    );
+
+    expect(html).toContain('可达 2 站 · 可比对同族 IP 1 站 · 仅测连通 1 站');
+    expect(html).toContain('仅测连通');
+    expect(html).toContain('可连通');
+    expect(html).toContain('203.0.113.16');
   });
 });
