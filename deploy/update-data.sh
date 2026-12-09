@@ -7,7 +7,7 @@
 # 2. 磁盘余量检查（< 500MB 直接中止不动线上）；
 # 3. SHA-256 强制校验 + 切换前校验 manifest.json 与全部核心二进制魔数/长度；
 # 4. 整目录原子切换 /opt/ipqc/data -> /opt/ipqc/data-releases/<ts>（零撕裂窗口）；
-# 5. 若 ipqc.service 正在运行，立即探活 /api/version?reload=1 与 /api/ip/73.158.20.5?offline=1，
+# 5. 若 ipqc.service 正在运行，立即探活 /api/version?reload=1、/api/ip/73.158.20.5?offline=1 与 /api/ip/129.250.35.250?offline=1，
 #    任意一项失败立刻把软链原子回滚至上一版本并复验，绝不搞挂线上！
 # =============================================================================
 set -euo pipefail
@@ -122,7 +122,29 @@ if command -v node >/dev/null 2>&1; then
     checkRangeV4("reg-v4.bin");
     checkRangeV4("cloud-v4.bin");
     checkRiskV4("risk-v4.bin");
-    JSON.parse(fs.readFileSync(path.join(dir, "asn-meta.json"), "utf8"));
+    const asnMeta = JSON.parse(fs.readFileSync(path.join(dir, "asn-meta.json"), "utf8"));
+    const metaEntries = Object.values(asnMeta);
+    if (metaEntries.length === 0) throw new Error("asn-meta.json empty");
+    let catCount = 0;
+    let rCount = 0;
+    for (const entry of metaEntries) {
+      if (typeof entry?.cat === "string" && entry.cat.length > 0) catCount++;
+      if (typeof entry?.r === "string" && entry.r.length > 0) rCount++;
+    }
+    const catRatio = catCount / metaEntries.length;
+    const rRatio = rCount / metaEntries.length;
+    if (catRatio < 0.7) {
+      throw new Error(`asn-meta.json cat coverage too low: ${(catRatio * 100).toFixed(2)}%`);
+    }
+    if (rRatio < 0.5) {
+      throw new Error(`asn-meta.json r coverage too low: ${(rRatio * 100).toFixed(2)}%`);
+    }
+    if (asnMeta["2914"]?.r !== "tier1_transit") {
+      throw new Error(`asn-meta.json missing tier1_transit for AS2914: ${asnMeta["2914"]?.r}`);
+    }
+    if (asnMeta["9506"]?.r !== "access_provider") {
+      throw new Error(`asn-meta.json missing access_provider for AS9506: ${asnMeta["9506"]?.r}`);
+    }
     const gs = JSON.parse(fs.readFileSync(path.join(dir, "geo-strings.json"), "utf8"));
     if (!Array.isArray(gs) || gs.length === 0) throw new Error("geo-strings.json empty");
     process.stdout.write(m.builtAt);
@@ -178,8 +200,9 @@ if [ "${SERVICE_RUNNING}" -eq 1 ]; then
   echo "  - 服务运行中，执行线上热重载探活..."
   VER_JSON="$(curl -fsS --max-time 10 "${API_BASE}/api/version?reload=1" 2>/dev/null || true)"
   IP_JSON="$(curl -fsS --max-time 10 "${API_BASE}/api/ip/73.158.20.5?offline=1" 2>/dev/null || true)"
+  BACKBONE_JSON="$(curl -fsS --max-time 10 "${API_BASE}/api/ip/129.250.35.250?offline=1" 2>/dev/null || true)"
 
-  if [ -z "${VER_JSON}" ] || [ -z "${IP_JSON}" ]; then
+  if [ -z "${VER_JSON}" ] || [ -z "${IP_JSON}" ] || [ -z "${BACKBONE_JSON}" ]; then
     rollback_data
   fi
 
@@ -187,16 +210,36 @@ if [ "${SERVICE_RUNNING}" -eq 1 ]; then
     if ! node -e '
       const ver = JSON.parse(process.argv[1]);
       const rep = JSON.parse(process.argv[2]);
-      const expectedBuiltAt = process.argv[3];
+      const backbone = JSON.parse(process.argv[3]);
+      const expectedBuiltAt = process.argv[4];
       if (!ver?.datasets?.loaded) throw new Error("datasets.loaded is false");
       if (expectedBuiltAt && ver.datasets.builtAt !== expectedBuiltAt) {
         throw new Error(`builtAt mismatch: got ${ver.datasets.builtAt}, expected ${expectedBuiltAt}`);
       }
-      if (typeof rep?.score?.value !== "number" || rep.score.value < 90) {
-        throw new Error(`sanity score check failed for 73.158.20.5: ${rep?.score?.value}`);
+      if (
+        typeof rep?.score?.value !== "number" ||
+        rep.score.value < 90 ||
+        rep.ipType !== "residential"
+      ) {
+        throw new Error(
+          `sanity check failed for 73.158.20.5: score=${rep?.score?.value}, ipType=${rep?.ipType}`
+        );
       }
-      console.log(`  ✓ 线上热重载探活通过: builtAt=${ver.datasets.builtAt}, 73.158.20.5=${rep.score.value}分`);
-    ' "${VER_JSON}" "${IP_JSON}" "${EXPECTED_BUILT_AT}"; then
+      if (
+        backbone?.asn?.asn !== 2914 ||
+        backbone?.asn?.networkRole !== "tier1_transit" ||
+        backbone?.ipType === "residential" ||
+        typeof backbone?.score?.value !== "number" ||
+        backbone.score.value > 89
+      ) {
+        throw new Error(
+          `backbone probe failed for 129.250.35.250: asn=${backbone?.asn?.asn}, role=${backbone?.asn?.networkRole}, ipType=${backbone?.ipType}, score=${backbone?.score?.value}`
+        );
+      }
+      console.log(
+        `  ✓ 线上热重载探活通过: builtAt=${ver.datasets.builtAt}, 73.158.20.5=${rep.score.value}分(${rep.ipType}), 129.250.35.250=${backbone.score.value}分(${backbone.ipType}/AS${backbone.asn.asn})`
+      );
+    ' "${VER_JSON}" "${IP_JSON}" "${BACKBONE_JSON}" "${EXPECTED_BUILT_AT}"; then
       rollback_data
     fi
   else
