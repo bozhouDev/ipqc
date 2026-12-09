@@ -1,9 +1,15 @@
+import { formatDisplayPtr, maskPtrHostname } from '@/lib/probes/utils';
 import type {
+  IpType,
+  IpTypeReasonCode,
   PlatformStatus,
   ProbeStatus,
+  PtrInfo,
   ScoreGrade,
   ScoreGradeLabel,
 } from '@/types/ipqc';
+
+export { formatDisplayPtr, maskPtrHostname };
 
 export interface TierVisualMeta {
   tier: 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -286,6 +292,68 @@ export function getProbeTone(status: ProbeStatus): 'ok' | 'warn' | 'bad' | 'neut
     default:
       return 'neutral';
   }
+}
+
+/**
+ * 统一映射 IP 网络类型与原因码到视觉语气：
+ * - residential / mobile -> ok（绿）
+ * - datacenter / backbone_transit -> warn（橙黄提示）
+ * - isp_unverified 及其他机构/未知类型 -> neutral（中性灰，绝不标成家宽绿色）
+ */
+export function getIpTypeTone(
+  ipType: IpType,
+  reasonCode?: IpTypeReasonCode | null,
+): 'ok' | 'warn' | 'bad' | 'neutral' {
+  if (ipType === 'residential' || ipType === 'mobile') {
+    return 'ok';
+  }
+  if (ipType === 'datacenter' || reasonCode === 'backbone_transit') {
+    return 'warn';
+  }
+  return 'neutral';
+}
+
+export function getToneColors(tone: 'ok' | 'warn' | 'bad' | 'neutral'): {
+  background: string;
+  color: string;
+} {
+  if (tone === 'ok') return { background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' };
+  if (tone === 'warn') return { background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' };
+  if (tone === 'bad') return { background: 'var(--tone-bad-bg)', color: 'var(--tone-bad)' };
+  return { background: 'var(--tone-neutral-bg)', color: 'var(--tone-neutral)' };
+}
+
+export interface PtrVerificationBadge {
+  label: string;
+  tone: 'ok' | 'warn' | 'neutral';
+}
+
+/**
+ * 为 PTR 反向解析状态生成统一的验证状态徽章口径。
+ */
+export function getPtrVerificationBadges(ptr: PtrInfo | undefined): PtrVerificationBadge[] {
+  if (!ptr || ptr.status === 'not_queried') {
+    return [{ label: '未查询', tone: 'neutral' }];
+  }
+  if (ptr.status === 'nxdomain') {
+    return [{ label: '无记录', tone: 'neutral' }];
+  }
+  if (ptr.status === 'error') {
+    return [{ label: '查询失败', tone: 'warn' }];
+  }
+  if (ptr.ownershipVerified && ptr.forwardConfirmed) {
+    return [
+      { label: '已核验运营商归属', tone: 'ok' },
+      { label: 'FCrDNS 正向回验通过', tone: 'ok' },
+    ];
+  }
+  if (ptr.ownershipVerified) {
+    return [{ label: '已核验运营商归属', tone: 'ok' }];
+  }
+  if (ptr.forwardConfirmed) {
+    return [{ label: 'FCrDNS 正向回验通过', tone: 'neutral' }];
+  }
+  return [{ label: '未通过正向回验', tone: 'warn' }];
 }
 
 /**

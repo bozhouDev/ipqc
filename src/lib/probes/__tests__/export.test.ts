@@ -1,4 +1,10 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { CorrectionForm } from '@/components/corrections/CorrectionForm';
+import { UiProvider } from '@/components/layout/ToastProvider';
+import { getIpTypeTone } from '@/components/ui/theme-tokens';
+import { VerdictHeadline } from '@/components/ui/VerdictHeadline';
 import { PLATFORM_DISCLAIMER, type FullScanState } from '@/types/ipqc';
 import {
   buildAiExportHighlights,
@@ -10,6 +16,7 @@ import {
   maskIpAddress,
   renderExportCardDataUrl,
 } from '../export';
+import { formatDisplayPtr, maskPtrHostname } from '../utils';
 import { AI_RISK_DISCLAIMER, SCORING_MODEL_VERSION } from '@/lib/scoring';
 
 function makeSampleState(overrides: Partial<FullScanState> = {}): FullScanState {
@@ -480,5 +487,187 @@ describe('export', () => {
       maskPrimaryIp: false,
     });
     expect(plainLookupMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/?ip=203.0.113.42)');
+  });
+
+  it('masks PTR hostnames down to registrable domain suffix when maskIp is true and preserves full PTR when false', () => {
+    expect(maskPtrHostname('  c-73-158-20-5.hsd1.ca.comcast.net  ', false)).toBe(
+      'c-73-158-20-5.hsd1.ca.comcast.net',
+    );
+    expect(maskPtrHostname('c-73-158-20-5.hsd1.ca.comcast.net', true)).toBe('***.comcast.net');
+    expect(maskPtrHostname('67-223-196-10.haxtuntel.net', true)).toBe('***.haxtuntel.net');
+    expect(maskPtrHostname('c5850-a2-1-62-147-0-10.dial.proxad.net', true)).toBe('***.proxad.net');
+
+    // Multi-part public suffixes (.ne.jp, .co.uk, .com.sg, .net.cn, .com.au, etc.)
+    expect(maskPtrHostname('p1234.ocn.ne.jp', true)).toBe('***.ocn.ne.jp');
+    expect(maskPtrHostname('abc.btcentralplus.co.uk', true)).toBe('***.btcentralplus.co.uk');
+    expect(maskPtrHostname('host.example.or.jp', true)).toBe('***.example.or.jp');
+    expect(maskPtrHostname('host.example.ad.jp', true)).toBe('***.example.ad.jp');
+    expect(maskPtrHostname('host.example.co.jp', true)).toBe('***.example.co.jp');
+    expect(maskPtrHostname('dyn.singnet.com.sg', true)).toBe('***.singnet.com.sg');
+    expect(maskPtrHostname('dyn.isp.net.sg', true)).toBe('***.isp.net.sg');
+    expect(maskPtrHostname('dyn.chinatelecom.com.cn', true)).toBe('***.chinatelecom.com.cn');
+    expect(maskPtrHostname('dyn.isp.net.cn', true)).toBe('***.isp.net.cn');
+    expect(maskPtrHostname('dyn.hinet.com.tw', true)).toBe('***.hinet.com.tw');
+    expect(maskPtrHostname('dyn.isp.net.tw', true)).toBe('***.isp.net.tw');
+    expect(maskPtrHostname('dyn.netvigator.com.hk', true)).toBe('***.netvigator.com.hk');
+    expect(maskPtrHostname('dyn.charity.org.uk', true)).toBe('***.charity.org.uk');
+    expect(maskPtrHostname('dyn.uni.ac.uk', true)).toBe('***.uni.ac.uk');
+    expect(maskPtrHostname('dyn.telstra.com.au', true)).toBe('***.telstra.com.au');
+    expect(maskPtrHostname('dyn.isp.net.au', true)).toBe('***.isp.net.au');
+
+    // IPv6 PTR & reverse arpa zones
+    expect(
+      maskPtrHostname(
+        '1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa',
+        true,
+      ),
+    ).toBe('***.ip6.arpa');
+    expect(maskPtrHostname('2001-db8-1--5.rev.isp.net', true)).toBe('***.isp.net');
+    expect(maskPtrHostname('5.20.158.73.in-addr.arpa', true)).toBe('***.in-addr.arpa');
+
+    // Edge cases: trailing dot, 1-2 label hostnames, 3-label multi-part ccTLD, raw IP literal
+    expect(maskPtrHostname('host.example.com.', true)).toBe('***.example.com');
+    expect(maskPtrHostname('73-158-20-5.net', true)).toBe('***.net');
+    expect(maskPtrHostname('12-34.co.uk', true)).toBe('***.co.uk');
+    expect(maskPtrHostname('localhost', true)).toBe('***');
+    expect(maskPtrHostname('73.158.20.5', true)).toBe('***');
+    expect(maskPtrHostname('', true)).toBe('');
+  });
+
+  it('formats all 4 PTR states cleanly and toggles hostname masking', () => {
+    expect(formatDisplayPtr(undefined, true)).toBe('未查询 PTR');
+    expect(
+      formatDisplayPtr(
+        { status: 'not_queried', hostname: null, forwardConfirmed: false, ownershipVerified: false },
+        true,
+      ),
+    ).toBe('未查询 PTR');
+    expect(
+      formatDisplayPtr(
+        { status: 'nxdomain', hostname: null, forwardConfirmed: false, ownershipVerified: false },
+        true,
+      ),
+    ).toBe('无 PTR 记录');
+    expect(
+      formatDisplayPtr(
+        { status: 'error', hostname: null, forwardConfirmed: false, ownershipVerified: false },
+        true,
+      ),
+    ).toBe('PTR 查询超时/失败');
+
+    const comcastPtr = {
+      status: 'found' as const,
+      hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+      forwardConfirmed: true,
+      ownershipVerified: true,
+    };
+    const maskedStr = formatDisplayPtr(comcastPtr, true);
+    expect(maskedStr).toContain('***.comcast.net');
+    expect(maskedStr).not.toContain('73-158-20-5');
+    expect(maskedStr).toContain('FCrDNS 正向回验通过');
+    expect(maskedStr).toContain('已核验运营商归属');
+
+    const unmaskedStr = formatDisplayPtr(comcastPtr, false);
+    expect(unmaskedStr).toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+
+    expect(
+      formatDisplayPtr(
+        {
+          status: 'found',
+          hostname: '67-223-196-10.haxtuntel.net',
+          forwardConfirmed: false,
+          ownershipVerified: false,
+        },
+        true,
+      ),
+    ).toBe('***.haxtuntel.net（未通过正向回验）');
+  });
+
+  it('includes sanitized ipTypeEvidence and PTR (masked by default, full when unmasked) in Markdown, SVG, and structured summary', () => {
+    const base = makeSampleState();
+    const state = makeSampleState({
+      mode: 'lookup',
+      ipReport: {
+        ...base.ipReport!,
+        ip: '73.158.20.5',
+        ipType: 'residential',
+        ipTypeLabel: '住宅家宽',
+        ipTypeEvidence: 'AS7922 Comcast Cable · 已知住宅宽带白名单 · 反向解析已验证归属（参考 73.158.20.5）',
+        ptr: {
+          status: 'found',
+          hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+          forwardConfirmed: true,
+          ownershipVerified: true,
+        },
+      },
+      targetIp: '73.158.20.5',
+    });
+
+    const maskedMd = generateMarkdownCard(state);
+    expect(maskedMd).toContain('***.comcast.net');
+    expect(maskedMd).not.toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+    expect(maskedMd).toContain('AS7922 Comcast Cable');
+    expect(maskedMd).not.toContain('73.158.20.5');
+    expect(maskedMd).toContain('73.158.20.***');
+
+    const unmaskedMd = generateMarkdownCard(state, { maskPrimaryIp: false });
+    expect(unmaskedMd).toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+    expect(unmaskedMd).toContain('73.158.20.5');
+
+    const maskedSummary = generateStructuredSummary(state) as ReturnType<
+      typeof generateStructuredSummary
+    > & { ipTypeEvidence?: string | null; ptr?: string };
+    expect(maskedSummary.ptr).toContain('***.comcast.net');
+    expect(maskedSummary.ptr).not.toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+    expect(maskedSummary.ipTypeEvidence).toContain('AS7922 Comcast Cable');
+    expect(maskedSummary.ipTypeEvidence).not.toContain('73.158.20.5');
+
+    const unmaskedSummary = generateStructuredSummary(state, {
+      maskPrimaryIp: false,
+    }) as ReturnType<typeof generateStructuredSummary> & {
+      ipTypeEvidence?: string | null;
+      ptr?: string;
+    };
+    expect(unmaskedSummary.ptr).toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+
+    const maskedSvg = decodeURIComponent(renderExportCardDataUrl(state));
+    expect(maskedSvg).toContain('***.comcast.net');
+    expect(maskedSvg).not.toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+
+    const unmaskedSvg = decodeURIComponent(
+      renderExportCardDataUrl(state, { maskPrimaryIp: false }),
+    );
+    expect(unmaskedSvg).toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+  });
+
+  it('uses neutral/warn tones for isp_unverified & backbone_transit, highlights them in VerdictHeadline with .hl-neutral, and includes new CorrectionForm options', () => {
+    expect(getIpTypeTone('isp_unverified', 'isp_unverified')).toBe('neutral');
+    expect(getIpTypeTone('business', 'backbone_transit')).toBe('warn');
+    expect(getIpTypeTone('datacenter', 'known_datacenter')).toBe('warn');
+    expect(getIpTypeTone('residential', 'known_residential_whitelist')).toBe('ok');
+
+    const backboneHtml = renderToStaticMarkup(
+      React.createElement(VerdictHeadline, {
+        headline: '该地址属于骨干网 · 非家宽（85 分），未发现明显露馅或 WebRTC 暴露了真实出口。',
+      }),
+    );
+    expect(backboneHtml).toContain('<em class="hl-neutral">骨干网 · 非家宽</em>');
+    expect(backboneHtml).not.toContain('<em class="hl-good">未发现明显露馅</em>');
+    expect(backboneHtml).not.toContain('<em class="hl-bad">WebRTC 暴露了真实出口</em>');
+
+    const unverifiedHtml = renderToStaticMarkup(
+      React.createElement(VerdictHeadline, {
+        headline: '该地址属于运营商网络 · 未确认家宽（96 分）。',
+      }),
+    );
+    expect(unverifiedHtml).toContain('<em class="hl-neutral">运营商网络 · 未确认家宽</em>');
+
+    const formHtml = renderToStaticMarkup(
+      React.createElement(UiProvider, null, React.createElement(CorrectionForm, null)),
+    );
+    expect(formHtml).toContain('value="backbone_transit"');
+    expect(formHtml).toContain('实际应为：骨干网 · 非家宽');
+    expect(formHtml).toContain('value="isp_unverified"');
+    expect(formHtml).toContain('实际应为：运营商网络 · 未确认家宽');
   });
 });

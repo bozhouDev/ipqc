@@ -7,7 +7,11 @@ import {
   countryCodeToFlag,
   countryCodeToZhName,
   formatDisplayIp,
+  formatDisplayPtr,
+  getIpTypeTone,
   getProbeTone,
+  getPtrVerificationBadges,
+  getToneColors,
   isPrivateOrLoopbackIp,
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
@@ -29,9 +33,13 @@ interface DetailsSectionProps {
   onBackToSelf?: () => void;
 }
 
-function severityTone(sev: ScoreBreakdownItem['severity']): 'ok' | 'warn' | 'bad' {
+function severityTone(
+  sev: ScoreBreakdownItem['severity'],
+  delta?: number,
+): 'ok' | 'warn' | 'bad' | 'neutral' {
   if (sev === 'critical' || sev === 'high') return 'bad';
   if (sev === 'medium' || sev === 'low') return 'warn';
+  if (typeof delta === 'number' && delta < 0) return 'neutral';
   return 'ok';
 }
 
@@ -451,13 +459,15 @@ export function DetailsSection({
                       </tr>
                     ) : (
                       breakdownRows.map((item) => {
-                        const tone = severityTone(item.severity);
+                        const tone = severityTone(item.severity, item.delta);
                         const deltaColor =
                           tone === 'bad'
                             ? 'var(--tone-bad)'
                             : tone === 'warn'
                               ? 'var(--tone-warn)'
-                              : 'var(--tone-ok)';
+                              : tone === 'neutral'
+                                ? 'var(--tone-neutral)'
+                                : 'var(--tone-ok)';
                         return (
                           <tr
                             key={item.id}
@@ -618,6 +628,66 @@ export function DetailsSection({
                     </span>
                   </div>
                 )}
+
+                {/* Network type & visible rationale */}
+                <div
+                  className="border-b pb-2"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="shrink-0 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                      网络类型判定
+                    </span>
+                    <span
+                      data-nosnippet
+                      className="rounded-full px-2 py-[2px] text-[11.5px] font-semibold"
+                      style={getToneColors(
+                        getIpTypeTone(report.ipType, report.ipTypeReasonCode),
+                      )}
+                    >
+                      {report.ipTypeLabel}
+                    </span>
+                  </div>
+                  {report.ipTypeEvidence ? (
+                    <div
+                      data-nosnippet
+                      className="mt-1 text-right text-[11px] leading-[1.45] break-words"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      {maskIpsInText(report.ipTypeEvidence, maskIp)}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* PTR Reverse DNS & FCrDNS Verification */}
+                <div
+                  className="border-b pb-2"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="shrink-0 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                      PTR 反向解析
+                    </span>
+                    <div className="flex flex-wrap items-center justify-end gap-1" data-nosnippet>
+                      {getPtrVerificationBadges(report.ptr).map((badge) => (
+                        <span
+                          key={badge.label}
+                          className="rounded-full px-2 py-[2px] text-[10.5px] font-semibold whitespace-nowrap"
+                          style={getToneColors(badge.tone)}
+                        >
+                          {badge.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div
+                    data-nosnippet
+                    className="font-mono-qc mt-1 text-right text-[11.5px] font-medium break-all"
+                    style={{ color: 'var(--ink-primary)' }}
+                  >
+                    {formatDisplayPtr(report.ptr, maskIp)}
+                  </div>
+                </div>
 
                 {/* Native / Broadcast */}
                 <div

@@ -14,6 +14,7 @@ import {
   countryCodeToFlag,
   countryCodeToZhName,
   formatDisplayIp,
+  maskIpsInText,
 } from '@/components/ui/theme-tokens';
 import {
   clearPlatformHistory,
@@ -218,8 +219,9 @@ export function PlatformStabilityCard({
               className="m-0 text-[12px] leading-[1.55]"
               style={{ color: 'var(--ink-secondary)' }}
             >
-              {effectiveStability?.summary ??
-                '近 7 天暂无本地出口记录，检测完成后将在浏览器本地自动累计稳定性参考。'}
+              {effectiveStability?.summary
+                ? maskIpsInText(effectiveStability.summary, maskIp)
+                : '近 7 天暂无本地出口记录，检测完成后将在浏览器本地自动累计稳定性参考。'}
             </p>
 
             {effectiveStability && effectiveStability.records.length > 0 ? (

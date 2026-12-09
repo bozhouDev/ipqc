@@ -13,8 +13,10 @@ interface CorrectionFormProps {
 const TYPE_OPTIONS = [
   { value: '', label: '未指定 / 仅地区或黑名单纠错' },
   { value: 'residential', label: '实际应为：住宅家宽（ISP）' },
+  { value: 'isp_unverified', label: '实际应为：运营商网络 · 未确认家宽' },
   { value: 'mobile', label: '实际应为：移动蜂窝网络' },
   { value: 'business', label: '实际应为：商业专线 / 企业宽带' },
+  { value: 'backbone_transit', label: '实际应为：骨干网 · 非家宽' },
   { value: 'education', label: '实际应为：教育 / 科研 / 政府机构' },
   { value: 'datacenter', label: '实际应为：数据中心 / 云服务器 / VPS' },
   { value: 'vpn_proxy', label: '实际应为：商业 VPN / 共享代理' },

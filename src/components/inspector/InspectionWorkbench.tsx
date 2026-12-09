@@ -45,8 +45,10 @@ import {
   countryCodeToZhName,
   extractIpFromUserInput,
   formatDisplayIp,
+  getIpTypeTone,
   getTierMeta,
   isPrivateOrLoopbackIp,
+  maskIpsInText,
 } from '@/components/ui/theme-tokens';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { extractConciseScoreTags } from '@/lib/scoring/engine';
@@ -312,18 +314,21 @@ export function InspectionWorkbench({
   // Humanized, unified core facts table (left column — ONLY populated once real IP report is ready)
   const facts = useMemo(() => {
     if (!report) return [];
-    const list: Array<{ k: string; v: string; tone: Tone; hint?: string }> = [];
+    const list: Array<{ k: string; v: string; tone: Tone; hint?: string; subtext?: string }> = [];
+
+    const fallbackTypeSource = [report.flags.cloudProvider, report.ipTypeSource]
+      .filter(Boolean)
+      .join(' · ');
+    const visibleTypeRationale = report.ipTypeEvidence
+      ? maskIpsInText(report.ipTypeEvidence, maskIp)
+      : fallbackTypeSource;
 
     list.push({
       k: '网络类型',
       v: report.ipTypeLabel,
-      tone:
-        report.ipType === 'residential' || report.ipType === 'mobile'
-          ? 'ok'
-          : report.ipType === 'datacenter' || report.ipTypeReasonCode === 'backbone_transit'
-            ? 'warn'
-            : 'neutral',
-      hint: [report.flags.cloudProvider, report.ipTypeSource].filter(Boolean).join(' · '),
+      tone: getIpTypeTone(report.ipType, report.ipTypeReasonCode),
+      hint: fallbackTypeSource || undefined,
+      subtext: visibleTypeRationale || undefined,
     });
 
     const nc = report.nativeCheck;
@@ -411,7 +416,7 @@ export function InspectionWorkbench({
     });
 
     return list;
-  }, [report]);
+  }, [report, maskIp]);
 
   // Clean streaming status line
   const statusLine = useMemo(() => {
@@ -1484,28 +1489,39 @@ export function InspectionWorkbench({
                               delay: 0.08 + idx * 0.035,
                               ease: [0.22, 1, 0.36, 1],
                             }}
-                            className="flex items-center justify-between gap-3 border-t py-[8px] first:border-t-0"
+                            className="border-t py-[8px] first:border-t-0"
                             style={{ borderColor: 'var(--border-hairline)' }}
                             title={f.hint}
                           >
-                            <dt
-                              className="shrink-0 text-[12px]"
-                              style={{ color: 'var(--ink-muted)' }}
-                            >
-                              {f.k}
-                            </dt>
-                            <dd className="m-0 flex min-w-0 justify-end" data-nosnippet>
-                              <span
-                                className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-[2px] text-[11.5px] font-medium"
-                                style={{ background: st.background, color: st.color }}
+                            <div className="flex items-center justify-between gap-3">
+                              <dt
+                                className="shrink-0 text-[12px]"
+                                style={{ color: 'var(--ink-muted)' }}
                               >
+                                {f.k}
+                              </dt>
+                              <dd className="m-0 flex min-w-0 justify-end" data-nosnippet>
                                 <span
-                                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                  style={{ background: st.dot }}
-                                />
-                                <span className="min-w-0 truncate">{f.v}</span>
-                              </span>
-                            </dd>
+                                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-[2px] text-[11.5px] font-medium"
+                                  style={{ background: st.background, color: st.color }}
+                                >
+                                  <span
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                    style={{ background: st.dot }}
+                                  />
+                                  <span className="min-w-0 truncate">{f.v}</span>
+                                </span>
+                              </dd>
+                            </div>
+                            {f.subtext ? (
+                              <p
+                                data-nosnippet
+                                className="m-0 mt-1 text-[11px] leading-[1.45] break-words"
+                                style={{ color: 'var(--ink-muted)' }}
+                              >
+                                {f.subtext}
+                              </p>
+                            ) : null}
                           </motion.div>
                         );
                       })

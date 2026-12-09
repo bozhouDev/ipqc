@@ -22,7 +22,7 @@ import {
 } from '@/types/ipqc';
 import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import { resolvePlatformDisplayLabel } from './ai-platforms';
-import { maskIpAddress, sanitizeIpsInText } from './utils';
+import { formatDisplayPtr, maskIpAddress, sanitizeIpsInText } from './utils';
 
 export { maskIpAddress };
 
@@ -81,6 +81,8 @@ export interface StructuredExportSummary {
   score: number | null;
   gradeLabel: string;
   ipTypeLabel: string;
+  ipTypeEvidence: string | null;
+  ptr: string;
   nativeLabel: string;
   asn: string;
   location: string;
@@ -445,6 +447,8 @@ export function generateMarkdownCard(
         ]
       : []),
     `| **网络类型** | ${report?.ipTypeLabel ?? '未知类型'} |`,
+    ...(report?.ipTypeEvidence ? [`| **判定依据** | ${sanitize(report.ipTypeEvidence)} |`] : []),
+    `| **PTR 反向解析** | ${sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp))} |`,
     `| **登记与定位** | ${report?.nativeCheck.label ?? '无法判定'}${nativeDetail} |`,
     `| **ASN / 机构** | ${formatAsn(state)} |`,
     `| **归属地** | ${formatLocation(state)}${geoDiscrepancyNote} |`,
@@ -605,17 +609,25 @@ export function renderExportCardDataUrl(
 
   const locationText = sanitize(formatLocation(state));
   const asnText = sanitize(formatAsn(state));
+  const ptrSummaryLine = `PTR 反向解析：${sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp))}`;
+  const evidenceLine = report?.ipTypeEvidence
+    ? `判定依据：${sanitize(report.ipTypeEvidence)}`
+    : null;
   const factorLines = focusedAi
     ? focusedAi.topRiskFactors.map((f) =>
         f.impact < 0 ? `${f.label} (${f.impact})` : f.label,
       )
-    : [sanitize(formatRiskSummary(state))];
+    : [
+        sanitize(formatRiskSummary(state)),
+        ...(evidenceLine ? [evidenceLine] : []),
+        ptrSummaryLine,
+      ];
 
   const disclaimerText = focusedAi
     ? focusedAi.disclaimer
     : `AI 平台标签${PLATFORM_DISCLAIMER}。`;
 
-  const height = focusedAi ? 336 : 276;
+  const height = focusedAi ? 356 : 276;
 
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="680" height="${height}" viewBox="0 0 680 ${height}">`,
@@ -636,7 +648,10 @@ export function renderExportCardDataUrl(
         `<text x="24" y="${178 + idx * 22}" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="${inkMuted}">• ${escapeXml(line)}</text>`,
     ),
     focusedAi?.hardCapApplied
-      ? `<text x="24" y="250" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="${inkPrimary}">风控上限：≤ ${focusedAi.hardCapApplied.cap}（${escapeXml(focusedAi.hardCapApplied.reason)}）</text>`
+      ? `<text x="24" y="248" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="${inkPrimary}">风控上限：≤ ${focusedAi.hardCapApplied.cap}（${escapeXml(focusedAi.hardCapApplied.reason)}）</text>`
+      : '',
+    focusedAi
+      ? `<text x="24" y="272" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="${inkMuted}">${escapeXml(ptrSummaryLine)}</text>`
       : '',
     `<text x="24" y="${height - 40}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">${escapeXml(disclaimerText)}</text>`,
     `<text x="24" y="${height - 16}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">ipqc.cc · 评分算法公开 · 无代理广告</text>`,
@@ -710,6 +725,8 @@ export function generateStructuredSummary(
     score: report?.score.value ?? null,
     gradeLabel: report?.score.label ?? '证据不足',
     ipTypeLabel: report?.ipTypeLabel ?? '未知类型',
+    ipTypeEvidence: report?.ipTypeEvidence ? sanitize(report.ipTypeEvidence) : null,
+    ptr: sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp)),
     nativeLabel: report?.nativeCheck.label ?? '无法判定',
     asn: formatAsn(state),
     location: formatLocation(state),
