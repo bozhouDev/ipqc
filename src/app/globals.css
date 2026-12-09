@@ -44,23 +44,26 @@
   --shadow-float: 0 24px 60px -16px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.04);
   --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 
-  /* Five-tier Purity Matrix + Insufficient (text-safe) */
-  --tone-tier5: #047857;
-  --tone-tier5-bg: #ECFDF5;
-  --tone-tier4: #0F766E;
-  --tone-tier4-bg: #EFFBF9;
+  /* Six-tier Purity & Risk Matrix + Insufficient (WCAG AA >= 4.5:1 text-safe) */
+  --tone-tier6: #047857;
+  --tone-tier6-bg: #ECFDF5;
+  --tone-tier5: #0F766E;
+  --tone-tier5-bg: #EFFBF9;
+  --tone-tier4: #0369A1;
+  --tone-tier4-bg: #F0F9FF;
   --tone-tier3: #B45309;
   --tone-tier3-bg: #FFF8EB;
   --tone-tier2: #C2410C;
   --tone-tier2-bg: #FFF4ED;
-  --tone-tier1: #DC2626;
+  --tone-tier1: #C81E1E;
   --tone-tier1-bg: #FEF2F2;
-  --tone-tier0: #64748B;
+  --tone-tier0: #475569;
   --tone-tier0-bg: #F1F5F9;
 
-  /* Vivid graphic layer */
-  --vivid-tier5: #10B981;
-  --vivid-tier4: #14B8A6;
+  /* Vivid graphic layer (6-step spectrum: emerald -> teal -> sky -> amber -> orange -> red) */
+  --vivid-tier6: #10B981;
+  --vivid-tier5: #14B8A6;
+  --vivid-tier4: #0EA5E9;
   --vivid-tier3: #F59E0B;
   --vivid-tier2: #F97316;
   --vivid-tier1: #EF4444;
@@ -76,9 +79,9 @@
   --tone-neutral-bg: #F1F5F9;
 
   /* Dynamic active tier defaults (overridden on workbench container) */
-  --active-tone: var(--tone-tier4);
-  --active-tone-bg: var(--tone-tier4-bg);
-  --active-vivid: var(--vivid-tier4);
+  --active-tone: var(--tone-tier5);
+  --active-tone-bg: var(--tone-tier5-bg);
+  --active-vivid: var(--vivid-tier5);
   --gauge-track: #EEF0F3;
   --gauge-tick: rgba(15, 23, 42, 0.12);
   --stamp-glow: none;
@@ -134,10 +137,12 @@
   --shadow-float: 0 30px 70px -14px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 
-  --tone-tier5: #34D399;
-  --tone-tier5-bg: rgba(52, 211, 153, 0.12);
-  --tone-tier4: #2DD4BF;
-  --tone-tier4-bg: rgba(45, 212, 191, 0.12);
+  --tone-tier6: #34D399;
+  --tone-tier6-bg: rgba(52, 211, 153, 0.12);
+  --tone-tier5: #2DD4BF;
+  --tone-tier5-bg: rgba(45, 212, 191, 0.12);
+  --tone-tier4: #38BDF8;
+  --tone-tier4-bg: rgba(56, 189, 248, 0.13);
   --tone-tier3: #FBBF24;
   --tone-tier3-bg: rgba(251, 191, 36, 0.12);
   --tone-tier2: #FB923C;
@@ -147,8 +152,9 @@
   --tone-tier0: #94A3B8;
   --tone-tier0-bg: rgba(148, 163, 184, 0.12);
 
-  --vivid-tier5: #34D399;
-  --vivid-tier4: #2DD4BF;
+  --vivid-tier6: #34D399;
+  --vivid-tier5: #2DD4BF;
+  --vivid-tier4: #38BDF8;
   --vivid-tier3: #FBBF24;
   --vivid-tier2: #FB923C;
   --vivid-tier1: #F87171;

@@ -58,8 +58,8 @@ const HOME_FAQS: FaqEntry[] = [
     a: '不代表。全站所有 AI 平台标签严格限定为「地区可访问 / IP 有风险 / 地区不支持 / 测不到」，只反映当前网络与 IP 层面的实时信号；账号注册历史、验证记录、绑卡支付渠道以及后续使用行为均不在网络检测覆盖范围内。',
   },
   {
-    q: '为什么 IP 纯净度拿了 75+ 分，Claude 依然显示「IP 有风险」？',
-    a: '因为我们故意将「IP 本身干不干净」与「AI 平台风控敏感度」拆开。一台没有滥用记录的云厂商机房 IP 纯净度可以达到 75～86 分，但在对数据中心 ASN 和浏览器环境一致性较敏感的平台面前，机房属性或浏览器暴露的国内时区、WebRTC 痕迹仍会被标记为「IP 有风险」。',
+    q: '为什么 IP 纯净度拿了 80+ 分，Claude 依然提示「接口已连通 · 机房出口」？',
+    a: '因为我们故意将「IP 本身干不干净」与「AI 平台风控敏感度」拆开。一台没有滥用记录的云厂商机房 IP 纯净度可以达到 80～86 分（纯净 · 低风险），实测接口也能正常连通认证层；但它仍属于数据中心 ASN，比普通住宅家宽更容易触发人机验证，因此平台栏会如实标为「接口已连通 · 机房出口」。',
   },
   {
     q: '浏览器本地检测会上传我的指纹或国内 IP 吗？',
@@ -113,16 +113,16 @@ export default async function HomePage({ searchParams }: HomePageProps) {
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* Card 1: Five-tier legend synced directly from SCORING_TIERS */}
+          {/* Card 1: Six-tier purity & risk legend synced directly from SCORING_TIERS */}
           <article className="panel-surface p-5">
             <h3 className="font-serif-qc m-0 mb-2 text-[15.5px] font-bold">
-              五档分值速查（0–100，越高越干净）
+              六档纯净度与风控速查（纯净度 + 风控值 = 100）
             </h3>
             <p
               className="m-0 mb-3 text-[12.5px] leading-[1.68]"
               style={{ color: 'var(--ink-secondary)' }}
             >
-              总分只评估 IP 本身的黑名单、同网段邻居污染、匿名网络与类型属性，采用硬上限防止高危地址混出高分；每笔扣分都可在上方账单中核对具体来源。
+              纯净度越高越干净，对应风控值越低越安全；总分综合黑名单、同网段邻居污染、匿名网络与网络类型并设硬上限，每笔扣分均可在上方账单核对来源。
             </p>
             <div className="grid gap-1.5">
               {SCORING_TIERS.map((tier) => {
@@ -130,13 +130,38 @@ export default async function HomePage({ searchParams }: HomePageProps) {
                 return (
                   <div
                     key={tier.grade}
-                    className="grid grid-cols-[62px_68px_1fr] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12px]"
+                    className="flex flex-col gap-1 rounded-lg px-2.5 py-2 text-[12px] sm:grid sm:grid-cols-[118px_118px_1fr] sm:items-center sm:gap-2.5"
                     style={{ background: 'var(--bg-elevated)' }}
                   >
-                    <code className="font-mono-qc font-bold" style={{ color: visual.toneVar }}>
-                      {tier.range}
-                    </code>
-                    <strong style={{ color: 'var(--ink-primary)' }}>{tier.label}</strong>
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <code
+                        className="font-mono-qc tabular-nums-qc font-bold"
+                        style={{ color: visual.toneVar }}
+                      >
+                        {tier.range}
+                      </code>
+                      <span
+                        className="font-mono-qc tabular-nums-qc text-[10.5px]"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        风控 {tier.riskRange}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ background: visual.vividVar }}
+                      />
+                      <strong style={{ color: 'var(--ink-primary)' }}>{tier.label}</strong>
+                      {tier.riskLabel !== tier.label ? (
+                        <span
+                          className="text-[11px]"
+                          style={{ color: visual.toneVar }}
+                        >
+                          · {tier.riskLabel}
+                        </span>
+                      ) : null}
+                    </div>
                     <span style={{ color: 'var(--ink-secondary)' }}>{tier.description}</span>
                   </div>
                 );
@@ -147,15 +172,15 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           {/* Card 2: Practical Reading Guide (Concrete Example + Next Steps) */}
           <article className="panel-surface p-5">
             <h3 className="font-serif-qc m-0 mb-2 text-[15.5px] font-bold">
-              为什么干净云机房能拿 85 分，AI 平台仍标「IP 有风险」？
+              为什么干净云机房能拿 85 分，AI 平台会标「接口已连通 · 机房出口」？
             </h3>
             <p
               className="m-0 mb-2.5 text-[12.5px] leading-[1.7]"
               style={{ color: 'var(--ink-secondary)' }}
             >
               举个常见例子：一台刚开的 AWS / Google Cloud 主机本身没有恶意记录，纯净度分可以达到{' '}
-              <strong style={{ color: 'var(--ink-primary)' }}>85 分（纯净）</strong>
-              ；但它属于数据中心机房 ASN，在 Claude、ChatGPT、Gemini 的网络风控眼里依然比普通家宽更容易触发人机验证。因此我们故意把「IP 自身干不干净」和「AI 平台网络敏感度」拆开显示。
+              <strong style={{ color: 'var(--ink-primary)' }}>85 分（纯净 · 低风险）</strong>
+              ，且实测可直连官方接口；但它属于数据中心机房 ASN，在 Claude、ChatGPT、Gemini 的网络风控眼里依然比普通家宽更容易触发人机验证。因此我们故意把「IP 自身纯净度」和「AI 平台实测连通与出口属性」拆开显示，既不误报高危，也不隐瞒机房特征。
             </p>
             <p
               className="m-0 mb-2.5 text-[12.5px] leading-[1.7]"

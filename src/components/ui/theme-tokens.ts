@@ -6,11 +6,14 @@ import type {
 } from '@/types/ipqc';
 
 export interface TierVisualMeta {
-  tier: 0 | 1 | 2 | 3 | 4 | 5;
+  tier: 0 | 1 | 2 | 3 | 4 | 5 | 6;
   toneVar: string;
   bgVar: string;
   vividVar: string;
   gradeLabel: ScoreGradeLabel;
+  shortLabel: string;
+  riskLabel: string;
+  rangeLabel: string;
   stampMain: string;
   stampSub: string;
   shortDesc: string;
@@ -18,54 +21,82 @@ export interface TierVisualMeta {
 
 export const TIER_META: Record<ScoreGrade, TierVisualMeta> = {
   extremely_clean: {
+    tier: 6,
+    toneVar: 'var(--tone-tier6)',
+    bgVar: 'var(--tone-tier6-bg)',
+    vividVar: 'var(--vivid-tier6)',
+    gradeLabel: '极度纯净',
+    shortLabel: '极净',
+    riskLabel: '极低风险',
+    rangeLabel: '90–100',
+    stampMain: '极度纯净',
+    stampSub: 'IPQC CERTIFIED',
+    shortDesc: '干净住宅家宽或优质移动蜂窝，无异常记录',
+  },
+  clean: {
     tier: 5,
     toneVar: 'var(--tone-tier5)',
     bgVar: 'var(--tone-tier5-bg)',
     vividVar: 'var(--vivid-tier5)',
-    gradeLabel: '极度纯净',
-    stampMain: '极度纯净',
-    stampSub: 'IPQC CERTIFIED',
-    shortDesc: '典型住宅宽带或极低滥用优质段',
+    gradeLabel: '纯净',
+    shortLabel: '纯净',
+    riskLabel: '低风险',
+    rangeLabel: '80–89',
+    stampMain: '纯净通过',
+    stampSub: 'IPQC PASSED',
+    shortDesc: '干净企业云、Anycast 基础设施或合规私密转发',
   },
-  clean: {
+  moderate: {
     tier: 4,
     toneVar: 'var(--tone-tier4)',
     bgVar: 'var(--tone-tier4-bg)',
     vividVar: 'var(--vivid-tier4)',
-    gradeLabel: '纯净',
-    stampMain: '已质检',
-    stampSub: 'IPQC PASSED',
-    shortDesc: '无黑名单命中，干净机房或稳健线路',
+    gradeLabel: '中性',
+    shortLabel: '中性',
+    riskLabel: '轻度风控',
+    rangeLabel: '65–79',
+    stampMain: '中性可用',
+    stampSub: 'IPQC NEUTRAL',
+    shortDesc: '公共 VPS 机房、跨区广播或零星邻居波动，未命中黑名单',
   },
-  moderate: {
+  mild_risk: {
     tier: 3,
     toneVar: 'var(--tone-tier3)',
     bgVar: 'var(--tone-tier3-bg)',
     vividVar: 'var(--vivid-tier3)',
-    gradeLabel: '一般',
+    gradeLabel: '偏杂',
+    shortLabel: '偏杂',
+    riskLabel: '中度风控',
+    rangeLabel: '50–64',
     stampMain: '建议复核',
     stampSub: 'IPQC NOTICE',
-    shortDesc: '机房特征伴随轻度邻居污染或中继信号',
+    shortDesc: '高频代理承载网段、单源黑名单或同段轻度污染',
   },
   risky: {
     tier: 2,
     toneVar: 'var(--tone-tier2)',
     bgVar: 'var(--tone-tier2-bg)',
     vividVar: 'var(--vivid-tier2)',
-    gradeLabel: '有风险',
-    stampMain: '存在风险',
+    gradeLabel: '风险偏高',
+    shortLabel: '较高',
+    riskLabel: '高风险',
+    rangeLabel: '30–49',
+    stampMain: '风险偏高',
     stampSub: 'IPQC CAUTION',
-    shortDesc: '商业 VPN / 代理标记或同段多点命中黑名单',
+    shortDesc: '商业 VPN 出口、开放代理、多源黑名单或同段显著污染',
   },
   high_risk: {
     tier: 1,
     toneVar: 'var(--tone-tier1)',
     bgVar: 'var(--tone-tier1-bg)',
     vividVar: 'var(--vivid-tier1)',
-    gradeLabel: '高风险',
+    gradeLabel: '极高风险',
+    shortLabel: '极高',
+    riskLabel: '极高风险',
+    rangeLabel: '0–29',
     stampMain: '高危拦截',
     stampSub: 'IPQC HIGH RISK',
-    shortDesc: 'Tor 出口或高危黑名单命中，极易触发风控',
+    shortDesc: 'Tor 出口、Spamhaus DROP 或多源高危黑名单重度命中',
   },
   insufficient: {
     tier: 0,
@@ -73,6 +104,9 @@ export const TIER_META: Record<ScoreGrade, TierVisualMeta> = {
     bgVar: 'var(--tone-tier0-bg)',
     vividVar: 'var(--vivid-tier0)',
     gradeLabel: '证据不足',
+    shortLabel: '不足',
+    riskLabel: '暂不评估',
+    rangeLabel: '—',
     stampMain: '信息不足',
     stampSub: 'IPQC PENDING',
     shortDesc: '独立信号源不足，不强行输出总分',

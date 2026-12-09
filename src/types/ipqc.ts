@@ -12,18 +12,20 @@ export type IpVersion = 4 | 6;
 export type SignalSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
 
 /**
- * 纯净度 5 档 + 证据不足：
- * - 90-100: extremely_clean（极度纯净）
- * - 75-89:  clean（纯净）
- * - 50-74:  moderate（一般）
- * - 25-49:  risky（有风险）
- * - 0-24:   high_risk（高风险）
- * - null:   insufficient（证据不足）
+ * 纯净度 6 档 + 证据不足（对应风控值 riskScore = 100 - purityScore）：
+ * - 90–100 (风控 0–10):   extremely_clean（极度纯净 · 极低风险）
+ * - 80–89  (风控 11–20):  clean（纯净 · 低风险）
+ * - 65–79  (风控 21–35):  moderate（中性 · 轻度风控）
+ * - 50–64  (风控 36–50):  mild_risk（偏杂 · 中度风控）
+ * - 30–49  (风控 51–70):  risky（风险偏高 · 高风险）
+ * - 0–29   (风控 71–100): high_risk（极高风险 · 极高风险）
+ * - null   (风控 null):   insufficient（证据不足 · 暂不评估）
  */
 export type ScoreGrade =
   | 'extremely_clean'
   | 'clean'
   | 'moderate'
+  | 'mild_risk'
   | 'risky'
   | 'high_risk'
   | 'insufficient';
@@ -31,10 +33,14 @@ export type ScoreGrade =
 export type ScoreGradeLabel =
   | '极度纯净'
   | '纯净'
-  | '一般'
-  | '有风险'
-  | '高风险'
+  | '中性'
+  | '偏杂'
+  | '风险偏高'
+  | '极高风险'
   | '证据不足';
+
+/** 兼容历史缓存与旧版测试夹具中的五档旧标签（现行 6 档引擎仅输出 ScoreGradeLabel） */
+export type LegacyScoreGradeLabel = '一般' | '有风险' | '高风险';
 
 export type IpType =
   | 'residential'
@@ -91,8 +97,14 @@ export interface ScoreSummary {
   /** 0-100，证据不足时为 null */
   value: number | null;
   grade: ScoreGrade;
-  label: ScoreGradeLabel;
-  /** 面向 C 端的大白话短结论：干净 / 一般 / 有风险 / 高风险 / 证据不足 */
+  label: ScoreGradeLabel | LegacyScoreGradeLabel;
+  /** 风控值 0-100（越低越安全，等于 100 - value；证据不足或内网时为 null） */
+  riskScore?: number | null;
+  /** 对应 6 档风控定位：极低风险 / 低风险 / 轻度风控 / 中度风控 / 高风险 / 极高风险 / 暂不评估 */
+  riskLabel?: string;
+  /** 当前档位纯净度分数区间（如 '65–79'；证据不足时为 '—'） */
+  rangeLabel?: string;
+  /** 面向 C 端的大白话短结论：干净 / 中性 / 偏杂 / 风险偏高 / 极高风险 / 证据不足 */
   verdict: string;
   insufficientEvidence: boolean;
   /** 实际参与本次评估的独立信号/数据源数量 */

@@ -5,6 +5,8 @@ import { parseIp } from '@/lib/datasets/ip-utils';
 import { getDatasetStore, type OfflineLookupResult } from '@/lib/datasets/store';
 import {
   evaluateIpReport,
+  extractConciseScoreTags,
+  gradeFromScore,
   normalizeCityName,
   SCORING_CONSTANTS,
   SCORING_DATA_SOURCES,
@@ -508,7 +510,7 @@ describe('scoring engine unit rules', () => {
 
   it('keeps SCORING_RULES_TABLE / SCORING_CONSTANTS strictly aligned with live engine.ts deductions', () => {
     expect(SCORING_MODEL_VERSION).toBe('v1.3');
-    expect(SCORING_TIERS.length).toBe(5);
+    expect(SCORING_TIERS.length).toBe(6);
     expect(SCORING_DATA_SOURCES.length).toBeGreaterThanOrEqual(10);
 
     const byId = new Map(SCORING_RULES_TABLE.map((r) => [r.id, r]));
@@ -559,6 +561,236 @@ describe('scoring engine unit rules', () => {
     const ipsumItem = ipsumReport.score.breakdown.find((b) => b.id === 'ipsum_critical');
     expect(ipsumItem?.delta).toBe(byId.get('ipsum_critical')?.numericDelta);
     expect(ipsumItem?.cap).toBe(byId.get('ipsum_critical')?.numericCap);
+  });
+
+  it('maps all 6 purity tiers, exact score boundaries, and riskScore = 100 - value consistently', () => {
+    // 1. Validate SCORING_TIERS forms a contiguous 100 -> 0 partition with exact risk ranges
+    expect(SCORING_TIERS).toHaveLength(6);
+    expect(SCORING_TIERS[0].max).toBe(100);
+    expect(SCORING_TIERS[SCORING_TIERS.length - 1].min).toBe(0);
+    for (let i = 0; i < SCORING_TIERS.length; i++) {
+      const tier = SCORING_TIERS[i];
+      expect(tier.riskMin).toBe(100 - tier.max);
+      expect(tier.riskMax).toBe(100 - tier.min);
+      expect(tier.shortLabel.length).toBeLessThanOrEqual(4);
+      if (i > 0) {
+        expect(SCORING_TIERS[i - 1].min).toBe(tier.max + 1);
+      }
+    }
+
+    // 2. Boundary checks across every single tier transition
+    const cases: Array<{
+      score: number | null;
+      grade: string;
+      label: string;
+      riskScore: number | null;
+      riskLabel: string;
+      rangeLabel: string;
+    }> = [
+      { score: 100, grade: 'extremely_clean', label: '极度纯净', riskScore: 0, riskLabel: '极低风险', rangeLabel: '90–100' },
+      { score: 90, grade: 'extremely_clean', label: '极度纯净', riskScore: 10, riskLabel: '极低风险', rangeLabel: '90–100' },
+      { score: 89, grade: 'clean', label: '纯净', riskScore: 11, riskLabel: '低风险', rangeLabel: '80–89' },
+      { score: 80, grade: 'clean', label: '纯净', riskScore: 20, riskLabel: '低风险', rangeLabel: '80–89' },
+      { score: 79, grade: 'moderate', label: '中性', riskScore: 21, riskLabel: '轻度风控', rangeLabel: '65–79' },
+      { score: 72, grade: 'moderate', label: '中性', riskScore: 28, riskLabel: '轻度风控', rangeLabel: '65–79' },
+      { score: 65, grade: 'moderate', label: '中性', riskScore: 35, riskLabel: '轻度风控', rangeLabel: '65–79' },
+      { score: 64, grade: 'mild_risk', label: '偏杂', riskScore: 36, riskLabel: '中度风控', rangeLabel: '50–64' },
+      { score: 50, grade: 'mild_risk', label: '偏杂', riskScore: 50, riskLabel: '中度风控', rangeLabel: '50–64' },
+      { score: 49, grade: 'risky', label: '风险偏高', riskScore: 51, riskLabel: '高风险', rangeLabel: '30–49' },
+      { score: 30, grade: 'risky', label: '风险偏高', riskScore: 70, riskLabel: '高风险', rangeLabel: '30–49' },
+      { score: 29, grade: 'high_risk', label: '极高风险', riskScore: 71, riskLabel: '极高风险', rangeLabel: '0–29' },
+      { score: 0, grade: 'high_risk', label: '极高风险', riskScore: 100, riskLabel: '极高风险', rangeLabel: '0–29' },
+      { score: null, grade: 'insufficient', label: '证据不足', riskScore: null, riskLabel: '暂不评估', rangeLabel: '—' },
+    ];
+
+    for (const c of cases) {
+      const res = gradeFromScore(c.score);
+      expect(res.grade).toBe(c.grade);
+      expect(res.label).toBe(c.label);
+      expect(res.riskScore).toBe(c.riskScore);
+      expect(res.riskLabel).toBe(c.riskLabel);
+      expect(res.rangeLabel).toBe(c.rangeLabel);
+    }
+
+    // 3. Verify evaluateIpReport emits riskScore/riskLabel/rangeLabel for valid, private, and insufficient reports
+    const cleanRes = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: makeOffline(),
+    });
+    expect(cleanRes.score.riskScore).toBe(0);
+    expect(cleanRes.score.riskLabel).toBe('极低风险');
+    expect(cleanRes.score.rangeLabel).toBe('90–100');
+
+    const privRes = evaluateIpReport({
+      parsed: parseIp('10.0.0.1')!,
+      offline: makeOffline({ datasetsLoaded: false }),
+    });
+    expect(privRes.score.value).toBeNull();
+    expect(privRes.score.riskScore).toBeNull();
+    expect(privRes.score.riskLabel).toBe('暂不评估');
+    expect(privRes.score.rangeLabel).toBe('—');
+  });
+
+  it('deduplicates and compresses gauge summary tags to <= 2 items, each <= 10 chars', () => {
+    // BandwagonHost (AS25820, dirty VPS + broadcast): score 72 (100 - 15 - 8 - 5)
+    const bwhReport = evaluateIpReport({
+      parsed: parseIp('203.0.113.16')!,
+      offline: makeOffline({
+        asn: {
+          asn: 25820,
+          org: 'IT7 Networks Inc',
+          country: 'CA',
+          category: 'hosting',
+          networkRole: null,
+          handle: null,
+          domain: null,
+          pollutionRate: 0.001,
+          flaggedIps: 5,
+          totalIpv4: 50_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'US', region: 'California', city: 'Los Angeles', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'US',
+        registeredCountry: 'CA',
+        cloud: {
+          matched: true,
+          provider: 'IT7 Networks',
+          isDatacenter: true,
+          isCdnEdge: false,
+          isRelay: false,
+          isVpn: false,
+        },
+      }),
+    });
+    expect(bwhReport.score.value).toBe(72);
+    expect(bwhReport.score.grade).toBe('moderate');
+    expect(bwhReport.score.label).toBe('中性');
+    expect(bwhReport.score.riskScore).toBe(28);
+    expect(bwhReport.score.riskLabel).toBe('轻度风控');
+    expect(bwhReport.score.rangeLabel).toBe('65–79');
+
+    const bwhTags = extractConciseScoreTags(bwhReport);
+    expect(bwhTags).toEqual(['公共 VPS 机房', '跨区广播']);
+    for (const t of bwhTags) {
+      expect(t.length).toBeLessThanOrEqual(10);
+      expect(t).not.toContain('IT7');
+      expect(t).not.toContain('BandwagonHost');
+    }
+
+    // Clean residential -> ['住宅家宽', '未见黑名单']
+    const resReport = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: makeOffline(),
+    });
+    const resTags = extractConciseScoreTags(resReport);
+    expect(resTags).toEqual(['住宅家宽', '未见黑名单']);
+    resTags.forEach((t) => expect(t.length).toBeLessThanOrEqual(10));
+
+    // Clean Anycast 8.8.8.8 -> ['Anycast 节点', '未见黑名单']
+    const anycastReport = evaluateIpReport({
+      parsed: parseIp('8.8.8.8')!,
+      offline: makeOffline({
+        asn: {
+          asn: 15169,
+          org: 'Google LLC',
+          country: 'US',
+          category: 'hosting',
+          networkRole: null,
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 10_000_000,
+          inAsnDrop: false,
+        },
+        cloud: {
+          matched: true,
+          provider: 'Google',
+          isDatacenter: true,
+          isCdnEdge: true,
+          isRelay: false,
+          isVpn: false,
+        },
+      }),
+    });
+    expect(anycastReport.score.value).toBe(85);
+    expect(anycastReport.score.grade).toBe('clean');
+    expect(anycastReport.score.riskScore).toBe(15);
+    expect(extractConciseScoreTags(anycastReport)).toEqual(['Anycast 节点', '未见黑名单']);
+
+    // Multi-blacklist + dirty VPS -> deduplicated to 2 concise tags
+    const dirtyReport = evaluateIpReport({
+      parsed: parseIp('167.99.98.129')!,
+      offline: makeOffline({
+        asn: {
+          asn: 14061,
+          org: 'DigitalOcean, LLC',
+          country: 'US',
+          category: 'hosting',
+          networkRole: null,
+          handle: null,
+          domain: null,
+          pollutionRate: 0.0038,
+          flaggedIps: 5000,
+          totalIpv4: 2_000_000,
+          inAsnDrop: false,
+        },
+        risk: {
+          ipsumHits: 7,
+          inBitwire: true,
+          inBitwireInbound: false,
+          isTorExit: false,
+          isBotProxy: false,
+          inSpamhausDrop: false,
+        },
+        cloud: {
+          matched: true,
+          provider: 'DigitalOcean',
+          isDatacenter: true,
+          isCdnEdge: false,
+          isRelay: false,
+          isVpn: false,
+        },
+      }),
+      online: {
+        source: 'Cloudflare DoH DNSBL',
+        fetchedAt: '2026-12-08T00:00:00Z',
+        dnsblHits: ['Blocklist.de', 'S5H'],
+        dnsblChecked: 5,
+      },
+    });
+    const dirtyTags = extractConciseScoreTags(dirtyReport);
+    expect(dirtyTags).toHaveLength(2);
+    expect(dirtyTags).toEqual(['多源黑名单', '公共 VPS 机房']);
+    dirtyTags.forEach((t) => expect(t.length).toBeLessThanOrEqual(10));
+
+    // Tor exit + heavy neighbor -> ['Tor 出口', '同段重度污染']
+    const torReport = evaluateIpReport({
+      parsed: parseIp('204.8.96.141')!,
+      offline: makeOffline({
+        risk: {
+          ipsumHits: 2,
+          inBitwire: false,
+          inBitwireInbound: false,
+          isTorExit: true,
+          isBotProxy: false,
+          inSpamhausDrop: false,
+        },
+        neighbor24: { cidr24: '204.8.96.0/24', flaggedCount: 100, highConfidenceCount: 50 },
+      }),
+    });
+    const torTags = extractConciseScoreTags(torReport);
+    expect(torTags).toHaveLength(2);
+    expect(torTags[0]).toBe('Tor 出口');
+    expect(torTags[1]).toBe('同段重度污染');
+    torTags.forEach((t) => expect(t.length).toBeLessThanOrEqual(10));
+
+    // Private IP -> ['内网/保留地址']
+    const privReport = evaluateIpReport({
+      parsed: parseIp('192.168.1.1')!,
+      offline: makeOffline({ datasetsLoaded: false }),
+    });
+    expect(extractConciseScoreTags(privReport)).toEqual(['内网/保留地址']);
   });
 });
 

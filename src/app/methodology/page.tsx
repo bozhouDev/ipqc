@@ -88,7 +88,7 @@ export default function MethodologyPage() {
                   className="m-0 mt-1 text-[12.5px] leading-[1.6]"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
-                  「IP 纯净度分」「浏览器与分流环境」「AI 平台网络层状态」独立评估。干净云机房纯净度可达 85 分，但在 AI 平台栏仍如实标为「IP 有风险」。
+                  「IP 纯净度分」「浏览器与分流环境」「AI 平台网络层状态」独立评估。干净云机房纯净度可达 85 分（纯净 · 低风险），在 AI 平台栏会如实提示「接口已连通 · 机房出口」。
                 </p>
               </div>
               <div
@@ -118,32 +118,53 @@ export default function MethodologyPage() {
             </div>
           </section>
 
-          {/* 2. Five-Tier Scale (Single Source of Truth) */}
+          {/* 2. Six-Tier Scale (Single Source of Truth) */}
           <section className="panel-surface p-5 sm:p-6">
-            <h2 className="font-serif-qc m-0 mb-3 text-[18px] font-bold">二、五档纯净度分级</h2>
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-serif-qc m-0 text-[18px] font-bold">
+                二、六档纯净度与风控值对照
+              </h2>
+              <span className="font-mono-qc text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                风控值 = 100 − 纯净度（越低越安全）
+              </span>
+            </div>
             <div className="space-y-2">
               {SCORING_TIERS.map((tier) => {
                 const visual = getTierMeta(tier.grade);
                 return (
                   <div
                     key={tier.grade}
-                    className="flex flex-wrap items-center gap-3 rounded-[10px] border px-3.5 py-2.5 text-[12.5px]"
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[10px] border px-3.5 py-2.5 text-[12.5px]"
                     style={{
                       borderColor: 'var(--border-default)',
                       background: 'var(--bg-elevated)',
                     }}
                   >
                     <code
-                      className="font-mono-qc w-[78px] font-bold"
+                      className="font-mono-qc tabular-nums-qc w-[66px] font-bold"
                       style={{ color: visual.toneVar }}
                     >
                       {tier.range}
                     </code>
+                    <code
+                      className="font-mono-qc tabular-nums-qc w-[86px] text-[11.5px]"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      风控 {tier.riskRange}
+                    </code>
                     <span
-                      className="rounded-full px-2.5 py-0.5 text-[11.5px] font-bold"
+                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-bold"
                       style={{ background: visual.bgVar, color: visual.toneVar }}
                     >
-                      {tier.label}
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ background: visual.vividVar }}
+                      />
+                      <span>
+                        {tier.riskLabel !== tier.label
+                          ? `${tier.label} · ${tier.riskLabel}`
+                          : tier.label}
+                      </span>
                     </span>
                     <span className="min-w-[220px] flex-1" style={{ color: 'var(--ink-secondary)' }}>
                       {tier.description}
