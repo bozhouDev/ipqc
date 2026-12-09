@@ -18,6 +18,8 @@ import {
 import { resolveDnsProviderName } from '@/lib/probes/dns';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
 import type {
+  DnsResolverInfo,
+  EgressReport,
   FeedbackPlatform,
   FullScanState,
   ScoreBreakdownItem,
@@ -46,6 +48,387 @@ function formatCacheLabel(cacheStatus?: string): string {
   if (cacheStatus === 'hit') return '已缓存';
   if (cacheStatus === 'stale') return '后台刷新中';
   return '实时核验';
+}
+
+export interface EgressHeaderStatsInput {
+  reachableCount: number;
+  comparableIpv4Count: number;
+  comparableIpv6Count: number;
+  connectivityOnlyCount: number;
+  primaryVersion?: 4 | 6 | null;
+}
+
+export function formatEgressHeaderStats(stats: EgressHeaderStatsInput): string {
+  const primaryIsV6 =
+    stats.primaryVersion === 6 ||
+    (stats.primaryVersion !== 4 &&
+      stats.comparableIpv4Count === 0 &&
+      stats.comparableIpv6Count > 0);
+  const comparableCount = primaryIsV6
+    ? stats.comparableIpv6Count
+    : stats.comparableIpv4Count;
+  const otherFamilyNote = primaryIsV6
+    ? stats.comparableIpv4Count > 0
+      ? `（另含 IPv4 ${stats.comparableIpv4Count} 站）`
+      : ''
+    : stats.comparableIpv6Count > 0
+      ? `（另含 IPv6 ${stats.comparableIpv6Count} 站）`
+      : '';
+  const connectivityNote =
+    stats.connectivityOnlyCount > 0
+      ? ` · 仅测连通 ${stats.connectivityOnlyCount} 站`
+      : '';
+
+  return `可达 ${stats.reachableCount} 站 · 可比对同族 IP ${comparableCount} 站${otherFamilyNote}${connectivityNote}`;
+}
+
+export interface EgressComparisonPanelProps {
+  egress: EgressReport | null | undefined;
+  reportIp?: string | null;
+  reportVersion?: 4 | 6 | null;
+  maskIp: boolean;
+  filter: DetailFilter;
+  mounted: boolean;
+  webrtcLeakedIps?: string[];
+  dnsResolvers?: DnsResolverInfo[];
+}
+
+export function EgressComparisonPanel({
+  egress,
+  reportIp,
+  reportVersion,
+  maskIp,
+  filter,
+  mounted,
+  webrtcLeakedIps,
+  dnsResolvers,
+}: EgressComparisonPanelProps) {
+  const egressEndpoints = egress?.endpoints ?? [];
+  const hasSplitRouting = Boolean(egress?.splitRoutingDetected);
+
+  const reachableCount =
+    egress?.reachableCount ?? egressEndpoints.filter((ep) => ep.reachable).length;
+  const connectivityOnlyCount =
+    egress?.connectivityOnlyCount ??
+    egressEndpoints.filter((ep) => ep.reachable && ep.echoesIp === false).length;
+  const comparableIpv4Count =
+    egress?.comparableIpv4Count ??
+    egressEndpoints.filter(
+      (ep) => ep.reachable && ep.echoesIp !== false && Boolean(ep.ip && !ep.ip.includes(':')),
+    ).length;
+  const comparableIpv6Count =
+    egress?.comparableIpv6Count ??
+    egressEndpoints.filter(
+      (ep) => ep.reachable && ep.echoesIp !== false && Boolean(ep.ip && ep.ip.includes(':')),
+    ).length;
+
+  const primaryVersion =
+    reportVersion ?? (reportIp ? (reportIp.includes(':') ? 6 : 4) : null);
+  const headerStatsText =
+    mounted && egressEndpoints.length > 0
+      ? formatEgressHeaderStats({
+          reachableCount,
+          comparableIpv4Count,
+          comparableIpv6Count,
+          connectivityOnlyCount,
+          primaryVersion,
+        })
+      : '全程通过域名请求，反映真实分流落点';
+
+  const primaryIsV6 = primaryVersion === 6;
+
+  return (
+    <div className="panel-surface mt-3.5 overflow-hidden">
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
+        style={{
+          borderColor: 'var(--border-default)',
+          background: 'var(--bg-elevated)',
+        }}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="m-0 text-[13.5px] font-semibold">
+            谁看到了你哪个地址 · 多站出口分流对照
+          </h3>
+          {hasSplitRouting ? (
+            <span
+              className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+              style={{
+                background: 'var(--tone-warn-bg)',
+                color: 'var(--tone-warn)',
+              }}
+            >
+              部分站点出口不同
+            </span>
+          ) : null}
+        </div>
+        <span
+          data-nosnippet
+          className="font-mono-qc text-[11px]"
+          style={{ color: 'var(--ink-muted)' }}
+        >
+          {headerStatsText}
+        </span>
+      </div>
+
+      {mounted && egressEndpoints.length > 0 ? (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-[12px]">
+            <thead>
+              <tr
+                className="border-b text-left text-[11px]"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-subtle)',
+                  color: 'var(--ink-muted)',
+                }}
+              >
+                <th className="px-4 py-2 font-semibold">谁观察到</th>
+                <th className="px-4 py-2 font-semibold">观察结果</th>
+                <th className="px-4 py-2 text-right font-semibold whitespace-nowrap">
+                  与本站是否相同
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {/* Group A: Website HTTP Echoes & Connectivity Probes (ALL endpoints rendered, zero .slice truncation!) */}
+              {egressEndpoints
+                .filter((ep) => {
+                  if (filter !== 'issues') return true;
+                  if (ep.echoesIp === false) return false;
+                  const epIsV6 = ep.category === 'ipv6' || Boolean(ep.ip?.includes(':'));
+                  const sameFamily = Boolean(reportIp && epIsV6 === primaryIsV6);
+                  const diffFromPrimary = Boolean(
+                    ep.ip && reportIp && sameFamily && ep.ip !== reportIp,
+                  );
+                  return diffFromPrimary && ep.category !== 'china';
+                })
+                .map((ep) => {
+                  const isConnectivityOnly = ep.echoesIp === false;
+                  const isChinaEndpoint = ep.category === 'china';
+                  const isIpv6Endpoint = ep.category === 'ipv6' || Boolean(ep.ip?.includes(':'));
+                  const sameFamilyAsPrimary = Boolean(
+                    ep.ip && reportIp && isIpv6Endpoint === primaryIsV6,
+                  );
+                  const isSameAsPrimary = Boolean(
+                    !isConnectivityOnly && sameFamilyAsPrimary && ep.ip === reportIp,
+                  );
+                  const isOverseasSplit = Boolean(
+                    !isConnectivityOnly &&
+                      sameFamilyAsPrimary &&
+                      ep.ip &&
+                      reportIp &&
+                      ep.ip !== reportIp &&
+                      !isChinaEndpoint,
+                  );
+
+                  let relationLabel = '未测得';
+                  let relationStyle = {
+                    background: 'var(--tone-neutral-bg)',
+                    color: 'var(--tone-neutral)',
+                  };
+
+                  if (isConnectivityOnly) {
+                    relationLabel = ep.reachable ? '仅测连通（无 IP 回显）' : '连接超时';
+                  } else if (ep.ip) {
+                    if (isSameAsPrimary) {
+                      relationLabel = '与本站相同';
+                      relationStyle = {
+                        background: 'var(--tone-ok-bg)',
+                        color: 'var(--tone-ok)',
+                      };
+                    } else if (isChinaEndpoint) {
+                      relationLabel = '国内直连（常见分流）';
+                      relationStyle = {
+                        background: 'var(--tone-neutral-bg)',
+                        color: 'var(--tone-neutral)',
+                      };
+                    } else if (!sameFamilyAsPrimary && isIpv6Endpoint) {
+                      relationLabel = 'IPv6 双栈地址';
+                      relationStyle = {
+                        background: 'var(--tone-warn-bg)',
+                        color: 'var(--tone-warn)',
+                      };
+                    } else if (!sameFamilyAsPrimary && !isIpv6Endpoint) {
+                      relationLabel = 'IPv4 通道地址';
+                    } else if (isOverseasSplit) {
+                      relationLabel = '出口不同';
+                      relationStyle = {
+                        background: 'var(--tone-warn-bg)',
+                        color: 'var(--tone-warn)',
+                      };
+                    } else {
+                      relationLabel = '已观测';
+                    }
+                  }
+
+                  return (
+                    <tr
+                      key={ep.id}
+                      className="border-t"
+                      style={{ borderColor: 'var(--border-hairline)' }}
+                    >
+                      <td
+                        className="px-4 py-2 font-medium whitespace-nowrap"
+                        style={{ color: 'var(--ink-primary)' }}
+                      >
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>{ep.label}</span>
+                          {isConnectivityOnly ? (
+                            <span
+                              className="rounded-full px-1.5 py-[1px] text-[10px] font-medium"
+                              style={{
+                                background: 'var(--tone-neutral-bg)',
+                                color: 'var(--tone-neutral)',
+                              }}
+                            >
+                              仅测连通
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2" data-nosnippet>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span
+                            className="font-mono-qc font-semibold"
+                            style={{
+                              color: isConnectivityOnly
+                                ? ep.reachable
+                                  ? 'var(--tone-ok)'
+                                  : 'var(--ink-muted)'
+                                : ep.ip
+                                  ? 'var(--ink-primary)'
+                                  : 'var(--ink-muted)',
+                            }}
+                          >
+                            {isConnectivityOnly
+                              ? ep.reachable
+                                ? '可连通'
+                                : '未连通'
+                              : ep.ip
+                                ? formatDisplayIp(ep.ip, maskIp)
+                                : '测不到'}
+                          </span>
+                          {ep.country ? (
+                            <span style={{ color: 'var(--ink-secondary)' }}>
+                              {countryCodeToFlag(ep.country)}{' '}
+                              {countryCodeToZhName(ep.country)}
+                              {ep.colo ? ` · ${ep.colo}` : ''}
+                            </span>
+                          ) : ep.note ? (
+                            <span style={{ color: 'var(--ink-muted)' }}>{ep.note}</span>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
+                        <span
+                          className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-semibold"
+                          style={relationStyle}
+                        >
+                          {relationLabel}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+
+              {/* Group B: WebRTC extra public IP row (clearly separated channel) */}
+              {webrtcLeakedIps && webrtcLeakedIps.length > 0 ? (
+                <tr
+                  className="border-t"
+                  style={{
+                    borderColor: 'var(--border-default)',
+                    background: 'var(--bg-elevated)',
+                  }}
+                >
+                  <td
+                    className="px-4 py-2 font-medium whitespace-nowrap"
+                    style={{ color: 'var(--ink-primary)' }}
+                  >
+                    WebRTC 通道
+                  </td>
+                  <td className="font-mono-qc px-4 py-2 font-semibold" data-nosnippet>
+                    {webrtcLeakedIps.map((ip) => formatDisplayIp(ip, maskIp)).join(' · ')}
+                  </td>
+                  <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
+                    <span
+                      className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-semibold"
+                      style={{
+                        background: 'var(--tone-warn-bg)',
+                        color: 'var(--tone-warn)',
+                      }}
+                    >
+                      额外公网候选
+                    </span>
+                  </td>
+                </tr>
+              ) : null}
+
+              {/* Group C: DNS resolver row (explicitly labeled as recursive server, never user's IP) */}
+              {filter !== 'issues' && dnsResolvers && dnsResolvers.length > 0 ? (
+                <tr
+                  className="border-t"
+                  style={{
+                    borderColor: 'var(--border-default)',
+                    background: 'var(--bg-elevated)',
+                  }}
+                >
+                  <td
+                    className="px-4 py-2 font-medium whitespace-nowrap"
+                    style={{ color: 'var(--ink-secondary)' }}
+                  >
+                    DNS 递归服务器
+                  </td>
+                  <td className="px-4 py-2" data-nosnippet>
+                    <span className="font-mono-qc font-medium">
+                      {dnsResolvers
+                        .slice(0, 2)
+                        .map(
+                          (r) =>
+                            `${resolveDnsProviderName(r)} (${formatDisplayIp(r.ip, maskIp)})${r.country ? ` · ${countryCodeToZhName(r.country)}` : ''}`,
+                        )
+                        .join(' / ')}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
+                    <span
+                      className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-medium"
+                      style={{
+                        background: 'var(--tone-neutral-bg)',
+                        color: 'var(--tone-neutral)',
+                      }}
+                    >
+                      解析服务器（非本机出口）
+                    </span>
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div
+          className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-4"
+          aria-hidden="true"
+          data-nosnippet
+        >
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              className="rounded-lg border px-3 py-2"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-default)',
+              }}
+            >
+              <div className="skeleton-shimmer h-3 w-16 rounded" />
+              <div className="skeleton-shimmer mt-2 h-4 w-24 rounded" />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function DetailsSection({
@@ -226,7 +609,7 @@ export function DetailsSection({
     maskIp,
   ]);
 
-  // All egress endpoints (NEVER .slice(0, 6)! Render all 9 endpoints cleanly grouped)
+  // All egress endpoints (NEVER .slice(0, 6)! Render all probed endpoints cleanly)
   const egressEndpoints = useMemo(
     () => scanState.egress?.data?.endpoints ?? [],
     [scanState.egress],
@@ -920,261 +1303,16 @@ export function DetailsSection({
 
           {/* 3. Multi-Site Egress Comparison Table ("谁看到了你哪个地址" — ALL endpoints, never truncated!) */}
           {showEgressTable ? (
-            <div className="panel-surface mt-3.5 overflow-hidden">
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
-                style={{
-                  borderColor: 'var(--border-default)',
-                  background: 'var(--bg-elevated)',
-                }}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="m-0 text-[13.5px] font-semibold">
-                    谁看到了你哪个地址 · 多站出口分流对照
-                  </h3>
-                  {hasSplitRouting ? (
-                    <span
-                      className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
-                      style={{
-                        background: 'var(--tone-warn-bg)',
-                        color: 'var(--tone-warn)',
-                      }}
-                    >
-                      部分站点出口不同
-                    </span>
-                  ) : null}
-                </div>
-                <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                  全程通过域名请求，反映真实分流落点
-                </span>
-              </div>
-
-              {mounted && egressEndpoints.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-[12px]">
-                    <thead>
-                      <tr
-                        className="border-b text-left text-[11px]"
-                        style={{
-                          borderColor: 'var(--border-default)',
-                          background: 'var(--bg-subtle)',
-                          color: 'var(--ink-muted)',
-                        }}
-                      >
-                        <th className="px-4 py-2 font-semibold">谁观察到</th>
-                        <th className="px-4 py-2 font-semibold">观察结果</th>
-                        <th className="px-4 py-2 text-right font-semibold whitespace-nowrap">
-                          与本站是否相同
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {/* Group A: Website HTTP Echoes (ALL endpoints rendered, zero .slice(0,6)!) */}
-                      {egressEndpoints
-                        .filter((ep) => {
-                          if (filter !== 'issues') return true;
-                          // In 'issues' filter, keep differing overseas endpoints + china summary if split
-                          const diffFromPrimary = Boolean(
-                            ep.ip && report?.ip && ep.ip !== report.ip,
-                          );
-                          return diffFromPrimary && ep.category !== 'china';
-                        })
-                        .map((ep) => {
-                          const isSameAsPrimary = Boolean(
-                            ep.ip && report?.ip && ep.ip === report.ip,
-                          );
-                          const isChinaEndpoint = ep.category === 'china';
-                          const isIpv6Endpoint = ep.category === 'ipv6' || Boolean(ep.ip?.includes(':'));
-                          const isOverseasSplit = Boolean(
-                            ep.ip &&
-                              report?.ip &&
-                              ep.ip !== report.ip &&
-                              !isChinaEndpoint &&
-                              !isIpv6Endpoint,
-                          );
-
-                          let relationLabel = '未测得';
-                          let relationStyle = {
-                            background: 'var(--tone-neutral-bg)',
-                            color: 'var(--tone-neutral)',
-                          };
-
-                          if (ep.ip) {
-                            if (isSameAsPrimary) {
-                              relationLabel = '与本站相同';
-                              relationStyle = {
-                                background: 'var(--tone-ok-bg)',
-                                color: 'var(--tone-ok)',
-                              };
-                            } else if (isChinaEndpoint) {
-                              relationLabel = '国内直连（常见分流）';
-                              relationStyle = {
-                                background: 'var(--tone-neutral-bg)',
-                                color: 'var(--tone-neutral)',
-                              };
-                            } else if (isIpv6Endpoint) {
-                              relationLabel = 'IPv6 双栈地址';
-                              relationStyle = {
-                                background: 'var(--tone-warn-bg)',
-                                color: 'var(--tone-warn)',
-                              };
-                            } else if (isOverseasSplit) {
-                              relationLabel = '出口不同';
-                              relationStyle = {
-                                background: 'var(--tone-warn-bg)',
-                                color: 'var(--tone-warn)',
-                              };
-                            } else {
-                              relationLabel = '已观测';
-                            }
-                          }
-
-                          return (
-                            <tr
-                              key={ep.id}
-                              className="border-t"
-                              style={{ borderColor: 'var(--border-hairline)' }}
-                            >
-                              <td
-                                className="px-4 py-2 font-medium whitespace-nowrap"
-                                style={{ color: 'var(--ink-primary)' }}
-                              >
-                                {ep.label}
-                              </td>
-                              <td className="px-4 py-2" data-nosnippet>
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  <span
-                                    className="font-mono-qc font-semibold"
-                                    style={{
-                                      color: ep.ip ? 'var(--ink-primary)' : 'var(--ink-muted)',
-                                    }}
-                                  >
-                                    {ep.ip ? formatDisplayIp(ep.ip, maskIp) : '测不到'}
-                                  </span>
-                                  {ep.country ? (
-                                    <span style={{ color: 'var(--ink-secondary)' }}>
-                                      {countryCodeToFlag(ep.country)}{' '}
-                                      {countryCodeToZhName(ep.country)}
-                                      {ep.colo ? ` · ${ep.colo}` : ''}
-                                    </span>
-                                  ) : ep.note ? (
-                                    <span style={{ color: 'var(--ink-muted)' }}>{ep.note}</span>
-                                  ) : null}
-                                </div>
-                              </td>
-                              <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
-                                <span
-                                  className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-semibold"
-                                  style={relationStyle}
-                                >
-                                  {relationLabel}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })}
-
-                      {/* Group B: WebRTC extra public IP row (clearly separated channel) */}
-                      {scanState.webrtc?.data?.leakedIps &&
-                      scanState.webrtc.data.leakedIps.length > 0 ? (
-                        <tr
-                          className="border-t"
-                          style={{
-                            borderColor: 'var(--border-default)',
-                            background: 'var(--bg-elevated)',
-                          }}
-                        >
-                          <td
-                            className="px-4 py-2 font-medium whitespace-nowrap"
-                            style={{ color: 'var(--ink-primary)' }}
-                          >
-                            WebRTC 通道
-                          </td>
-                          <td className="font-mono-qc px-4 py-2 font-semibold" data-nosnippet>
-                            {scanState.webrtc.data.leakedIps
-                              .map((ip) => formatDisplayIp(ip, maskIp))
-                              .join(' · ')}
-                          </td>
-                          <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
-                            <span
-                              className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-semibold"
-                              style={{
-                                background: 'var(--tone-warn-bg)',
-                                color: 'var(--tone-warn)',
-                              }}
-                            >
-                              额外公网候选
-                            </span>
-                          </td>
-                        </tr>
-                      ) : null}
-
-                      {/* Group C: DNS resolver row (explicitly labeled as recursive server, never user's IP) */}
-                      {filter !== 'issues' &&
-                      scanState.dns?.data?.resolvers &&
-                      scanState.dns.data.resolvers.length > 0 ? (
-                        <tr
-                          className="border-t"
-                          style={{
-                            borderColor: 'var(--border-default)',
-                            background: 'var(--bg-elevated)',
-                          }}
-                        >
-                          <td
-                            className="px-4 py-2 font-medium whitespace-nowrap"
-                            style={{ color: 'var(--ink-secondary)' }}
-                          >
-                            DNS 递归服务器
-                          </td>
-                          <td className="px-4 py-2" data-nosnippet>
-                            <span className="font-mono-qc font-medium">
-                              {scanState.dns.data.resolvers
-                                .slice(0, 2)
-                                .map(
-                                  (r) =>
-                                    `${resolveDnsProviderName(r)} (${formatDisplayIp(r.ip, maskIp)})${r.country ? ` · ${countryCodeToZhName(r.country)}` : ''}`,
-                                )
-                                .join(' / ')}
-                            </span>
-                          </td>
-                          <td className="px-4 py-2 text-right whitespace-nowrap" data-nosnippet>
-                            <span
-                              className="inline-flex rounded-full px-2 py-[2px] text-[11px] font-medium"
-                              style={{
-                                background: 'var(--tone-neutral-bg)',
-                                color: 'var(--tone-neutral)',
-                              }}
-                            >
-                              解析服务器（非本机出口）
-                            </span>
-                          </td>
-                        </tr>
-                      ) : null}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div
-                  className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-4"
-                  aria-hidden="true"
-                  data-nosnippet
-                >
-                  {[0, 1, 2, 3].map((idx) => (
-                    <div
-                      key={idx}
-                      className="rounded-lg border px-3 py-2"
-                      style={{
-                        background: 'var(--bg-elevated)',
-                        borderColor: 'var(--border-default)',
-                      }}
-                    >
-                      <div className="skeleton-shimmer h-3 w-16 rounded" />
-                      <div className="skeleton-shimmer mt-2 h-4 w-24 rounded" />
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <EgressComparisonPanel
+              egress={scanState.egress?.data}
+              reportIp={report?.ip}
+              reportVersion={report?.version}
+              maskIp={maskIp}
+              filter={filter}
+              mounted={mounted}
+              webrtcLeakedIps={scanState.webrtc?.data?.leakedIps}
+              dnsResolvers={scanState.dns?.data?.resolvers}
+            />
           ) : null}
         </>
       ) : null}

@@ -24,6 +24,7 @@ import {
   fetchWithTimeout,
   identifyIpv6ProviderHint,
   isPublicIp,
+  isValidIp,
   isValidIpv4,
   isValidIpv6,
   normalizeCountryCode,
@@ -386,6 +387,7 @@ async function fetchIpv4Domain(
           category: 'ipv4',
           ip,
           reachable: true,
+          echoesIp: true,
           status: 'ok',
           latencyMs,
           source: candidate.name,
@@ -403,6 +405,7 @@ async function fetchIpv4Domain(
     category: 'ipv4',
     ip: null,
     reachable: false,
+    echoesIp: true,
     status: 'unknown',
     latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
     source: 'ipv4.icanhazip.com / api4.ipify.org',
@@ -459,6 +462,7 @@ async function fetchIpv6Domain(
       ip: winner.ip,
       country: hint?.countryCode ?? null,
       reachable: true,
+      echoesIp: true,
       status: 'ok',
       latencyMs: winner.latencyMs,
       source: winner.source,
@@ -471,6 +475,7 @@ async function fetchIpv6Domain(
       category: 'ipv6',
       ip: null,
       reachable: false,
+      echoesIp: true,
       status: 'unknown',
       latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
       source: 'ipv6.icanhazip.com / api6.ipify.org',
@@ -509,6 +514,7 @@ async function fetchCfTraceEndpoint(
           category: config.category,
           ip: null,
           reachable: false,
+          echoesIp: true,
           status: 'unknown',
           latencyMs,
           source: config.source,
@@ -528,6 +534,7 @@ async function fetchCfTraceEndpoint(
         country: parsed.loc,
         colo: parsed.colo,
         reachable: Boolean(parsed.ip),
+        echoesIp: true,
         status: parsed.ip ? 'ok' : 'unknown',
         latencyMs,
         source: config.source,
@@ -543,12 +550,228 @@ async function fetchCfTraceEndpoint(
         category: config.category,
         ip: null,
         reachable: false,
+        echoesIp: true,
         status: 'unknown',
         latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
         source: config.source,
         note: '请求超时或网络不可达',
       },
       trace: null,
+    };
+  }
+}
+
+interface VerifiedCfTraceProbeConfig {
+  id: string;
+  label: string;
+  category: EgressEndpointResult['category'];
+  url: string;
+  source: string;
+}
+
+interface VerifiedJsonIpProbeConfig {
+  id: string;
+  label: string;
+  category: EgressEndpointResult['category'];
+  url: string;
+  source: string;
+  note?: string;
+}
+
+const VERIFIED_CF_TRACE_PROBES: VerifiedCfTraceProbeConfig[] = [
+  {
+    id: 'claude',
+    label: 'Claude',
+    category: 'ai',
+    url: 'https://claude.ai/cdn-cgi/trace',
+    source: 'claude.ai/cdn-cgi/trace',
+  },
+  {
+    id: 'chatgpt',
+    label: 'ChatGPT',
+    category: 'ai',
+    url: 'https://chatgpt.com/cdn-cgi/trace',
+    source: 'chatgpt.com/cdn-cgi/trace',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic 官网',
+    category: 'ai',
+    url: 'https://www.anthropic.com/cdn-cgi/trace',
+    source: 'www.anthropic.com/cdn-cgi/trace',
+  },
+  {
+    id: 'claude_com',
+    label: 'Claude.com',
+    category: 'ai',
+    url: 'https://claude.com/cdn-cgi/trace',
+    source: 'claude.com/cdn-cgi/trace',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI 官网',
+    category: 'ai',
+    url: 'https://openai.com/cdn-cgi/trace',
+    source: 'openai.com/cdn-cgi/trace',
+  },
+  {
+    id: 'perplexity',
+    label: 'Perplexity',
+    category: 'ai',
+    url: 'https://www.perplexity.ai/cdn-cgi/trace',
+    source: 'www.perplexity.ai/cdn-cgi/trace',
+  },
+  {
+    id: 'cloudflare',
+    label: 'Cloudflare',
+    category: 'global',
+    url: 'https://www.cloudflare.com/cdn-cgi/trace',
+    source: 'www.cloudflare.com/cdn-cgi/trace',
+  },
+  {
+    id: 'gitlab',
+    label: 'GitLab',
+    category: 'global',
+    url: 'https://gitlab.com/cdn-cgi/trace',
+    source: 'gitlab.com/cdn-cgi/trace',
+  },
+  {
+    id: 'npm',
+    label: 'npm Registry',
+    category: 'global',
+    url: 'https://registry.npmjs.org/cdn-cgi/trace',
+    source: 'registry.npmjs.org/cdn-cgi/trace',
+  },
+  {
+    id: 'x',
+    label: 'X (Twitter)',
+    category: 'global',
+    url: 'https://x.com/cdn-cgi/trace',
+    source: 'x.com/cdn-cgi/trace',
+  },
+  {
+    id: 'stackoverflow',
+    label: 'Stack Overflow',
+    category: 'global',
+    url: 'https://stackoverflow.com/cdn-cgi/trace',
+    source: 'stackoverflow.com/cdn-cgi/trace',
+  },
+  {
+    id: 'notion',
+    label: 'Notion',
+    category: 'global',
+    url: 'https://www.notion.so/cdn-cgi/trace',
+    source: 'www.notion.so/cdn-cgi/trace',
+  },
+];
+
+const VERIFIED_JSON_IP_PROBES: VerifiedJsonIpProbeConfig[] = [
+  {
+    id: 'ipify_dual',
+    label: 'ipify 双栈',
+    category: 'global',
+    url: 'https://api64.ipify.org?format=json',
+    source: 'api64.ipify.org',
+    note: 'A/AAAA 双栈回显',
+  },
+  {
+    id: 'geojs',
+    label: 'GeoJS',
+    category: 'global',
+    url: 'https://get.geojs.io/v1/ip.json',
+    source: 'get.geojs.io/v1/ip.json',
+    note: '独立 JSON 回显',
+  },
+];
+
+async function fetchJsonIpEndpoint(
+  config: VerifiedJsonIpProbeConfig,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<EgressEndpointResult> {
+  const startedAt = perfNow();
+  try {
+    const { response, latencyMs } = await fetchWithTimeout(
+      config.url,
+      { method: 'GET', timeoutMs, signal },
+      fetchImpl,
+    );
+    if (!response.ok) {
+      return {
+        id: config.id,
+        label: config.label,
+        category: config.category,
+        ip: null,
+        reachable: false,
+        echoesIp: true,
+        status: 'unknown',
+        latencyMs,
+        source: config.source,
+        note: `HTTP ${response.status}`,
+      };
+    }
+
+    const text = await response.text();
+    let candidateIp: string | null = null;
+    let parsedCountry: string | null = null;
+    try {
+      const json = JSON.parse(text) as { ip?: unknown; country?: unknown };
+      if (typeof json.ip === 'string' && isValidIp(json.ip.trim())) {
+        candidateIp = json.ip.trim();
+      }
+      if (typeof json.country === 'string') {
+        parsedCountry = normalizeCountryCode(json.country);
+      }
+    } catch {
+      candidateIp = extractIpFromText(text);
+    }
+
+    if (!candidateIp) {
+      candidateIp = extractIpFromText(text);
+    }
+
+    if (!candidateIp || !isValidIp(candidateIp)) {
+      return {
+        id: config.id,
+        label: config.label,
+        category: config.category,
+        ip: null,
+        reachable: false,
+        echoesIp: true,
+        status: 'unknown',
+        latencyMs,
+        source: config.source,
+        note: '未读取到有效出口 IP',
+      };
+    }
+
+    const v6Hint = isValidIpv6(candidateIp) ? identifyIpv6ProviderHint(candidateIp) : null;
+    return {
+      id: config.id,
+      label: config.label,
+      category: config.category,
+      ip: candidateIp,
+      country: parsedCountry ?? v6Hint?.countryCode ?? null,
+      reachable: true,
+      echoesIp: true,
+      status: 'ok',
+      latencyMs,
+      source: config.source,
+      note: v6Hint ? `双栈回显（${v6Hint.provider}）` : (config.note ?? null),
+    };
+  } catch {
+    return {
+      id: config.id,
+      label: config.label,
+      category: config.category,
+      ip: null,
+      reachable: false,
+      echoesIp: true,
+      status: 'unknown',
+      latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
+      source: config.source,
+      note: '请求超时或网络不可达',
     };
   }
 }
@@ -669,6 +892,7 @@ async function fetchChinaExit(
       ip: winner.ip,
       country: winner.country,
       reachable: true,
+      echoesIp: true,
       status: 'ok',
       latencyMs: winner.latencyMs,
       source: winner.source,
@@ -684,6 +908,7 @@ async function fetchChinaExit(
         ip: backup.ip,
         country: backup.country,
         reachable: true,
+        echoesIp: true,
         status: 'ok',
         latencyMs: backup.latencyMs,
         source: backup.source,
@@ -708,6 +933,7 @@ async function fetchChinaExit(
               ip,
               country: 'CN',
               reachable: true,
+              echoesIp: true,
               status: 'ok',
               latencyMs,
               source: `${year}.ip138.com`,
@@ -727,6 +953,7 @@ async function fetchChinaExit(
     category: 'china',
     ip: null,
     reachable: false,
+    echoesIp: true,
     status: 'unknown',
     latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
     source: 'myip.ipip.net / 网易 / 字节 / qualcomm.cn',
@@ -762,10 +989,11 @@ async function fetchGithubReachability(
       category: 'global',
       ip: null,
       reachable: true,
+      echoesIp: false,
       status: 'ok',
       latencyMs,
       source: 'github.com/favicon.ico (no-cors)',
-      note: '仅测网络连通（GitHub 不回显出口 IP）',
+      note: '仅测网络连通（不回显出口 IP）',
     };
   } catch {
     return {
@@ -774,6 +1002,7 @@ async function fetchGithubReachability(
       category: 'global',
       ip: null,
       reachable: false,
+      echoesIp: false,
       status: 'unknown',
       latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
       source: 'github.com/favicon.ico (no-cors)',
@@ -789,17 +1018,34 @@ export function evaluateEgressEndpoints(
   endpoints: EgressEndpointResult[],
   options: { domesticDirectIpv6?: string | null; latencyMs?: number } = {},
 ): ProbeResult<EgressReport> {
-  const ipv4Ep = endpoints.find((e) => e.id === 'ipv4');
-  const ipv6Ep = endpoints.find((e) => e.id === 'ipv6');
-  const chinaEp = endpoints.find((e) => e.id === 'china');
-  const chinaCfEp = endpoints.find((e) => e.id === 'china_cf');
+  const isComparable = (e: EgressEndpointResult): boolean =>
+    e.reachable && e.echoesIp !== false && Boolean(e.ip);
+
+  const ipv4Ep = endpoints.find((e) => e.id === 'ipv4' && isComparable(e));
+  const ipv6Ep = endpoints.find((e) => e.id === 'ipv6' && isComparable(e));
+  const chinaEp = endpoints.find((e) => e.id === 'china' && isComparable(e));
+  const chinaCfEp = endpoints.find((e) => e.id === 'china_cf' && isComparable(e));
+
+  const comparableIpv4Endpoints = endpoints.filter(
+    (e) => isComparable(e) && isValidIpv4(e.ip!),
+  );
+  const comparableIpv6Endpoints = endpoints.filter(
+    (e) => isComparable(e) && isValidIpv6(e.ip!),
+  );
+
+  const reachableCount = endpoints.filter((e) => e.reachable).length;
+  const connectivityOnlyCount = endpoints.filter(
+    (e) => e.reachable && e.echoesIp === false,
+  ).length;
+  const comparableIpv4Count = comparableIpv4Endpoints.length;
+  const comparableIpv6Count = comparableIpv6Endpoints.length;
 
   const ipv4 =
-    ipv4Ep?.ip ??
-    endpoints.find((e) => e.category !== 'china' && e.ip && isValidIpv4(e.ip))?.ip ??
+    (ipv4Ep?.ip && isValidIpv4(ipv4Ep.ip) ? ipv4Ep.ip : null) ??
+    comparableIpv4Endpoints.find((e) => e.category !== 'china')?.ip ??
     null;
 
-  const intlIpv6 = ipv6Ep?.ip ?? null;
+  const intlIpv6 = ipv6Ep?.ip && isValidIpv6(ipv6Ep.ip) ? ipv6Ep.ip : null;
   const domesticDirectIpv6 =
     options.domesticDirectIpv6 ??
     (chinaCfEp?.ip && isValidIpv6(chinaCfEp.ip) ? chinaCfEp.ip : null);
@@ -807,28 +1053,33 @@ export function evaluateEgressEndpoints(
   const hasIpv6 = Boolean(ipv6);
   const chinaIp = chinaEp?.ip ?? null;
 
-  const uniqueIps = [
-    ...new Set(endpoints.map((e) => e.ip).filter((ip): ip is string => Boolean(ip))),
-  ];
+  const uniqueIpv4s = [...new Set(comparableIpv4Endpoints.map((e) => e.ip!))];
+  const uniqueIpv6s = [...new Set(comparableIpv6Endpoints.map((e) => e.ip!))];
+  const uniqueIps = [...uniqueIpv4s, ...uniqueIpv6s];
 
-  const v4Set = new Set(uniqueIps.filter(isValidIpv4));
-  const v6Set = new Set(uniqueIps.filter(isValidIpv6));
-  const splitRoutingDetected = v4Set.size >= 2 || v6Set.size >= 2;
+  const splitRoutingDetected = uniqueIpv4s.length >= 2 || uniqueIpv6s.length >= 2;
 
-  const aiEndpoints = endpoints.filter((e) => e.category === 'ai' && e.ip);
-  const aiIpSet = new Set(aiEndpoints.map((e) => e.ip));
-  const aiSplit = aiIpSet.size >= 2;
+  const comparableAiEndpoints = endpoints.filter(
+    (e) => e.category === 'ai' && isComparable(e),
+  );
+  const aiV4Set = new Set(comparableAiEndpoints.map((e) => e.ip!).filter(isValidIpv4));
+  const aiV6Set = new Set(comparableAiEndpoints.map((e) => e.ip!).filter(isValidIpv6));
+  const aiSplit = aiV4Set.size >= 2 || aiV6Set.size >= 2;
 
-  const claudeEp = endpoints.find((e) => e.id === 'claude');
-  const chatgptEp = endpoints.find((e) => e.id === 'chatgpt');
-  const cfEp = endpoints.find((e) => e.id === 'cloudflare');
-  const intlIp = claudeEp?.ip ?? chatgptEp?.ip ?? cfEp?.ip ?? ipv4;
-  const hasCnIntlSplit = Boolean(chinaIp && intlIp && chinaIp !== intlIp);
+  const claudeEp = endpoints.find((e) => e.id === 'claude' && isComparable(e));
+  const chatgptEp = endpoints.find((e) => e.id === 'chatgpt' && isComparable(e));
+  const cfEp = endpoints.find((e) => e.id === 'cloudflare' && isComparable(e));
+  const intlIpv4 =
+    [claudeEp, chatgptEp, cfEp].find((e) => e?.ip && isValidIpv4(e.ip))?.ip ?? ipv4;
+  const hasCnIntlSplit = Boolean(
+    chinaIp && intlIpv4 && isValidIpv4(chinaIp) && chinaIp !== intlIpv4,
+  );
 
   const hasDomesticIpv6Only = Boolean(!intlIpv6 && domesticDirectIpv6);
   const domesticV6Hint = domesticDirectIpv6 ? identifyIpv6ProviderHint(domesticDirectIpv6) : null;
 
-  const reachableCount = endpoints.filter((e) => e.reachable).length;
+  const comparableTotalCount = comparableIpv4Count + comparableIpv6Count;
+
   let status: ProbeStatus = 'ok';
   let conclusion = '已测站点观察到同一出口 IP';
   let summary = '';
@@ -839,9 +1090,14 @@ export function evaluateEgressEndpoints(
     conclusion = '本次未测得各站点的出口 IP（探测全部超时）';
     summary = '浏览器端全部出口探测点超时或未响应，暂无法对比各站点看到的出口 IP。';
     suggestion = '请检查网络连接后点击「重新检测」。';
+  } else if (comparableTotalCount === 0) {
+    status = 'ok';
+    conclusion = `已测通 ${reachableCount} 站（仅测连通，未读到可比对的出口 IP）`;
+    summary = '本次仅完成网络连通性探测，未获取到可比对的出口 IP 回显。';
+    suggestion = null;
   } else if (aiSplit) {
     status = 'risk';
-    const aiDesc = aiEndpoints
+    const aiDesc = comparableAiEndpoints
       .map((e) => `${e.label}: ${e.ip}${e.country ? ` (${e.country})` : ''}`)
       .join('，');
     conclusion = '不同 AI 平台看到了不同的出口 IP';
@@ -853,12 +1109,12 @@ export function evaluateEgressEndpoints(
     conclusion = hasCnIntlSplit
       ? `检测到国内外分流，且国内双栈站点测得 IPv6${v6Label}`
       : `国内双栈站点测得 IPv6${v6Label}（国际 IPv6 本次未测得）`;
-    summary = `国际/AI 站看到 ${intlIp ?? '未知'}，国内站看到 ${chinaIp ?? '未知'}；同时通过 www.cloudflare-cn.com 测得国内 IPv6${v6Label}（${domesticDirectIpv6}）。若海外目标站开启双栈，需留意浏览器是否意外使用该 IPv6 通道。`;
+    summary = `国际/AI 站看到 ${intlIpv4 ?? '未知'}，国内站看到 ${chinaIp ?? '未知'}；同时通过 www.cloudflare-cn.com 测得国内 IPv6${v6Label}（${domesticDirectIpv6}）。若海外目标站开启双栈，需留意浏览器是否意外使用该 IPv6 通道。`;
     suggestion = '如在意双栈归属一致性，可核对本机 IPv6 出口地区与 IPv4 是否一致。';
   } else if (hasCnIntlSplit) {
     status = 'ok';
     conclusion = '国内外站点按预期分流（国内与海外各自独立出口）';
-    summary = `国内站看到 ${chinaIp}，海外与 AI 站（${aiEndpoints.map((e) => e.label).join(' / ') || 'Cloudflare'}）统一看到 ${intlIp}。`;
+    summary = `国内站看到 ${chinaIp}，海外与 AI 站（${comparableAiEndpoints.map((e) => e.label).join(' / ') || 'Cloudflare'}）统一看到 ${intlIpv4}。`;
     suggestion = null;
   } else if (splitRoutingDetected) {
     status = 'notice';
@@ -867,13 +1123,17 @@ export function evaluateEgressEndpoints(
     suggestion = '核对多站出口表中的海外与 AI 站回显，确认是否符合预期。';
   } else {
     status = 'ok';
-    conclusion = `已测 ${reachableCount} 项，各站点均看到同一出口 ${uniqueIps[0] ?? ''}`.trim();
-    summary = `所有可读回显的站点均看到 ${uniqueIps[0] ?? '同一出口'}，未观察到多出口差异。`;
+    const sameFamilyLabel =
+      comparableIpv4Count > 0 && comparableIpv6Count > 0
+        ? `IPv4 ${uniqueIpv4s[0]} / IPv6 ${uniqueIpv6s[0]}`
+        : (uniqueIps[0] ?? '');
+    conclusion = `可达 ${reachableCount} 站（可比对 ${comparableTotalCount} 站），同族出口一致 ${sameFamilyLabel}`.trim();
+    summary = `所有可比对回显的站点均按同族一致出口（${sameFamilyLabel || '同一出口'}），未观察到多出口差异。`;
     suggestion = null;
   }
 
   const evidenceParts = endpoints
-    .filter((e) => e.ip)
+    .filter((e) => isComparable(e))
     .map((e) => `${e.label}→${e.ip}${e.country ? `(${e.country})` : ''}`);
 
   const report: EgressReport = {
@@ -885,6 +1145,10 @@ export function evaluateEgressEndpoints(
     splitRoutingDetected,
     uniqueIps,
     summary,
+    reachableCount,
+    comparableIpv4Count,
+    comparableIpv6Count,
+    connectivityOnlyCount,
   };
 
   return {
@@ -894,7 +1158,7 @@ export function evaluateEgressEndpoints(
     conclusion,
     evidence: evidenceParts.length > 0 ? evidenceParts.join('；') : summary,
     suggestion,
-    source: '双栈域名 + Cloudflare Trace + 国内多源并发探测',
+    source: '双栈域名 + Cloudflare Trace + 多站 CORS + 国内多源并发探测',
     latencyMs: options.latencyMs ?? 0,
     data: report,
     updatedAt: nowIso(),
@@ -902,7 +1166,7 @@ export function evaluateEgressEndpoints(
 }
 
 /**
- * 并发执行双栈域名出口、各平台出口与一期分流测试
+ * 并发执行双栈域名出口、18 站 CORS 实测与国内分流探测
  */
 export async function runEgressProbe(
   options: EgressProbeOptions = {},
@@ -915,63 +1179,23 @@ export async function runEgressProbe(
   const [
     ipv4Res,
     ipv6Res,
-    claudeRes,
-    chatgptRes,
-    cfRes,
-    gitlabRes,
+    cfTraceResults,
+    jsonIpResults,
     githubRes,
     chinaRes,
     chinaCfV6Res,
   ] = await Promise.all([
     fetchIpv4Domain(timeoutMs, fetchImpl, signal),
     fetchIpv6Domain(timeoutMs, fetchImpl, signal),
-    fetchCfTraceEndpoint(
-      {
-        id: 'claude',
-        label: 'Claude',
-        category: 'ai',
-        url: 'https://claude.ai/cdn-cgi/trace',
-        source: 'claude.ai/cdn-cgi/trace',
-      },
-      timeoutMs,
-      fetchImpl,
-      signal,
+    Promise.all(
+      VERIFIED_CF_TRACE_PROBES.map((cfg) =>
+        fetchCfTraceEndpoint(cfg, timeoutMs, fetchImpl, signal),
+      ),
     ),
-    fetchCfTraceEndpoint(
-      {
-        id: 'chatgpt',
-        label: 'ChatGPT',
-        category: 'ai',
-        url: 'https://chatgpt.com/cdn-cgi/trace',
-        source: 'chatgpt.com/cdn-cgi/trace',
-      },
-      timeoutMs,
-      fetchImpl,
-      signal,
-    ),
-    fetchCfTraceEndpoint(
-      {
-        id: 'cloudflare',
-        label: 'Cloudflare',
-        category: 'global',
-        url: 'https://www.cloudflare.com/cdn-cgi/trace',
-        source: 'www.cloudflare.com/cdn-cgi/trace',
-      },
-      timeoutMs,
-      fetchImpl,
-      signal,
-    ),
-    fetchCfTraceEndpoint(
-      {
-        id: 'gitlab',
-        label: 'GitLab',
-        category: 'global',
-        url: 'https://gitlab.com/cdn-cgi/trace',
-        source: 'gitlab.com/cdn-cgi/trace',
-      },
-      timeoutMs,
-      fetchImpl,
-      signal,
+    Promise.all(
+      VERIFIED_JSON_IP_PROBES.map((cfg) =>
+        fetchJsonIpEndpoint(cfg, timeoutMs, fetchImpl, signal),
+      ),
     ),
     fetchGithubReachability(timeoutMs, fetchImpl, signal),
     fetchChinaExit(timeoutMs, fetchImpl, signal),
@@ -989,6 +1213,8 @@ export async function runEgressProbe(
     ),
   ]);
 
+  const traceById = new Map(cfTraceResults.map((res) => [res.endpoint.id, res]));
+
   const endpoints: EgressEndpointResult[] = [];
   if (options.selfIp) {
     endpoints.push({
@@ -998,6 +1224,7 @@ export async function runEgressProbe(
       ip: options.selfIp,
       country: normalizeCountryCode(options.selfCountry),
       reachable: true,
+      echoesIp: true,
       status: 'ok',
       latencyMs: 0,
       source: '/api/whoami',
@@ -1008,10 +1235,8 @@ export async function runEgressProbe(
   endpoints.push(
     ipv4Res,
     ipv6Res,
-    claudeRes.endpoint,
-    chatgptRes.endpoint,
-    cfRes.endpoint,
-    gitlabRes.endpoint,
+    ...cfTraceResults.map((res) => res.endpoint),
+    ...jsonIpResults,
     githubRes,
     chinaRes,
   );
@@ -1028,6 +1253,7 @@ export async function runEgressProbe(
       label: '国内直连 IPv6',
       country: chinaCfV6Res.endpoint.country ?? hint?.countryCode ?? 'CN',
       status: 'ok',
+      echoesIp: true,
       note: hint
         ? `由 cloudflare-cn.com 测得（${hint.provider}）`
         : '由 cloudflare-cn.com 测得的国内 IPv6',
@@ -1042,9 +1268,9 @@ export async function runEgressProbe(
   return {
     probe,
     traces: {
-      claude: claudeRes.trace,
-      chatgpt: chatgptRes.trace,
-      cloudflare: cfRes.trace,
+      claude: traceById.get('claude')?.trace ?? null,
+      chatgpt: traceById.get('chatgpt')?.trace ?? null,
+      cloudflare: traceById.get('cloudflare')?.trace ?? null,
     },
     domesticDirectIpv6,
   };
