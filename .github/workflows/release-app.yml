@@ -1,0 +1,166 @@
+name: Release App (Linux x64 Standalone)
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - 'mockups/**'
+      - 'README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-app
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Build Next.js standalone artifact
+        env:
+          DOCKER_BUILD: 'true'
+          NEXT_TELEMETRY_DISABLED: '1'
+          GIT_COMMIT_SHA: ${{ github.sha }}
+          NEXT_PUBLIC_BASE_URL: ${{ vars.NEXT_PUBLIC_BASE_URL || 'https://ipqc.cc' }}
+          NEXT_PUBLIC_UMAMI_WEBSITE_ID: ${{ vars.NEXT_PUBLIC_UMAMI_WEBSITE_ID || '' }}
+          NEXT_PUBLIC_UMAMI_SCRIPT_URL: ${{ vars.NEXT_PUBLIC_UMAMI_SCRIPT_URL || '' }}
+        run: pnpm build
+
+      - name: Package linux-x64 standalone tarball
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "built_at=${BUILT_AT}" >> "$GITHUB_OUTPUT"
+
+          rm -rf bundle dist
+          mkdir -p bundle dist
+
+          # 复制 Next.js standalone 产物与静态资源
+          cp -a .next/standalone/. bundle/
+          mkdir -p bundle/.next/static
+          cp -a .next/static/. bundle/.next/static/
+          if [ -d public ]; then
+            mkdir -p bundle/public
+            cp -a public/. bundle/public/
+          fi
+
+          # 清理任何非运行期测试、缓存或本地环境文件
+          rm -rf bundle/.cache bundle/data bundle/.env bundle/.env.* bundle/tests bundle/docs bundle/mockups
+
+          # 校验入口存在
+          test -f bundle/server.js
+
+          # 写入构建元信息
+          cat > bundle/BUILD_META.json <<EOF
+          {
+            "name": "ipqc",
+            "commit": "${GITHUB_SHA}",
+            "shortSha": "${SHORT_SHA}",
+            "builtAt": "${BUILT_AT}",
+            "ref": "${GITHUB_REF_NAME}",
+            "arch": "linux-x64",
+            "nodeVersion": "$(node -v)"
+          }
+          EOF
+
+          tar -C bundle -czf dist/ipqc-app-linux-x64.tar.gz .
+          (cd dist && sha256sum ipqc-app-linux-x64.tar.gz > ipqc-app-linux-x64.tar.gz.sha256)
+          ls -lh dist/
+          cat dist/ipqc-app-linux-x64.tar.gz.sha256
+
+      - name: Publish immutable version release (app-<short-sha>)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="app-${{ steps.pkg.outputs.short_sha }}"
+          NOTES=$(cat <<EOF
+          IPQC standalone app build for Linux x86_64 (Node 22).
+
+          - Commit: \`${GITHUB_SHA}\`
+          - Built at: \`${{ steps.pkg.outputs.built_at }}\`
+          - Entrypoint: \`node server.js\`
+          EOF
+          )
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              dist/ipqc-app-linux-x64.tar.gz \
+              dist/ipqc-app-linux-x64.tar.gz.sha256 \
+              --clobber
+            gh release edit "${TAG}" --notes "${NOTES}"
+          else
+            gh release create "${TAG}" \
+              dist/ipqc-app-linux-x64.tar.gz \
+              dist/ipqc-app-linux-x64.tar.gz.sha256 \
+              --target "${GITHUB_SHA}" \
+              --title "IPQC App ${TAG}" \
+              --notes "${NOTES}"
+          fi
+
+      - name: Update rolling release (app-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f app-latest "${GITHUB_SHA}"
+          git push -f origin refs/tags/app-latest
+
+          NOTES=$(cat <<EOF
+          Latest verified IPQC Linux x86_64 standalone build.
+
+          - Commit: \`${GITHUB_SHA}\` (\`${{ steps.pkg.outputs.short_sha }}\`)
+          - Built at: \`${{ steps.pkg.outputs.built_at }}\`
+          - Immutable tag: \`app-${{ steps.pkg.outputs.short_sha }}\`
+          EOF
+          )
+
+          if gh release view app-latest >/dev/null 2>&1; then
+            gh release upload app-latest \
+              dist/ipqc-app-linux-x64.tar.gz \
+              dist/ipqc-app-linux-x64.tar.gz.sha256 \
+              --clobber
+            gh release edit app-latest --title "IPQC App Latest (${{ steps.pkg.outputs.short_sha }})" --notes "${NOTES}"
+          else
+            gh release create app-latest \
+              dist/ipqc-app-linux-x64.tar.gz \
+              dist/ipqc-app-linux-x64.tar.gz.sha256 \
+              --title "IPQC App Latest (${{ steps.pkg.outputs.short_sha }})" \
+              --notes "${NOTES}"
+          fi

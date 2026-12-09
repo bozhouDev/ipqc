@@ -1,0 +1,1023 @@
+/**
+ * 流式异步检测编排器（框架无关纯 TypeScript，可在浏览器、React Hook 与 Node 测试中直接运行）
+ *
+ * 状态机核心不变量（杜绝 127.0.0.1 假报告、杜绝加载中抢跑报平安、杜绝 AI 平台先绿后橙闪烁）：
+ * 1. 绝不向 /api/ip 发送私网/回环 IP（127.0.0.1 / ::1 / RFC1918 / fe80:: 等），绝不把私网 IP 写入 state.ipReport 或 state.targetIp；
+ *    当 /api/whoami 返回私网或失败时，无缝接上已同步起跑的极速公网 IPv4 竞速 resolveFastPublicIpv4()（200–650ms），
+ *    拿到真实公网 IP 后先取 ?offline=1 极速首屏再融合完整在线报告；全部失败则进入 phase='error' 友好提示。
+ * 2. AI 平台零先绿后橙闪烁：
+ *    - 真实公网 ipReport 就绪前（以及跨出口独立核实未落袋前），state.platforms[p] 严格保持 null（前端显示「核验中…」）；
+ *    - 若初步结论为绿色 accessible，但完整在线 ipReport 或 WebRTC / DNS 尚未收口，也暂缓发布直到通道落袋，避免被实时 DNSBL 或国外泄露翻成橙色；
+ *    - 若已确认 risky / unsupported / unavailable，则随真实 ipReport 一次性立即定格，不拖慢首屏。
+ * 3. 加载中间态（phase !== 'complete'）绝不输出「未见明显异常」或「该地址可用证据不足」；
+ *    仅在 ipReport 就绪后先给出地址本身客观结论 +「正在核验网络通道与平台连通性…」，全部通道收口后再输出完整双段总评。
+ * 4. 跨出口防错扣：若 claude.ai / chatgpt.com 回显出口 B ≠ 本站出口 A，自动查 /api/ip/${B}?offline=1 独立核实 B 信誉。
+ */
+
+import type {
+  FullScanState,
+  HistoryEntry,
+  IpReport,
+  PlatformVerdict,
+  ProbeResult,
+  ScanMode,
+  WhoamiResponse,
+} from '@/types/ipqc';
+import {
+  evaluateChatGptVerdict,
+  evaluateClaudeVerdict,
+  evaluateGeminiVerdict,
+  evaluatePlatformsForLookupIp,
+  probeChatGptRaw,
+  probeClaudeRaw,
+  probeGeminiRaw,
+  type ChatGptRawProbe,
+  type ClaudeRawProbe,
+  type GeminiRawProbe,
+  type RiskOverlayContext,
+} from './ai-platforms';
+import { reevaluateDnsProbe, runDnsLeakProbe } from './dns';
+import { resolveFastPublicIpv4, runEgressProbe } from './egress';
+import {
+  buildOverallHeadline,
+  buildPrioritySuggestions,
+  collectBrowserEnvironmentSnapshot,
+  evaluateEnvironment,
+  wrapEnvironmentProbeResult,
+  type BrowserEnvironmentSnapshot,
+} from './environment';
+import {
+  computeHistoryDiff,
+  createHistoryEntry,
+  findComparisonBaseline,
+  loadHistory,
+  saveHistoryEntry,
+  type StorageLike,
+} from './history';
+import { reevaluateWebRtcProbe, runWebRtcProbe } from './webrtc';
+import { fetchWithTimeout, isPublicIp, isValidIp, nowIso } from './utils';
+
+export interface ScanOrchestratorOptions {
+  /** 后端 API 基址（默认空字符串，即同源相对路径 `/api/...`） */
+  apiBaseUrl?: string;
+  /** 状态每次流式变更时的回调 */
+  onUpdate?: (state: FullScanState) => void;
+  /** 单项异步探测超时（ms），默认 4500ms（DNS 默认 5000ms，WebRTC 默认 3800ms） */
+  probeTimeoutMs?: number;
+  webrtcTimeoutMs?: number;
+  dnsTimeoutMs?: number;
+  /** 后端 /api/whoami 与 /api/ip 请求超时（ms），默认 6000ms */
+  apiTimeoutMs?: number;
+  /** 自定义 fetch（用于测试或注入） */
+  fetchImpl?: typeof fetch;
+  /** 自定义存储（用于测试） */
+  storage?: StorageLike | null;
+  /** 是否覆盖浏览器端环境快照采集（一般仅测试用） */
+  collectEnvironmentSnapshot?: () => Promise<BrowserEnvironmentSnapshot>;
+  /** 可覆盖各浏览器探针实现（便于单元测试流式编排逻辑） */
+  probeRunners?: {
+    fastPublicIpv4?: typeof resolveFastPublicIpv4;
+    egress?: typeof runEgressProbe;
+    webrtc?: typeof runWebRtcProbe;
+    dns?: typeof runDnsLeakProbe;
+    claude?: typeof probeClaudeRaw;
+    chatgpt?: typeof probeChatGptRaw;
+    gemini?: typeof probeGeminiRaw;
+  };
+}
+
+export interface ScanRunOptions {
+  refresh?: boolean;
+  skipDns?: boolean;
+  skipWebRtc?: boolean;
+  skipEgress?: boolean;
+  skipAi?: boolean;
+}
+
+export interface ScanOrchestrator {
+  getState(): FullScanState;
+  startSelfScan(options?: ScanRunOptions): Promise<FullScanState>;
+  lookupIp(ip: string, options?: { refresh?: boolean }): Promise<FullScanState>;
+  rescan(options?: ScanRunOptions): Promise<FullScanState>;
+  abort(): void;
+}
+
+export function createInitialScanState(
+  mode: ScanMode = 'self',
+  targetIp: string | null = null,
+): FullScanState {
+  return {
+    mode,
+    targetIp,
+    phase: 'idle',
+    progress: 0,
+    whoami: null,
+    ipReport: null,
+    egress: null,
+    webrtc: null,
+    dns: null,
+    environment: null,
+    platforms: {
+      claude: null,
+      chatgpt: null,
+      gemini: null,
+    },
+    suggestions: [],
+    headline: mode === 'lookup' ? '输入或查询指定 IP 即可生成纯净度报告。' : '',
+    historyDiff: null,
+    feedbackToken: null,
+    startedAt: null,
+    completedAt: null,
+    error: null,
+  };
+}
+
+export function createScanOrchestrator(
+  options: ScanOrchestratorOptions = {},
+): ScanOrchestrator {
+  const apiBase = (options.apiBaseUrl ?? '').replace(/\/+$/, '');
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const apiTimeoutMs = options.apiTimeoutMs ?? 6000;
+  const probeTimeoutMs = options.probeTimeoutMs ?? 4500;
+  const webrtcTimeoutMs = options.webrtcTimeoutMs ?? 3800;
+  const dnsTimeoutMs = options.dnsTimeoutMs ?? 5000;
+
+  const fastPublicIpRunner = options.probeRunners?.fastPublicIpv4 ?? resolveFastPublicIpv4;
+  const egressRunner = options.probeRunners?.egress ?? runEgressProbe;
+  const webrtcRunner = options.probeRunners?.webrtc ?? runWebRtcProbe;
+  const dnsRunner = options.probeRunners?.dns ?? runDnsLeakProbe;
+  const claudeRunner = options.probeRunners?.claude ?? probeClaudeRaw;
+  const chatgptRunner = options.probeRunners?.chatgpt ?? probeChatGptRaw;
+  const geminiRunner = options.probeRunners?.gemini ?? probeGeminiRaw;
+  const envCollector =
+    options.collectEnvironmentSnapshot ?? collectBrowserEnvironmentSnapshot;
+
+  let state: FullScanState = createInitialScanState('self', null);
+  let activeRunId = 0;
+  let activeController: AbortController | null = null;
+
+  const emit = (next: FullScanState) => {
+    state = next;
+    options.onUpdate?.(state);
+  };
+
+  const abort = () => {
+    activeRunId += 1;
+    if (activeController) {
+      activeController.abort();
+      activeController = null;
+    }
+  };
+
+  const fetchJsonApi = async <T>(
+    path: string,
+    signal: AbortSignal,
+  ): Promise<T | null> => {
+    try {
+      const { response } = await fetchWithTimeout(
+        `${apiBase}${path}`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+          timeoutMs: apiTimeoutMs,
+          signal,
+        },
+        fetchImpl,
+      );
+      if (!response.ok) return null;
+      return (await response.json()) as T;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * 仅查指定 IP 模式（/?ip=1.2.3.4）：不跑浏览器本地环境探针
+   */
+  const lookupIp = async (
+    rawIp: string,
+    runOpts: { refresh?: boolean } = {},
+  ): Promise<FullScanState> => {
+    const ip = rawIp.trim();
+    abort();
+    const runId = activeRunId;
+    const controller = new AbortController();
+    activeController = controller;
+
+    if (!isValidIp(ip)) {
+      const errState: FullScanState = {
+        ...createInitialScanState('lookup', ip || null),
+        phase: 'error',
+        progress: 0,
+        startedAt: nowIso(),
+        completedAt: nowIso(),
+        headline: 'IP 地址格式不正确',
+        error: '请输入合法的公网 IPv4 或 IPv6 地址（例如 1.1.1.1 或 2606:4700:4700::1111）。',
+      };
+      emit(errState);
+      return errState;
+    }
+
+    emit({
+      ...createInitialScanState('lookup', ip),
+      phase: 'initializing',
+      progress: 20,
+      startedAt: nowIso(),
+      headline: '',
+    });
+
+    const querySuffix = runOpts.refresh ? '?refresh=1' : '';
+    const report = await fetchJsonApi<IpReport>(
+      `/api/ip/${encodeURIComponent(ip)}${querySuffix}`,
+      controller.signal,
+    );
+
+    if (runId !== activeRunId) return state;
+
+    if (!report) {
+      const failed: FullScanState = {
+        ...state,
+        phase: 'error',
+        progress: 100,
+        completedAt: nowIso(),
+        headline: `无法获取 ${ip} 的检测结果`,
+        error: '后端 IP 查询接口超时或返回异常，请稍后重试。',
+      };
+      emit(failed);
+      return failed;
+    }
+
+    const platforms = evaluatePlatformsForLookupIp(report);
+    const suggestions = buildPrioritySuggestions({
+      ipReport: report,
+      platforms,
+    });
+    const headline = buildOverallHeadline({
+      ipReport: report,
+      mode: 'lookup',
+      isComplete: true,
+    });
+
+    const doneState: FullScanState = {
+      ...state,
+      phase: 'complete',
+      progress: 100,
+      targetIp: report.ip,
+      ipReport: report,
+      feedbackToken: report.feedbackToken ?? null,
+      platforms,
+      suggestions,
+      headline,
+      completedAt: nowIso(),
+      error: null,
+    };
+    emit(doneState);
+    return doneState;
+  };
+
+  /**
+   * 首页 / AI 专页自动全检模式（彻底拦截私网 127.0.0.1 + 零 AI 先绿后橙 + 零提前报平安）
+   */
+  const startSelfScan = async (runOpts: ScanRunOptions = {}): Promise<FullScanState> => {
+    abort();
+    const runId = activeRunId;
+    const controller = new AbortController();
+    activeController = controller;
+
+    // 独立控制 fastPublicIpv4，一旦生产环境的 /api/whoami 返回公网 IP 立即中止多余竞速
+    const fastIpController = new AbortController();
+    controller.signal.addEventListener('abort', () => fastIpController.abort(), { once: true });
+
+    const priorHistory: HistoryEntry[] = loadHistory(options.storage);
+    const startedAt = nowIso();
+
+    emit({
+      ...createInitialScanState('self', null),
+      phase: 'initializing',
+      progress: 5,
+      startedAt,
+      headline: '',
+    });
+
+    let envSnapshot: BrowserEnvironmentSnapshot | null = null;
+    let rawClaude: ClaudeRawProbe | null = null;
+    let rawChatGpt: ChatGptRawProbe | null = null;
+    let rawGemini: GeminiRawProbe | null = null;
+
+    let resolvedPublicIp: string | null = null;
+    let fullReportArrived = false;
+    let ipReportLoadingPromise: Promise<void> | null = null;
+
+    // 跨出口独立离线信誉缓存：当某 AI 平台回显了与本站不同的公网 IP B 时，异步查 /api/ip/${B}?offline=1
+    const extraEgressReports = new Map<string, IpReport | null>();
+    const extraEgressInflight = new Map<string, Promise<void>>();
+
+    const doneUnits = new Set<string>();
+    const UNIT_WEIGHTS: Record<string, number> = {
+      whoami: 10,
+      ipReport: 25,
+      environment: 15,
+      egress: 15,
+      webrtc: 10,
+      dns: 10,
+      claude: 5,
+      chatgpt: 5,
+      gemini: 5,
+    };
+
+    const computeProgress = (isComplete: boolean): number => {
+      if (isComplete) return 100;
+      let total = 5;
+      for (const unit of doneUnits) {
+        total += UNIT_WEIGHTS[unit] ?? 0;
+      }
+      return Math.min(95, total);
+    };
+
+    function getKnownHttpExitIpsFrom(current: FullScanState): string[] {
+      const ips: string[] = [];
+      if (current.ipReport && !current.ipReport.isPrivate && isPublicIp(current.ipReport.ip)) {
+        ips.push(current.ipReport.ip);
+      } else if (resolvedPublicIp && isPublicIp(resolvedPublicIp)) {
+        ips.push(resolvedPublicIp);
+      }
+      if (current.egress?.data) {
+        if (current.egress.data.ipv4 && isPublicIp(current.egress.data.ipv4)) {
+          ips.push(current.egress.data.ipv4);
+        }
+        if (current.egress.data.ipv6 && isPublicIp(current.egress.data.ipv6)) {
+          ips.push(current.egress.data.ipv6);
+        }
+        for (const ep of current.egress.data.endpoints) {
+          if (ep.category !== 'china' && ep.ip && isPublicIp(ep.ip)) {
+            ips.push(ep.ip);
+          }
+        }
+      }
+      return [...new Set(ips)];
+    }
+
+    const getKnownHttpExitIps = (): string[] => getKnownHttpExitIpsFrom(state);
+
+    const getPrimaryCountry = (): string | null => {
+      return (
+        state.ipReport?.geo.primary.countryCode ??
+        (state.whoami && !state.whoami.isPrivate ? state.whoami.cfCountry ?? null : null) ??
+        state.egress?.data?.endpoints.find((e) => e.id === 'cloudflare')?.country ??
+        state.egress?.data?.endpoints.find((e) => e.id === 'claude')?.country ??
+        null
+      );
+    };
+
+    /**
+     * 若平台回显出口 B 与本站主出口 A 不同，发起轻量 /api/ip/${B}?offline=1 独立核实 B 的信誉
+     */
+    const ensureExtraEgressVerified = (
+      seenIp: string | null | undefined,
+      primarySiteIp: string | null,
+    ): Promise<void> | null => {
+      if (!seenIp || !isPublicIp(seenIp)) return null;
+      if (!primarySiteIp || seenIp === primarySiteIp) return null;
+      if (extraEgressReports.has(seenIp)) return null;
+      const inflight = extraEgressInflight.get(seenIp);
+      if (inflight) return inflight;
+
+      const task = fetchJsonApi<IpReport>(
+        `/api/ip/${encodeURIComponent(seenIp)}?offline=1`,
+        controller.signal,
+      )
+        .then((rep) => {
+          if (runId !== activeRunId) return;
+          const validRep = rep && !rep.isPrivate && isPublicIp(rep.ip) ? rep : null;
+          extraEgressReports.set(seenIp, validRep);
+          recomputeDerivedAndEmit();
+        })
+        .catch(() => {
+          if (runId !== activeRunId) return;
+          extraEgressReports.set(seenIp, null);
+          recomputeDerivedAndEmit();
+        })
+        .finally(() => {
+          extraEgressInflight.delete(seenIp);
+        });
+
+      extraEgressInflight.set(seenIp, task);
+      return task;
+    };
+
+    const buildPlatformRiskContext = (
+      seenIp: string | null,
+      next: FullScanState,
+    ): RiskOverlayContext => {
+      const primarySiteIp =
+        next.ipReport && !next.ipReport.isPrivate && isPublicIp(next.ipReport.ip)
+          ? next.ipReport.ip
+          : null;
+
+      if (seenIp && primarySiteIp && seenIp !== primarySiteIp && isPublicIp(seenIp)) {
+        const extraReport = extraEgressReports.get(seenIp) ?? null;
+        return {
+          ipReport: extraReport,
+          primarySiteIp,
+          egressReputationVerified: Boolean(extraReport),
+          environment: next.environment?.data ?? null,
+          webrtc: next.webrtc?.data ?? null,
+          dns: next.dns?.data ?? null,
+        };
+      }
+
+      return {
+        ipReport: next.ipReport && !next.ipReport.isPrivate ? next.ipReport : null,
+        primarySiteIp,
+        egressReputationVerified: Boolean(next.ipReport && !next.ipReport.isPrivate),
+        environment: next.environment?.data ?? null,
+        webrtc: next.webrtc?.data ?? null,
+        dns: next.dns?.data ?? null,
+      };
+    };
+
+    /**
+     * 门控平台结论发布：
+     * 1. 真实公网 ipReport 未就绪前，严格返回 null（绝不提前亮绿色）；
+     * 2. 跨出口独立核实未落袋前，严格返回 null；
+     * 3. 若初步结论为绿色 accessible，但完整在线 ipReport 或 WebRTC / DNS 尚未收口，也保持 null，
+     *    彻底杜绝“先绿后橙”翻脸闪烁！若已确定 risky / unsupported / unavailable 则立即发布。
+     */
+    const computeSafePlatformVerdict = <TRaw>(
+      raw: TRaw | null,
+      seenIp: string | null,
+      evaluator: (r: TRaw, ctx: RiskOverlayContext) => PlatformVerdict,
+      next: FullScanState,
+      finalize: boolean,
+    ): PlatformVerdict | null => {
+      if (!raw) return null;
+
+      const primarySiteIp =
+        next.ipReport && !next.ipReport.isPrivate && isPublicIp(next.ipReport.ip)
+          ? next.ipReport.ip
+          : null;
+
+      // 真实公网主报告未就绪前，绝不输出任何平台 verdict
+      if (!primarySiteIp || !next.ipReport) return null;
+
+      const isCrossEgress = Boolean(seenIp && seenIp !== primarySiteIp && isPublicIp(seenIp));
+      if (isCrossEgress && seenIp && !extraEgressReports.has(seenIp) && !finalize) {
+        return null;
+      }
+
+      const verdict = evaluator(raw, buildPlatformRiskContext(seenIp, next));
+
+      // 绿色 accessible 仅在所有可能将其翻橙的信号（完整在线报告 + WebRTC + DNS + 环境）收口后一次性发布
+      if (verdict.status === 'accessible' && !finalize) {
+        const canTrustGreen =
+          fullReportArrived &&
+          doneUnits.has('webrtc') &&
+          doneUnits.has('dns') &&
+          doneUnits.has('environment');
+        if (!canTrustGreen) {
+          return null;
+        }
+      }
+
+      return verdict;
+    };
+
+    const recomputeDerivedAndEmit = (
+      patch: Partial<FullScanState> = {},
+      finalize = false,
+    ) => {
+      if (runId !== activeRunId) return;
+
+      let next: FullScanState = {
+        ...state,
+        ...patch,
+      };
+
+      // 绝对防御：绝不允许任何私网/回环 IP 落入 ipReport 或 targetIp
+      if (next.ipReport && (next.ipReport.isPrivate || !isPublicIp(next.ipReport.ip))) {
+        next = { ...next, ipReport: null };
+      }
+      if (next.targetIp && !isPublicIp(next.targetIp)) {
+        next = { ...next, targetIp: null };
+      }
+
+      const exitIps = getKnownHttpExitIpsFrom(next);
+      const primarySiteIp =
+        next.ipReport && !next.ipReport.isPrivate && isPublicIp(next.ipReport.ip)
+          ? next.ipReport.ip
+          : null;
+      const primaryCountry =
+        next.ipReport?.geo.primary.countryCode ??
+        (next.whoami && !next.whoami.isPrivate ? next.whoami.cfCountry ?? null : null) ??
+        next.egress?.data?.endpoints.find((e) => e.id === 'cloudflare')?.country ??
+        next.egress?.data?.endpoints.find((e) => e.id === 'claude')?.country ??
+        null;
+      const chinaIp = next.egress?.data?.chinaIp ?? null;
+
+      // 1. 重算 WebRTC（仅在已有公网出口参照或已完成收集后对齐）
+      if (next.webrtc?.data) {
+        next = {
+          ...next,
+          webrtc: reevaluateWebRtcProbe(next.webrtc, {
+            httpExitIps: exitIps,
+            primaryCountry,
+            chinaIp,
+          }),
+        };
+      }
+
+      // 2. 重算 DNS
+      if (next.dns?.data && primaryCountry) {
+        next = {
+          ...next,
+          dns: reevaluateDnsProbe(next.dns, primaryCountry),
+        };
+      }
+
+      // 3. 重算本机环境核对
+      if (envSnapshot) {
+        const envReport = evaluateEnvironment(envSnapshot, {
+          ipCountry: primaryCountry,
+          ipTimezone: next.ipReport?.geo.primary.timezone ?? null,
+          webrtc: next.webrtc?.data ?? null,
+          dns: next.dns?.data ?? null,
+          egress: next.egress?.data ?? null,
+          latencyMs: next.environment?.latencyMs ?? 0,
+        });
+        next = {
+          ...next,
+          environment: wrapEnvironmentProbeResult(envReport),
+        };
+      }
+
+      // 4. 若发现跨出口，按需触发轻量 /api/ip/${B}?offline=1（仅在拿到真实主出口后触发）
+      if (primarySiteIp) {
+        if (rawClaude?.traceIp) ensureExtraEgressVerified(rawClaude.traceIp, primarySiteIp);
+        if (rawChatGpt?.traceIp) ensureExtraEgressVerified(rawChatGpt.traceIp, primarySiteIp);
+      }
+
+      // 5. 门控重算三大 AI 平台标签（杜绝先绿后橙与跨出口错扣）
+      const geminiWithFallback: GeminiRawProbe | null = rawGemini
+        ? {
+            ...rawGemini,
+            seenIp: rawGemini.seenIp ?? primarySiteIp,
+            seenCountry: rawGemini.seenCountry ?? primaryCountry,
+          }
+        : null;
+
+      next = {
+        ...next,
+        platforms: {
+          claude: computeSafePlatformVerdict(
+            rawClaude,
+            rawClaude?.traceIp ?? null,
+            evaluateClaudeVerdict,
+            next,
+            finalize,
+          ),
+          chatgpt: computeSafePlatformVerdict(
+            rawChatGpt,
+            rawChatGpt?.traceIp ?? null,
+            evaluateChatGptVerdict,
+            next,
+            finalize,
+          ),
+          gemini: computeSafePlatformVerdict(
+            geminiWithFallback,
+            geminiWithFallback?.seenIp ?? null,
+            evaluateGeminiVerdict,
+            next,
+            finalize,
+          ),
+        },
+      };
+
+      // 6. 合并 0–3 条「优先核对」+ 总评（阶段 0 未拿到真实公网 ipReport 时不提前产出假结论）
+      const suggestions = next.ipReport
+        ? buildPrioritySuggestions({
+            ipReport: next.ipReport,
+            environmentItems: next.environment?.data?.items ?? [],
+            webrtc: next.webrtc?.data ?? null,
+            dns: next.dns?.data ?? null,
+            egress: next.egress?.data ?? null,
+            platforms: next.platforms,
+            ipCountry: primaryCountry,
+            browserFamily: envSnapshot?.browserFamily,
+            osFamily: envSnapshot?.osFamily,
+          })
+        : [];
+
+      const headline = buildOverallHeadline({
+        ipReport: next.ipReport,
+        environment: next.environment?.data ?? null,
+        webrtc: next.webrtc?.data ?? null,
+        dns: next.dns?.data ?? null,
+        egress: next.egress?.data ?? null,
+        mode: 'self',
+        isComplete: finalize,
+      });
+
+      // 7. 与上次历史对比 diff
+      let historyDiff = next.historyDiff;
+      if (next.ipReport && !next.ipReport.isPrivate) {
+        const previewEntry = createHistoryEntry(next.ipReport, {
+          envStatus: next.environment?.status,
+          claudeStatus: next.platforms.claude?.status,
+          webrtcHasExtraIp: next.webrtc?.data
+            ? next.webrtc.data.leakedIps.length > 0
+            : undefined,
+          hasSplitEgress: next.egress?.data
+            ? next.egress.data.splitRoutingDetected
+            : undefined,
+          timestamp: next.startedAt ?? nowIso(),
+        });
+        const baseline = findComparisonBaseline(priorHistory, next.ipReport.ip);
+        historyDiff = computeHistoryDiff(previewEntry, baseline);
+      }
+
+      const phase: FullScanState['phase'] = finalize
+        ? 'complete'
+        : next.ipReport
+          ? 'probing'
+          : 'initializing';
+
+      next = {
+        ...next,
+        phase,
+        progress: computeProgress(finalize),
+        suggestions,
+        headline,
+        historyDiff,
+        completedAt: finalize ? nowIso() : next.completedAt,
+      };
+
+      emit(next);
+    };
+
+    const refreshSuffix = runOpts.refresh ? '?refresh=1' : '';
+
+    /**
+     * 仅针对已验证的真实公网 IP 启动两阶段加载：
+     * - 极速离线首屏：GET /api/ip/${publicIp}?offline=1（~10ms 立即给出真实类型/黑名单/分数）
+     * - 完整在线融合：GET /api/ip/${publicIp}${refreshSuffix}（补齐多库地理与实时 DNSBL，绝不被慢速离线响应覆盖）
+     */
+    const triggerPublicIpReportLoad = (
+      publicIp: string,
+      allowBareFallback = false,
+    ): Promise<void> => {
+      if (!isPublicIp(publicIp)) return Promise.resolve();
+      if (ipReportLoadingPromise) return ipReportLoadingPromise;
+
+      resolvedPublicIp = publicIp;
+      fastIpController.abort();
+
+      const encoded = encodeURIComponent(publicIp);
+
+      const offlineTask = fetchJsonApi<IpReport>(
+        `/api/ip/${encoded}?offline=1`,
+        controller.signal,
+      ).then((rep) => {
+        if (runId !== activeRunId) return;
+        if (!rep || rep.isPrivate || !isPublicIp(rep.ip)) return;
+        // 若完整在线报告已先返回，绝不用离线报告回退覆盖
+        if (fullReportArrived) return;
+        recomputeDerivedAndEmit({
+          ipReport: rep,
+          targetIp: rep.ip,
+          feedbackToken: rep.feedbackToken ?? state.feedbackToken,
+        });
+      });
+
+      const fullTask = fetchJsonApi<IpReport>(
+        `/api/ip/${encoded}${refreshSuffix}`,
+        controller.signal,
+      )
+        .then(async (rep) => {
+          if (runId !== activeRunId) return;
+          if (rep && !rep.isPrivate && isPublicIp(rep.ip)) {
+            fullReportArrived = true;
+            doneUnits.add('ipReport');
+            recomputeDerivedAndEmit({
+              ipReport: rep,
+              targetIp: rep.ip,
+              feedbackToken: rep.feedbackToken ?? state.feedbackToken,
+            });
+            return;
+          }
+          // 仅在 whoami 已确认公网时才允许兼容回退 /api/ip（绝不在本地 127.0.0.1 时调用裸 /api/ip！）
+          if (allowBareFallback) {
+            const bareRep = await fetchJsonApi<IpReport>(
+              `/api/ip${refreshSuffix}`,
+              controller.signal,
+            );
+            if (
+              runId === activeRunId &&
+              bareRep &&
+              !bareRep.isPrivate &&
+              isPublicIp(bareRep.ip)
+            ) {
+              fullReportArrived = true;
+              doneUnits.add('ipReport');
+              recomputeDerivedAndEmit({
+                ipReport: bareRep,
+                targetIp: bareRep.ip,
+                feedbackToken: bareRep.feedbackToken ?? state.feedbackToken,
+              });
+              return;
+            }
+          }
+          fullReportArrived = true;
+          doneUnits.add('ipReport');
+          recomputeDerivedAndEmit();
+        })
+        .catch(() => {
+          fullReportArrived = true;
+          doneUnits.add('ipReport');
+          recomputeDerivedAndEmit();
+        });
+
+      ipReportLoadingPromise = Promise.allSettled([offlineTask, fullTask]).then(() => undefined);
+      return ipReportLoadingPromise;
+    };
+
+    // ========================================================================
+    // 并发启动：/api/whoami + 极速公网 IPv4 竞速（同步起跑）+ 全部浏览器探针
+    // ========================================================================
+
+    // 同步起跑极速公网 IPv4 竞速（若 production whoami 50ms 返回公网 IP 会立即 abort，零浪费；
+    // 若本地/反代 whoami 返回 127.0.0.1，直接零等待接力！）
+    const fastPublicIpTask = fastPublicIpRunner({
+      timeoutMs: probeTimeoutMs,
+      fetchImpl,
+      signal: fastIpController.signal,
+    }).catch(() => null);
+
+    // A: /api/whoami -> 严禁把私网/回环 IP 送进 /api/ip！
+    const identityAndIpTask = (async () => {
+      const whoami = await fetchJsonApi<WhoamiResponse>('/api/whoami', controller.signal);
+      doneUnits.add('whoami');
+      if (runId !== activeRunId) return;
+
+      const whoamiIsPublic = Boolean(whoami && !whoami.isPrivate && isPublicIp(whoami.ip));
+
+      if (whoami && whoamiIsPublic) {
+        recomputeDerivedAndEmit({ whoami });
+        await triggerPublicIpReportLoad(whoami.ip, true);
+        return;
+      }
+
+      // 私网/回环（如 127.0.0.1 / ::1）或 whoami 失败：绝不把私网 IP 当作出口，立刻接上极速公网 IPv4 竞速！
+      if (whoami) {
+        recomputeDerivedAndEmit({
+          whoami: { ...whoami, isPrivate: true },
+        });
+      }
+
+      const fastRes = await fastPublicIpTask;
+      if (runId !== activeRunId) return;
+
+      if (fastRes && isPublicIp(fastRes.ip)) {
+        await triggerPublicIpReportLoad(fastRes.ip, false);
+      }
+    })();
+
+    // B1: 本地浏览器环境快照
+    const envTask = (async () => {
+      const t0 = Date.now();
+      try {
+        envSnapshot = await envCollector();
+      } catch {
+        envSnapshot = null;
+      }
+      doneUnits.add('environment');
+      if (runId !== activeRunId) return;
+      if (envSnapshot) {
+        const envReport = evaluateEnvironment(envSnapshot, {
+          ipCountry: getPrimaryCountry(),
+          ipTimezone: state.ipReport?.geo.primary.timezone ?? null,
+          latencyMs: Date.now() - t0,
+        });
+        recomputeDerivedAndEmit({
+          environment: wrapEnvironmentProbeResult(envReport),
+        });
+      } else {
+        recomputeDerivedAndEmit();
+      }
+    })();
+
+    // B2: 双栈域名出口 + 多站分流测试（同时也作为极速公网竞速失败时的第二道兜底）
+    const egressTask = runOpts.skipEgress
+      ? Promise.resolve().then(() => {
+          doneUnits.add('egress');
+        })
+      : egressRunner({
+          timeoutMs: probeTimeoutMs,
+          fetchImpl,
+          signal: controller.signal,
+        })
+          .then(async (bundle) => {
+            doneUnits.add('egress');
+            if (runId !== activeRunId) return;
+            recomputeDerivedAndEmit({ egress: bundle.probe });
+
+            // 若 whoami 为私网且极速公网竞速未命中，但完整 egress 拿到了合法公网 IP，立即兜底拉取真实报告
+            const fallbackPublicIp =
+              (bundle.probe.data?.ipv4 && isPublicIp(bundle.probe.data.ipv4)
+                ? bundle.probe.data.ipv4
+                : null) ??
+              bundle.probe.data?.endpoints.find(
+                (ep) => ep.category !== 'china' && ep.ip && isPublicIp(ep.ip),
+              )?.ip ??
+              (bundle.probe.data?.chinaIp && isPublicIp(bundle.probe.data.chinaIp)
+                ? bundle.probe.data.chinaIp
+                : null);
+
+            if (fallbackPublicIp && !resolvedPublicIp) {
+              await triggerPublicIpReportLoad(fallbackPublicIp, false);
+            }
+          })
+          .catch(() => {
+            doneUnits.add('egress');
+            recomputeDerivedAndEmit();
+          });
+
+    // B3: WebRTC 国内外 STUN 对比
+    const webrtcTask = runOpts.skipWebRtc
+      ? Promise.resolve().then(() => {
+          doneUnits.add('webrtc');
+        })
+      : webrtcRunner({
+          timeoutMs: webrtcTimeoutMs,
+          context: {
+            httpExitIps: getKnownHttpExitIps(),
+            primaryCountry: getPrimaryCountry(),
+            chinaIp: state.egress?.data?.chinaIp ?? null,
+          },
+        })
+          .then((result) => {
+            doneUnits.add('webrtc');
+            if (runId !== activeRunId) return;
+            recomputeDerivedAndEmit({ webrtc: result });
+          })
+          .catch(() => {
+            doneUnits.add('webrtc');
+            recomputeDerivedAndEmit();
+          });
+
+    // B4: DNS 解析服务商探测
+    const dnsTask = runOpts.skipDns
+      ? Promise.resolve().then(() => {
+          doneUnits.add('dns');
+        })
+      : dnsRunner({
+          exitCountry: getPrimaryCountry(),
+          timeoutMs: dnsTimeoutMs,
+          fetchImpl,
+          signal: controller.signal,
+        })
+          .then((result) => {
+            doneUnits.add('dns');
+            if (runId !== activeRunId) return;
+            recomputeDerivedAndEmit({ dns: result });
+          })
+          .catch(() => {
+            doneUnits.add('dns');
+            recomputeDerivedAndEmit();
+          });
+
+    // B5: 三大 AI 平台并发探测（底层结果先缓存，由 computeSafePlatformVerdict 门控释放，绝不先绿后橙）
+    const claudeTask = runOpts.skipAi
+      ? Promise.resolve().then(() => {
+          doneUnits.add('claude');
+        })
+      : claudeRunner({
+          timeoutMs: probeTimeoutMs,
+          fetchImpl,
+          signal: controller.signal,
+        })
+          .then((raw) => {
+            rawClaude = raw;
+            doneUnits.add('claude');
+            recomputeDerivedAndEmit();
+          })
+          .catch(() => {
+            doneUnits.add('claude');
+            recomputeDerivedAndEmit();
+          });
+
+    const chatgptTask = runOpts.skipAi
+      ? Promise.resolve().then(() => {
+          doneUnits.add('chatgpt');
+        })
+      : chatgptRunner({
+          timeoutMs: probeTimeoutMs,
+          fetchImpl,
+          signal: controller.signal,
+        })
+          .then((raw) => {
+            rawChatGpt = raw;
+            doneUnits.add('chatgpt');
+            recomputeDerivedAndEmit();
+          })
+          .catch(() => {
+            doneUnits.add('chatgpt');
+            recomputeDerivedAndEmit();
+          });
+
+    const geminiTask = runOpts.skipAi
+      ? Promise.resolve().then(() => {
+          doneUnits.add('gemini');
+        })
+      : geminiRunner({
+          timeoutMs: probeTimeoutMs,
+          fetchImpl,
+          signal: controller.signal,
+          fallbackIp: state.ipReport?.ip ?? null,
+          fallbackCountry: getPrimaryCountry(),
+        })
+          .then((raw) => {
+            rawGemini = raw;
+            doneUnits.add('gemini');
+            recomputeDerivedAndEmit();
+          })
+          .catch(() => {
+            doneUnits.add('gemini');
+            recomputeDerivedAndEmit();
+          });
+
+    await Promise.allSettled([
+      identityAndIpTask,
+      envTask,
+      egressTask,
+      webrtcTask,
+      dnsTask,
+      claudeTask,
+      chatgptTask,
+      geminiTask,
+    ]);
+
+    // 确保由 egress 兜底触发的 ipReport 加载和跨出口独立核实全部收口
+    if (ipReportLoadingPromise && runId === activeRunId) {
+      await ipReportLoadingPromise;
+    }
+    if (extraEgressInflight.size > 0 && runId === activeRunId) {
+      await Promise.allSettled([...extraEgressInflight.values()]);
+    }
+
+    if (runId !== activeRunId) return state;
+
+    // 若 /api/whoami 为私网且全部浏览器端公网出口探测均失败 -> 友好进入 phase='error'，绝不渲染 127.0.0.1 假报告！
+    if (!state.ipReport || state.ipReport.isPrivate || !isPublicIp(state.ipReport.ip)) {
+      const errState: FullScanState = {
+        ...state,
+        phase: 'error',
+        progress: 100,
+        targetIp: null,
+        ipReport: null,
+        platforms: { claude: null, chatgpt: null, gemini: null },
+        suggestions: [],
+        headline: '暂时未能识别公网出口 IP',
+        error: '暂时未能识别公网出口 IP，请检查网络连接或直接输入指定 IP 查询。',
+        completedAt: nowIso(),
+      };
+      emit(errState);
+      return errState;
+    }
+
+    const completedAt = nowIso();
+    const finalEntry = createHistoryEntry(state.ipReport, {
+      envStatus: state.environment?.status,
+      claudeStatus: state.platforms.claude?.status,
+      webrtcHasExtraIp: state.webrtc?.data
+        ? state.webrtc.data.leakedIps.length > 0
+        : undefined,
+      hasSplitEgress: state.egress?.data
+        ? state.egress.data.splitRoutingDetected
+        : undefined,
+      timestamp: completedAt,
+    });
+    saveHistoryEntry(finalEntry, options.storage);
+
+    recomputeDerivedAndEmit({ completedAt }, true);
+
+    return state;
+  };
+
+  const rescan = async (runOpts: ScanRunOptions = {}): Promise<FullScanState> => {
+    if (state.mode === 'lookup' && state.targetIp) {
+      return lookupIp(state.targetIp, { refresh: runOpts.refresh ?? true });
+    }
+    return startSelfScan({ ...runOpts, refresh: runOpts.refresh ?? true });
+  };
+
+  return {
+    getState: () => state,
+    startSelfScan,
+    lookupIp,
+    rescan,
+    abort,
+  };
+}
+
+export type { ProbeResult };

@@ -1,0 +1,1407 @@
+import {
+  IP_TYPE_LABELS,
+  KNOWN_ASNS,
+  mapIpverseCategoryToType,
+  matchAsnOrgKeywords,
+} from '@/lib/datasets/asn-classify';
+import { countryCodeToZh, type ParsedIp } from '@/lib/datasets/ip-utils';
+import type { OfflineLookupResult } from '@/lib/datasets/store';
+import {
+  SCORING_CONSTANTS,
+  SCORING_DATA_SOURCES,
+  SCORING_MODEL_VERSION,
+  SCORING_RULES_TABLE,
+  SCORING_TIERS,
+} from '@/lib/scoring/rules-metadata';
+import type {
+  AsnInfo,
+  GeoComparison,
+  GeoDiscrepancyLevel,
+  GeoLocation,
+  IpDataFreshness,
+  IpReport,
+  IpType,
+  NativeCheck,
+  NeighborPollution,
+  RiskFlags,
+  ScoreAppliedCap,
+  ScoreBreakdownItem,
+  ScoreGrade,
+  ScoreGradeLabel,
+  ScoreSummary,
+  SignalItem,
+} from '@/types/ipqc';
+
+export {
+  SCORING_CONSTANTS,
+  SCORING_DATA_SOURCES,
+  SCORING_MODEL_VERSION,
+  SCORING_RULES_TABLE,
+  SCORING_TIERS,
+};
+
+export interface OnlineEnrichment {
+  source: string;
+  fetchedAt: string;
+  geo?: GeoLocation | null;
+  secondaryGeo?: GeoLocation | null;
+  asn?: number | null;
+  org?: string | null;
+  companyType?: string | null;
+  isDatacenter?: boolean | null;
+  isVpn?: boolean | null;
+  isProxy?: boolean | null;
+  isTor?: boolean | null;
+  isMobile?: boolean | null;
+  isAbuser?: boolean | null;
+  isBot?: boolean | null;
+  isBogon?: boolean | null;
+  abuserScore?: number | null;
+  abuserLevel?: string | null;
+  riskScore?: number | null;
+  vpnService?: string | null;
+  datacenterName?: string | null;
+  /** 实时 DNSBL 命中列表（如 SpamCop / Barracuda / Blocklist.de） */
+  dnsblHits?: string[];
+  dnsblChecked?: number;
+}
+
+export interface ScoringInput {
+  parsed: ParsedIp;
+  offline: OfflineLookupResult;
+  online?: OnlineEnrichment | null;
+  cacheStatus?: IpReport['cacheStatus'];
+  degraded?: boolean;
+  degradeReason?: string | null;
+  latencyMs?: number;
+}
+
+/** 全球著名公共 Anycast DNS 基础设施地址（不适用单点原生/广播判定，也不轻信单源 VPN 误报） */
+const PUBLIC_ANYCAST_DNS_IPS = new Set([
+  '1.1.1.1',
+  '1.0.0.1',
+  '8.8.8.8',
+  '8.8.4.4',
+  '9.9.9.9',
+  '149.112.112.112',
+  '208.67.222.222',
+  '208.67.220.220',
+  '2606:4700:4700::1111',
+  '2606:4700:4700::1001',
+  '2001:4860:4860::8888',
+  '2001:4860:4860::8844',
+  '2620:fe::fe',
+]);
+
+/**
+ * 归一化多地理库城市名称，避免同城因括号子区或行政后缀写法差异被误判为「各库有分歧」。
+ * 示例：
+ * - "Los Angeles (Downtown Los Angeles)" -> "los angeles"
+ * - "Chiyoda City" / "Chiyoda-ku" -> "chiyoda"
+ * - "Moscow (Tsentralny)" -> "moscow"
+ */
+export function normalizeCityName(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let s = raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    // 去掉括号及其中的子区/行政细目，如 (Downtown Los Angeles)、（市中心）
+    .replace(/\s*[(\uff08][^)\uff09]*[)\uff09]/g, '')
+    .toLowerCase()
+    .trim();
+
+  // 若含逗号，仅保留首段主城名
+  const commaIdx = s.indexOf(',');
+  if (commaIdx !== -1) {
+    s = s.slice(0, commaIdx).trim();
+  }
+
+  // 去除末尾常见英文/拼音行政区后缀（多轮剥离以处理复合后缀）
+  const suffixRe =
+    /(?:[-\s]+(?:metropolitan\s+area|special\s+ward|city|district|prefecture|municipality|borough|county|ward|township|province|shi|ku|qu))$/;
+  for (let i = 0; i < 3; i++) {
+    const next = s.replace(suffixRe, '').trim();
+    if (next === s || !next) break;
+    s = next;
+  }
+
+  return s.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function gradeFromScore(score: number | null): {
+  grade: ScoreGrade;
+  label: ScoreGradeLabel;
+  verdict: string;
+} {
+  if (score === null) {
+    return { grade: 'insufficient', label: '证据不足', verdict: '证据不足' };
+  }
+  for (const tier of SCORING_TIERS) {
+    if (score >= tier.min) {
+      return { grade: tier.grade, label: tier.label, verdict: tier.verdict };
+    }
+  }
+  return { grade: 'high_risk', label: '高风险', verdict: '高风险' };
+}
+
+function normalizeProviderName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'digitalocean') return 'DigitalOcean';
+  if (lower === 'googleservices' || lower === 'googlecloud') return 'Google Cloud';
+  if (lower === 'cloudflare') return 'Cloudflare';
+  if (lower === 'hetzner') return 'Hetzner';
+  if (lower === 'vultr') return 'Vultr';
+  if (lower === 'linode') return 'Linode / Akamai';
+  if (lower === 'aws') return 'AWS';
+  if (lower === 'gcp') return 'GCP';
+  if (lower === 'azure') return 'Microsoft Azure';
+  if (lower === 'oracle') return 'Oracle Cloud';
+  return trimmed;
+}
+
+export function evaluateIpReport(input: ScoringInput): IpReport {
+  const {
+    parsed,
+    offline,
+    online = null,
+    cacheStatus = 'miss',
+    degraded = false,
+    degradeReason = null,
+    latencyMs = 0,
+  } = input;
+
+  const C = SCORING_CONSTANTS;
+  const queriedAt = new Date().toISOString();
+
+  // -------------------------------------------------------------------------
+  // 1. ASN 与机构融合
+  // -------------------------------------------------------------------------
+  const asnNum = offline.asn.asn ?? online?.asn ?? null;
+  const knownAsn = asnNum !== null ? KNOWN_ASNS[asnNum] : undefined;
+  const asnOrg = offline.asn.org ?? online?.org ?? knownAsn?.provider ?? null;
+  const asnInfo: AsnInfo = {
+    asn: asnNum,
+    org: asnOrg,
+    handle: offline.asn.handle,
+    domain: offline.asn.domain,
+    country: offline.asn.country,
+    category: offline.asn.category,
+    networkRole: offline.asn.networkRole,
+    route: parsed.cidr24 ?? parsed.cidr48 ?? null,
+    source: offline.asn.asn
+      ? offline.asn.category
+        ? 'origin-asn + ipverse/as-metadata'
+        : 'origin-asn (PDDL)'
+      : online?.asn
+        ? online.source
+        : '未命中',
+  };
+
+  // -------------------------------------------------------------------------
+  // 2. 多库归属地融合与归一化分歧对比（DB-IP + sapics/user-country + ipwho.is）
+  // -------------------------------------------------------------------------
+  const geoSources: GeoLocation[] = [];
+
+  if (offline.geo.countryCode) {
+    geoSources.push({
+      source: offline.geo.source || 'DB-IP Lite',
+      countryCode: offline.geo.countryCode,
+      countryName: countryCodeToZh(offline.geo.countryCode),
+      region: offline.geo.region,
+      city: offline.geo.city,
+    });
+  }
+
+  if (offline.secondaryGeoCountry) {
+    geoSources.push({
+      source: 'sapics/user-country (PDDL)',
+      countryCode: offline.secondaryGeoCountry,
+      countryName: countryCodeToZh(offline.secondaryGeoCountry),
+    });
+  }
+
+  if (online?.geo?.countryCode) {
+    geoSources.push({
+      ...online.geo,
+      countryCode: online.geo.countryCode.toUpperCase(),
+      countryName:
+        countryCodeToZh(online.geo.countryCode) ?? online.geo.countryName,
+    });
+  }
+
+  if (online?.secondaryGeo?.countryCode) {
+    geoSources.push({
+      ...online.secondaryGeo,
+      countryCode: online.secondaryGeo.countryCode.toUpperCase(),
+      countryName:
+        countryCodeToZh(online.secondaryGeo.countryCode) ??
+        online.secondaryGeo.countryName,
+    });
+  }
+
+  const primaryGeo: GeoLocation = geoSources[0] ?? {
+    source: '未知',
+    countryCode: null,
+    countryName: null,
+    region: null,
+    city: null,
+  };
+
+  const enrichedPrimary: GeoLocation = { ...primaryGeo };
+  for (const s of geoSources.slice(1)) {
+    if (!enrichedPrimary.timezone && s.timezone) enrichedPrimary.timezone = s.timezone;
+    if (!enrichedPrimary.city && s.city) enrichedPrimary.city = s.city;
+    if (!enrichedPrimary.region && s.region) enrichedPrimary.region = s.region;
+    if (enrichedPrimary.latitude == null && s.latitude != null) {
+      enrichedPrimary.latitude = s.latitude;
+      enrichedPrimary.longitude = s.longitude;
+    }
+    if (!enrichedPrimary.isp && s.isp) enrichedPrimary.isp = s.isp;
+  }
+
+  const uniqueCountries = Array.from(
+    new Set(
+      geoSources
+        .map((g) => g.countryCode?.toUpperCase())
+        .filter((x): x is string => Boolean(x))
+    )
+  );
+
+  // 归一化城市名比对，避免 "Los Angeles (Downtown Los Angeles)" vs "Los Angeles" 误报分歧
+  const normalizedCitiesMap = new Map<string, string>();
+  let citySourceCount = 0;
+  for (const g of geoSources) {
+    if (g.city && g.city.trim()) {
+      citySourceCount++;
+      const norm = normalizeCityName(g.city);
+      if (norm && !normalizedCitiesMap.has(norm)) {
+        normalizedCitiesMap.set(norm, g.city.trim());
+      }
+    }
+  }
+  const uniqueNormalizedCities = Array.from(normalizedCitiesMap.keys());
+
+  const isAnycastInfra =
+    PUBLIC_ANYCAST_DNS_IPS.has(parsed.normalized) ||
+    knownAsn?.kind === 'cdn' ||
+    (offline.cloud.isCdnEdge && knownAsn?.kind !== 'vps_dirty');
+
+  const sourceCount = geoSources.length;
+  const hasCountryDiscrepancy = sourceCount >= 2 && uniqueCountries.length > 1;
+  const hasCityDiscrepancy =
+    !hasCountryDiscrepancy &&
+    citySourceCount >= 2 &&
+    uniqueNormalizedCities.length > 1;
+  const discrepancyLevel: GeoDiscrepancyLevel = hasCountryDiscrepancy
+    ? 'country'
+    : hasCityDiscrepancy
+      ? 'city'
+      : 'none';
+  const hasDiscrepancy = discrepancyLevel !== 'none';
+
+  let discrepancyNote: string | null = null;
+  if (hasCountryDiscrepancy) {
+    discrepancyNote = isAnycastInfra
+      ? `该 IP 为全球 Anycast 共享基础设施，各库定位到不同节点（${uniqueCountries
+          .map((c) => `${countryCodeToZh(c) ?? c}(${c})`)
+          .join(' / ')}）属正常现象`
+      : `不同地理库对国家定位存在分歧（${uniqueCountries
+          .map((c) => `${countryCodeToZh(c) ?? c}(${c})`)
+          .join(' vs ')}），常见于跨区广播或租赁网段`;
+  } else if (hasCityDiscrepancy) {
+    const cityDisplay = Array.from(normalizedCitiesMap.values())
+      .map((c) => c.replace(/\s*[(\uff08][^)\uff09]*[)\uff09]/g, '').trim())
+      .join(' vs ');
+    discrepancyNote = `各库国家一致（${
+      enrichedPrimary.countryName ?? enrichedPrimary.countryCode
+    }），仅城市细粒度定位存在差异（${cityDisplay}），属正常现象，不影响纯净度分`;
+  }
+
+  const geo: GeoComparison = {
+    primary: enrichedPrimary,
+    sources: geoSources,
+    sourceCount,
+    citySourceCount,
+    discrepancyLevel,
+    hasDiscrepancy,
+    discrepancyNote,
+  };
+
+  // -------------------------------------------------------------------------
+  // 3. 原生 vs 广播判定（Anycast 基础设施明确豁免单点判定）
+  // -------------------------------------------------------------------------
+  const registeredCountry =
+    offline.registeredCountry?.toUpperCase() ??
+    offline.asn.country?.toUpperCase() ??
+    null;
+  const locatedCountry = enrichedPrimary.countryCode?.toUpperCase() ?? null;
+  let nativeCheck: NativeCheck;
+
+  if (isAnycastInfra) {
+    nativeCheck = {
+      status: 'unknown',
+      label: '无法判定',
+      registeredCountry,
+      locatedCountry,
+      note: '该 IP 属于全球 Anycast 共享基础设施（公共 DNS/CDN 边缘），在全球多地同时宣告，不适用单坐标原生/广播判定。',
+      source: 'Anycast 基础设施规则 + RIR 登记库',
+    };
+  } else if (registeredCountry && locatedCountry) {
+    if (registeredCountry === locatedCountry) {
+      nativeCheck = {
+        status: 'native',
+        label: '疑似原生',
+        registeredCountry,
+        locatedCountry,
+        note: `RIR 登记国（${countryCodeToZh(registeredCountry) ?? registeredCountry}）与地理定位国一致。注意：一致不等于一定原生，部分跨国云/租赁段也可能在当地注册。`,
+        source: offline.registeredCountry
+          ? 'RIR Delegated 离线登记库'
+          : 'ipverse ASN 登记国',
+      };
+    } else {
+      nativeCheck = {
+        status: 'broadcast',
+        label: '广播 IP',
+        registeredCountry,
+        locatedCountry,
+        note: `RIR 登记国为 ${countryCodeToZh(registeredCountry) ?? registeredCountry}（${registeredCountry}），实际定位在 ${countryCodeToZh(locatedCountry) ?? locatedCountry}（${locatedCountry}），属于跨区广播/租赁 IP。`,
+        source: offline.registeredCountry
+          ? 'RIR Delegated 离线登记库'
+          : 'ipverse ASN 登记国',
+      };
+    }
+  } else {
+    nativeCheck = {
+      status: 'unknown',
+      label: '无法判定',
+      registeredCountry,
+      locatedCountry,
+      note: '缺少登记国或定位国数据，无法比较原生/广播状态（注：即使一致也不等于一定原生）。',
+      source: 'RIR Delegated 离线登记库',
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. 风险旗标与 IP 类型综合判定（含 Apple Private Relay 豁免）
+  // -------------------------------------------------------------------------
+  const kw = matchAsnOrgKeywords(asnOrg);
+  const isRelay = Boolean(offline.cloud.isRelay);
+  const isTor = Boolean(offline.risk.isTorExit || (!isAnycastInfra && online?.isTor));
+  const isOfflineVpn = Boolean(offline.cloud.isVpn);
+  const isVpnBackboneAsn =
+    !isAnycastInfra && !isRelay && (knownAsn?.kind === 'vpn' || kw.isVpnOrg);
+  const isVpn = !isAnycastInfra && !isRelay && Boolean(isOfflineVpn || online?.isVpn);
+  const isProxy =
+    !isAnycastInfra && !isRelay && Boolean(online?.isProxy || offline.risk.isBotProxy);
+  const dnsblHits = online?.dnsblHits ?? [];
+  const hasOfflineMalicious =
+    offline.risk.ipsumHits > 0 ||
+    offline.risk.inBitwire ||
+    offline.risk.inSpamhausDrop ||
+    offline.asn.inAsnDrop ||
+    offline.risk.isBotProxy ||
+    isTor ||
+    isVpn ||
+    isProxy;
+  const isBot = Boolean(online?.isBot || offline.risk.isBotProxy);
+  const isBogon = Boolean(parsed.isBogon || online?.isBogon);
+
+  const cloudProvider = isRelay
+    ? 'Apple iCloud Private Relay'
+    : knownAsn &&
+        (knownAsn.kind === 'cloud' ||
+          knownAsn.kind === 'vps_dirty' ||
+          knownAsn.kind === 'cdn' ||
+          knownAsn.kind === 'vpn')
+      ? knownAsn.provider
+      : normalizeProviderName(
+          online?.datacenterName ??
+            (offline.cloud.matched && !isOfflineVpn ? offline.cloud.provider : null)
+        );
+
+  const vpnProvider =
+    online?.vpnService ??
+    (isOfflineVpn ? offline.cloud.provider : null) ??
+    (isRelay ? 'Apple iCloud Private Relay' : null) ??
+    (knownAsn?.kind === 'vpn' ? knownAsn.provider : null);
+
+  const ipverseType = mapIpverseCategoryToType(offline.asn.category);
+  const onlineCompanyType = mapIpverseCategoryToType(online?.companyType);
+
+  let ipType: IpType = 'unknown';
+  let ipTypeSource = '综合推断';
+
+  const isKnownMobile =
+    !isRelay &&
+    (Boolean(online?.isMobile) ||
+      knownAsn?.kind === 'mobile' ||
+      (kw.isMobile && ipverseType !== 'datacenter' && !offline.cloud.isDatacenter));
+
+  const isKnownDatacenter =
+    !isRelay &&
+    (Boolean(online?.isDatacenter) ||
+      offline.cloud.isDatacenter ||
+      ipverseType === 'datacenter' ||
+      onlineCompanyType === 'datacenter' ||
+      knownAsn?.kind === 'cloud' ||
+      knownAsn?.kind === 'vps_dirty' ||
+      knownAsn?.kind === 'cdn' ||
+      knownAsn?.kind === 'vpn' ||
+      (kw.isHosting && !kw.isResidentialIsp && ipverseType !== 'residential'));
+
+  if (isRelay) {
+    ipType = 'business';
+    ipTypeSource = 'Apple Private Relay 官方出口段';
+  } else if (isKnownMobile) {
+    ipType = 'mobile';
+    ipTypeSource = online?.isMobile
+      ? online.source
+      : knownAsn?.kind === 'mobile'
+        ? '已知移动运营商 ASN'
+        : 'ASN 机构特征';
+  } else if (isKnownDatacenter) {
+    ipType = 'datacenter';
+    ipTypeSource = online?.isDatacenter
+      ? `${online.source}${offline.cloud.matched ? ' + 离线云段库' : ''}`
+      : offline.cloud.matched
+        ? '离线云厂商/机房库 (detect-radar / rezmoss)'
+        : ipverseType === 'datacenter'
+          ? 'ipverse/as-metadata'
+          : 'ASN 机房特征库';
+  } else if (ipverseType === 'education' || onlineCompanyType === 'education') {
+    ipType = 'education';
+    ipTypeSource = 'ipverse/as-metadata';
+  } else if (ipverseType === 'government' || onlineCompanyType === 'government') {
+    ipType = 'government';
+    ipTypeSource = 'ipverse/as-metadata';
+  } else if (
+    ipverseType === 'residential' ||
+    onlineCompanyType === 'residential' ||
+    knownAsn?.kind === 'residential' ||
+    kw.isResidentialIsp
+  ) {
+    ipType = 'residential';
+    ipTypeSource =
+      ipverseType === 'residential'
+        ? 'ipverse/as-metadata (ISP)'
+        : onlineCompanyType === 'residential'
+          ? online?.source || '在线源'
+          : '已知宽带运营商 ASN';
+  } else if (ipverseType === 'business' || onlineCompanyType === 'business') {
+    ipType = 'business';
+    ipTypeSource = 'ipverse/as-metadata';
+  }
+
+  const isDatacenter = ipType === 'datacenter';
+  const isMobile = ipType === 'mobile';
+  const isResidentialOrMobile = ipType === 'residential' || ipType === 'mobile';
+  const isDirtyVps = knownAsn?.kind === 'vps_dirty';
+
+  // 住宅/移动宽带单命中 1 家邮件类 DNSBL（如 Barracuda 屏蔽动态家宽直发 SMTP）属常见误报，不标为 abuser
+  const isResidentialSingleDnsblExempt =
+    dnsblHits.length === 1 && isResidentialOrMobile && !hasOfflineMalicious;
+  const effectiveDnsblHits =
+    !isAnycastInfra && !isResidentialSingleDnsblExempt ? dnsblHits : [];
+  const effectiveDnsblAbuse = effectiveDnsblHits.length > 0;
+  const onlineExternalAbuser =
+    Boolean(online?.isAbuser) && !online?.source?.includes('DNSBL');
+  const isAbuser = Boolean(
+    onlineExternalAbuser ||
+      effectiveDnsblAbuse ||
+      offline.risk.inSpamhausDrop ||
+      offline.asn.inAsnDrop
+  );
+
+  // 统一黑名单摘要（覆盖 engine.ts 全部实际扣分的黑名单源，消除首屏与账单口径不一致）
+  const blacklistLabels: string[] = [];
+  if (offline.risk.ipsumHits > 0) {
+    blacklistLabels.push(`IPsum ${offline.risk.ipsumHits} 源`);
+  }
+  if (offline.risk.inBitwire) {
+    blacklistLabels.push('Bitwire 出站');
+  }
+  if (offline.risk.inSpamhausDrop) {
+    blacklistLabels.push('Spamhaus DROP');
+  }
+  if (offline.asn.inAsnDrop) {
+    blacklistLabels.push('Spamhaus ASN-DROP');
+  }
+  if (offline.risk.isBotProxy) {
+    blacklistLabels.push('Avastel 代理 Bot');
+  }
+  if (effectiveDnsblHits.length > 0) {
+    blacklistLabels.push(`DNSBL(${effectiveDnsblHits.join('/')})`);
+  }
+
+  const blacklistHitCount = blacklistLabels.length;
+  const blacklistSummary =
+    blacklistHitCount > 0
+      ? `命中 ${blacklistLabels.join(' · ')}`
+      : isResidentialSingleDnsblExempt
+        ? `本次查询名单未见高危命中（仅邮件列表 ${dnsblHits[0]} 提示）`
+        : offline.risk.inBitwireInbound && !isAnycastInfra
+          ? '命中 Bitwire 入站扫描记录'
+          : '本次查询名单未见命中';
+
+  const asnPollutionRate = offline.asn.pollutionRate;
+  const effectiveAbuserScore = online?.abuserScore ?? asnPollutionRate;
+  const effectiveAbuserLevel =
+    online?.abuserLevel ??
+    (asnPollutionRate !== null
+      ? asnPollutionRate >= C.asnPollution.veryHigh.minRate
+        ? 'Very High'
+        : asnPollutionRate >= C.asnPollution.high.minRate
+          ? 'High'
+          : asnPollutionRate >= C.asnPollution.elevated.minRate
+            ? 'Elevated'
+            : asnPollutionRate >= 0.001
+              ? 'Low'
+              : 'Very Low'
+      : null);
+
+  const flags: RiskFlags = {
+    isTor,
+    isVpn: isVpn || isVpnBackboneAsn,
+    isProxy,
+    isDatacenter,
+    isMobile,
+    isAbuser,
+    isBot,
+    isRelay,
+    isBogon,
+    ipsumHits: offline.risk.ipsumHits,
+    inBitwire: offline.risk.inBitwire,
+    inSpamhausDrop: offline.risk.inSpamhausDrop,
+    inAsnDrop: offline.asn.inAsnDrop,
+    isBotProxy: offline.risk.isBotProxy,
+    dnsblHits,
+    effectiveDnsblHits,
+    blacklistHitCount,
+    blacklistSummary,
+    abuserScore: effectiveAbuserScore,
+    abuserLevel: effectiveAbuserLevel,
+    cloudProvider,
+    vpnProvider,
+  };
+
+  // -------------------------------------------------------------------------
+  // 5. 同 /24 邻居污染度（仅统计 ipsum + bitwire/outbound + Tor 高精准威胁）
+  // -------------------------------------------------------------------------
+  const nbFlagged = offline.neighbor24.flaggedCount;
+  const nbHigh = offline.neighbor24.highConfidenceCount;
+  const nbRatio = parsed.version === 4 ? Math.min(1, nbFlagged / 254) : 0;
+
+  let nbLevel: NeighborPollution['level'] = 'unknown';
+  let nbSummary = 'IPv6 暂不按 /24 统计邻居污染';
+  if (parsed.version === 4 && offline.datasetsLoaded) {
+    if (nbFlagged >= C.neighbor24.heavy.minFlagged || nbHigh >= C.neighbor24.heavy.minHigh) {
+      nbLevel = 'heavy';
+      nbSummary = `同 /24 网段污染极重：共 ${nbFlagged} 个邻居命中高置信黑名单（严重 ${nbHigh} 个），极易连坐风控`;
+    } else if (nbFlagged >= 12 || nbHigh >= 6) {
+      nbLevel = 'elevated';
+      nbSummary = `同 /24 网段存在较多异常邻居：${nbFlagged} 个命中黑名单（高置信 ${nbHigh} 个）`;
+    } else if (nbFlagged >= 1) {
+      nbLevel = 'low';
+      nbSummary = `同 /24 网段有 ${nbFlagged} 个邻居命中黑名单，整体可控`;
+    } else {
+      nbLevel = 'clean';
+      nbSummary = '同 /24 网段内未发现命中公开高置信黑名单的异常邻居';
+    }
+  }
+
+  const neighbor: NeighborPollution = {
+    cidr24: parsed.cidr24,
+    flaggedCount: nbFlagged,
+    highConfidenceCount: nbHigh,
+    ratio: Number(nbRatio.toFixed(4)),
+    level: nbLevel,
+    summary: nbSummary,
+    source: 'stamparm/ipsum + bitwire outbound + Tor /24 聚合',
+  };
+
+  // -------------------------------------------------------------------------
+  // 6. 透明公开纯净度评分（所有常量直接引用 SCORING_CONSTANTS）
+  // -------------------------------------------------------------------------
+  let evidenceCount = 0;
+  if (offline.datasetsLoaded) {
+    if (offline.asn.asn !== null) evidenceCount++;
+    if (offline.geo.countryCode !== null) evidenceCount++;
+    if (offline.secondaryGeoCountry !== null) evidenceCount++;
+    evidenceCount++; // 离线黑名单 / Tor / 邻居库
+    evidenceCount++; // 离线云 / 中继 / VPN 库
+  }
+  if (online?.geo) evidenceCount++;
+  if ((online?.dnsblChecked ?? 0) > 0) evidenceCount++;
+
+  const breakdown: ScoreBreakdownItem[] = [];
+  const caps: ScoreAppliedCap[] = [];
+
+  const addItem = (item: ScoreBreakdownItem) => {
+    breakdown.push(item);
+    if (typeof item.cap === 'number') {
+      caps.push({ cap: item.cap, reason: item.reason, source: item.source });
+    }
+  };
+
+  const hasStrongHit =
+    isTor ||
+    isVpn ||
+    isProxy ||
+    blacklistHitCount > 0;
+
+  let scoreSummary: ScoreSummary;
+
+  if (parsed.isPrivate || isBogon) {
+    scoreSummary = {
+      value: null,
+      grade: 'insufficient',
+      label: '证据不足',
+      verdict: '内网/保留地址',
+      insufficientEvidence: true,
+      evidenceCount,
+      baseScore: C.baseScore,
+      appliedCap: null,
+      modelVersion: SCORING_MODEL_VERSION,
+      breakdown: [
+        {
+          id: 'bogon',
+          label: '内网或保留地址',
+          reason: '该 IP 属于局域网、回环、CGNAT 或未分配保留段，无法评估公网纯净度。',
+          delta: 0,
+          source: 'RFC 保留网段规则',
+          severity: 'info',
+          category: 'network',
+        },
+      ],
+    };
+  } else if (evidenceCount < C.minEvidenceCount && !hasStrongHit) {
+    scoreSummary = {
+      value: null,
+      grade: 'insufficient',
+      label: '证据不足',
+      verdict: '证据不足',
+      insufficientEvidence: true,
+      evidenceCount,
+      baseScore: C.baseScore,
+      appliedCap: null,
+      modelVersion: SCORING_MODEL_VERSION,
+      breakdown: [
+        {
+          id: 'insufficient_evidence',
+          label: '有效信号源不足',
+          reason: `当前仅有 ${evidenceCount} 个信号源返回有效数据，按公开规则不强行打分，避免把未知当成安全。`,
+          delta: 0,
+          source: 'IPQC 评分规则',
+          severity: 'info',
+          category: 'network',
+        },
+      ],
+    };
+  } else if (isRelay && !isTor && offline.risk.ipsumHits === 0) {
+    addItem({
+      id: 'apple_private_relay',
+      label: 'Apple iCloud 私密转发出口',
+      reason:
+        '该 IP 命中苹果官方 Private Relay 出口段，属于合规隐私中继而非恶意代理或脏机房，仅作轻度共享扣分，豁免机房与代理重扣。',
+      delta: C.applePrivateRelay.delta,
+      source: 'Apple Private Relay Egress CSV',
+      severity: 'low',
+      category: 'anonymizer',
+    });
+    const finalScore = C.applePrivateRelay.fixedScore;
+    const tier = gradeFromScore(finalScore);
+    scoreSummary = {
+      value: finalScore,
+      grade: tier.grade,
+      label: tier.label,
+      verdict: tier.verdict,
+      insufficientEvidence: false,
+      evidenceCount,
+      baseScore: C.baseScore,
+      appliedCap: null,
+      modelVersion: SCORING_MODEL_VERSION,
+      breakdown,
+    };
+  } else {
+    // 6.1 Tor 出口
+    if (isTor) {
+      addItem({
+        id: 'tor_exit',
+        label: 'Tor 匿名出口节点',
+        reason: '该 IP 被确认为 Tor 出口节点，几乎所有主流 AI 与风控平台都会直接拦截或触发高强度验证。',
+        delta: C.torExit.delta,
+        cap: C.torExit.cap,
+        source: offline.risk.isTorExit
+          ? 'SecOps Tor Exit List (MIT)'
+          : online?.source || '风控情报源',
+        severity: 'critical',
+        category: 'anonymizer',
+      });
+    }
+
+    // 6.2 IPsum 黑名单命中
+    if (offline.risk.ipsumHits >= C.ipsum.extreme.minHits) {
+      addItem({
+        id: 'ipsum_extreme',
+        label: `IPsum 极高危黑名单命中（${offline.risk.ipsumHits} 个情报源）`,
+        reason: `该 IP 同时出现在 ${offline.risk.ipsumHits} 个独立恶意威胁黑名单中，属于高危恶意扫描或攻击源。`,
+        delta: C.ipsum.extreme.delta,
+        cap: C.ipsum.extreme.cap,
+        source: 'stamparm/ipsum (Unlicense)',
+        severity: 'critical',
+        category: 'reputation',
+      });
+    } else if (offline.risk.ipsumHits >= C.ipsum.critical.minHits) {
+      addItem({
+        id: 'ipsum_critical',
+        label: `IPsum 黑名单高危命中（${offline.risk.ipsumHits} 个情报源）`,
+        reason: `该 IP 同时出现在 ${offline.risk.ipsumHits} 个独立恶意威胁黑名单中，存在高频扫描/攻击/滥用历史。`,
+        delta: C.ipsum.critical.delta,
+        cap: C.ipsum.critical.cap,
+        source: 'stamparm/ipsum (Unlicense)',
+        severity: 'critical',
+        category: 'reputation',
+      });
+    } else if (offline.risk.ipsumHits >= C.ipsum.high.minHits) {
+      addItem({
+        id: 'ipsum_high',
+        label: `IPsum 黑名单命中（${offline.risk.ipsumHits} 个情报源）`,
+        reason: `该 IP 被 ${offline.risk.ipsumHits} 个公开威胁黑名单同时收录，恶意/滥用置信度高。`,
+        delta: C.ipsum.high.delta,
+        cap: C.ipsum.high.cap,
+        source: 'stamparm/ipsum (Unlicense)',
+        severity: 'critical',
+        category: 'reputation',
+      });
+    } else if (offline.risk.ipsumHits >= C.ipsum.low.minHits) {
+      addItem({
+        id: 'ipsum_low',
+        label: `IPsum 黑名单命中（${offline.risk.ipsumHits} 个情报源）`,
+        reason: `该 IP 命中 ${offline.risk.ipsumHits} 个公开黑名单源，存在近期异常或扫描记录。`,
+        delta: C.ipsum.low.delta,
+        cap: C.ipsum.low.cap,
+        source: 'stamparm/ipsum (Unlicense)',
+        severity: 'high',
+        category: 'reputation',
+      });
+    }
+
+    // 6.3 Spamhaus DROP / ASN-DROP / Bitwire / 实时 DNSBL
+    if (offline.risk.inSpamhausDrop) {
+      addItem({
+        id: 'spamhaus_drop',
+        label: 'Spamhaus DROP 极恶意网段',
+        reason: '所属网段被列入 Spamhaus DROP（被盗用或纯恶意租用网段），属于最高级别黑名单。',
+        delta: C.spamhausDrop.delta,
+        cap: C.spamhausDrop.cap,
+        source: 'Spamhaus DROP',
+        severity: 'critical',
+        category: 'reputation',
+      });
+    }
+
+    if (offline.asn.inAsnDrop) {
+      addItem({
+        id: 'spamhaus_asndrop',
+        label: 'Spamhaus ASN-DROP 恶意自治系统',
+        reason: '所属 ASN 被 Spamhaus ASN-DROP 收录，整网信誉极差。',
+        delta: C.spamhausAsnDrop.delta,
+        cap: C.spamhausAsnDrop.cap,
+        source: 'Spamhaus ASN-DROP',
+        severity: 'critical',
+        category: 'reputation',
+      });
+    }
+
+    if (offline.risk.inBitwire) {
+      const overlappedWithIpsum = offline.risk.ipsumHits >= C.ipsum.high.minHits;
+      const bwDelta = overlappedWithIpsum
+        ? C.bitwireOutbound.overlappedDelta
+        : C.bitwireOutbound.delta;
+      const combinedCap =
+        offline.risk.ipsumHits >= C.ipsum.critical.minHits
+          ? C.bitwireOutbound.capWithIpsumHigh
+          : offline.risk.ipsumHits >= 1
+            ? C.bitwireOutbound.capWithIpsum
+            : C.bitwireOutbound.capSolo;
+      addItem({
+        id: 'bitwire_outbound',
+        label: 'Bitwire 高置信恶意出站名单命中',
+        reason: overlappedWithIpsum
+          ? '该 IP 同时命中 Bitwire 恶意出站封禁名单；因 IPsum 已计入聚合扣分，此处按相关源做边际确认扣分。'
+          : '该 IP 收录于实时更新的 Bitwire 恶意出站/C2 封禁名单，风控风险显著升高。',
+        delta: bwDelta,
+        cap: combinedCap,
+        source: 'bitwire-it/ipblocklist (MIT)',
+        severity: 'high',
+        category: 'reputation',
+      });
+    } else if (
+      offline.risk.inBitwireInbound &&
+      offline.risk.ipsumHits === 0 &&
+      !isAnycastInfra
+    ) {
+      addItem({
+        id: 'bitwire_inbound',
+        label: 'Bitwire 入站扫描记录命中',
+        reason: '该 IP 近期出现在 Bitwire 公开入站扫描日志中，存在轻度滥用痕迹。',
+        delta: C.bitwireInbound.delta,
+        source: 'bitwire-it/ipblocklist (MIT)',
+        severity: 'low',
+        category: 'reputation',
+      });
+    }
+
+    if (dnsblHits.length > 0 && !isAnycastInfra) {
+      if (isResidentialSingleDnsblExempt) {
+        addItem({
+          id: 'realtime_dnsbl_residential_notice',
+          label: `住宅宽带邮件黑名单提示（${dnsblHits[0]}）`,
+          reason: `仅命中单家邮件反垃圾列表（${dnsblHits[0]}），宽带运营商动态拨号段常被邮件列表默认屏蔽以防直发垃圾邮件，不代表代理或滥用风险，不扣纯净度分。`,
+          delta: 0,
+          source: 'Cloudflare DoH 实时 DNSBL',
+          severity: 'info',
+          category: 'reputation',
+        });
+      } else {
+        const overlappedWithIpsum = offline.risk.ipsumHits >= C.ipsum.high.minHits;
+        const pts = overlappedWithIpsum
+          ? Math.min(C.dnsbl.overlappedMaxDelta, dnsblHits.length * C.dnsbl.overlappedPerHit)
+          : Math.min(C.dnsbl.maxDelta, dnsblHits.length * C.dnsbl.perHit);
+        const cap =
+          dnsblHits.length >= 2
+            ? overlappedWithIpsum
+              ? C.dnsbl.capMultiOverlapped
+              : C.dnsbl.capMulti
+            : overlappedWithIpsum
+              ? C.dnsbl.capSingleOverlapped
+              : C.dnsbl.capSingle;
+        addItem({
+          id: 'realtime_dnsbl',
+          label: `实时 DNSBL 黑名单命中（${dnsblHits.join(' / ')}）`,
+          reason: overlappedWithIpsum
+            ? `经实时 DNSBL 命中 ${dnsblHits.length} 家公开黑名单；因 IPsum 已包含部分同类情报，此处按相关源做边际扣分。`
+            : `经实时 DNSBL 校验命中 ${dnsblHits.length} 家公开邮件与滥用黑名单。`,
+          delta: -pts,
+          cap,
+          source: 'Cloudflare DoH 实时 DNSBL',
+          severity: dnsblHits.length >= 2 ? 'critical' : 'high',
+          category: 'reputation',
+        });
+      }
+    }
+
+    // 6.4 确认商业 VPN / 代理 / Bot 代理段
+    if (isVpn) {
+      addItem({
+        id: 'vpn_confirmed',
+        label: vpnProvider ? `确认商业 VPN 出口（${vpnProvider}）` : '确认商业 VPN 出口',
+        reason: '该 IP 属于已知商业 VPN 共享出口节点，大量用户共用且极易被风控系统标记。',
+        delta: C.vpnConfirmed.delta,
+        cap: C.vpnConfirmed.cap,
+        source: isOfflineVpn
+          ? 'Joe12387 VPN Lists (CC0)'
+          : online?.source || '在线风控源',
+        severity: 'high',
+        category: 'anonymizer',
+      });
+    } else if (isVpnBackboneAsn) {
+      addItem({
+        id: 'vpn_backbone_asn',
+        label: `高频 VPN/机场承载网络（${knownAsn?.provider ?? asnOrg ?? `AS${asnNum}`}）`,
+        reason: '所属 ASN 大量承载商业 VPN 与公共代理落地，平台风控敏感度显著偏高。',
+        delta: C.vpnBackboneAsn.delta,
+        cap: C.vpnBackboneAsn.cap,
+        source: 'ASN 特征分类库',
+        severity: 'medium',
+        category: 'anonymizer',
+      });
+    }
+
+    if (isProxy) {
+      addItem({
+        id: 'proxy_confirmed',
+        label: offline.risk.isBotProxy ? '高频代理 Bot 活跃段' : '确认代理 / 开放代理节点',
+        reason: '命中公开代理 Bot 或开放代理情报库，账号注册与登录极易触发风控拦截。',
+        delta: C.proxyConfirmed.delta,
+        cap: C.proxyConfirmed.cap,
+        source: offline.risk.isBotProxy
+          ? 'avastel-bot-ips-lists (MIT)'
+          : online?.source || '风控情报源',
+        severity: 'high',
+        category: 'anonymizer',
+      });
+    }
+
+    // 6.5 IP 类型
+    if (isDatacenter) {
+      addItem({
+        id: 'datacenter_type',
+        label: isAnycastInfra
+          ? `公共 Anycast / CDN 基础设施（${cloudProvider ?? asnOrg ?? 'CDN'}）`
+          : cloudProvider
+            ? `数据中心 / 云机房段（${cloudProvider}）`
+            : '数据中心 / 机房 IP',
+        reason: isAnycastInfra
+          ? '该 IP 属于公共 Anycast DNS 或 CDN 边缘共享基础设施，非个人住宅宽带。'
+          : '该 IP 归属于云厂商或机房网段。纯净机房不会暴力扣成低分，但在 AI 平台风控中会标为风险信号。',
+        delta: C.datacenter.delta,
+        source: ipTypeSource,
+        severity: 'medium',
+        category: 'type',
+      });
+
+      if (isDirtyVps && !isAnycastInfra) {
+        addItem({
+          id: 'high_turnover_vps',
+          label: `高频公共 VPS 机房段（${knownAsn?.provider}）`,
+          reason:
+            '该 VPS 厂商网段被广泛用于搭建共享代理与自动化节点，网段复用率与历史风控触发率显著高于常规企业云。',
+          delta: C.dirtyVps.delta,
+          cap: C.dirtyVps.cap,
+          source: 'IPQC 机房风控特征库',
+          severity: 'medium',
+          category: 'type',
+        });
+      }
+    } else if (isMobile) {
+      addItem({
+        id: 'mobile_cgnat',
+        label: '移动蜂窝网络（CGNAT）',
+        reason: '移动运营商出口常由多位用户共享同一公网 IP（CGNAT），纯净度高但偶有波动，仅作轻微扣分。',
+        delta: C.mobileCgnat.delta,
+        source: ipTypeSource,
+        severity: 'info',
+        category: 'type',
+      });
+    } else if (ipType === 'business' || ipType === 'education' || ipType === 'government') {
+      addItem({
+        id: 'org_network',
+        label: IP_TYPE_LABELS[ipType],
+        reason: `所属网络归类为${IP_TYPE_LABELS[ipType]}，通常为机构多人共用出口。`,
+        delta: C.orgNetwork.delta,
+        source: ipTypeSource,
+        severity: 'info',
+        category: 'type',
+      });
+    }
+
+    // 6.6 同 /24 邻居污染度
+    if (parsed.version === 4 && offline.datasetsLoaded && !isAnycastInfra) {
+      const nbScale =
+        offline.risk.ipsumHits >= C.ipsum.critical.minHits
+          ? C.neighbor24.ipsumHighAttenuation
+          : 1;
+      if (nbFlagged >= C.neighbor24.catastrophic.minFlagged) {
+        addItem({
+          id: 'neighbor_catastrophic',
+          label: `同 /24 网段过半沦陷（${nbFlagged}/254 异常邻居）`,
+          reason: `同 /24 网段超过半数地址命中公开恶意黑名单（高置信 ${nbHigh} 个），网段连坐风险极高。`,
+          delta: Math.round(C.neighbor24.catastrophic.delta * nbScale),
+          cap: C.neighbor24.catastrophic.cap,
+          source: neighbor.source,
+          severity: 'critical',
+          category: 'neighbor',
+        });
+      } else if (
+        nbFlagged >= C.neighbor24.heavy.minFlagged ||
+        nbHigh >= C.neighbor24.heavy.minHigh
+      ) {
+        addItem({
+          id: 'neighbor_heavy',
+          label: `同 /24 网段重度污染（${nbFlagged}/254 异常邻居）`,
+          reason: `同 /24 段内有 ${nbFlagged} 个 IP 命中公开黑名单（高置信 ${nbHigh} 个），极易触发整段连坐风控。`,
+          delta: Math.round(C.neighbor24.heavy.delta * nbScale),
+          cap: C.neighbor24.heavy.cap,
+          source: neighbor.source,
+          severity: 'critical',
+          category: 'neighbor',
+        });
+      } else if (
+        nbFlagged >= C.neighbor24.high.minFlagged ||
+        nbHigh >= C.neighbor24.high.minHigh
+      ) {
+        addItem({
+          id: 'neighbor_high',
+          label: `同 /24 网段显著污染（${nbFlagged} 个异常邻居）`,
+          reason: `同 /24 段内 ${nbFlagged} 个邻居命中黑名单（高置信 ${nbHigh} 个），该网段整体信誉较差。`,
+          delta: Math.round(C.neighbor24.high.delta * nbScale),
+          cap: C.neighbor24.high.cap,
+          source: neighbor.source,
+          severity: 'high',
+          category: 'neighbor',
+        });
+      } else if (
+        nbFlagged >= C.neighbor24.elevated.minFlagged ||
+        nbHigh >= C.neighbor24.elevated.minHigh
+      ) {
+        addItem({
+          id: 'neighbor_elevated',
+          label: `同 /24 网段存在多个异常邻居（${nbFlagged} 个）`,
+          reason: `同 /24 段内发现 ${nbFlagged} 个邻居命中黑名单，存在一定网段连坐风险。`,
+          delta: Math.round(C.neighbor24.elevated.delta * nbScale),
+          cap: C.neighbor24.elevated.cap,
+          source: neighbor.source,
+          severity: 'medium',
+          category: 'neighbor',
+        });
+      } else if (nbFlagged >= C.neighbor24.minorDc.minFlagged && isDatacenter) {
+        addItem({
+          id: 'neighbor_minor_dc',
+          label: `机房同 /24 存在异常邻居（${nbFlagged} 个）`,
+          reason: `机房同 /24 段内出现 ${nbFlagged} 个高置信黑名单记录，反映共享段存在近期滥用。`,
+          delta: Math.round(C.neighbor24.minorDc.delta * nbScale),
+          source: neighbor.source,
+          severity: 'low',
+          category: 'neighbor',
+        });
+      }
+    }
+
+    // 6.7 自研免费 ASN 污染密度
+    if (
+      !isAnycastInfra &&
+      asnPollutionRate !== null &&
+      isDatacenter &&
+      offline.asn.flaggedIps >= C.asnPollution.minFlaggedIps
+    ) {
+      const pct = `${(asnPollutionRate * 100).toFixed(2)}%`;
+      if (asnPollutionRate >= C.asnPollution.veryHigh.minRate) {
+        addItem({
+          id: 'asn_pollution_very_high',
+          label: `所属 ASN 污染密度极高（${pct}）`,
+          reason: `AS${asnNum} 在公开黑名单与商业 VPN 库中的污染密度达 ${pct}（${offline.asn.flaggedIps} 命中），属于高滥用托管网络。`,
+          delta: C.asnPollution.veryHigh.delta,
+          cap: C.asnPollution.veryHigh.cap,
+          source: 'IPQC 自研 ASN 污染指数 (ipsum+bitwire+VPN)',
+          severity: 'high',
+          category: 'reputation',
+        });
+      } else if (asnPollutionRate >= C.asnPollution.high.minRate) {
+        addItem({
+          id: 'asn_pollution_high',
+          label: `所属 ASN 污染密度偏高（${pct}）`,
+          reason: `AS${asnNum} 的公开恶意/VPN 污染密度为 ${pct}（${offline.asn.flaggedIps} 命中），高于常规干净云厂商。`,
+          delta: C.asnPollution.high.delta,
+          cap: C.asnPollution.high.cap,
+          source: 'IPQC 自研 ASN 污染指数 (ipsum+bitwire+VPN)',
+          severity: 'medium',
+          category: 'reputation',
+        });
+      } else if (asnPollutionRate >= C.asnPollution.elevated.minRate) {
+        addItem({
+          id: 'asn_pollution_elevated',
+          label: `所属 ASN 存在一定污染密度（${pct}）`,
+          reason: `AS${asnNum} 录得 ${pct} 的恶意/VPN 命中密度（${offline.asn.flaggedIps} 命中），作轻度扣分。`,
+          delta: C.asnPollution.elevated.delta,
+          source: 'IPQC 自研 ASN 污染指数 (ipsum+bitwire+VPN)',
+          severity: 'low',
+          category: 'reputation',
+        });
+      }
+    }
+
+    // 6.8 广播 IP 与多地理库国家分歧（Anycast 基础设施不扣这两项）
+    if (nativeCheck.status === 'broadcast' && !isAnycastInfra) {
+      addItem({
+        id: 'broadcast_ip',
+        label: `广播 IP（登记 ${registeredCountry} → 定位 ${locatedCountry}）`,
+        reason:
+          'IP 登记国与实际定位国不一致（跨区广播/租赁），部分按注册国校验的流媒体或风控系统可能降权。',
+        delta: C.broadcastIp.delta,
+        source: nativeCheck.source,
+        severity: 'low',
+        category: 'origin',
+      });
+    }
+
+    if (hasCountryDiscrepancy && !isAnycastInfra) {
+      addItem({
+        id: 'geo_country_split',
+        label: '多地理库国家定位分歧',
+        reason: discrepancyNote || '不同地理库对该 IP 的国家定位不一致。',
+        delta: C.geoCountrySplit.delta,
+        source: geoSources.map((s) => s.source).join(' / '),
+        severity: 'low',
+        category: 'network',
+      });
+    }
+
+    const rawSum = breakdown.reduce<number>(
+      (acc, item) => acc + item.delta,
+      C.baseScore
+    );
+    let finalScore = Math.max(0, Math.min(100, Math.round(rawSum)));
+
+    let appliedCap: ScoreAppliedCap | null = null;
+    if (caps.length > 0) {
+      caps.sort((a, b) => a.cap - b.cap);
+      const strictest = caps[0];
+      if (finalScore > strictest.cap) {
+        finalScore = strictest.cap;
+        appliedCap = strictest;
+      }
+    }
+
+    if (breakdown.length === 0) {
+      breakdown.push({
+        id: 'all_clear',
+        label: '未命中任何负面风险信号',
+        reason: '经离线黑名单、Tor 出口、商业 VPN、/24 邻居污染、ASN 污染密度及网络类型交叉校验，均未发现异常扣分项。',
+        delta: 0,
+        source: `综合 ${evidenceCount} 路信号源`,
+        severity: 'info',
+        category: 'reputation',
+      });
+    }
+
+    const tier = gradeFromScore(finalScore);
+    scoreSummary = {
+      value: finalScore,
+      grade: tier.grade,
+      label: tier.label,
+      verdict: tier.verdict,
+      insufficientEvidence: false,
+      evidenceCount,
+      baseScore: C.baseScore,
+      appliedCap,
+      modelVersion: SCORING_MODEL_VERSION,
+      breakdown,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. 结构化前台信号卡片（SignalItem[]）
+  // -------------------------------------------------------------------------
+  const signals: SignalItem[] = [
+    {
+      id: 'sig-type',
+      name: 'IP 网络类型',
+      status: isRelay
+        ? 'notice'
+        : ipType === 'residential' || ipType === 'mobile'
+          ? 'clean'
+          : ipType === 'datacenter'
+            ? isDirtyVps
+              ? 'risk'
+              : 'notice'
+            : 'unknown',
+      value: isRelay
+        ? '隐私中继 · Apple iCloud Private Relay'
+        : isAnycastInfra
+          ? `Anycast 基础设施 · ${cloudProvider ?? asnOrg ?? 'CDN/DNS'}`
+          : cloudProvider && isDatacenter
+            ? `${IP_TYPE_LABELS[ipType]} · ${cloudProvider}`
+            : IP_TYPE_LABELS[ipType],
+      reason: isRelay
+        ? '命中 Apple 官方 iCloud Private Relay 出口段，属于合规隐私中继，已豁免机房/代理重扣。'
+        : ipType === 'residential'
+          ? '归属于常规宽带运营商（ISP），属于自然用户出口类型。'
+          : ipType === 'mobile'
+            ? '归属于移动蜂窝运营商，常见为 CGNAT 多人共享出口。'
+            : ipType === 'datacenter'
+              ? isDirtyVps
+                ? `属于高频 VPS/公共代理机房段（${cloudProvider ?? asnOrg ?? 'Datacenter'}），风控敏感度高。`
+                : `属于云服务或数据中心网段（${cloudProvider ?? asnOrg ?? 'Datacenter'}），非住宅宽带。`
+              : `当前归类为${IP_TYPE_LABELS[ipType]}。`,
+      source: ipTypeSource,
+      category: 'type',
+      severity:
+        ipType === 'datacenter'
+          ? isDirtyVps
+            ? 'medium'
+            : 'low'
+          : 'info',
+    },
+    {
+      id: 'sig-native',
+      name: '原生 / 广播',
+      status:
+        nativeCheck.status === 'native'
+          ? 'clean'
+          : nativeCheck.status === 'broadcast'
+            ? 'notice'
+            : 'unknown',
+      value: isAnycastInfra
+        ? 'Anycast 全球路由（不适用单点判定）'
+        : registeredCountry && locatedCountry
+          ? `${nativeCheck.label}（登记 ${registeredCountry} / 定位 ${locatedCountry}）`
+          : nativeCheck.label,
+      reason: nativeCheck.note,
+      source: nativeCheck.source,
+      category: 'origin',
+      severity: nativeCheck.status === 'broadcast' ? 'low' : 'info',
+    },
+    {
+      id: 'sig-blacklist',
+      name: '黑名单信誉',
+      status:
+        offline.risk.ipsumHits >= 3 ||
+        offline.risk.inSpamhausDrop ||
+        offline.asn.inAsnDrop ||
+        effectiveDnsblHits.length >= 2 ||
+        (offline.risk.ipsumHits >= 1 && offline.risk.inBitwire)
+          ? 'critical'
+          : blacklistHitCount > 0
+            ? 'risk'
+            : offline.risk.inBitwireInbound || isResidentialSingleDnsblExempt
+              ? 'notice'
+              : offline.datasetsLoaded
+                ? 'clean'
+                : 'unknown',
+      value: blacklistSummary,
+      reason:
+        blacklistHitCount > 0
+          ? '在公开恶意威胁情报库（IPsum / Bitwire / Spamhaus DROP / Avastel）或实时 DNSBL 中检索到该 IP，近期存在扫描、攻击或滥用记录。'
+          : isResidentialSingleDnsblExempt
+            ? `宽带动态地址仅被单家邮件黑名单（${dnsblHits[0]}）屏蔽直发 SMTP，不代表代理或滥用风险。`
+            : '未在本次查询的公开黑名单（IPsum、Bitwire 出站、Spamhaus DROP / ASN-DROP、Avastel 与实时 DNSBL）中发现命中。',
+      source: 'stamparm/ipsum + bitwire + Spamhaus DROP + Avastel + DoH DNSBL',
+      category: 'reputation',
+      severity:
+        offline.risk.ipsumHits >= 3 ||
+        offline.risk.inSpamhausDrop ||
+        offline.asn.inAsnDrop
+          ? 'critical'
+          : blacklistHitCount > 0
+            ? 'high'
+            : 'info',
+    },
+    {
+      id: 'sig-anonymizer',
+      name: 'Tor / VPN / 代理',
+      status: isTor
+        ? 'critical'
+        : isVpn || isProxy
+          ? 'risk'
+          : isVpnBackboneAsn || isRelay
+            ? 'notice'
+            : 'clean',
+      value: isTor
+        ? 'Tor 出口节点'
+        : isVpn
+          ? vpnProvider
+            ? `商业 VPN（${vpnProvider}）`
+            : '商业 VPN'
+          : isProxy
+            ? '代理 / Bot 代理段'
+            : isRelay
+              ? 'Apple iCloud 私密转发'
+              : isVpnBackboneAsn
+                ? `高频 VPN 承载网（${knownAsn?.provider ?? ''}）`
+                : '未发现匿名出口标记',
+      reason: isTor
+        ? '命中 Tor 出口节点库，属于最高级别风控拦截特征。'
+        : isVpn || isProxy
+          ? '命中公开商业 VPN 出口库或代理情报，属于高共享匿名出口。'
+          : isRelay
+            ? '命中 Apple Private Relay 官方出口段（合规隐私中继）。'
+            : '离线 Tor / VPN / 中继库均未标记为匿名代理出口。',
+      source: isTor
+        ? 'SecOps Tor Exit List'
+        : isOfflineVpn
+          ? 'Joe12387 VPN Lists (CC0)'
+          : isRelay
+            ? 'Apple Private Relay CSV'
+            : '离线匿名网络库',
+      category: 'anonymizer',
+      severity: isTor
+        ? 'critical'
+        : isVpn || isProxy
+          ? 'high'
+          : isVpnBackboneAsn || isRelay
+            ? 'low'
+            : 'info',
+    },
+    {
+      id: 'sig-neighbor',
+      name: '同 /24 邻居污染',
+      status:
+        nbLevel === 'heavy'
+          ? 'critical'
+          : nbLevel === 'elevated'
+            ? 'risk'
+            : nbLevel === 'low'
+              ? 'notice'
+              : nbLevel === 'clean'
+                ? 'clean'
+                : 'unknown',
+      value:
+        parsed.version === 4
+          ? `${nbFlagged} / 254（${(nbRatio * 100).toFixed(1)}%）`
+          : 'IPv6 暂不适用',
+      reason: nbSummary,
+      source: neighbor.source,
+      category: 'neighbor',
+      severity:
+        nbLevel === 'heavy'
+          ? 'critical'
+          : nbLevel === 'elevated'
+            ? 'medium'
+            : nbLevel === 'low'
+              ? 'low'
+              : 'info',
+    },
+    {
+      id: 'sig-geo',
+      name: '多库归属地校验',
+      status:
+        hasCountryDiscrepancy && !isAnycastInfra
+          ? 'risk'
+          : hasCityDiscrepancy || (hasCountryDiscrepancy && isAnycastInfra)
+            ? 'notice'
+            : sourceCount >= 2
+              ? 'clean'
+              : sourceCount === 1
+                ? 'notice'
+                : 'unknown',
+      value:
+        sourceCount >= 2
+          ? `${enrichedPrimary.countryName ?? enrichedPrimary.countryCode ?? '未知'}${enrichedPrimary.city ? ` · ${enrichedPrimary.city}` : ''}（${sourceCount} 源）`
+          : sourceCount === 1
+            ? `${enrichedPrimary.countryName ?? enrichedPrimary.countryCode ?? '未知'}${enrichedPrimary.city ? ` · ${enrichedPrimary.city}` : ''}（仅 1 个来源）`
+            : '暂无归属地数据',
+      reason:
+        discrepancyNote ??
+        (sourceCount >= 2
+          ? `共 ${sourceCount} 个独立地理库国家定位一致。`
+          : sourceCount === 1
+            ? `当前仅 1 个地理库（${geoSources[0].source}）返回有效结果，暂无法进行多库交叉比对。`
+            : '暂未从地理库获取到位置信息。'),
+      source: geoSources.map((s) => s.source).join(' + ') || '离线库',
+      category: 'geo',
+      severity: hasCountryDiscrepancy && !isAnycastInfra ? 'medium' : 'info',
+    },
+  ];
+
+  const dataFreshness: IpDataFreshness = {
+    offlineBuiltAt: offline.builtAt,
+    onlineFetchedAt: online?.fetchedAt ?? null,
+    onlineSource: online?.source ?? null,
+    degraded,
+    degradeReason,
+  };
+
+  return {
+    ip: parsed.normalized,
+    version: parsed.version,
+    isPrivate: parsed.isPrivate,
+    queriedAt,
+    cacheStatus,
+    dataFreshness,
+    score: scoreSummary,
+    ipType,
+    ipTypeLabel: IP_TYPE_LABELS[ipType],
+    ipTypeSource,
+    asn: asnInfo,
+    geo,
+    nativeCheck,
+    neighbor,
+    flags,
+    signals,
+    latencyMs,
+  };
+}

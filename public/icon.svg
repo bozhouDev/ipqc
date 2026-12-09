@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <!-- ipqc 图标「查验镜」：禁止符的圆圈 + 红斜杠，斜杠伸出圈外成放大镜手柄，整体也是大写 Q -->
+  <rect width="64" height="64" rx="14" fill="#1A1916"/>
+  <!-- 极淡内描边：深色背景下也能看清图标边界 -->
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#F5F2EB" stroke-opacity=".14" stroke-width="1"/>
+  <circle cx="28" cy="28" r="14" fill="none" stroke="#F5F2EB" stroke-width="6.5"/>
+  <line x1="18.5" y1="18.5" x2="49" y2="49" stroke="#D9483B" stroke-width="7" stroke-linecap="round"/>
+</svg>

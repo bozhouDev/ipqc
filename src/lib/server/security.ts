@@ -1,0 +1,219 @@
+import crypto from 'node:crypto';
+import { NextResponse } from 'next/server';
+import { parseIp, type ParsedIp } from '@/lib/datasets/ip-utils';
+import type { WhoamiResponse } from '@/types/ipqc';
+
+// ============================================================================
+// 客户端真实 IP 提取（支持 Cloudflare / 反向代理 / 本地开发降级）
+// ============================================================================
+
+export interface ExtractedClientIp {
+  parsed: ParsedIp;
+  detectedVia: WhoamiResponse['detectedVia'];
+  cfCountry: string | null;
+  cfColo: string | null;
+  localDevHint: string | null;
+}
+
+export function extractClientIp(headers: Headers): ExtractedClientIp {
+  const cfCountryRaw = headers.get('cf-ipcountry')?.trim().toUpperCase() || null;
+  const cfCountry =
+    cfCountryRaw && cfCountryRaw !== 'XX' && cfCountryRaw !== 'T1'
+      ? cfCountryRaw
+      : null;
+  const cfRay = headers.get('cf-ray')?.trim() || '';
+  const cfColo = cfRay.includes('-') ? cfRay.split('-').pop() || null : null;
+
+  const cfConnecting = headers.get('cf-connecting-ip')?.trim();
+  if (cfConnecting) {
+    const p = parseIp(cfConnecting);
+    if (p) {
+      return {
+        parsed: p,
+        detectedVia: 'cf-connecting-ip',
+        cfCountry,
+        cfColo,
+        localDevHint: p.isPrivate
+          ? '检测到内网/回环 IP（本地开发或局域网环境），可在上方搜索框输入任意公网 IP 体验完整检测。'
+          : null,
+      };
+    }
+  }
+
+  const xff = headers.get('x-forwarded-for');
+  if (xff) {
+    const candidates = xff
+      .split(',')
+      .map((s) => parseIp(s.trim()))
+      .filter((p): p is ParsedIp => p !== null);
+    // 优先选第一个公网 IP，否则回退第一个合法 IP
+    const chosen = candidates.find((p) => !p.isPrivate) ?? candidates[0];
+    if (chosen) {
+      return {
+        parsed: chosen,
+        detectedVia: 'x-forwarded-for',
+        cfCountry,
+        cfColo,
+        localDevHint: chosen.isPrivate
+          ? '当前请求来自本地回环或内网地址；线上部署于反向代理/Cloudflare 后将自动识别公网出口。'
+          : null,
+      };
+    }
+  }
+
+  const xRealIp = headers.get('x-real-ip')?.trim();
+  if (xRealIp) {
+    const p = parseIp(xRealIp);
+    if (p) {
+      return {
+        parsed: p,
+        detectedVia: 'x-real-ip',
+        cfCountry,
+        cfColo,
+        localDevHint: p.isPrivate
+          ? '当前请求来自本地回环或内网地址；部署后将自动识别真实公网 IP。'
+          : null,
+      };
+    }
+  }
+
+  const fallback = parseIp('127.0.0.1')!;
+  return {
+    parsed: fallback,
+    detectedVia: 'local-fallback',
+    cfCountry,
+    cfColo,
+    localDevHint:
+      '本地开发模式：服务端收到回环地址 127.0.0.1，浏览器探针会自动读取你的公网出口 IP，或直接查询指定 IP。',
+  };
+}
+
+// ============================================================================
+// 滑动窗口按 IP 限流（IPv6 按 /64 归一）
+// ============================================================================
+
+const rateBuckets = new Map<string, number[]>();
+
+export function getRateLimitIdentity(headers: Headers): string {
+  const { parsed } = extractClientIp(headers);
+  return parsed.version === 6 && parsed.cidr64 ? parsed.cidr64 : parsed.normalized;
+}
+
+export function checkRateLimit(
+  bucketKey: string,
+  limit: number,
+  windowMs: number
+): { allowed: boolean; remaining: number; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const list = (rateBuckets.get(bucketKey) ?? []).filter((ts) => ts > cutoff);
+  if (list.length >= limit) {
+    const oldest = list[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    rateBuckets.set(bucketKey, list);
+    return { allowed: false, remaining: 0, retryAfterSec };
+  }
+  list.push(now);
+  rateBuckets.set(bucketKey, list);
+
+  // 防止 map 无限增长
+  if (rateBuckets.size > 10_000) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (v.length === 0 || v[v.length - 1] < cutoff) rateBuckets.delete(k);
+    }
+  }
+  return {
+    allowed: true,
+    remaining: Math.max(0, limit - list.length),
+    retryAfterSec: 0,
+  };
+}
+
+// ============================================================================
+// 会话级反馈防投毒签名令牌（仅接受当前会话测过的 IP）
+// ============================================================================
+
+const BOOT_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+const FEEDBACK_TOKEN_TTL_SEC = 30 * 60; // 30 分钟内有效
+
+function getSigningSecret(): string {
+  return process.env.IPQC_SESSION_SECRET || BOOT_FALLBACK_SECRET;
+}
+
+export function signFeedbackToken(normalizedIp: string): string {
+  const exp = Math.floor(Date.now() / 1000) + FEEDBACK_TOKEN_TTL_SEC;
+  const payload = `${normalizedIp}|${exp}`;
+  const sig = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(payload)
+    .digest('hex')
+    .slice(0, 24);
+  return `${exp}.${sig}`;
+}
+
+export function verifyFeedbackToken(
+  normalizedIp: string,
+  token: string
+): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const exp = Number(parts[0]);
+  const sig = parts[1];
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+  const payload = `${normalizedIp}|${exp}`;
+  const expected = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(payload)
+    .digest('hex')
+    .slice(0, 24);
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  } catch {
+    return false;
+  }
+}
+
+// ============================================================================
+// 统一 no-store 响应构建器（严防 Cloudflare / CDN 串号）
+// ============================================================================
+
+export function jsonNoStore<T>(data: T, init?: ResponseInit): NextResponse<T> {
+  const headers = new Headers(init?.headers);
+  headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  headers.set('Pragma', 'no-cache');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Robots-Tag', 'noindex, nofollow');
+  return NextResponse.json(data, {
+    ...init,
+    headers,
+  });
+}
+
+export function textNoStore(text: string, init?: ResponseInit): NextResponse {
+  const headers = new Headers(init?.headers);
+  headers.set('Content-Type', 'text/plain; charset=utf-8');
+  headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  headers.set('Pragma', 'no-cache');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Robots-Tag', 'noindex, nofollow');
+  return new NextResponse(text, {
+    ...init,
+    headers,
+  });
+}
+
+export function resolveSiteOrigin(request: Request): string {
+  const host =
+    request.headers.get('x-forwarded-host') ||
+    request.headers.get('host');
+  const proto =
+    request.headers.get('x-forwarded-proto') ||
+    (host?.includes('localhost') || host?.startsWith('127.') ? 'http' : 'https');
+  if (host) {
+    return `${proto}://${host}`;
+  }
+  return (process.env.NEXT_PUBLIC_BASE_URL || 'https://ipqc.cc').replace(/\/$/, '');
+}

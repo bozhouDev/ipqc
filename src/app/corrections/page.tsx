@@ -1,0 +1,142 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { CorrectionForm } from '@/components/corrections/CorrectionForm';
+import { PageShell } from '@/components/layout/PageShell';
+import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
+
+interface CorrectionsPageProps {
+  searchParams: Promise<{ ip?: string | string[] }>;
+}
+
+export const metadata: Metadata = {
+  title: '公开纠错与误判提交',
+  description:
+    '向 IPQC 直接提交 IP 归属、类型或评分误判线索，并查看每一笔经核实的算法与数据校准公开归档记录。',
+  alternates: {
+    canonical: '/corrections',
+  },
+};
+
+const CALIBRATION_LOGS = [
+  {
+    id: 'COR-2026-004',
+    date: '2026-12-09',
+    status: '已修正',
+    topic: '同城带括号子区名称被误判为「多库地理分歧」与单库口径修正',
+    detail:
+      '部分地理库返回带行政子区后缀的城市名（例如 Los Angeles (Downtown Los Angeles)），导致同城地址被误报「各库有分歧」。现已在评分与展示口径中对括号子区与常见区县后缀做归一化处理，并明确区分「仅 1 个地理源」「同国城市细粒度差异」「国家定位分歧」三种状态。',
+  },
+  {
+    id: 'COR-2026-003',
+    date: '2026-12-09',
+    status: '已修正',
+    topic: 'Cloudflare / Google 全球 Anycast 公共 DNS 被误报为 DNS 泄露',
+    detail:
+      '用户出口在日本或美国时，系统使用 1.1.1.1 或 8.8.8.8 Anycast 递归解析可能返回就近 PoP 节点 IP。现已在 DNS 泄露探针中识别主流全球 Anycast 公共 DNS，避免将正常公共递归解析误判为严重泄露。',
+  },
+  {
+    id: 'COR-2026-002',
+    date: '2026-12-09',
+    status: '已修正',
+    topic: 'Bitwire 入站扫描列表范围过大导致干净住宅 IP 偶发误伤',
+    detail:
+      '在 53 组基准 IP 校准中发现，将 Bitwire 入站（inbound）与出站（outbound）混用会对部分正常住宅段产生误报。现已将高置信出站威胁与入站规则分层处理，并对干净住宅宽带复测通过。',
+  },
+  {
+    id: 'COR-2026-001',
+    date: '2026-12-09',
+    status: '已修正',
+    topic: 'Apple Private Relay 被通用机房库误判为高危数据中心',
+    detail:
+      '早期通用云网段库将部分 Apple Private Relay 出口段归类为普通机房，导致使用 Safari 私密转发的普通用户被扣过多分数。现已引入 Apple 官方 egress CSV 做专项识别与豁免，仅作轻量共享中继提示（86 分 纯净），不按恶意机房处理。',
+  },
+];
+
+export default async function CorrectionsPage({ searchParams }: CorrectionsPageProps) {
+  const params = await searchParams;
+  const rawIp = Array.isArray(params.ip) ? params.ip[0] : params.ip;
+  const initialIp = rawIp ? (extractIpFromUserInput(rawIp)?.ip ?? rawIp.trim()) : '';
+
+  return (
+    <PageShell>
+      <div className="mx-auto max-w-[780px] py-6">
+        <div className="mb-6">
+          <div
+            className="font-mono-qc mb-1.5 text-[11px] font-semibold tracking-[0.06em] uppercase"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            PUBLIC CORRECTIONS & CALIBRATION LOG
+          </div>
+          <h1 className="font-serif-qc m-0 text-[24px] leading-[1.25] font-bold sm:text-[28px]">
+            误判纠错与公开校准记录
+          </h1>
+          <p
+            className="m-0 mt-2 text-[13.5px] leading-[1.72]"
+            style={{ color: 'var(--ink-secondary)' }}
+          >
+            任何 IP 评分模型都无法保证零误判。发现类型、地区或黑名单偏差时，可以直接在下方提交线索；凡经核实的规则修订都会公开记入本页，绝不接受付费调分或私下开白名单。
+          </p>
+        </div>
+
+        {/* Interactive Correction Form */}
+        <section
+          className="panel-surface mb-6 p-5"
+          style={{ background: 'var(--bg-elevated)' }}
+          aria-label="提交误判纠错"
+        >
+          <h2 className="font-serif-qc m-0 mb-3 text-[16px] font-bold">
+            提交 IP 类型 / 地区误判线索
+          </h2>
+          <CorrectionForm initialIp={initialIp} />
+        </section>
+
+        {/* Calibration & Correction Records */}
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-serif-qc m-0 text-[16px] font-bold">已核实的公开校准记录</h2>
+          <span className="font-mono-qc text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+            共 {CALIBRATION_LOGS.length} 条
+          </span>
+        </div>
+
+        <div className="space-y-3.5">
+          {CALIBRATION_LOGS.map((item) => (
+            <article key={item.id} className="panel-surface p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="font-mono-qc text-[11.5px] font-bold"
+                    style={{ color: 'var(--ink-muted)' }}
+                  >
+                    {item.id}
+                  </span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[11px] font-bold"
+                    style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
+                  >
+                    {item.status}
+                  </span>
+                </div>
+                <time className="font-mono-qc text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                  {item.date}
+                </time>
+              </div>
+              <h3 className="font-serif-qc m-0 mt-2 text-[15.5px] font-bold">{item.topic}</h3>
+              <p
+                className="m-0 mt-1.5 text-[13px] leading-[1.7]"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {item.detail}
+              </p>
+            </article>
+          ))}
+        </div>
+
+        <div className="mt-6 text-[12.5px]">
+          <Link href="/methodology" className="font-semibold underline underline-offset-4">
+            ← 返回查看完整评分方法
+          </Link>
+        </div>
+      </div>
+    </PageShell>
+  );
+}

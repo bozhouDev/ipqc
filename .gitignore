@@ -1,0 +1,42 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+next-env.d.ts
+
+# Runtime / Local Data & Cache
+/data/
+/.cache/
+/dist/
+*.tsbuildinfo
+*.tar.gz
+*.sha256
+
+# Logs & Environment
+*.log
+.env
+.env.local
+.env.*.local
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Test outputs
+/coverage
+/playwright-report
+/test-results
+
+# Internal local workspace docs, prototypes, agent configs & tools (kept locally, never pushed)
+/.code-review-graph/
+/docs/
+/mockups/
+/AGENTS.md
+/CLAUDE.md
+/scripts/benchmark-compare.mjs

@@ -1,0 +1,651 @@
+/**
+ * ipqc.cc 全局共享类型契约
+ * 供后端离线引擎、打分算法、API 路由、浏览器探针引擎、前端 UI 与评测脚本共同使用。
+ */
+
+// ============================================================================
+// 基础枚举与分档
+// ============================================================================
+
+export type IpVersion = 4 | 6;
+
+export type SignalSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
+
+/**
+ * 纯净度 5 档 + 证据不足：
+ * - 90-100: extremely_clean（极度纯净）
+ * - 75-89:  clean（纯净）
+ * - 50-74:  moderate（一般）
+ * - 25-49:  risky（有风险）
+ * - 0-24:   high_risk（高风险）
+ * - null:   insufficient（证据不足）
+ */
+export type ScoreGrade =
+  | 'extremely_clean'
+  | 'clean'
+  | 'moderate'
+  | 'risky'
+  | 'high_risk'
+  | 'insufficient';
+
+export type ScoreGradeLabel =
+  | '极度纯净'
+  | '纯净'
+  | '一般'
+  | '有风险'
+  | '高风险'
+  | '证据不足';
+
+export type IpType =
+  | 'residential'
+  | 'mobile'
+  | 'datacenter'
+  | 'business'
+  | 'education'
+  | 'government'
+  | 'unknown';
+
+export type IpTypeLabel =
+  | '住宅家宽'
+  | '移动蜂窝'
+  | '数据中心/机房'
+  | '商业宽带'
+  | '教育机构'
+  | '政府机构'
+  | '未知类型';
+
+export type NativeStatus = 'native' | 'broadcast' | 'unknown';
+
+// ============================================================================
+// 纯净度评分与分项明细
+// ============================================================================
+
+export interface ScoreBreakdownItem {
+  id: string;
+  label: string;
+  /** 明确中文解释：为什么加扣分或设上限 */
+  reason: string;
+  /** 分数变化（扣分为负数，信息项为 0） */
+  delta: number;
+  /** 若该规则施加了纯净度上限（等价于风险硬下限），标出上限值 */
+  cap?: number;
+  /** 数据来源标识 */
+  source: string;
+  severity: SignalSeverity;
+  category:
+    | 'reputation'
+    | 'type'
+    | 'network'
+    | 'neighbor'
+    | 'anonymizer'
+    | 'origin';
+}
+
+export interface ScoreAppliedCap {
+  cap: number;
+  reason: string;
+  source: string;
+}
+
+export interface ScoreSummary {
+  /** 0-100，证据不足时为 null */
+  value: number | null;
+  grade: ScoreGrade;
+  label: ScoreGradeLabel;
+  /** 面向 C 端的大白话短结论：干净 / 一般 / 有风险 / 高风险 / 证据不足 */
+  verdict: string;
+  insufficientEvidence: boolean;
+  /** 实际参与本次评估的独立信号/数据源数量 */
+  evidenceCount: number;
+  baseScore: number;
+  /** 触发的最低纯净度上限（如 Tor 出口 <= 30） */
+  appliedCap: ScoreAppliedCap | null;
+  breakdown: ScoreBreakdownItem[];
+  /** 当前公开评分模型版本号（与 /methodology 同源） */
+  modelVersion?: string;
+}
+
+// ============================================================================
+// IP 报告核心结构（GET /api/ip & GET /api/ip/[ip]）
+// ============================================================================
+
+export interface AsnInfo {
+  asn: number | null;
+  org: string | null;
+  handle?: string | null;
+  domain?: string | null;
+  country?: string | null;
+  /** 来自 ipverse/as-metadata 等（isp / hosting / business / education...） */
+  category?: string | null;
+  networkRole?: string | null;
+  route?: string | null;
+  source: string;
+}
+
+export interface GeoLocation {
+  source: string;
+  countryCode: string | null;
+  countryName: string | null;
+  region?: string | null;
+  city?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  timezone?: string | null;
+  isp?: string | null;
+}
+
+export type GeoDiscrepancyLevel = 'none' | 'city' | 'country';
+
+export interface GeoComparison {
+  primary: GeoLocation;
+  sources: GeoLocation[];
+  /** 有效地理源数量（用于区分单源与多源一致） */
+  sourceCount?: number;
+  /** 返回了城市级字段的地理源数量 */
+  citySourceCount?: number;
+  /** 分歧粒度：none（无分歧或单源）/ city（仅同国不同城细粒度差异）/ country（跨国分歧） */
+  discrepancyLevel?: GeoDiscrepancyLevel;
+  hasDiscrepancy: boolean;
+  discrepancyNote?: string | null;
+}
+
+export interface NativeCheck {
+  status: NativeStatus;
+  label: '疑似原生' | '广播 IP' | '无法判定';
+  registeredCountry: string | null;
+  locatedCountry: string | null;
+  /** 必须明确注明“登记国与定位国一致不等于一定原生” */
+  note: string;
+  source: string;
+}
+
+export interface NeighborPollution {
+  cidr24: string | null;
+  /** 同 /24 内命中黑名单（ipsum/bitwire）的 IP 数 */
+  flaggedCount: number;
+  /** 同 /24 内高置信命中（ipsum >= 3）的 IP 数 */
+  highConfidenceCount: number;
+  /** flaggedCount / 254 (0..1) */
+  ratio: number;
+  level: 'clean' | 'low' | 'elevated' | 'heavy' | 'unknown';
+  summary: string;
+  source: string;
+}
+
+export interface RiskFlags {
+  isTor: boolean;
+  isVpn: boolean;
+  isProxy: boolean;
+  isDatacenter: boolean;
+  isMobile: boolean;
+  isAbuser: boolean;
+  isBot: boolean;
+  isRelay: boolean;
+  isBogon: boolean;
+  /** stamparm/ipsum 命中黑名单来源数（0 = 未命中） */
+  ipsumHits: number;
+  /** 是否命中 bitwire-it/ipblocklist 高置信出站名单 */
+  inBitwire: boolean;
+  /** 是否命中 Spamhaus DROP 极恶意网段 */
+  inSpamhausDrop?: boolean;
+  /** 所属 ASN 是否命中 Spamhaus ASN-DROP */
+  inAsnDrop?: boolean;
+  /** 是否命中 Avastel 代理 Bot 名单 */
+  isBotProxy?: boolean;
+  /** 全部命中的实时 DNSBL 列表（含家宽豁免提示项） */
+  dnsblHits?: string[];
+  /** 实际参与扣分的非豁免实时 DNSBL 列表 */
+  effectiveDnsblHits?: string[];
+  /** 统一口径后的黑名单命中大类计数（覆盖 IPsum / Bitwire / Spamhaus / Avastel / 有效 DNSBL） */
+  blacklistHitCount?: number;
+  /** 统一口径后的中文黑名单摘要（与扣分账单完全同步） */
+  blacklistSummary?: string;
+  /** 来自在线源或自研 ASN 污染密度的滥用比例（0..1） */
+  abuserScore?: number | null;
+  abuserLevel?: string | null;
+  cloudProvider?: string | null;
+  vpnProvider?: string | null;
+}
+
+export interface SignalItem {
+  id: string;
+  name: string;
+  status: 'clean' | 'notice' | 'risk' | 'critical' | 'unknown';
+  value: string;
+  /** 为什么这么判 */
+  reason: string;
+  /** 数据来源 */
+  source: string;
+  category: 'type' | 'origin' | 'reputation' | 'anonymizer' | 'neighbor' | 'geo';
+  severity: SignalSeverity;
+}
+
+export interface IpDataFreshness {
+  offlineBuiltAt: string | null;
+  onlineFetchedAt: string | null;
+  onlineSource: string | null;
+  degraded: boolean;
+  degradeReason?: string | null;
+}
+
+export interface IpReport {
+  ip: string;
+  version: IpVersion;
+  isPrivate: boolean;
+  queriedAt: string;
+  cacheStatus: 'hit' | 'partial' | 'miss' | 'bypass';
+  dataFreshness: IpDataFreshness;
+  score: ScoreSummary;
+  ipType: IpType;
+  ipTypeLabel: IpTypeLabel;
+  ipTypeSource: string;
+  asn: AsnInfo;
+  geo: GeoComparison;
+  nativeCheck: NativeCheck;
+  neighbor: NeighborPollution;
+  flags: RiskFlags;
+  signals: SignalItem[];
+  /** 供 /api/feedback 校验“仅允许提交当前会话测过的 IP”的签名令牌 */
+  feedbackToken?: string;
+  latencyMs: number;
+}
+
+// ============================================================================
+// GET /api/whoami
+// ============================================================================
+
+export interface WhoamiResponse {
+  ip: string;
+  version: IpVersion;
+  isPrivate: boolean;
+  detectedVia:
+    | 'cf-connecting-ip'
+    | 'x-forwarded-for'
+    | 'x-real-ip'
+    | 'socket'
+    | 'local-fallback';
+  cfCountry?: string | null;
+  cfColo?: string | null;
+  userAgent?: string | null;
+  acceptLanguage?: string | null;
+  timestamp: string;
+  localDevHint?: string | null;
+}
+
+// ============================================================================
+// 浏览器端全维探针结果（src/lib/probes/**）
+// ============================================================================
+
+export type ProbeStatus =
+  | 'idle'
+  | 'running'
+  | 'ok'
+  | 'notice'
+  | 'risk'
+  | 'critical'
+  | 'unknown'
+  | 'error';
+
+export interface ProbeResult<T = unknown> {
+  id: string;
+  name: string;
+  status: ProbeStatus;
+  /** 大白话结论 */
+  conclusion: string;
+  /** 为什么这么判 */
+  evidence: string;
+  /** 怎么改（仅诊断与一致性建议，绝不写代理配置或绕过教程） */
+  suggestion?: string | null;
+  source: string;
+  latencyMs: number;
+  data?: T;
+  updatedAt: string;
+}
+
+/**
+ * 平台网络层面状态：严格四档，绝不使用“能用”二字！
+ */
+export type PlatformId = 'claude' | 'chatgpt' | 'gemini';
+
+export type PlatformStatus =
+  | 'accessible'
+  | 'risky'
+  | 'unsupported'
+  | 'unavailable';
+
+export type PlatformStatusLabel =
+  | '地区可访问'
+  | 'IP 有风险'
+  | '地区不支持'
+  | '测不到';
+
+export const PLATFORM_STATUS_LABELS: Record<PlatformStatus, PlatformStatusLabel> =
+  {
+    accessible: '地区可访问',
+    risky: 'IP 有风险',
+    unsupported: '地区不支持',
+    unavailable: '测不到',
+  };
+
+export const PLATFORM_DISCLAIMER =
+  '只代表网络和 IP 层面，账号、支付、使用行为另算';
+
+export type PlatformEvidenceBasis = 'live-api' | 'trace-only' | 'ip-inferred';
+
+export type PlatformRiskTone =
+  | 'clean'
+  | 'datacenter-only'
+  | 'elevated-risk'
+  | 'region-restricted'
+  | 'unknown';
+
+export interface PlatformVerdict {
+  platform: PlatformId;
+  name: 'Claude' | 'ChatGPT' | 'Gemini';
+  status: PlatformStatus;
+  label: PlatformStatusLabel;
+  disclaimer: string;
+  /** 明确标注本次结论针对哪个出口/目标 IP */
+  targetIp?: string | null;
+  /** 证据来源类别：实测接口 / 仅网站回显 / 按 IP 资料推断 */
+  evidenceBasis?: PlatformEvidenceBasis;
+  /** 平台回显出口是否与本站主出口不同 */
+  usesDifferentEgress?: boolean;
+  /** 当走了独立出口时，该出口的信誉是否已完成核实 */
+  egressReputationVerified?: boolean;
+  /** 区分「仅机房」与「高危黑名单/匿名网络/地区受限」 */
+  riskTone?: PlatformRiskTone;
+  /** Gemini 等分轨平台：当前地区是否在网页/App 名单与 API 名单内 */
+  appSupported?: boolean | null;
+  apiSupported?: boolean | null;
+  seenIp?: string | null;
+  seenCountry?: string | null;
+  inSupportedList?: boolean | null;
+  /** 官方支持地区名单快照日期 */
+  snapshotDate: string;
+  apiProbeStatus?: 'pass' | 'restricted' | 'blocked' | 'unverified' | 'error';
+  apiHttpStatus?: number | null;
+  apiDetail?: string | null;
+  reasons: string[];
+  evidence: string;
+  suggestion?: string | null;
+  source: string;
+  latencyMs: number;
+}
+
+export interface EgressEndpointResult {
+  id: string;
+  label: string;
+  category: 'self' | 'ipv4' | 'ipv6' | 'ai' | 'global' | 'china';
+  ip: string | null;
+  country?: string | null;
+  colo?: string | null;
+  reachable: boolean;
+  status: ProbeStatus;
+  latencyMs: number;
+  source: string;
+  note?: string | null;
+}
+
+export interface EgressReport {
+  ipv4: string | null;
+  ipv6: string | null;
+  hasIpv6: boolean;
+  chinaIp: string | null;
+  endpoints: EgressEndpointResult[];
+  splitRoutingDetected: boolean;
+  uniqueIps: string[];
+  summary: string;
+}
+
+export interface WebRtcCandidateResult {
+  stunServer: string;
+  region: 'global' | 'china';
+  ips: string[];
+  status: 'ok' | 'mdns_only' | 'private_only' | 'timeout' | 'error';
+  latencyMs: number;
+}
+
+export interface WebRtcReport {
+  status: ProbeStatus;
+  leakedIps: string[];
+  globalStunIps: string[];
+  chinaStunIps: string[];
+  hasDomesticLeak: boolean;
+  hasMdnsOnly: boolean;
+  candidates: WebRtcCandidateResult[];
+  conclusion: string;
+  evidence: string;
+  suggestion?: string | null;
+  latencyMs: number;
+}
+
+export interface DnsResolverInfo {
+  ip: string;
+  country?: string | null;
+  isp?: string | null;
+  source: string;
+}
+
+export interface DnsLeakReport {
+  status: ProbeStatus;
+  beta: boolean;
+  resolvers: DnsResolverInfo[];
+  hasLeak: boolean | null;
+  conclusion: string;
+  evidence: string;
+  suggestion?: string | null;
+  source: string;
+  latencyMs: number;
+}
+
+export type EnvironmentCheckId =
+  | 'timezone'
+  | 'utc_offset'
+  | 'language'
+  | 'intl_locale'
+  | 'chinese_fonts'
+  | 'speech_voices'
+  | 'currency_format'
+  | 'flag_emoji'
+  | 'webrtc'
+  | 'dns'
+  | 'ipv6';
+
+export interface EnvironmentCheckItem {
+  id: EnvironmentCheckId;
+  name: string;
+  status: 'normal' | 'notice' | 'severe' | 'unknown';
+  weight: number;
+  detectedValue: string;
+  expectedValue?: string | null;
+  evidence: string;
+  suggestion?: string | null;
+  source: string;
+}
+
+export interface FixSuggestion {
+  id: string;
+  priority: 1 | 2 | 3;
+  severity: 'critical' | 'high' | 'medium';
+  /** 一句话清晰标题 */
+  title: string;
+  /** 一句话具体排查/核对方向（只讲诊断不教绕过） */
+  action: string;
+  /** 展开可看原理解释 */
+  detail: string;
+  /** 结构化三段式：测到了什么 */
+  observed?: string;
+  /** 结构化三段式：什么情况下值得管 */
+  whenToCare?: string;
+  /** 结构化三段式：怎么复测 / 浏览器纯环境设置入口 */
+  howToVerify?: string;
+  category: 'ip' | 'environment' | 'routing' | 'platform';
+}
+
+export interface EnvironmentReport {
+  status: ProbeStatus;
+  consistencyScore: number;
+  chineseTraceLevel: 'none' | 'low' | 'medium' | 'high';
+  headline: string;
+  items: EnvironmentCheckItem[];
+  suggestions: FixSuggestion[];
+  latencyMs: number;
+}
+
+// ============================================================================
+// 本地历史记录与前后对比
+// ============================================================================
+
+export interface HistoryEntry {
+  id: string;
+  timestamp: string;
+  ip: string;
+  score: number | null;
+  grade: ScoreGrade;
+  ipType: IpType;
+  ipTypeLabel: IpTypeLabel;
+  countryCode: string | null;
+  countryName: string | null;
+  asn: number | null;
+  asnOrg: string | null;
+  envStatus?: ProbeStatus;
+  claudeStatus?: PlatformStatus;
+  /** 是否观察到 WebRTC 额外公网地址（供换节点对比真实维度变化） */
+  webrtcHasExtraIp?: boolean;
+  /** 是否观察到多站出口分流差异 */
+  hasSplitEgress?: boolean;
+}
+
+export interface HistoryDiff {
+  previous: HistoryEntry;
+  scoreDelta: number | null;
+  ipChanged: boolean;
+  countryChanged: boolean;
+  typeChanged: boolean;
+  /** 如："对比上一个不同出口" */
+  baselineLabel?: string;
+  /** 1-2 项真实可证的维度变化 */
+  dimensionChanges?: string[];
+  /** 如："上次 62 分 → 本次 94 分 (+32)" */
+  summary: string;
+  daysSinceLast: number;
+}
+
+// ============================================================================
+// 网页 vs 终端出口联动会话（/api/cli-session & /cli?t=xxxx）
+// ============================================================================
+
+export type CliSessionStatus = 'waiting' | 'matched' | 'expired';
+
+export interface CliSession {
+  token: string;
+  createdAt: string;
+  expiresAt: string;
+  status: CliSessionStatus;
+  browserIp: string | null;
+  browserCountry?: string | null;
+  cliIp: string | null;
+  cliCountry?: string | null;
+  cliAsn?: string | null;
+  cliScore?: number | null;
+  cliIpType?: string | null;
+  cliUserAgent?: string | null;
+  cliHitAt?: string | null;
+  isSameEgress: boolean | null;
+  /** 访问本站终端对比的 curl 命令 */
+  command: string;
+  /** 在本机直接透明探测 api.anthropic.com 状态码的命令（绝不使用 curl | bash） */
+  anthropicCommand: string;
+}
+
+// ============================================================================
+// 使用回报与数据纠错（POST /api/feedback）
+// ============================================================================
+
+export type FeedbackOutcome = 'blocked' | 'normal' | 'challenge';
+
+export type FeedbackKind = 'normal' | 'challenge' | 'blocked' | 'correction';
+
+export type FeedbackPlatform = 'claude' | 'chatgpt' | 'gemini' | 'general';
+
+export interface FeedbackPayload {
+  ip: string;
+  /** 扩展回报类型：正常 / 遇到人机验证 / 账号受限或被封 / 数据纠错 */
+  kind?: FeedbackKind;
+  /** 兼容旧字段：来自 IpReport.feedbackToken（kind !== 'correction' 时必填） */
+  feedbackToken?: string;
+  /** 兼容旧字段 */
+  outcome?: FeedbackOutcome;
+  /** 兼容别名字段 */
+  status?: FeedbackOutcome;
+  platform?: FeedbackPlatform;
+  /** 备注或纠错说明（如“实际为新加坡家宽”），最多 200 字 */
+  note?: string;
+  /** 纠错可选字段：期望的网络类型 */
+  suggestedType?: string;
+  /** 纠错可选字段：期望的国家/地区 */
+  suggestedCountry?: string;
+}
+
+export interface FeedbackResponse {
+  ok: boolean;
+  id?: string;
+  kind?: FeedbackKind;
+  message: string;
+}
+
+// ============================================================================
+// 版本与离线库状态（GET /api/version）
+// ============================================================================
+
+export interface DatasetSourceMeta {
+  records: number;
+  updatedAt?: string;
+  license: string;
+  url?: string;
+}
+
+export interface VersionInfo {
+  name: string;
+  version: string;
+  commit: string;
+  builtAt: string;
+  datasets: {
+    loaded: boolean;
+    builtAt: string | null;
+    sources: Record<string, DatasetSourceMeta>;
+  };
+}
+
+// ============================================================================
+// 全量流式检测编排状态（供 orchestrator 与前端共用）
+// ============================================================================
+
+export type ScanMode = 'self' | 'lookup';
+
+export type ScanPhase = 'idle' | 'initializing' | 'probing' | 'complete' | 'error';
+
+export interface FullScanState {
+  mode: ScanMode;
+  targetIp: string | null;
+  phase: ScanPhase;
+  /** 0-100 整体进度 */
+  progress: number;
+  whoami: WhoamiResponse | null;
+  ipReport: IpReport | null;
+  egress: ProbeResult<EgressReport> | null;
+  webrtc: ProbeResult<WebRtcReport> | null;
+  dns: ProbeResult<DnsLeakReport> | null;
+  environment: ProbeResult<EnvironmentReport> | null;
+  platforms: Record<PlatformId, PlatformVerdict | null>;
+  /** 合并 IP 与环境后的最多 3 条优先改造建议 */
+  suggestions: FixSuggestion[];
+  /** 一句大白话总评 */
+  headline: string;
+  historyDiff: HistoryDiff | null;
+  feedbackToken: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  error?: string | null;
+}

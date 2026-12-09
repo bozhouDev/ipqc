@@ -1,0 +1,264 @@
+import { describe, expect, it } from 'vitest';
+import { PLATFORM_DISCLAIMER, type FullScanState } from '@/types/ipqc';
+import {
+  generateMarkdownCard,
+  generateStructuredSummary,
+  getPendingDimensions,
+  maskIpAddress,
+} from '../export';
+
+function makeSampleState(overrides: Partial<FullScanState> = {}): FullScanState {
+  return {
+    mode: 'self',
+    targetIp: '203.0.113.42',
+    phase: 'complete',
+    progress: 100,
+    whoami: null,
+    ipReport: {
+      ip: '203.0.113.42',
+      version: 4,
+      isPrivate: false,
+      queriedAt: '2026-12-09T01:00:00.000Z',
+      cacheStatus: 'miss',
+      dataFreshness: {
+        offlineBuiltAt: '2026-12-09T00:00:00.000Z',
+        onlineFetchedAt: null,
+        onlineSource: null,
+        degraded: false,
+      },
+      score: {
+        value: 78,
+        grade: 'clean',
+        label: '纯净',
+        verdict: '干净',
+        insufficientEvidence: false,
+        evidenceCount: 5,
+        baseScore: 100,
+        appliedCap: null,
+        breakdown: [],
+        modelVersion: 'v1.3',
+      },
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      ipTypeSource: 'detect-radar',
+      asn: {
+        asn: 20473,
+        org: 'The Constant Company, LLC',
+        source: 'iptoasn',
+      },
+      geo: {
+        primary: {
+          source: 'dbip',
+          countryCode: 'US',
+          countryName: '美国',
+          region: 'California',
+          city: 'Los Angeles',
+          timezone: 'America/Los_Angeles',
+        },
+        sources: [],
+        hasDiscrepancy: false,
+        discrepancyLevel: 'none',
+      },
+      nativeCheck: {
+        status: 'native',
+        label: '疑似原生',
+        registeredCountry: 'US',
+        locatedCountry: 'US',
+        note: '登记国与定位国一致不等于一定原生',
+        source: 'ipverse',
+      },
+      neighbor: {
+        cidr24: '203.0.113.0/24',
+        flaggedCount: 2,
+        highConfidenceCount: 0,
+        ratio: 0.008,
+        level: 'low',
+        summary: '同网段 203.0.113.0/24 内有 2 个地址命中低权重列表',
+        source: 'ipsum',
+      },
+      flags: {
+        isTor: false,
+        isVpn: false,
+        isProxy: false,
+        isDatacenter: true,
+        isMobile: false,
+        isAbuser: false,
+        isBot: false,
+        isRelay: false,
+        isBogon: false,
+        ipsumHits: 0,
+        inBitwire: false,
+        cloudProvider: 'Vultr',
+      },
+      signals: [],
+      latencyMs: 95,
+    },
+    egress: {
+      id: 'egress',
+      name: '双栈出口与多站分流',
+      status: 'notice',
+      conclusion: '国内直连 IPv6',
+      evidence: '',
+      source: 'egress',
+      latencyMs: 300,
+      updatedAt: '2026-12-09T01:00:01Z',
+      data: {
+        ipv4: '203.0.113.42',
+        ipv6: '2408:8000:abc:d4f1:1111:2222:3333:4444',
+        hasIpv6: true,
+        chinaIp: '198.51.100.240',
+        endpoints: [],
+        splitRoutingDetected: true,
+        uniqueIps: ['203.0.113.42', '198.51.100.240'],
+        summary: '国内站看到 198.51.100.240',
+      },
+    },
+    webrtc: {
+      id: 'webrtc',
+      name: 'WebRTC 地址对比',
+      status: 'notice',
+      conclusion: '国内 STUN（Bilibili 国内 STUN）观察到另一公网地址（198.51.100.240）',
+      evidence: '观察到 198.51.100.240',
+      source: 'STUN',
+      latencyMs: 400,
+      updatedAt: '2026-12-09T01:00:01Z',
+      data: {
+        status: 'notice',
+        leakedIps: ['198.51.100.240'],
+        globalStunIps: ['203.0.113.42'],
+        chinaStunIps: ['198.51.100.240'],
+        hasDomesticLeak: true,
+        hasMdnsOnly: false,
+        candidates: [],
+        conclusion: '国内 STUN（Bilibili 国内 STUN）观察到另一公网地址（198.51.100.240）',
+        evidence: '观察到 198.51.100.240',
+        latencyMs: 400,
+      },
+    },
+    dns: null,
+    environment: null,
+    platforms: {
+      claude: {
+        platform: 'claude',
+        name: 'Claude',
+        status: 'risky',
+        label: 'IP 有风险',
+        disclaimer: PLATFORM_DISCLAIMER,
+        seenIp: '203.0.113.42',
+        seenCountry: 'US',
+        inSupportedList: true,
+        snapshotDate: '2026-12-09',
+        apiProbeStatus: 'pass',
+        apiHttpStatus: 401,
+        reasons: ['地区可访问 · 仅机房属性'],
+        evidence: '已收到认证响应，出口 203.0.113.42 属于机房段。',
+        source: 'claude.ai + api.anthropic.com',
+        latencyMs: 320,
+      },
+      chatgpt: {
+        platform: 'chatgpt',
+        name: 'ChatGPT',
+        status: 'accessible',
+        label: '地区可访问',
+        disclaimer: PLATFORM_DISCLAIMER,
+        seenIp: '203.0.113.42',
+        seenCountry: 'US',
+        inSupportedList: true,
+        snapshotDate: '2026-12-09',
+        apiProbeStatus: 'pass',
+        apiHttpStatus: 200,
+        reasons: ['地区检查接口有响应'],
+        evidence: '未返回受限地区错误。',
+        source: 'chatgpt.com + api.openai.com',
+        latencyMs: 280,
+      },
+      gemini: {
+        platform: 'gemini',
+        name: 'Gemini',
+        status: 'unavailable',
+        label: '测不到',
+        disclaimer: PLATFORM_DISCLAIMER,
+        seenIp: null,
+        seenCountry: null,
+        inSupportedList: null,
+        snapshotDate: '2026-12-09',
+        apiProbeStatus: 'unverified',
+        reasons: ['关键请求超时'],
+        evidence: '探测超时，按测不到处理。',
+        source: 'Gemini 地区快照',
+        latencyMs: 4500,
+      },
+    },
+    suggestions: [],
+    headline: '该地址本身较干净，属于数据中心/机房段；但本机另有发现：国内 WebRTC 测试观察到 198.51.100.240。',
+    historyDiff: null,
+    feedbackToken: null,
+    startedAt: '2026-12-09T01:00:00.000Z',
+    completedAt: '2026-12-09T01:00:02.000Z',
+    ...overrides,
+  };
+}
+
+describe('export', () => {
+  it('defaults to safe public sharing: masks primary IP, secondary WebRTC/IPv6 IPs, CIDR and URL', () => {
+    const md = generateMarkdownCard(
+      makeSampleState({ mode: 'lookup' }),
+      { siteUrl: 'https://ipqc.cc' },
+    );
+
+    expect(md).toContain('203.0.113.***');
+    expect(md).not.toContain('203.0.113.42');
+    expect(md).not.toContain('198.51.100.240');
+    expect(md).not.toContain('/?ip=203.0.113.42');
+    expect(md).toContain('公开规则 v1.3');
+    expect(md).toContain('DB-IP');
+    expect(md).toContain(PLATFORM_DISCLAIMER);
+    expect(md).not.toContain('能用');
+  });
+
+  it('keeps secondary WebRTC & IPv6 IPs strictly masked even when maskPrimaryIp=false and includeEnvironment=true', () => {
+    const md = generateMarkdownCard(makeSampleState(), {
+      maskPrimaryIp: false,
+      includeEnvironment: true,
+      siteUrl: 'https://ipqc.cc',
+    });
+
+    // 目标主 IP 可见
+    expect(md).toContain('203.0.113.42');
+    // WebRTC 国内公网 IP 与 IPv6 必须仍然被脱敏，绝不明文泄漏！
+    expect(md).not.toContain('198.51.100.240');
+    expect(md).toContain('198.51.100.***');
+    expect(md).not.toContain('2408:8000:abc:d4f1:1111:2222:3333:4444');
+    expect(md).toContain('2408:8000:abc:d4f1:1111:2222:3333:4444:****');
+  });
+
+  it('explicitly lists pending async dimensions when exported mid-scan', () => {
+    const partialState = makeSampleState({
+      phase: 'probing',
+      dns: null,
+      webrtc: null,
+      platforms: {
+        claude: null,
+        chatgpt: null,
+        gemini: null,
+      },
+    });
+    const pending = getPendingDimensions(partialState);
+    expect(pending).toContain('DNS 解析服务商');
+    expect(pending).toContain('Claude 接口探测');
+
+    const md = generateMarkdownCard(partialState);
+    expect(md).toContain('未完成项');
+    expect(md).toContain('DNS 解析服务商');
+  });
+
+  it('masks IPv4/IPv6 and produces sanitized structured summary', () => {
+    expect(maskIpAddress('203.0.113.42')).toBe('203.0.113.***');
+    expect(maskIpAddress('2001:db8:85a3::8a2e:370:7334')).toBe('2001:db8:85a3:****');
+
+    const summary = generateStructuredSummary(makeSampleState());
+    expect(summary.ip).toBe('203.0.113.***');
+    expect(summary.headline).not.toContain('198.51.100.240');
+    expect(summary.modelVersion).toBe('v1.3');
+  });
+});

@@ -1,0 +1,1326 @@
+#!/usr/bin/env node
+/**
+ * ipqc.cc 离线数据集构建脚本（100% 合规免费开源数据源）
+ *
+ * 构建紧凑二进制索引至 ./data/：
+ * - ASN v4/v6 & 分类: sapics/origin-asn (PDDL) + ipverse/as-metadata as.json (CC0) + Spamhaus ASN-DROP
+ * - 自研 ASN 污染指数: 构建期按 ASN 聚合 ipsum + bitwire/outbound + Tor + Joe12387 VPN 密度
+ * - 双库离线地理: DB-IP Lite City v4 / Country v6 (CC BY 4.0) + sapics/user-country v4/v6 (PDDL)
+ * - 登记国 v4/v6: 五大 RIR delegated-*-extended-latest (官方公开统计，替代实时 RDAP)
+ * - 黑名单 & Tor & /24 邻居: stamparm/ipsum (Unlicense) + bitwire outbound/inbound (MIT) + SecOps Tor (MIT) + avastel proxy-bot (MIT) + Spamhaus DROP
+ * - 云机房 / Apple Private Relay / 商业 VPN: detect-radar cloud-ip.csv.gz (MIT) + rezmoss (CC0) + Apple Relay CSV + Joe12387 VPN (CC0)
+ *
+ * 全程流式解析（不把大 CSV 整个吃进内存）+ 暂存目录原子替换支持运行中进程热切换。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { Readable } from 'node:stream';
+import zlib from 'node:zlib';
+
+const DATA_DIR =
+  process.env.IPQC_DATA_DIR || path.join(process.cwd(), 'data');
+const STAGING_DIR = path.join(DATA_DIR, `.staging-${process.pid}-${Date.now()}`);
+
+const RISK_FLAG_IPSUM_MASK = 0x0f;
+const RISK_FLAG_BITWIRE_OUT = 0x10;
+const RISK_FLAG_TOR_EXIT = 0x20;
+const RISK_FLAG_BITWIRE_IN = 0x40;
+const RISK_FLAG_BOT_PROXY = 0x80;
+
+const CLOUD_KIND_DATACENTER = 0x01;
+const CLOUD_KIND_CDN_EDGE = 0x02;
+const CLOUD_KIND_RELAY = 0x04;
+const CLOUD_KIND_VPN = 0x08;
+
+const CDN_PROVIDERS = new Set([
+  'cloudflare',
+  'fastly',
+  'akamai',
+  'bunny',
+  'cloudfront',
+  'imperva',
+  'incapsula',
+  'stackpath',
+  'sucuri',
+  'vercel',
+  'netlify',
+]);
+
+const SKIP_REZMOSS_PROVIDERS = new Set([
+  'apple_private_relay',
+  'apple-private-relay',
+  'tor',
+  'googlebot',
+  'bingbot',
+  'openai',
+  'gptbot',
+  'claudebot',
+]);
+
+const USER_AGENT = 'ipqc-dataset-builder/1.1 (+https://ipqc.cc)';
+
+const URLS = {
+  originAsnV4: 'https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn-ipv4-num.csv',
+  originAsnV6: 'https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn-ipv6.csv',
+  ipverseAsMeta: 'https://raw.githubusercontent.com/ipverse/as-metadata/master/as.json',
+  dbipCityV4: 'https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4-num.csv.gz',
+  dbipCountryV6: 'https://github.com/sapics/ip-location-db/releases/download/latest/dbip-country-ipv6.csv',
+  userCountryV4: 'https://github.com/sapics/ip-location-db/releases/download/latest/user-country-ipv4-num.csv',
+  userCountryV6: 'https://github.com/sapics/ip-location-db/releases/download/latest/user-country-ipv6.csv',
+  rirDelegated: [
+    ['arin', 'https://ftp.arin.net/pub/stats/arin/delegated-arin-extended-latest'],
+    ['ripencc', 'https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest'],
+    ['apnic', 'https://ftp.apnic.net/pub/stats/apnic/delegated-apnic-extended-latest'],
+    ['lacnic', 'https://ftp.lacnic.net/pub/stats/lacnic/delegated-lacnic-extended-latest'],
+    ['afrinic', 'https://ftp.afrinic.net/pub/stats/afrinic/delegated-afrinic-extended-latest'],
+  ],
+  ipsum: 'https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt',
+  bitwireOutbound: 'https://raw.githubusercontent.com/bitwire-it/ipblocklist/main/outbound.txt',
+  bitwireInbound: 'https://raw.githubusercontent.com/bitwire-it/ipblocklist/main/inbound.txt',
+  torExit: 'https://raw.githubusercontent.com/SecOps-Institute/Tor-IP-Addresses/master/tor-exit-nodes.lst',
+  avastelBot: 'https://raw.githubusercontent.com/antoinevastel/avastel-bot-ips-lists/master/avastel-proxy-bot-ips-blocklist-5days.txt',
+  spamhausDrop: 'https://www.spamhaus.org/drop/drop.txt',
+  spamhausAsnDrop: 'https://www.spamhaus.org/drop/asndrop.json',
+  detectRadarCloud: 'https://github.com/harrisonwang/detect-radar/releases/download/dataset-latest/cloud-ip.csv.gz',
+  rezmossCloud: 'https://raw.githubusercontent.com/rezmoss/cloud-provider-ip-addresses/main/all_providers/all_providers.csv',
+  appleRelay: 'https://mask-api.icloud.com/egress-ip-ranges.csv',
+  appleRelayFallback: 'https://raw.githubusercontent.com/rezmoss/cloud-provider-ip-addresses/main/apple_private_relay/apple_private_relay_ips_v4.txt',
+  joeVpnBase: 'https://raw.githubusercontent.com/Joe12387/open-source-vpn-ip-lists/master/',
+  joeVpnLists: [
+    ['Mullvad', 'mullvad.txt'],
+    ['NordVPN', 'nordvpn.txt'],
+    ['ProtonVPN', 'protonvpn.txt'],
+    ['Surfshark', 'surfshark.txt'],
+    ['PIA', 'pia.txt'],
+    ['AirVPN', 'airvpn.txt'],
+    ['IVPN', 'ivpn.txt'],
+    ['Windscribe', 'windscribe.txt'],
+    ['OVPN', 'ovpn.txt'],
+    ['RiseupVPN', 'riseupvpn.txt'],
+  ],
+};
+
+// ============================================================================
+// IP & CIDR 解析
+// ============================================================================
+
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+function ipv4ToInt(ip) {
+  const m = IPV4_RE.exec(ip);
+  if (!m) return null;
+  const a = +m[1], b = +m[2], c = +m[3], d = +m[4];
+  if (a > 255 || b > 255 || c > 255 || d > 255) return null;
+  return (((a << 24) >>> 0) + (b << 16) + (c << 8) + d) >>> 0;
+}
+
+function cidrV4ToRange(cidr) {
+  const slash = cidr.indexOf('/');
+  if (slash === -1) {
+    const ip = ipv4ToInt(cidr);
+    return ip === null ? null : [ip, ip];
+  }
+  const ip = ipv4ToInt(cidr.slice(0, slash));
+  const prefix = Number(cidr.slice(slash + 1));
+  if (ip === null || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null;
+  if (prefix === 0) return [0, 0xffffffff];
+  const mask = (~((1 << (32 - prefix)) - 1)) >>> 0;
+  const start = (ip & mask) >>> 0;
+  const end = (start | (~mask >>> 0)) >>> 0;
+  return [start, end];
+}
+
+function ipv6ToHi(raw) {
+  let s = raw.trim().toLowerCase();
+  if (!s.includes(':')) return null;
+  if (s.includes('.')) {
+    const lastColon = s.lastIndexOf(':');
+    const v4 = ipv4ToInt(s.slice(lastColon + 1));
+    if (v4 === null) return null;
+    s = `${s.slice(0, lastColon)}:${((v4 >>> 16) & 0xffff).toString(16)}:${(v4 & 0xffff).toString(16)}`;
+  }
+  const parts = s.split('::');
+  if (parts.length > 2) return null;
+  const left = parts[0] ? parts[0].split(':') : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const total = left.length + right.length;
+  if (parts.length === 1 && total !== 8) return null;
+  if (parts.length === 2 && total > 7) return null;
+  const missing = parts.length === 2 ? 8 - total : 0;
+  const groups = [...left, ...Array(missing).fill('0'), ...right];
+  if (groups.length !== 8) return null;
+  let hi = 0n;
+  for (let i = 0; i < 4; i++) {
+    const v = Number.parseInt(groups[i], 16);
+    if (Number.isNaN(v) || v < 0 || v > 0xffff) return null;
+    hi = (hi << 16n) | BigInt(v);
+  }
+  return hi;
+}
+
+function cidrV6ToHiRange(cidr) {
+  const slash = cidr.indexOf('/');
+  const addrStr = slash === -1 ? cidr : cidr.slice(0, slash);
+  const prefix = slash === -1 ? 128 : Number(cidr.slice(slash + 1));
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 128) return null;
+  const hi = ipv6ToHi(addrStr);
+  if (hi === null) return null;
+  if (prefix >= 64) return [hi, hi];
+  if (prefix === 0) return [0n, 0xffffffffffffffffn];
+  const shift = BigInt(64 - prefix);
+  const mask = (0xffffffffffffffffn << shift) & 0xffffffffffffffffn;
+  const start = hi & mask;
+  const end = start | ((1n << shift) - 1n);
+  return [start, end];
+}
+
+// ============================================================================
+// 二进制编码与查询辅助
+// ============================================================================
+
+function align4(n) {
+  return (n + 3) & ~3;
+}
+
+function encodeRangeIndexV4(starts, ends, values) {
+  const count = starts.length;
+  const buf = Buffer.allocUnsafe(16 + count * 12);
+  buf.write('IPQ4', 0, 4, 'ascii');
+  buf.writeUInt32LE(1, 4);
+  buf.writeUInt32LE(count, 8);
+  buf.writeUInt32LE(0, 12);
+  const ab = buf.buffer;
+  const base = buf.byteOffset;
+  new Uint32Array(ab, base + 16, count).set(starts);
+  new Uint32Array(ab, base + 16 + count * 4, count).set(ends);
+  new Uint32Array(ab, base + 16 + count * 8, count).set(values);
+  return buf;
+}
+
+function lookupRangeArraysV4(starts, ends, values, ipInt) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ipInt < starts[mid]) hi = mid - 1;
+    else if (ipInt > ends[mid]) lo = mid + 1;
+    else return values[mid];
+  }
+  return null;
+}
+
+function encodeRangeIndexV6Hi(startHi, endHi, values) {
+  const count = startHi.length;
+  const buf = Buffer.allocUnsafe(16 + count * 20);
+  buf.write('IPQ6', 0, 4, 'ascii');
+  buf.writeUInt32LE(1, 4);
+  buf.writeUInt32LE(count, 8);
+  buf.writeUInt32LE(0, 12);
+  const ab = buf.buffer;
+  const base = buf.byteOffset;
+  new BigUint64Array(ab, base + 16, count).set(startHi);
+  new BigUint64Array(ab, base + 16 + count * 8, count).set(endHi);
+  new Uint32Array(ab, base + 16 + count * 16, count).set(values);
+  return buf;
+}
+
+function encodeRiskIndexV4(ips, ipFlags, net24Keys, net24Counts) {
+  const ipCount = ips.length;
+  const net24Count = net24Keys.length;
+  const offIps = 24;
+  const offFlags = offIps + ipCount * 4;
+  const offNetKeys = align4(offFlags + ipCount);
+  const offNetCounts = offNetKeys + net24Count * 4;
+  const totalBytes = align4(offNetCounts + net24Count * 2);
+
+  const buf = Buffer.alloc(totalBytes);
+  buf.write('IPQR', 0, 4, 'ascii');
+  buf.writeUInt32LE(1, 4);
+  buf.writeUInt32LE(ipCount, 8);
+  buf.writeUInt32LE(net24Count, 12);
+  buf.writeUInt32LE(0, 16);
+  buf.writeUInt32LE(0, 20);
+
+  const ab = buf.buffer;
+  const base = buf.byteOffset;
+  new Uint32Array(ab, base + offIps, ipCount).set(ips);
+  new Uint8Array(ab, base + offFlags, ipCount).set(ipFlags);
+  new Uint32Array(ab, base + offNetKeys, net24Count).set(net24Keys);
+  new Uint16Array(ab, base + offNetCounts, net24Count).set(net24Counts);
+  return buf;
+}
+
+function flattenRangesV4(intervals) {
+  if (intervals.length === 0) {
+    return {
+      starts: new Uint32Array(0),
+      ends: new Uint32Array(0),
+      values: new Uint32Array(0),
+    };
+  }
+  intervals.sort((a, b) => a[0] - b[0] || b[3] - a[3] || (a[1] - a[0]) - (b[1] - b[0]));
+
+  let hasOverlap = false;
+  for (let i = 1; i < intervals.length; i++) {
+    if (intervals[i][0] <= intervals[i - 1][1]) {
+      hasOverlap = true;
+      break;
+    }
+  }
+
+  if (!hasOverlap) {
+    const outS = [], outE = [], outV = [];
+    for (const [s, e, v] of intervals) {
+      if (outS.length > 0 && outV[outV.length - 1] === v && outE[outE.length - 1] + 1 === s) {
+        outE[outE.length - 1] = e;
+      } else {
+        outS.push(s); outE.push(e); outV.push(v);
+      }
+    }
+    return {
+      starts: Uint32Array.from(outS),
+      ends: Uint32Array.from(outE),
+      values: Uint32Array.from(outV),
+    };
+  }
+
+  const events = new Array(intervals.length * 2);
+  for (let i = 0; i < intervals.length; i++) {
+    events[i * 2] = [intervals[i][0], 0, i];
+    events[i * 2 + 1] = [intervals[i][1] + 1, 1, i];
+  }
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  const active = new Map();
+  const outS = [], outE = [], outV = [];
+
+  function pickWinner() {
+    let best = null;
+    for (const item of active.values()) {
+      if (
+        !best ||
+        item[3] > best[3] ||
+        (item[3] === best[3] && item[1] - item[0] < best[1] - best[0])
+      ) {
+        best = item;
+      }
+    }
+    return best;
+  }
+
+  let idx = 0;
+  let prevPos = null;
+  while (idx < events.length) {
+    const pos = events[idx][0];
+    if (prevPos !== null && pos > prevPos && active.size > 0) {
+      const winner = pickWinner();
+      if (winner) {
+        const s = prevPos;
+        const e = Math.min(pos - 1, 0xffffffff);
+        const v = winner[2];
+        if (s <= e) {
+          if (outS.length > 0 && outV[outV.length - 1] === v && outE[outE.length - 1] + 1 === s) {
+            outE[outE.length - 1] = e;
+          } else {
+            outS.push(s); outE.push(e); outV.push(v);
+          }
+        }
+      }
+    }
+    while (idx < events.length && events[idx][0] === pos) {
+      const [, type, id] = events[idx];
+      if (type === 0) active.set(id, intervals[id]);
+      else active.delete(id);
+      idx++;
+    }
+    prevPos = pos;
+  }
+
+  return {
+    starts: Uint32Array.from(outS),
+    ends: Uint32Array.from(outE),
+    values: Uint32Array.from(outV),
+  };
+}
+
+function flattenRangesV6Hi(intervals) {
+  if (intervals.length === 0) {
+    return {
+      startHi: new BigUint64Array(0),
+      endHi: new BigUint64Array(0),
+      values: new Uint32Array(0),
+    };
+  }
+  intervals.sort((a, b) => {
+    if (a[0] < b[0]) return -1;
+    if (a[0] > b[0]) return 1;
+    if (b[3] !== a[3]) return b[3] - a[3];
+    const spanA = a[1] - a[0];
+    const spanB = b[1] - b[0];
+    return spanA < spanB ? -1 : spanA > spanB ? 1 : 0;
+  });
+
+  const outS = [], outE = [], outV = [];
+  for (const [s, e, v] of intervals) {
+    if (outS.length === 0) {
+      outS.push(s); outE.push(e); outV.push(v);
+      continue;
+    }
+    const lastIdx = outS.length - 1;
+    const lastE = outE[lastIdx];
+    if (s > lastE) {
+      if (outV[lastIdx] === v && lastE + 1n === s) {
+        outE[lastIdx] = e;
+      } else {
+        outS.push(s); outE.push(e); outV.push(v);
+      }
+    } else if (e > lastE) {
+      const trimmedS = lastE + 1n;
+      if (outV[lastIdx] === v) {
+        outE[lastIdx] = e;
+      } else if (trimmedS <= e) {
+        outS.push(trimmedS); outE.push(e); outV.push(v);
+      }
+    }
+  }
+
+  return {
+    startHi: BigUint64Array.from(outS),
+    endHi: BigUint64Array.from(outE),
+    values: Uint32Array.from(outV),
+  };
+}
+
+async function streamLines(url, { gunzip = false, timeoutMs = 90000, retries = 3 } = {}, onLine) {
+  let lastErr;
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let count = 0;
+    try {
+      const res = await fetch(url, {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { 'User-Agent': USER_AGENT },
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`HTTP ${res.status} for ${url}`);
+      }
+      let nodeStream = Readable.fromWeb(res.body);
+      if (gunzip) nodeStream = nodeStream.pipe(zlib.createGunzip());
+      const rl = readline.createInterface({ input: nodeStream, crlfDelay: Infinity });
+      for await (const line of rl) {
+        onLine(line);
+        count++;
+      }
+      return count;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries && count === 0) {
+        await new Promise((r) => setTimeout(r, 1000 * attempt));
+        continue;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr;
+}
+
+function parseCsvRow(line) {
+  const out = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+// ============================================================================
+// 构建步骤
+// ============================================================================
+
+async function buildAsnDatasets(manifestSources) {
+  console.log('[1/5] 构建 ASN 索引与元数据 (origin-asn + ipverse/as-metadata + Spamhaus ASN-DROP)...');
+  const asnMeta = {};
+  const asnTotalV4 = new Map();
+
+  const v4Starts = [];
+  const v4Ends = [];
+  const v4Asns = [];
+  await streamLines(URLS.originAsnV4, {}, (line) => {
+    if (!line) return;
+    const c1 = line.indexOf(',');
+    const c2 = line.indexOf(',', c1 + 1);
+    const c3 = line.indexOf(',', c2 + 1);
+    if (c1 === -1 || c2 === -1 || c3 === -1) return;
+    const start = Number(line.slice(0, c1));
+    const end = Number(line.slice(c1 + 1, c2));
+    const asn = Number(line.slice(c2 + 1, c3));
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !asn || end < start) return;
+    let org = line.slice(c3 + 1).trim();
+    if (org.startsWith('"') && org.endsWith('"')) org = org.slice(1, -1);
+
+    asnTotalV4.set(asn, (asnTotalV4.get(asn) || 0) + (end - start + 1));
+
+    if (
+      v4Starts.length > 0 &&
+      v4Asns[v4Asns.length - 1] === asn &&
+      v4Ends[v4Ends.length - 1] + 1 === start
+    ) {
+      v4Ends[v4Ends.length - 1] = end;
+    } else if (v4Starts.length === 0 || start > v4Ends[v4Ends.length - 1]) {
+      v4Starts.push(start >>> 0);
+      v4Ends.push(end >>> 0);
+      v4Asns.push(asn >>> 0);
+    }
+
+    if (org && !asnMeta[asn]) {
+      asnMeta[asn] = { o: org };
+    }
+  });
+
+  const v6Intervals = [];
+  try {
+    await streamLines(URLS.originAsnV6, {}, (line) => {
+      if (!line) return;
+      const cols = parseCsvRow(line);
+      if (cols.length < 4) return;
+      const sHi = ipv6ToHi(cols[0]);
+      const eHi = ipv6ToHi(cols[1]);
+      const asn = Number(cols[2]);
+      const org = (cols[3] || '').trim();
+      if (sHi === null || eHi === null || !asn || sHi > eHi) return;
+      v6Intervals.push([sHi, eHi, asn >>> 0, 1]);
+      if (org && !asnMeta[asn]) asnMeta[asn] = { o: org };
+    });
+  } catch (err) {
+    console.warn('  [warn] origin-asn-ipv6 失败:', err.message);
+  }
+
+  let ipverseCount = 0;
+  try {
+    let curAsn = null;
+    await streamLines(URLS.ipverseAsMeta, {}, (line) => {
+      const mAsn = /"asn":\s*(\d+)/.exec(line);
+      if (mAsn) {
+        curAsn = Number(mAsn[1]);
+        return;
+      }
+      if (curAsn !== null && line.includes('"metadata":')) {
+        const idx = line.indexOf('{');
+        if (idx === -1) return;
+        let jsonStr = line.slice(idx).trim();
+        if (jsonStr.endsWith(',')) jsonStr = jsonStr.slice(0, -1);
+        try {
+          const meta = JSON.parse(jsonStr);
+          const prev = asnMeta[curAsn] || { o: '' };
+          const entry = { o: meta.description || prev.o || '' };
+          if (meta.countryCode && meta.countryCode !== 'ZZ') entry.c = meta.countryCode;
+          if (meta.category) entry.cat = meta.category;
+          if (meta.networkRole) entry.r = meta.networkRole;
+          if (meta.handle) entry.h = meta.handle;
+          asnMeta[curAsn] = entry;
+          ipverseCount++;
+        } catch {
+          // ignore
+        }
+        curAsn = null;
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] ipverse/as-metadata 失败:', err.message);
+  }
+
+  // Spamhaus ASN-DROP
+  let asnDropCount = 0;
+  try {
+    await streamLines(URLS.spamhausAsnDrop, { timeoutMs: 30000 }, (line) => {
+      const s = line.trim();
+      if (!s || !s.startsWith('{')) return;
+      try {
+        const obj = JSON.parse(s);
+        if (typeof obj.asn === 'number' && obj.asn > 0) {
+          if (!asnMeta[obj.asn]) asnMeta[obj.asn] = { o: obj.asname || `AS${obj.asn}` };
+          asnMeta[obj.asn].drop = true;
+          asnDropCount++;
+        }
+      } catch {
+        // ignore metadata lines
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] Spamhaus ASN-DROP 失败:', err.message);
+  }
+
+  const startsU32 = Uint32Array.from(v4Starts);
+  const endsU32 = Uint32Array.from(v4Ends);
+  const asnsU32 = Uint32Array.from(v4Asns);
+
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'asn-v4.bin'),
+    encodeRangeIndexV4(startsU32, endsU32, asnsU32)
+  );
+  const v6Flat = flattenRangesV6Hi(v6Intervals);
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'asn-v6.bin'),
+    encodeRangeIndexV6Hi(v6Flat.startHi, v6Flat.endHi, v6Flat.values)
+  );
+
+  manifestSources['origin-asn'] = {
+    records: startsU32.length + v6Flat.startHi.length,
+    license: 'PDDL v1.0',
+    url: 'https://github.com/sapics/ip-location-db',
+  };
+  manifestSources['ipverse-as-metadata'] = {
+    records: ipverseCount,
+    license: 'CC0-1.0',
+    url: 'https://github.com/ipverse/as-metadata',
+  };
+  if (asnDropCount > 0) {
+    manifestSources['spamhaus-asndrop'] = {
+      records: asnDropCount,
+      license: 'Spamhaus Free Fair Use',
+      url: 'https://www.spamhaus.org/drop/',
+    };
+  }
+  console.log(
+    `  ✓ ASN v4=${startsU32.length}, v6=${v6Flat.startHi.length}, meta=${Object.keys(asnMeta).length} (ipverse=${ipverseCount}, asndrop=${asnDropCount})`
+  );
+
+  return { asnMeta, asnTotalV4, startsU32, endsU32, asnsU32 };
+}
+
+async function buildGeoDatasets(manifestSources, countryMap, countryCodes) {
+  console.log('[2/5] 构建双库离线归属地索引 (DB-IP Lite City + sapics/user-country)...');
+  const geoStringMap = new Map();
+  const geoStrings = [];
+
+  function internGeo(cc, region, city) {
+    const key = `${cc}|${region}|${city}`;
+    let id = geoStringMap.get(key);
+    if (id === undefined) {
+      id = geoStrings.length;
+      geoStringMap.set(key, id);
+      geoStrings.push(key);
+    }
+    return id;
+  }
+
+  function internCountry(cc) {
+    const u = (cc || '').trim().toUpperCase();
+    if (!u || u.length !== 2 || u === 'ZZ') return null;
+    let id = countryMap.get(u);
+    if (id === undefined) {
+      id = countryCodes.length;
+      countryMap.set(u, id);
+      countryCodes.push(u);
+    }
+    return id;
+  }
+
+  // 2a. DB-IP Lite City v4
+  const v4Starts = [], v4Ends = [], v4Vals = [];
+  await streamLines(URLS.dbipCityV4, { gunzip: true, timeoutMs: 120000 }, (line) => {
+    if (!line) return;
+    const cols = parseCsvRow(line);
+    if (cols.length < 6) return;
+    const start = Number(cols[0]);
+    const end = Number(cols[1]);
+    const cc = (cols[2] || '').trim().toUpperCase();
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !cc || cc === 'ZZ') return;
+    const region = (cols[3] || '').trim();
+    const city = (cols[5] || '').trim();
+    const locId = internGeo(cc, region, city);
+
+    if (
+      v4Starts.length > 0 &&
+      v4Vals[v4Vals.length - 1] === locId &&
+      v4Ends[v4Ends.length - 1] + 1 === start
+    ) {
+      v4Ends[v4Ends.length - 1] = end;
+    } else if (v4Starts.length === 0 || start > v4Ends[v4Ends.length - 1]) {
+      v4Starts.push(start >>> 0);
+      v4Ends.push(end >>> 0);
+      v4Vals.push(locId >>> 0);
+    }
+  });
+
+  // 2b. DB-IP Lite Country v6
+  const v6Intervals = [];
+  try {
+    await streamLines(URLS.dbipCountryV6, {}, (line) => {
+      if (!line) return;
+      const cols = line.split(',');
+      if (cols.length < 3) return;
+      const sHi = ipv6ToHi(cols[0]);
+      const eHi = ipv6ToHi(cols[1]);
+      const ccId = internCountry(cols[2]);
+      if (sHi === null || eHi === null || ccId === null || sHi > eHi) return;
+      v6Intervals.push([sHi, eHi, ccId, 1]);
+    });
+  } catch (err) {
+    console.warn('  [warn] dbip-country-ipv6 失败:', err.message);
+  }
+
+  // 2c. sapics/user-country v4/v6 (PDDL，第二离线地理对比源)
+  const g2V4S = [], g2V4E = [], g2V4V = [];
+  try {
+    await streamLines(URLS.userCountryV4, {}, (line) => {
+      if (!line) return;
+      const c1 = line.indexOf(',');
+      const c2 = line.indexOf(',', c1 + 1);
+      if (c1 === -1 || c2 === -1) return;
+      const start = Number(line.slice(0, c1));
+      const end = Number(line.slice(c1 + 1, c2));
+      const ccId = internCountry(line.slice(c2 + 1));
+      if (!Number.isFinite(start) || !Number.isFinite(end) || ccId === null) return;
+      if (
+        g2V4S.length > 0 &&
+        g2V4V[g2V4V.length - 1] === ccId &&
+        g2V4E[g2V4E.length - 1] + 1 === start
+      ) {
+        g2V4E[g2V4E.length - 1] = end;
+      } else if (g2V4S.length === 0 || start > g2V4E[g2V4E.length - 1]) {
+        g2V4S.push(start >>> 0);
+        g2V4E.push(end >>> 0);
+        g2V4V.push(ccId >>> 0);
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] user-country-ipv4 失败:', err.message);
+  }
+
+  const g2V6Intervals = [];
+  try {
+    await streamLines(URLS.userCountryV6, {}, (line) => {
+      if (!line) return;
+      const cols = line.split(',');
+      if (cols.length < 3) return;
+      const sHi = ipv6ToHi(cols[0]);
+      const eHi = ipv6ToHi(cols[1]);
+      const ccId = internCountry(cols[2]);
+      if (sHi === null || eHi === null || ccId === null || sHi > eHi) return;
+      g2V6Intervals.push([sHi, eHi, ccId, 1]);
+    });
+  } catch (err) {
+    console.warn('  [warn] user-country-ipv6 失败:', err.message);
+  }
+
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'geo-v4.bin'),
+    encodeRangeIndexV4(Uint32Array.from(v4Starts), Uint32Array.from(v4Ends), Uint32Array.from(v4Vals))
+  );
+  fs.writeFileSync(path.join(STAGING_DIR, 'geo-strings.json'), JSON.stringify(geoStrings));
+  const v6Flat = flattenRangesV6Hi(v6Intervals);
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'geo-v6.bin'),
+    encodeRangeIndexV6Hi(v6Flat.startHi, v6Flat.endHi, v6Flat.values)
+  );
+
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'geo2-v4.bin'),
+    encodeRangeIndexV4(Uint32Array.from(g2V4S), Uint32Array.from(g2V4E), Uint32Array.from(g2V4V))
+  );
+  const g2V6Flat = flattenRangesV6Hi(g2V6Intervals);
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'geo2-v6.bin'),
+    encodeRangeIndexV6Hi(g2V6Flat.startHi, g2V6Flat.endHi, g2V6Flat.values)
+  );
+
+  manifestSources['dbip-lite'] = {
+    records: v4Starts.length + v6Flat.startHi.length,
+    license: 'CC BY 4.0 (DB-IP.com)',
+    url: 'https://db-ip.com/',
+  };
+  manifestSources['sapics-user-country'] = {
+    records: g2V4S.length + g2V6Flat.startHi.length,
+    license: 'PDDL v1.0',
+    url: 'https://github.com/sapics/ip-location-db',
+  };
+  console.log(
+    `  ✓ DB-IP v4=${v4Starts.length} (${geoStrings.length} cities), v6=${v6Flat.startHi.length}; user-country v4=${g2V4S.length}, v6=${g2V6Flat.startHi.length}`
+  );
+}
+
+async function buildRirDelegatedDatasets(manifestSources, countryMap, countryCodes) {
+  console.log('[3/5] 构建 RIR 登记国索引 (ARIN/RIPE/APNIC/LACNIC/AFRINIC)...');
+
+  function internCountry(cc) {
+    const u = (cc || '').trim().toUpperCase();
+    if (!u || u.length !== 2 || u === 'ZZ' || u === 'EU') return null;
+    let id = countryMap.get(u);
+    if (id === undefined) {
+      id = countryCodes.length;
+      countryMap.set(u, id);
+      countryCodes.push(u);
+    }
+    return id;
+  }
+
+  const v4Intervals = [];
+  const v6Intervals = [];
+
+  await Promise.all(
+    URLS.rirDelegated.map(async ([rir, url]) => {
+      try {
+        await streamLines(url, { timeoutMs: 60000 }, (line) => {
+          if (!line || line.startsWith('#')) return;
+          const parts = line.split('|');
+          if (parts.length < 7) return;
+          const cc = parts[1];
+          const type = parts[2];
+          const startStr = parts[3];
+          const valueStr = parts[4];
+          const status = parts[6];
+          if (status !== 'allocated' && status !== 'assigned') return;
+          const ccId = internCountry(cc);
+          if (ccId === null) return;
+
+          if (type === 'ipv4') {
+            const start = ipv4ToInt(startStr);
+            const count = Number(valueStr);
+            if (start === null || !Number.isFinite(count) || count <= 0) return;
+            const end = Math.min(0xffffffff, start + count - 1) >>> 0;
+            v4Intervals.push([start, end, ccId, 1]);
+          } else if (type === 'ipv6') {
+            const prefix = Number(valueStr);
+            const range = cidrV6ToHiRange(`${startStr}/${prefix}`);
+            if (!range) return;
+            v6Intervals.push([range[0], range[1], ccId, 1]);
+          }
+        });
+      } catch (err) {
+        console.warn(`  [warn] RIR ${rir} 失败:`, err.message);
+      }
+    })
+  );
+
+  const v4Flat = flattenRangesV4(v4Intervals);
+  const v6Flat = flattenRangesV6Hi(v6Intervals);
+
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'reg-v4.bin'),
+    encodeRangeIndexV4(v4Flat.starts, v4Flat.ends, v4Flat.values)
+  );
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'reg-v6.bin'),
+    encodeRangeIndexV6Hi(v6Flat.startHi, v6Flat.endHi, v6Flat.values)
+  );
+
+  manifestSources['rir-delegated'] = {
+    records: v4Flat.starts.length + v6Flat.startHi.length,
+    license: 'Public RIR Delegated Stats',
+    url: 'https://www.nro.net/about/rirs/statistics/',
+  };
+  console.log(`  ✓ RIR Registered Country v4=${v4Flat.starts.length}, v6=${v6Flat.startHi.length}`);
+}
+
+async function buildRiskDatasets(manifestSources, asnLookup) {
+  console.log('[4/5] 构建黑名单、Tor 出口、DROP、/24 邻居污染与 ASN 污染统计...');
+  const ipFlagMap = new Map();
+  const torV6Set = new Set();
+  const asnFlaggedCounts = new Map();
+
+  let ipsumCount = 0;
+  let bitwireOutCount = 0;
+  let bitwireInCount = 0;
+  let torCount = 0;
+  let dropCount = 0;
+  let avastelCount = 0;
+
+  function bumpAsnPollution(ipInt, weight = 1) {
+    const asn = lookupRangeArraysV4(
+      asnLookup.startsU32,
+      asnLookup.endsU32,
+      asnLookup.asnsU32,
+      ipInt
+    );
+    if (asn) {
+      asnFlaggedCounts.set(asn, (asnFlaggedCounts.get(asn) || 0) + weight);
+    }
+  }
+
+  // 4a. stamparm/ipsum (Unlicense)
+  try {
+    await streamLines(URLS.ipsum, {}, (line) => {
+      if (!line || line.startsWith('#')) return;
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 2) return;
+      const ip = ipv4ToInt(parts[0]);
+      const hits = Math.min(15, Math.max(1, Number(parts[1]) || 1));
+      if (ip === null) return;
+      const prev = ipFlagMap.get(ip) || 0;
+      const nextHits = Math.max(prev & RISK_FLAG_IPSUM_MASK, hits);
+      ipFlagMap.set(ip, (prev & ~RISK_FLAG_IPSUM_MASK) | nextHits);
+      ipsumCount++;
+      bumpAsnPollution(ip, hits >= 3 ? 2 : 1);
+    });
+  } catch (err) {
+    console.warn('  [warn] ipsum 失败:', err.message);
+  }
+
+  // 4b. bitwire outbound (高置信 C2/Botnet)
+  try {
+    await streamLines(URLS.bitwireOutbound, {}, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) return;
+      const ip = ipv4ToInt(s);
+      if (ip === null) return;
+      ipFlagMap.set(ip, (ipFlagMap.get(ip) || 0) | RISK_FLAG_BITWIRE_OUT);
+      bitwireOutCount++;
+      bumpAsnPollution(ip, 1);
+    });
+  } catch (err) {
+    console.warn('  [warn] bitwire outbound 失败:', err.message);
+  }
+
+  // 4c. bitwire inbound (仅记入单 IP 软标记，不污染 /24 统计)
+  try {
+    await streamLines(URLS.bitwireInbound, { timeoutMs: 90000 }, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) return;
+      const ip = ipv4ToInt(s);
+      if (ip === null) return;
+      ipFlagMap.set(ip, (ipFlagMap.get(ip) || 0) | RISK_FLAG_BITWIRE_IN);
+      bitwireInCount++;
+    });
+  } catch (err) {
+    console.warn('  [warn] bitwire inbound 失败:', err.message);
+  }
+
+  // 4d. SecOps Tor Exit List (MIT)
+  try {
+    await streamLines(URLS.torExit, {}, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) return;
+      const ip4 = ipv4ToInt(s);
+      if (ip4 !== null) {
+        ipFlagMap.set(ip4, (ipFlagMap.get(ip4) || 0) | RISK_FLAG_TOR_EXIT);
+        torCount++;
+        bumpAsnPollution(ip4, 3);
+      } else if (s.includes(':')) {
+        torV6Set.add(s.toLowerCase());
+        torCount++;
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] tor-exit-nodes 失败:', err.message);
+  }
+
+  // 4e. Spamhaus DROP + avastel proxy-bot (CIDR 范围表 drop-v4.bin)
+  const dropIntervals = [];
+  try {
+    await streamLines(URLS.spamhausDrop, { timeoutMs: 30000 }, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith(';')) return;
+      const cidr = s.split(';')[0].trim();
+      const r = cidrV4ToRange(cidr);
+      if (r) {
+        dropIntervals.push([r[0], r[1], 1, 2]);
+        dropCount++;
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] Spamhaus DROP 失败:', err.message);
+  }
+
+  try {
+    await streamLines(URLS.avastelBot, { timeoutMs: 30000 }, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith('#') || s.startsWith('ip_address')) return;
+      const first = s.split(';')[0].trim();
+      if (first.includes('/')) {
+        const r = cidrV4ToRange(first);
+        if (r) {
+          dropIntervals.push([r[0], r[1], 2, 1]);
+          avastelCount++;
+        }
+      } else {
+        const ip = ipv4ToInt(first);
+        if (ip !== null) {
+          ipFlagMap.set(ip, (ipFlagMap.get(ip) || 0) | RISK_FLAG_BOT_PROXY);
+          avastelCount++;
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] avastel proxy-bot 失败:', err.message);
+  }
+
+  const sortedIps = Array.from(ipFlagMap.keys()).sort((a, b) => a - b);
+  const ipsArr = new Uint32Array(sortedIps.length);
+  const flagsArr = new Uint8Array(sortedIps.length);
+
+  // /24 邻居污染仅统计高精准单 IP 威胁（ipsum >= 1 / bitwire outbound / tor / bot-proxy），
+  // 排除 bitwire inbound 380 万全量扫描杂讯，严格防止误伤干净网段！
+  const net24Map = new Map();
+  for (let i = 0; i < sortedIps.length; i++) {
+    const ip = sortedIps[i];
+    const flag = ipFlagMap.get(ip);
+    ipsArr[i] = ip;
+    flagsArr[i] = flag;
+
+    const ipsumHits = flag & RISK_FLAG_IPSUM_MASK;
+    const isBitwireOut = (flag & RISK_FLAG_BITWIRE_OUT) !== 0;
+    const isTor = (flag & RISK_FLAG_TOR_EXIT) !== 0;
+    const isBot = (flag & RISK_FLAG_BOT_PROXY) !== 0;
+
+    if (ipsumHits >= 1 || isBitwireOut || isTor || isBot) {
+      const prefix24 = (ip >>> 8) >>> 0;
+      const isHigh = ipsumHits >= 3 || isBitwireOut || isTor;
+      const packed = net24Map.get(prefix24) || 0;
+      const total = Math.min(255, (packed & 0xff) + 1);
+      const high = Math.min(255, ((packed >>> 8) & 0xff) + (isHigh ? 1 : 0));
+      net24Map.set(prefix24, (high << 8) | total);
+    }
+  }
+
+  const sortedNet24 = Array.from(net24Map.keys()).sort((a, b) => a - b);
+  const net24Keys = new Uint32Array(sortedNet24.length);
+  const net24Counts = new Uint16Array(sortedNet24.length);
+  for (let i = 0; i < sortedNet24.length; i++) {
+    net24Keys[i] = sortedNet24[i];
+    net24Counts[i] = net24Map.get(sortedNet24[i]);
+  }
+
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'risk-v4.bin'),
+    encodeRiskIndexV4(ipsArr, flagsArr, net24Keys, net24Counts)
+  );
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'tor-v6.json'),
+    JSON.stringify(Array.from(torV6Set))
+  );
+
+  const dropFlat = flattenRangesV4(dropIntervals);
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'drop-v4.bin'),
+    encodeRangeIndexV4(dropFlat.starts, dropFlat.ends, dropFlat.values)
+  );
+
+  manifestSources['stamparm-ipsum'] = {
+    records: ipsumCount,
+    license: 'Unlicense',
+    url: 'https://github.com/stamparm/ipsum',
+  };
+  manifestSources['bitwire-ipblocklist'] = {
+    records: bitwireOutCount + bitwireInCount,
+    license: 'MIT',
+    url: 'https://github.com/bitwire-it/ipblocklist',
+  };
+  manifestSources['tor-exit-nodes'] = {
+    records: torCount,
+    license: 'MIT',
+    url: 'https://github.com/SecOps-Institute/Tor-IP-Addresses',
+  };
+  if (dropCount > 0) {
+    manifestSources['spamhaus-drop'] = {
+      records: dropCount,
+      license: 'Spamhaus Free Fair Use',
+      url: 'https://www.spamhaus.org/drop/',
+    };
+  }
+  if (avastelCount > 0) {
+    manifestSources['avastel-proxy-bot'] = {
+      records: avastelCount,
+      license: 'MIT',
+      url: 'https://github.com/antoinevastel/avastel-bot-ips-lists',
+    };
+  }
+  console.log(
+    `  ✓ Risk uniqueIPs=${sortedIps.length} (ipsum=${ipsumCount}, bwOut=${bitwireOutCount}, bwIn=${bitwireInCount}, tor=${torCount}, drop=${dropCount}, avastel=${avastelCount}), /24 nets=${sortedNet24.length}`
+  );
+
+  return asnFlaggedCounts;
+}
+
+async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCounts) {
+  console.log('[5/5] 构建云厂商、机房、Apple Private Relay 与商业 VPN 索引...');
+  const providerMap = new Map();
+  const providers = [];
+
+  function internProvider(name) {
+    const clean = (name || 'Hosting').trim();
+    let id = providerMap.get(clean);
+    if (id === undefined) {
+      id = providers.length;
+      providerMap.set(clean, id);
+      providers.push(clean);
+    }
+    return id;
+  }
+
+  function packCloudVal(kindFlags, providerName) {
+    const pid = internProvider(providerName);
+    return (((kindFlags & 0xff) << 16) | (pid & 0xffff)) >>> 0;
+  }
+
+  const v4Intervals = [];
+  const v6Intervals = [];
+
+  // 5a. detect-radar cloud-ip.csv.gz (MIT)
+  let detectRadarCount = 0;
+  try {
+    await streamLines(URLS.detectRadarCloud, { gunzip: true, timeoutMs: 90000 }, (line) => {
+      if (!line || line.startsWith('provider,')) return;
+      const cols = parseCsvRow(line);
+      if (cols.length < 2) return;
+      const rawProv = (cols[0] || '').trim().toLowerCase();
+      const cidr = (cols[1] || '').trim();
+      const service = (cols[3] || '').trim();
+      if (!cidr) return;
+
+      const isGeneric = rawProv === 'hosting';
+      const isCdn = CDN_PROVIDERS.has(rawProv);
+      const display = isGeneric
+        ? service || 'Hosting / Datacenter'
+        : rawProv === 'aws' || rawProv === 'gcp' || rawProv === 'ovh'
+          ? rawProv.toUpperCase()
+          : rawProv.charAt(0).toUpperCase() + rawProv.slice(1);
+      const flags = CLOUD_KIND_DATACENTER | (isCdn ? CLOUD_KIND_CDN_EDGE : 0);
+      const prio = isGeneric ? 1 : isCdn ? 3 : 2;
+      const val = packCloudVal(flags, display);
+
+      if (cidr.includes(':')) {
+        const r = cidrV6ToHiRange(cidr);
+        if (r) { v6Intervals.push([r[0], r[1], val, prio]); detectRadarCount++; }
+      } else {
+        const r = cidrV4ToRange(cidr);
+        if (r) { v4Intervals.push([r[0], r[1], val, prio]); detectRadarCount++; }
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] detect-radar cloud-ip 失败:', err.message);
+  }
+
+  // 5b. rezmoss/cloud-provider-ip-addresses (CC0，跳过 apple_private_relay / tor / 爬虫段)
+  let rezmossCount = 0;
+  try {
+    await streamLines(URLS.rezmossCloud, { timeoutMs: 60000 }, (line) => {
+      if (!line || line.startsWith('cidr,')) return;
+      const cols = parseCsvRow(line);
+      if (cols.length < 3) return;
+      const cidr = (cols[0] || '').trim();
+      const rawProv = (cols[2] || '').trim().toLowerCase();
+      if (!cidr || !rawProv || SKIP_REZMOSS_PROVIDERS.has(rawProv)) return;
+      const isCdn = CDN_PROVIDERS.has(rawProv);
+      const display =
+        rawProv === 'aws' || rawProv === 'gcp' || rawProv === 'ovh'
+          ? rawProv.toUpperCase()
+          : rawProv.charAt(0).toUpperCase() + rawProv.slice(1);
+      const flags = CLOUD_KIND_DATACENTER | (isCdn ? CLOUD_KIND_CDN_EDGE : 0);
+      const val = packCloudVal(flags, display);
+
+      if (cidr.includes(':')) {
+        const r = cidrV6ToHiRange(cidr);
+        if (r) { v6Intervals.push([r[0], r[1], val, 2]); rezmossCount++; }
+      } else {
+        const r = cidrV4ToRange(cidr);
+        if (r) { v4Intervals.push([r[0], r[1], val, 2]); rezmossCount++; }
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] rezmoss 失败:', err.message);
+  }
+
+  // 5c. Apple Private Relay CSV (prio=4，超时自动回退 rezmoss 镜像)
+  let appleCount = 0;
+  const relayVal = packCloudVal(CLOUD_KIND_RELAY, 'Apple Private Relay');
+  try {
+    await streamLines(URLS.appleRelay, { timeoutMs: 30000 }, (line) => {
+      if (!line) return;
+      const comma = line.indexOf(',');
+      const cidr = (comma === -1 ? line : line.slice(0, comma)).trim();
+      if (!cidr || cidr.startsWith('#')) return;
+      if (cidr.includes(':')) {
+        const r = cidrV6ToHiRange(cidr);
+        if (r) { v6Intervals.push([r[0], r[1], relayVal, 4]); appleCount++; }
+      } else {
+        const r = cidrV4ToRange(cidr);
+        if (r) { v4Intervals.push([r[0], r[1], relayVal, 4]); appleCount++; }
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] Apple Private Relay 官方源超时，切换 rezmoss 镜像:', err.message);
+    try {
+      await streamLines(URLS.appleRelayFallback, { timeoutMs: 30000 }, (line) => {
+        const cidr = line.trim();
+        if (!cidr || cidr.startsWith('#')) return;
+        const r = cidrV4ToRange(cidr);
+        if (r) { v4Intervals.push([r[0], r[1], relayVal, 4]); appleCount++; }
+      });
+    } catch (err2) {
+      console.warn('  [warn] Apple Relay 备选镜像也失败:', err2.message);
+    }
+  }
+
+  // 5d. Joe12387/open-source-vpn-ip-lists (CC0, prio=5，同时计入 ASN 污染密度)
+  let vpnCount = 0;
+  await Promise.all(
+    URLS.joeVpnLists.map(async ([name, file]) => {
+      try {
+        const val = packCloudVal(CLOUD_KIND_VPN | CLOUD_KIND_DATACENTER, name);
+        await streamLines(`${URLS.joeVpnBase}${file}`, { timeoutMs: 30000 }, (line) => {
+          const s = line.trim();
+          if (!s || s.startsWith('#')) return;
+          if (s.includes(':')) {
+            const r = cidrV6ToHiRange(s);
+            if (r) { v6Intervals.push([r[0], r[1], val, 5]); vpnCount++; }
+          } else {
+            const r = cidrV4ToRange(s);
+            if (r) {
+              v4Intervals.push([r[0], r[1], val, 5]);
+              vpnCount++;
+              if (r[0] === r[1]) {
+                const asn = lookupRangeArraysV4(
+                  asnLookup.startsU32,
+                  asnLookup.endsU32,
+                  asnLookup.asnsU32,
+                  r[0]
+                );
+                if (asn) {
+                  asnFlaggedCounts.set(asn, (asnFlaggedCounts.get(asn) || 0) + 1);
+                }
+              }
+            }
+          }
+        });
+      } catch (err) {
+        console.warn(`  [warn] VPN list ${name} 失败:`, err.message);
+      }
+    })
+  );
+
+  const v4Flat = flattenRangesV4(v4Intervals);
+  const v6Flat = flattenRangesV6Hi(v6Intervals);
+
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'cloud-v4.bin'),
+    encodeRangeIndexV4(v4Flat.starts, v4Flat.ends, v4Flat.values)
+  );
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'cloud-v6.bin'),
+    encodeRangeIndexV6Hi(v6Flat.startHi, v6Flat.endHi, v6Flat.values)
+  );
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'cloud-providers.json'),
+    JSON.stringify(providers)
+  );
+
+  manifestSources['detect-radar-cloud'] = {
+    records: detectRadarCount,
+    license: 'MIT',
+    url: 'https://github.com/harrisonwang/detect-radar',
+  };
+  manifestSources['rezmoss-cloud'] = {
+    records: rezmossCount,
+    license: 'CC0-1.0',
+    url: 'https://github.com/rezmoss/cloud-provider-ip-addresses',
+  };
+  manifestSources['apple-private-relay'] = {
+    records: appleCount,
+    license: 'Public (Apple)',
+    url: 'https://mask-api.icloud.com/egress-ip-ranges.csv',
+  };
+  manifestSources['open-source-vpn-lists'] = {
+    records: vpnCount,
+    license: 'CC0-1.0',
+    url: 'https://github.com/Joe12387/open-source-vpn-ip-lists',
+  };
+  console.log(
+    `  ✓ Cloud/Relay/VPN v4=${v4Flat.starts.length}, v6=${v6Flat.startHi.length} (detect-radar=${detectRadarCount}, rezmoss=${rezmossCount}, apple=${appleCount}, vpn=${vpnCount})`
+  );
+}
+
+async function main() {
+  const t0 = Date.now();
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(STAGING_DIR, { recursive: true });
+
+  const manifestSources = {};
+  const countryMap = new Map();
+  const countryCodes = [];
+
+  try {
+    const asnBundle = await buildAsnDatasets(manifestSources);
+    await buildGeoDatasets(manifestSources, countryMap, countryCodes);
+    await buildRirDelegatedDatasets(manifestSources, countryMap, countryCodes);
+
+    fs.writeFileSync(
+      path.join(STAGING_DIR, 'country-codes.json'),
+      JSON.stringify(countryCodes)
+    );
+
+    const asnFlaggedCounts = await buildRiskDatasets(manifestSources, asnBundle);
+    await buildCloudAndVpnDatasets(manifestSources, asnBundle, asnFlaggedCounts);
+
+    // 写入自研 ASN 污染密度指标到 asn-meta.json
+    let scoredAsns = 0;
+    for (const [asn, flagged] of asnFlaggedCounts.entries()) {
+      const totalV4 = asnBundle.asnTotalV4.get(asn) || 0;
+      if (totalV4 < 256) continue;
+      const meta = asnBundle.asnMeta[asn];
+      if (!meta) continue;
+      const pd = Math.min(10000, Math.round((flagged / totalV4) * 10000));
+      if (pd > 0 || flagged >= 5) {
+        meta.fc = flagged;
+        meta.tv = totalV4;
+        meta.pd = pd;
+        scoredAsns++;
+      }
+    }
+    fs.writeFileSync(
+      path.join(STAGING_DIR, 'asn-meta.json'),
+      JSON.stringify(asnBundle.asnMeta)
+    );
+    console.log(`  ✓ 自研 ASN 污染指数已写入 ${scoredAsns} 个活跃异常 ASN`);
+
+    const manifest = {
+      version: 2,
+      builtAt: new Date().toISOString(),
+      sources: manifestSources,
+    };
+    fs.writeFileSync(
+      path.join(STAGING_DIR, 'manifest.json'),
+      JSON.stringify(manifest, null, 2)
+    );
+
+    const files = fs.readdirSync(STAGING_DIR).filter((f) => f !== 'manifest.json');
+    for (const file of files) {
+      fs.renameSync(path.join(STAGING_DIR, file), path.join(DATA_DIR, file));
+    }
+    fs.renameSync(
+      path.join(STAGING_DIR, 'manifest.json'),
+      path.join(DATA_DIR, 'manifest.json')
+    );
+    fs.rmSync(STAGING_DIR, { recursive: true, force: true });
+
+    const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+    console.log(`\n✅ 离线索引构建完成 (${elapsed}s) -> ${DATA_DIR}`);
+  } catch (err) {
+    fs.rmSync(STAGING_DIR, { recursive: true, force: true });
+    console.error('\n❌ 离线索引构建失败:', err);
+    process.exit(1);
+  }
+}
+
+main();

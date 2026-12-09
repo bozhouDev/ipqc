@@ -1,0 +1,109 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { PageShell } from '@/components/layout/PageShell';
+
+export const metadata: Metadata = {
+  title: '更新日志',
+  description:
+    '记录 IPQC 影响纯净度分数与判定口径的评分规则、数据源和检测能力更新，便于随时回溯复核。',
+  alternates: {
+    canonical: '/changelog',
+  },
+};
+
+const RELEASES = [
+  {
+    version: 'v1.3',
+    date: '2026-12-09',
+    tag: '规则与口径校准',
+    summary: '减少误报与过度告警，让纯净度分值、多库归属与平台网络层结论严格对齐实测证据。',
+    changes: [
+      '公开评分表与评分代码改为同一份规则配置，/methodology 上的每项扣分与硬上限均可逐条对照复算。',
+      '归一化多库城市名称（剥离括号内区县后缀，如 Los Angeles (Downtown Los Angeles)），消除同城不同写法引发的「各库有分歧」误报。',
+      '降低普通中文语言与跨时区偏好对 AI 平台标签的影响，不再将日常使用中文浏览器的用户打成严重告警。',
+      '自检遇到多出口分流时，单独核验平台回显出口的信誉，不再把访问本站出口的风险直接归因到另一条线路。',
+      '默认分享的 PNG 质检图与 Markdown 评测卡统一隐藏主 IP、IPv6 及额外公网地址，验收 VPS 时可按需主动公开目标 IP。',
+      '开放 /corrections 纠错表单，发现类型或归属地误判可直接提交复核。',
+    ],
+  },
+  {
+    version: 'v1.0',
+    date: '2026-12-09',
+    tag: '初始版本',
+    summary: 'IPQC 中文 IP 纯净度检测站上线，无广告、免验证、公开扣分账单。',
+    changes: [
+      '接入 DB-IP Lite、origin-asn、ipverse、五大 RIR delegated、stamparm/ipsum、bitwire、Spamhaus DROP、SecOps Tor、Joe12387 VPN 与 Apple Private Relay 离线索引，配合实时 DNSBL 与多库地理交叉核验。',
+      '对住宅/移动宽带单家邮件类 DNSBL（如 Barracuda）与 Apple Private Relay 实施误报豁免，同时对高命中黑名单与重度污染网段设置硬上限。',
+      '支持首页自检与任意 IPv4/IPv6 查询、Claude / ChatGPT / Gemini 专检、网页与终端出口对比及本地历史分差对比。',
+    ],
+  },
+];
+
+export default function ChangelogPage() {
+  return (
+    <PageShell>
+      <div className="mx-auto max-w-[780px] py-6">
+        <div className="mb-6">
+          <h1 className="font-serif-qc m-0 text-[24px] leading-[1.25] font-bold sm:text-[28px]">
+            更新日志
+          </h1>
+          <p className="m-0 mt-2 text-[13.5px] leading-[1.7]" style={{ color: 'var(--ink-secondary)' }}>
+            这里重点记录会影响分数、分类和判定口径的规则与数据更新，方便核对同一 IP 在不同日期分数变化的原因。
+          </p>
+        </div>
+
+        <div className="space-y-4">
+          {RELEASES.map((rel) => (
+            <article key={rel.version} className="panel-surface overflow-hidden">
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono-qc text-[15px] font-bold">{rel.version}</span>
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                    style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
+                  >
+                    {rel.tag}
+                  </span>
+                </div>
+                <time className="font-mono-qc text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                  {rel.date}
+                </time>
+              </div>
+              <div className="p-5">
+                <p
+                  className="m-0 mb-3 text-[13.5px] font-medium leading-[1.68]"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  {rel.summary}
+                </p>
+                <ul
+                  className="m-0 list-disc space-y-1.5 pl-5 text-[13px] leading-[1.7]"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  {rel.changes.map((c, i) => (
+                    <li key={i}>{c}</li>
+                  ))}
+                </ul>
+              </div>
+            </article>
+          ))}
+        </div>
+
+        <div className="mt-6 flex flex-wrap gap-4 text-[12.5px]">
+          <Link href="/methodology" className="font-semibold underline underline-offset-4">
+            查看现行评分方法 →
+          </Link>
+          <Link href="/corrections" className="font-semibold underline underline-offset-4">
+            提交或查看纠错记录 →
+          </Link>
+        </div>
+      </div>
+    </PageShell>
+  );
+}

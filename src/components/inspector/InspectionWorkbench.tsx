@@ -1,0 +1,1295 @@
+'use client';
+
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  ChevronDown,
+  Copy,
+  Eye,
+  EyeOff,
+  Globe,
+  History,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
+import { DetailsSection } from '@/components/inspector/DetailsSection';
+import { useUi } from '@/components/layout/ToastProvider';
+import { BookmarkBanner } from '@/components/ui/BookmarkBanner';
+import { ChecklistSection, type ProbeChannelStep } from '@/components/ui/ChecklistSection';
+import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
+import { ExportActions } from '@/components/ui/ExportActions';
+import { PlatformStatusRow } from '@/components/ui/PlatformStatusRow';
+import { PrecisionGauge } from '@/components/ui/PrecisionGauge';
+import { VerdictHeadline } from '@/components/ui/VerdictHeadline';
+import {
+  countryCodeToFlag,
+  countryCodeToZhName,
+  extractIpFromUserInput,
+  formatDisplayIp,
+  getTierMeta,
+  isPrivateOrLoopbackIp,
+} from '@/components/ui/theme-tokens';
+import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
+import type { FeedbackPlatform, FullScanState, IpReport, PlatformId } from '@/types/ipqc';
+
+export interface DedicatedRenderContext {
+  state: FullScanState;
+  /** 经过私网纵深拦截的有效 IP 报告（阶段 0 / 错误态时为 null） */
+  effectiveReport: IpReport | null;
+  hasRealIpReport: boolean;
+  maskIp: boolean;
+  isLookup: boolean;
+  isScanning: boolean;
+  isErrorNoReport: boolean;
+  targetIp: string | null;
+  displayIpRaw: string | null;
+  geoSummary: string | null;
+  actualBasis: string | null;
+  onInspectScore: () => void;
+  onOpenCliModal: () => void;
+  onRetest: () => void;
+}
+
+interface InspectionWorkbenchProps {
+  heading: string;
+  subheading: string;
+  initialLookupIp?: string | null;
+  focusPlatform?: PlatformId;
+  showSearchBar?: boolean;
+  /** 专页模式：用平台聚焦首屏取代通用工作台，并把完整通用明细折叠在下方 */
+  renderDedicatedBody?: (ctx: DedicatedRenderContext) => ReactNode;
+  /** 兼容扩展：主卡片下方的补充诊断区块 */
+  renderPlatformPanel?: (state: FullScanState, maskIp: boolean) => ReactNode;
+  /** 是否默认折叠底部全维度明细（AI 专页默认 true，首页默认 false） */
+  collapseDetailsByDefault?: boolean;
+}
+
+type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
+
+const TONE_STYLE: Record<Tone, { color: string; background: string; dot: string }> = {
+  ok: { color: 'var(--tone-ok)', background: 'var(--tone-ok-bg)', dot: 'var(--vivid-tier5)' },
+  warn: { color: 'var(--tone-warn)', background: 'var(--tone-warn-bg)', dot: 'var(--vivid-tier3)' },
+  bad: { color: 'var(--tone-bad)', background: 'var(--tone-bad-bg)', dot: 'var(--vivid-tier1)' },
+  neutral: {
+    color: 'var(--tone-neutral)',
+    background: 'var(--tone-neutral-bg)',
+    dot: 'var(--vivid-tier0)',
+  },
+};
+
+export function InspectionWorkbench({
+  heading,
+  subheading,
+  initialLookupIp = null,
+  focusPlatform,
+  showSearchBar = true,
+  renderDedicatedBody,
+  renderPlatformPanel,
+  collapseDetailsByDefault = false,
+}: InspectionWorkbenchProps) {
+  const router = useRouter();
+  const pathname = usePathname() || '/';
+  const { openHistory, bumpHistory, showToast } = useUi();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const { state, history, startSelfScan, lookupIp, rescan } = useIpqcScan({
+    initialLookupIp,
+    autoStart: true,
+  });
+
+  const [searchOpen, setSearchOpen] = useState(Boolean(initialLookupIp));
+  const [searchInput, setSearchInput] = useState(initialLookupIp ?? '');
+  const [inputError, setInputError] = useState<string | null>(null);
+  const [shakeKey, setShakeKey] = useState(0);
+  const [maskIp, setMaskIp] = useState(false);
+  const [copiedIp, setCopiedIp] = useState(false);
+  const [cliModalOpen, setCliModalOpen] = useState(false);
+  const [detailsExpanded, setDetailsExpanded] = useState(!collapseDetailsByDefault);
+
+  const isLookup = state.mode === 'lookup';
+  const isScanning =
+    state.phase === 'idle' || state.phase === 'initializing' || state.phase === 'probing';
+
+  // Defense-in-depth private/loopback guard: NEVER flash 127.0.0.1 / ::1 as a real exit report in self mode
+  const rawReport = state.ipReport;
+  const report: IpReport | null =
+    !isLookup && rawReport && isPrivateOrLoopbackIp(rawReport.ip) ? null : rawReport;
+  const hasRealIpReport = Boolean(report);
+
+  const isStage0 = !report && state.phase !== 'error';
+  const isStageError = state.phase === 'error' && !report;
+
+  // Keep input and expanded state in sync when URL query changes or when Stage 3 error hits
+  useEffect(() => {
+    setSearchInput(initialLookupIp ?? '');
+    if (initialLookupIp) {
+      setSearchOpen(true);
+    }
+  }, [initialLookupIp]);
+
+  useEffect(() => {
+    if (isStageError && showSearchBar) {
+      setSearchOpen(true);
+    }
+  }, [isStageError, showSearchBar]);
+
+  // Bump header history badge whenever scan completes
+  useEffect(() => {
+    if (state.phase === 'complete') {
+      bumpHistory();
+    }
+  }, [state.phase, state.completedAt, bumpHistory]);
+
+  // Escape closes CLI modal
+  useEffect(() => {
+    if (!cliModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCliModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cliModalOpen]);
+
+  // "/" opens & focuses the IP search field
+  useEffect(() => {
+    if (!showSearchBar) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+      e.preventDefault();
+      setSearchOpen(true);
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showSearchBar]);
+
+  const activeGrade = report?.score.grade ?? 'insufficient';
+  const tier = getTierMeta(report ? activeGrade : 'insufficient');
+
+  const certStyleVars = useMemo(
+    () =>
+      ({
+        '--active-tone': report ? tier.toneVar : 'var(--tone-tier0)',
+        '--active-tone-bg': report ? tier.bgVar : 'var(--tone-tier0-bg)',
+        '--active-vivid': report ? tier.vividVar : 'var(--vivid-tier0)',
+      }) as CSSProperties,
+    [report, tier.toneVar, tier.bgVar, tier.vividVar],
+  );
+
+  // Never show 127.0.0.1 or private/loopback IP in self mode
+  const candidateIp = report?.ip ?? state.targetIp ?? state.whoami?.ip ?? null;
+  const displayIpRaw =
+    !isLookup && isPrivateOrLoopbackIp(candidateIp) ? null : candidateIp;
+  const displayIpText = formatDisplayIp(displayIpRaw, maskIp);
+
+  const geoSummary = useMemo(() => {
+    if (!report) return null;
+    const g = report.geo.primary;
+    const country = g.countryName || countryCodeToZhName(g.countryCode);
+    const loc = [country, g.city || g.region].filter(Boolean).join(' · ');
+    return loc || '未知归属地';
+  }, [report]);
+
+  // Dynamic actual basis under score gauge (derived directly from real breakdown)
+  const actualBasis = useMemo(() => {
+    if (!report) return null;
+    if (report.score.insufficientEvidence) {
+      return '独立信号源不足，不强行输出总分';
+    }
+    const deductions = report.score.breakdown
+      .filter((b) => b.delta < 0 || typeof b.cap === 'number')
+      .sort((a, b) => a.delta - b.delta);
+
+    if (deductions.length === 0) {
+      return `${report.ipTypeLabel} · 未命中黑名单与代理库`;
+    }
+    const topLabels = deductions.slice(0, 2).map((item) => item.label);
+    return `${report.ipTypeLabel} · ${topLabels.join('、')}`;
+  }, [report]);
+
+  // Real-time channel progress steps for ChecklistSection during Stage 0 & Stage 1
+  const channelSteps = useMemo<ProbeChannelStep[]>(() => {
+    if (isLookup) {
+      const platformsDone = Boolean(
+        state.platforms.claude && state.platforms.chatgpt && state.platforms.gemini,
+      );
+      return [
+        { id: 'ip', label: '目标 IP 信誉', state: report ? 'done' : 'active' },
+        { id: 'geo', label: '多库归属地', state: report ? 'done' : 'queued' },
+        {
+          id: 'ai',
+          label: 'AI 平台推断',
+          state: platformsDone && report ? 'done' : report ? 'active' : 'queued',
+        },
+      ];
+    }
+
+    const platformsDone = Boolean(
+      report && state.platforms.claude && state.platforms.chatgpt && state.platforms.gemini,
+    );
+    return [
+      { id: 'ip', label: '出口 IP', state: report ? 'done' : 'active' },
+      {
+        id: 'egress',
+        label: '多站分流',
+        state: state.egress ? 'done' : report ? 'active' : 'queued',
+      },
+      {
+        id: 'webrtc',
+        label: 'WebRTC',
+        state: state.webrtc ? 'done' : report ? 'active' : 'queued',
+      },
+      {
+        id: 'dns',
+        label: 'DNS 解析',
+        state: state.dns ? 'done' : report ? 'active' : 'queued',
+      },
+      {
+        id: 'ai',
+        label: 'AI 平台',
+        state: platformsDone ? 'done' : report ? 'active' : 'queued',
+      },
+    ];
+  }, [isLookup, report, state.egress, state.webrtc, state.dns, state.platforms]);
+
+  // Safe transitional headline: NEVER claim "未见明显异常" before scan completes!
+  const effectiveHeadline = useMemo(() => {
+    if (!report) return '';
+    if (isScanning) {
+      const raw = (state.headline || '').trim();
+      if (raw && !/未见明显异常|无需特别处理/.test(raw)) {
+        return raw;
+      }
+      return report.score.insufficientEvidence
+        ? '已识别公网出口，正在核验其余网络通道与平台连通性…'
+        : `该地址属于${report.ipTypeLabel}（纯净度 ${report.score.value ?? '—'} 分 · ${report.score.label}）；正在核验网络通道与平台连通性…`;
+    }
+    return state.headline;
+  }, [report, isScanning, state.headline]);
+
+  // Humanized, unified core facts table (left column — ONLY populated once real IP report is ready)
+  const facts = useMemo(() => {
+    if (!report) return [];
+    const list: Array<{ k: string; v: string; tone: Tone; hint?: string }> = [];
+
+    list.push({
+      k: '网络类型',
+      v: report.ipTypeLabel,
+      tone:
+        report.ipType === 'residential' || report.ipType === 'mobile'
+          ? 'ok'
+          : report.ipType === 'datacenter'
+            ? 'warn'
+            : 'neutral',
+      hint: [report.flags.cloudProvider, report.ipTypeSource].filter(Boolean).join(' · '),
+    });
+
+    const nc = report.nativeCheck;
+    const regName = nc.registeredCountry ? countryCodeToZhName(nc.registeredCountry) : null;
+    const locName = nc.locatedCountry ? countryCodeToZhName(nc.locatedCountry) : null;
+    list.push({
+      k: '归属登记',
+      v:
+        nc.status === 'native'
+          ? locName
+            ? `登记与定位一致（${locName}）`
+            : '登记与定位一致'
+          : nc.status === 'broadcast'
+            ? regName && locName
+              ? `登记在 ${regName} · 定位在 ${locName}`
+              : '跨区广播地址'
+            : '暂无法核对登记国',
+      tone: nc.status === 'native' ? 'ok' : nc.status === 'broadcast' ? 'warn' : 'neutral',
+      hint: nc.note,
+    });
+
+    const blHitCount =
+      typeof report.flags.blacklistHitCount === 'number'
+        ? report.flags.blacklistHitCount
+        : (report.flags.ipsumHits > 0 ? 1 : 0) + (report.flags.inBitwire ? 1 : 0);
+    const blSummary =
+      blHitCount > 0
+        ? report.flags.blacklistSummary ||
+          (report.flags.ipsumHits > 0
+            ? `IPsum 命中 ${report.flags.ipsumHits} 源`
+            : '命中黑名单')
+        : '本次查询名单未见命中';
+    list.push({
+      k: '黑名单',
+      v: blSummary,
+      tone: blHitCount > 0 ? 'bad' : 'ok',
+    });
+
+    list.push(
+      report.flags.isTor
+        ? { k: '匿名网络', v: 'Tor 出口', tone: 'bad' }
+        : report.flags.isVpn
+          ? {
+              k: '匿名网络',
+              v: report.flags.vpnProvider ? `VPN · ${report.flags.vpnProvider}` : '商业 VPN',
+              tone: 'bad',
+            }
+          : report.flags.isProxy
+            ? { k: '匿名网络', v: '确认代理', tone: 'bad' }
+            : report.flags.isRelay
+              ? { k: '匿名网络', v: 'Apple 私密转发', tone: 'neutral' }
+              : { k: '匿名网络', v: '未发现 Tor / VPN', tone: 'ok' },
+    );
+
+    const nb = report.neighbor;
+    if (nb.flaggedCount > 0) {
+      list.push({
+        k: '同网段风险邻居',
+        v: `${nb.flaggedCount} 个异常邻居`,
+        tone: nb.level === 'low' ? 'warn' : 'bad',
+        hint: nb.summary,
+      });
+    }
+
+    const srcCount = report.geo.sourceCount ?? report.geo.sources.length;
+    const discrepancyLevel =
+      report.geo.discrepancyLevel ?? (report.geo.hasDiscrepancy ? 'country' : 'none');
+    list.push({
+      k: '多库归属地',
+      v:
+        srcCount <= 1
+          ? '仅 1 个地理源'
+          : discrepancyLevel === 'country'
+            ? '国家定位有分歧'
+            : discrepancyLevel === 'city'
+              ? '国家一致 · 城市略有差异'
+              : `${srcCount} 库一致`,
+      tone:
+        discrepancyLevel === 'country'
+          ? 'warn'
+          : srcCount <= 1 || discrepancyLevel === 'city'
+            ? 'neutral'
+            : 'ok',
+      hint: report.geo.discrepancyNote ?? undefined,
+    });
+
+    return list;
+  }, [report]);
+
+  // Clean streaming status line
+  const statusLine = useMemo(() => {
+    if (state.phase === 'error') {
+      return { text: state.error || '暂时未能识别公网出口', tone: 'bad' as Tone };
+    }
+    if (state.phase === 'complete') {
+      return {
+        text: report?.dataFreshness.degraded ? '检测完成 · 离线库模式' : '检测完成',
+        tone: 'ok' as Tone,
+      };
+    }
+    if (!report) {
+      return {
+        text: isLookup ? '正在查询目标 IP 信誉…' : '正在识别公网出口…',
+        tone: 'neutral' as Tone,
+      };
+    }
+    if (isLookup) {
+      return { text: '正在核对归属地与平台网络层…', tone: 'neutral' as Tone };
+    }
+    const pending: string[] = [];
+    if (!state.egress) pending.push('多站分流');
+    if (!state.webrtc) pending.push('WebRTC');
+    if (!state.dns) pending.push('DNS');
+    if (!state.platforms.claude || !state.platforms.chatgpt || !state.platforms.gemini) {
+      pending.push('AI 平台');
+    }
+    return {
+      text: pending.length > 0 ? `正在核验 ${pending.join(' · ')}…` : '正在收口整理结论…',
+      tone: 'neutral' as Tone,
+    };
+  }, [state.phase, state.error, state.egress, state.webrtc, state.dns, state.platforms, report, isLookup]);
+
+  const scrollToScoreLedger = useCallback(() => {
+    setDetailsExpanded(true);
+    requestAnimationFrame(() => {
+      const target =
+        document.getElementById('score-ledger') || document.getElementById('details');
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }, []);
+
+  // Handlers
+  const flagInputError = (msg: string) => {
+    setInputError(msg);
+    setShakeKey((k) => k + 1);
+    searchInputRef.current?.focus();
+  };
+
+  const handleSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const raw = searchInput;
+    if (!raw.trim()) {
+      flagInputError('请输入要查询的 IPv4 或 IPv6 地址，例如 73.158.20.5');
+      return;
+    }
+    const extracted = extractIpFromUserInput(raw);
+    if (!extracted) {
+      flagInputError('没认出 IP。可粘贴 1.2.3.4、1.2.3.4:8080、[2606::1]:443 或链接');
+      return;
+    }
+    const { ip: cleanedIp, cleaned } = extracted;
+    setSearchInput(cleanedIp);
+    setInputError(null);
+    searchInputRef.current?.blur();
+    if (showSearchBar) {
+      router.push(`${pathname}?ip=${encodeURIComponent(cleanedIp)}`, { scroll: false });
+    }
+    void lookupIp(cleanedIp);
+    showToast(
+      cleaned ? `已自动提取 IP：${cleanedIp}，正在检测…` : `正在检测指定 IP：${cleanedIp}`,
+      'info',
+    );
+  };
+
+  const handleBackToSelf = () => {
+    setSearchInput('');
+    setInputError(null);
+    setSearchOpen(false);
+    if (showSearchBar) {
+      router.push(pathname, { scroll: false });
+    }
+    void startSelfScan();
+  };
+
+  const handleRetest = () => {
+    void rescan({ refresh: true });
+    showToast('已重新发起检测', 'info');
+  };
+
+  const handleCopyIp = async () => {
+    if (!displayIpRaw) return;
+    try {
+      await navigator.clipboard.writeText(displayIpRaw);
+      setCopiedIp(true);
+      showToast(`已复制 IP：${displayIpRaw}`);
+      setTimeout(() => setCopiedIp(false), 1400);
+    } catch {
+      showToast('复制失败，请手动选中 IP', 'warn');
+    }
+  };
+
+  const feedbackPlatform: FeedbackPlatform = focusPlatform ?? 'general';
+  // Only show BookmarkBanner on revisit (2+ records or existing diff) — never nag first-time visitors!
+  const shouldShowBookmarkBanner =
+    state.phase === 'complete' &&
+    !isLookup &&
+    (history.length >= 2 || Boolean(state.historyDiff));
+
+  return (
+    <div style={certStyleVars} className="relative">
+      {/* Tone-reactive ambient glow */}
+      <div className="page-glow" aria-hidden="true" />
+
+      <div className="relative z-[1]">
+        {/* ==================== Title Row ==================== */}
+        <section className="flex items-end justify-between gap-x-3 gap-y-2 pt-3 pb-2.5 sm:pt-7 sm:pb-4">
+          <div className="min-w-0">
+            <h1 className="font-serif-qc m-0 text-[20px] leading-[1.2] font-bold tracking-[-0.02em] sm:text-[26px]">
+              {heading}
+            </h1>
+            <p
+              className="m-0 mt-1 hidden text-[13px] leading-[1.48] sm:block"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              {subheading}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Desktop revisit diff pill (unlocked once scan completes) */}
+            {state.phase === 'complete' && state.historyDiff ? (
+              <button
+                type="button"
+                onClick={openHistory}
+                title="查看本地检测历史对比"
+                className="lift-hover hidden h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] md:inline-flex"
+                style={{
+                  background: 'var(--bg-glass)',
+                  borderColor: 'var(--border-default)',
+                  color: 'var(--ink-secondary)',
+                  backdropFilter: 'blur(8px)',
+                }}
+              >
+                <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
+                <span>
+                  {state.historyDiff.baselineLabel ? `${state.historyDiff.baselineLabel}：` : ''}
+                  {state.historyDiff.summary}
+                </span>
+                {state.historyDiff.dimensionChanges &&
+                state.historyDiff.dimensionChanges.length > 0 ? (
+                  <span
+                    className="hidden rounded-full px-1.5 py-[1px] text-[10.5px] xl:inline"
+                    style={{ background: 'var(--bg-subtle)', color: 'var(--ink-muted)' }}
+                  >
+                    {state.historyDiff.dimensionChanges[0]}
+                  </span>
+                ) : null}
+                {typeof state.historyDiff.scoreDelta === 'number' &&
+                state.historyDiff.scoreDelta !== 0 ? (
+                  <span
+                    className="font-mono-qc font-semibold"
+                    style={{
+                      color:
+                        state.historyDiff.scoreDelta > 0 ? 'var(--tone-ok)' : 'var(--tone-bad)',
+                    }}
+                  >
+                    {state.historyDiff.scoreDelta > 0 ? '↑' : '↓'}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={handleRetest}
+              disabled={isScanning}
+              aria-label={isScanning ? '检测中' : '重新检测'}
+              className="lift-hover inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold disabled:cursor-default disabled:opacity-60 sm:px-3"
+              style={{
+                background: 'var(--bg-glass)',
+                borderColor: 'var(--border-default)',
+                color: 'var(--ink-primary)',
+                backdropFilter: 'blur(8px)',
+              }}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+              <span className="max-sm:hidden">{isScanning ? '检测中…' : '重新检测'}</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Mobile Revisit Diff Bar */}
+        {state.phase === 'complete' && state.historyDiff ? (
+          <button
+            type="button"
+            onClick={openHistory}
+            className="mb-2.5 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[12px] md:hidden"
+            style={{
+              background: 'var(--bg-paper)',
+              borderColor: 'var(--border-default)',
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+              <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
+              <span className="truncate">
+                {state.historyDiff.baselineLabel ? `${state.historyDiff.baselineLabel}：` : ''}
+                {state.historyDiff.summary}
+                {state.historyDiff.dimensionChanges?.[0]
+                  ? ` · ${state.historyDiff.dimensionChanges[0]}`
+                  : ''}
+              </span>
+            </span>
+            <span className="shrink-0 text-[11px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              对比 →
+            </span>
+          </button>
+        ) : null}
+
+        {/* ==================== Primary Result Card ==================== */}
+        <div className="animate-rise-in" style={certStyleVars}>
+          <section className="cert-card-surface" data-nosnippet aria-label="IP 纯净度检测结果">
+            {/* 2px streaming progress beam */}
+            <div className="absolute inset-x-0 top-0 z-[2] h-[2px] overflow-hidden">
+              <div
+                className="h-full w-full origin-left transition-[transform,opacity] duration-500"
+                style={{
+                  background:
+                    'linear-gradient(90deg, transparent, var(--active-vivid) 40%, var(--active-vivid))',
+                  transform: `scaleX(${Math.max(0.06, Math.min(1, state.progress / 100))})`,
+                  opacity: state.phase === 'complete' || state.phase === 'error' ? 0 : 1,
+                }}
+              />
+            </div>
+
+            {/* ---- Identity Row + Collapsible IP Search ---- */}
+            <div
+              className="relative flex flex-col gap-3 border-b px-4 py-3.5 sm:px-6 sm:py-4.5 lg:flex-row lg:items-center lg:justify-between lg:gap-6"
+              style={{ borderColor: 'var(--border-default)' }}
+            >
+              <div className="min-w-0 flex-1">
+                {/* Label + live status */}
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                  {isLookup ? (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-[2px] text-[11.5px] font-semibold"
+                      style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
+                    >
+                      <Globe className="h-3 w-3" />
+                      指定 IP 查询
+                    </span>
+                  ) : (
+                    <span
+                      className="text-[12px] font-semibold"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      你的出口 IP
+                    </span>
+                  )}
+
+                  <span
+                    className="inline-flex min-w-0 items-center gap-1.5 text-[12px]"
+                    style={{ color: 'var(--ink-muted)' }}
+                  >
+                    <span className="relative inline-flex h-1.5 w-1.5 shrink-0">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ background: TONE_STYLE[statusLine.tone].dot }}
+                      />
+                      {isScanning ? (
+                        <span
+                          className="animate-radar-ring absolute -inset-[3px] rounded-full border"
+                          style={{ borderColor: 'var(--active-vivid)' }}
+                        />
+                      ) : null}
+                    </span>
+                    <span className="truncate">{statusLine.text}</span>
+                  </span>
+
+                  {isLookup ? (
+                    <button
+                      type="button"
+                      onClick={handleBackToSelf}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-[1px] text-[12px] font-semibold transition-colors hover:bg-[var(--bg-subtle)]"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                      回到我的 IP
+                    </button>
+                  ) : null}
+                </div>
+
+                {/* Big IP (NEVER renders 127.0.0.1 / private IP in self mode!) */}
+                <div className="mt-1 flex min-w-0 items-center gap-1">
+                  {displayIpRaw ? (
+                    <p
+                      className="font-mono-qc m-0 min-w-0 truncate text-[21px] leading-[1.2] font-semibold tracking-[-0.02em] sm:text-[26px]"
+                      style={{ color: 'var(--ink-primary)' }}
+                      title={displayIpText}
+                    >
+                      {displayIpText}
+                    </p>
+                  ) : isStageError ? (
+                    <p
+                      className="m-0 text-[18px] leading-[1.3] font-semibold sm:text-[20px]"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      暂未能识别公网出口
+                    </p>
+                  ) : (
+                    <div className="flex items-center gap-2.5 py-0.5">
+                      <span
+                        className="animate-breathe h-2 w-2 shrink-0 rounded-full"
+                        style={{ background: 'var(--vivid-tier0)' }}
+                      />
+                      <span
+                        className="text-[17px] leading-[1.3] font-semibold sm:text-[19px]"
+                        style={{ color: 'var(--ink-secondary)' }}
+                      >
+                        正在识别你的公网出口 IP…
+                      </span>
+                    </div>
+                  )}
+
+                  {displayIpRaw ? (
+                    <div className="ml-1 inline-flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={handleCopyIp}
+                        title="复制 IP 地址"
+                        aria-label="复制 IP 地址"
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle)]"
+                        style={
+                          copiedIp
+                            ? { color: 'var(--tone-ok)', background: 'var(--tone-ok-bg)' }
+                            : { color: 'var(--ink-muted)' }
+                        }
+                      >
+                        {copiedIp ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !maskIp;
+                          setMaskIp(next);
+                          showToast(
+                            next ? '已在当前页面隐藏 IP 中间段' : '已恢复页面显示完整 IP',
+                            'info',
+                          );
+                        }}
+                        title={maskIp ? '恢复显示完整 IP' : '在当前屏幕隐藏 IP 中间段（分享导出默认脱敏）'}
+                        aria-label={maskIp ? '恢复显示完整 IP' : '隐藏 IP 中间段'}
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle)]"
+                        style={{
+                          color: maskIp ? 'var(--active-tone)' : 'var(--ink-muted)',
+                          background: maskIp ? 'var(--active-tone-bg)' : 'transparent',
+                        }}
+                      >
+                        {maskIp ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Geo · ASN */}
+                <div
+                  className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] sm:text-[13px]"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  {report ? (
+                    <>
+                      <span className="break-words">
+                        {countryCodeToFlag(report.geo.primary.countryCode)} {geoSummary}
+                      </span>
+                      {report.asn.asn || report.asn.org ? (
+                        <span
+                          className="font-mono-qc min-w-0 truncate text-[11.5px] sm:text-[12px]"
+                          style={{ color: 'var(--ink-muted)' }}
+                        >
+                          {[report.asn.asn ? `AS${report.asn.asn}` : null, report.asn.org]
+                            .filter(Boolean)
+                            .join(' ')}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : isStageError ? (
+                    <span className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                      请检查网络连接，或直接在右侧输入任意公网 IP 查询
+                    </span>
+                  ) : (
+                    <div className="skeleton-shimmer mt-1 h-4 w-48 rounded" />
+                  )}
+                </div>
+
+                {isLookup ? (
+                  <p className="m-0 mt-1 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                    仅评估目标 IP 的网络与信誉属性，不含你当前浏览器的本地设置
+                  </p>
+                ) : null}
+              </div>
+
+              {/* Search Trigger / Expanded Inline Search */}
+              {showSearchBar ? (
+                <div className="shrink-0 lg:w-[370px]">
+                  {!searchOpen && !isLookup ? (
+                    <div className="flex lg:justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchOpen(true);
+                          requestAnimationFrame(() => searchInputRef.current?.focus());
+                        }}
+                        className="lift-hover inline-flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 text-[12.5px] font-medium lg:w-auto lg:min-w-[230px]"
+                        style={{
+                          borderColor: 'var(--border-default)',
+                          background: 'var(--bg-elevated)',
+                          color: 'var(--ink-secondary)',
+                        }}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Search className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
+                          <span>查其他 IP / VPS 地址</span>
+                        </span>
+                        <kbd className="kbd-qc hidden sm:inline-flex" aria-hidden="true">
+                          /
+                        </kbd>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="min-w-0">
+                      <form
+                        key={shakeKey}
+                        onSubmit={handleSearchSubmit}
+                        data-error={inputError ? 'true' : 'false'}
+                        className={`search-field flex h-10 w-full items-center rounded-xl border pr-1 pl-3 ${
+                          shakeKey > 0 && inputError ? 'animate-shake-x' : ''
+                        }`}
+                      >
+                        <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
+                        <input
+                          ref={searchInputRef}
+                          type="text"
+                          inputMode="url"
+                          value={searchInput}
+                          onChange={(e) => {
+                            setSearchInput(e.target.value);
+                            if (inputError) setInputError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              if (searchInput) {
+                                setSearchInput('');
+                                setInputError(null);
+                              } else if (!isLookup && !isStageError) {
+                                setSearchOpen(false);
+                              } else {
+                                e.currentTarget.blur();
+                              }
+                            }
+                          }}
+                          placeholder="输入 IPv4 / IPv6 / ip:端口 / 链接"
+                          aria-label="输入任意 IPv4 或 IPv6 地址查询"
+                          aria-invalid={Boolean(inputError)}
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="font-mono-qc min-w-0 flex-1 border-0 bg-transparent px-2 text-[13.5px] font-medium outline-none placeholder:font-sans placeholder:text-[12.5px] placeholder:font-normal placeholder:text-[var(--ink-muted)]"
+                        />
+                        {searchInput ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchInput('');
+                              setInputError(null);
+                              searchInputRef.current?.focus();
+                            }}
+                            aria-label="清空输入"
+                            className="mr-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        ) : !isLookup && !isStageError ? (
+                          <button
+                            type="button"
+                            onClick={() => setSearchOpen(false)}
+                            aria-label="收起搜索框"
+                            className="mr-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        ) : null}
+                        <button
+                          type="submit"
+                          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-3 text-[12.5px] font-semibold whitespace-nowrap transition-[transform,opacity] hover:opacity-90 active:scale-[0.97]"
+                          style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
+                        >
+                          查询
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+
+                      {inputError ? (
+                        <p
+                          className="m-0 mt-1.5 text-[12px] font-medium"
+                          style={{ color: 'var(--tone-bad)' }}
+                          role="alert"
+                        >
+                          {inputError}
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
+            {/* ---- Body: Either Dedicated Platform First Screen OR Universal Purity Workbench ---- */}
+            {renderDedicatedBody ? (
+              <div className="p-4 sm:p-6">
+                {renderDedicatedBody({
+                  state,
+                  effectiveReport: report,
+                  hasRealIpReport,
+                  maskIp,
+                  isLookup,
+                  isScanning,
+                  isErrorNoReport: isStageError,
+                  targetIp: state.targetIp,
+                  displayIpRaw,
+                  geoSummary,
+                  actualBasis,
+                  onInspectScore: scrollToScoreLedger,
+                  onOpenCliModal: () => setCliModalOpen(true),
+                  onRetest: handleRetest,
+                })}
+                <div className="mt-4">
+                  <ExportActions
+                    scanState={state}
+                    isLookupMode={isLookup}
+                    disabled={!hasRealIpReport || isScanning}
+                    focusPlatform={focusPlatform}
+                    onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="relative grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
+                {/* Score (mobile: first) */}
+                <div
+                  className="border-b px-4 py-3.5 sm:px-6 sm:py-4.5 lg:col-start-1 lg:row-start-1 lg:border-r lg:border-b-0 lg:pb-1"
+                  style={{ borderColor: 'var(--border-default)' }}
+                >
+                  <PrecisionGauge
+                    score={report?.score.value ?? null}
+                    grade={report?.score.grade ?? 'insufficient'}
+                    loading={isStage0}
+                    error={isStageError}
+                    insufficient={Boolean(report?.score.insufficientEvidence)}
+                    loadingLabel={isLookup ? '查询中' : '识别中'}
+                    loadingHint={
+                      isLookup
+                        ? '正在查询目标 IP 的信誉库与归属记录…'
+                        : '正在识别公网出口并查询信誉库…'
+                    }
+                    actualBasis={actualBasis}
+                    onInspectScore={report ? scrollToScoreLedger : undefined}
+                  />
+                </div>
+
+                {/* Right column: Stage 3 Error Card OR Stage 0/1/2 Verdict + Progress/Findings + Platforms + Actions */}
+                <div
+                  className="flex min-w-0 flex-col border-b px-4 py-4 sm:px-6 sm:py-5 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:border-b-0"
+                  style={{ borderColor: 'var(--border-default)' }}
+                >
+                  {isStageError ? (
+                    <div
+                      className="mb-4 flex flex-col gap-3 rounded-xl border p-4"
+                      style={{
+                        borderColor: 'color-mix(in srgb, var(--tone-warn) 32%, var(--border-default))',
+                        background: 'var(--bg-elevated)',
+                      }}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <AlertCircle
+                          className="mt-0.5 h-4 w-4 shrink-0"
+                          style={{ color: 'var(--tone-warn)' }}
+                        />
+                        <div className="min-w-0">
+                          <div
+                            className="text-[14px] font-semibold"
+                            style={{ color: 'var(--ink-primary)' }}
+                          >
+                            暂时未能识别你的公网出口 IP
+                          </div>
+                          <p
+                            className="m-0 mt-1 text-[12.5px] leading-[1.6]"
+                            style={{ color: 'var(--ink-secondary)' }}
+                          >
+                            {state.error ||
+                              '当前网络环境或本地服务未能获取到公网出口地址。你可以检查网络连接后点击重试，或在上方输入框中直接查询任意指定公网 IP。'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pl-6">
+                        <button
+                          type="button"
+                          onClick={handleRetest}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3.5 text-[12.5px] font-semibold transition-opacity hover:opacity-90"
+                          style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>重新识别</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchOpen(true);
+                            requestAnimationFrame(() => searchInputRef.current?.focus());
+                          }}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-paper)',
+                            color: 'var(--ink-primary)',
+                          }}
+                        >
+                          <Search className="h-3.5 w-3.5" />
+                          <span>查询指定 IP</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="mb-3.5">
+                        <VerdictHeadline
+                          headline={effectiveHeadline}
+                          loading={isStage0}
+                          maskIp={maskIp}
+                        />
+                      </div>
+
+                      <ChecklistSection
+                        suggestions={hasRealIpReport ? state.suggestions : []}
+                        isScanning={isScanning}
+                        phase={state.phase}
+                        isLookupMode={isLookup}
+                        maskIp={maskIp}
+                        channelSteps={channelSteps}
+                      />
+
+                      <PlatformStatusRow
+                        platforms={state.platforms}
+                        isLoading={isScanning}
+                        hasRealIpReport={hasRealIpReport}
+                        isLookupMode={isLookup}
+                        targetIp={state.targetIp}
+                        highlightPlatform={focusPlatform}
+                      />
+                    </>
+                  )}
+
+                  <ExportActions
+                    scanState={state}
+                    isLookupMode={isLookup}
+                    disabled={!hasRealIpReport || isScanning}
+                    focusPlatform={focusPlatform}
+                    onOpenCliModal={!isLookup ? () => setCliModalOpen(true) : undefined}
+                  />
+                </div>
+
+                {/* Fact table (mobile: below verdict/actions; desktop: left column under score) */}
+                <div
+                  className="px-4 pt-3 pb-4 sm:px-6 sm:pb-5 lg:col-start-1 lg:row-start-2 lg:border-r lg:pt-3"
+                  style={{ borderColor: 'var(--border-default)' }}
+                >
+                  <dl className="m-0 grid gap-0">
+                    {facts.length > 0 ? (
+                      facts.map((f, idx) => {
+                        const st = TONE_STYLE[f.tone];
+                        return (
+                          <motion.div
+                            key={`${report?.ip}-${f.k}`}
+                            initial={{ opacity: 0, x: -4 }}
+                            animate={{ opacity: 1, x: 0 }}
+                            transition={{
+                              duration: 0.24,
+                              delay: 0.08 + idx * 0.035,
+                              ease: [0.22, 1, 0.36, 1],
+                            }}
+                            className="flex items-center justify-between gap-3 border-t py-[8px] first:border-t-0"
+                            style={{ borderColor: 'var(--border-hairline)' }}
+                            title={f.hint}
+                          >
+                            <dt
+                              className="shrink-0 text-[12px]"
+                              style={{ color: 'var(--ink-muted)' }}
+                            >
+                              {f.k}
+                            </dt>
+                            <dd className="m-0 flex min-w-0 justify-end">
+                              <span
+                                className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-[2px] text-[11.5px] font-medium"
+                                style={{ background: st.background, color: st.color }}
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                  style={{ background: st.dot }}
+                                />
+                                <span className="min-w-0 truncate">{f.v}</span>
+                              </span>
+                            </dd>
+                          </motion.div>
+                        );
+                      })
+                    ) : isStageError ? (
+                      ['网络类型', '归属登记', '黑名单', '匿名网络', '多库归属地'].map((label) => (
+                        <div
+                          key={label}
+                          className="flex items-center justify-between border-t py-[8px] first:border-t-0"
+                          style={{ borderColor: 'var(--border-hairline)' }}
+                        >
+                          <dt className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                            {label}
+                          </dt>
+                          <dd className="m-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                            —
+                          </dd>
+                        </div>
+                      ))
+                    ) : (
+                      /* Stage 0 pulse skeleton rows — NEVER show fake green "黑名单未命中" before real IP arrives */
+                      ['网络类型', '归属登记', '黑名单', '匿名网络', '多库归属地'].map((label) => (
+                        <div
+                          key={label}
+                          className="flex items-center justify-between border-t py-[8px] first:border-t-0"
+                          style={{ borderColor: 'var(--border-hairline)' }}
+                        >
+                          <dt className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                            {label}
+                          </dt>
+                          <dd className="m-0">
+                            <span className="skeleton-shimmer block h-5 w-24 rounded-full" />
+                          </dd>
+                        </div>
+                      ))
+                    )}
+                  </dl>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Revisit-only Bookmark Banner (NEVER shown on first visit) */}
+        <BookmarkBanner visible={shouldShowBookmarkBanner} />
+
+        {/* Optional Secondary Platform Panel */}
+        {renderPlatformPanel ? (
+          <div className="mt-5" data-nosnippet>
+            {renderPlatformPanel(state, maskIp)}
+          </div>
+        ) : null}
+
+        {/* Full Details Section */}
+        {collapseDetailsByDefault ? (
+          <div className="mt-6" data-nosnippet>
+            <button
+              type="button"
+              onClick={() => setDetailsExpanded((v) => !v)}
+              aria-expanded={detailsExpanded}
+              className="panel-surface lift-hover flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left"
+            >
+              <div>
+                <span className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  完整 IP 扣分账单与全维网络明细
+                </span>
+                <span
+                  className="ml-2 hidden text-[12px] sm:inline"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  {isLookup
+                    ? '查看逐项扣分来源、多库归属地与同网段邻居'
+                    : '查看逐项扣分来源、多库归属地、WebRTC / DNS / 多站分流与本机设置'}
+                </span>
+              </div>
+              <span
+                className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                <span>{detailsExpanded ? '收起' : '展开'}</span>
+                <ChevronDown
+                  className="h-4 w-4 transition-transform duration-220"
+                  style={{ transform: detailsExpanded ? 'rotate(180deg)' : 'rotate(0deg)' }}
+                />
+              </span>
+            </button>
+
+            {detailsExpanded ? (
+              <div className="mt-3">
+                <DetailsSection
+                  scanState={state}
+                  maskIp={maskIp}
+                  feedbackPlatform={feedbackPlatform}
+                  onBackToSelf={isLookup ? handleBackToSelf : undefined}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <DetailsSection
+            scanState={state}
+            maskIp={maskIp}
+            feedbackPlatform={feedbackPlatform}
+            onBackToSelf={isLookup ? handleBackToSelf : undefined}
+          />
+        )}
+      </div>
+
+      {/* ==================== Inline Modal: Web vs CLI Dual-Channel Linkage ==================== */}
+      <AnimatePresence>
+        {cliModalOpen && !isLookup ? (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-80 flex items-center justify-center p-4"
+            style={{
+              background: 'rgba(8, 9, 11, 0.5)',
+              backdropFilter: 'blur(6px)',
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cli-modal-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setCliModalOpen(false);
+            }}
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 14, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 10, scale: 0.98 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="w-full max-w-[640px] overflow-hidden"
+              style={{
+                background: 'var(--bg-paper)',
+                border: '1px solid var(--border-default)',
+                borderRadius: 'var(--r-cert)',
+                boxShadow: 'var(--shadow-float)',
+              }}
+            >
+              <div
+                className="flex items-center justify-between px-4.5 py-3.5"
+                style={{
+                  borderBottom: '1px solid var(--border-default)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div className="flex items-center gap-3">
+                  <h3 id="cli-modal-title" className="font-serif-qc m-0 text-[15px] font-semibold">
+                    网页和终端是否用了同一个出口
+                  </h3>
+                  <Link
+                    href="/cli"
+                    onClick={() => setCliModalOpen(false)}
+                    className="inline-flex items-center gap-1 text-[11.5px] font-semibold hover:underline"
+                    style={{ color: 'var(--active-tone)' }}
+                  >
+                    <span>打开完整页面</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </Link>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCliModalOpen(false)}
+                  aria-label="关闭终端对比窗口"
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--bg-subtle)]"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="p-4.5">
+                <CliLinkageWidget
+                  browserIp={displayIpRaw}
+                  browserGeo={geoSummary}
+                  browserScore={report?.score.value ?? null}
+                  browserGradeLabel={report?.score.label ?? null}
+                  maskIp={maskIp}
+                  variant="modal"
+                  autoStart
+                />
+              </div>
+            </motion.div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </div>
+  );
+}

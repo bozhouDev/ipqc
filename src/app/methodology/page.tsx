@@ -1,0 +1,386 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { LiveDatasetStatus } from '@/components/methodology/LiveDatasetStatus';
+import { PageShell } from '@/components/layout/PageShell';
+import { SAMPLE_IP_PRESETS, getTierMeta } from '@/components/ui/theme-tokens';
+import {
+  SCORING_CONSTANTS,
+  SCORING_DATA_SOURCES,
+  SCORING_MODEL_VERSION,
+  SCORING_RULES_TABLE,
+  SCORING_TIERS,
+  type ScoringRuleGroup,
+} from '@/lib/scoring/rules-metadata';
+
+export const metadata: Metadata = {
+  title: '评分方法与公开算法说明',
+  description:
+    '完整公开 IPQC 的 IP 纯净度评分模型、加权扣分细则、硬上限触发条件、证据不足规则、原生/广播判定方式与合规开源数据源许可清单。',
+  alternates: {
+    canonical: '/methodology',
+  },
+};
+
+const GROUP_SECTIONS: Array<{
+  group: ScoringRuleGroup;
+  title: string;
+  subtitle: string;
+}> = [
+  {
+    group: 'hard_cap',
+    title: '强硬上限与高危黑名单',
+    subtitle: '命中后不仅扣分，还触发最高分封顶（Hard Cap），防止脏节点混出高分',
+  },
+  {
+    group: 'reputation',
+    title: '信誉黑名单、同 /24 邻居与 ASN 污染密度',
+    subtitle: '多情报源重叠时采用边际衰减，兼顾召回率与住宅段防误伤',
+  },
+  {
+    group: 'type_origin',
+    title: '网络类型、归属登记与多库地理一致性',
+    subtitle: '干净云机房轻度扣分不封顶，跨区广播与多库国家分歧如实扣分',
+  },
+  {
+    group: 'exemption',
+    title: '误报豁免机制',
+    subtitle: '针对合规隐私中继、全球 Anycast 与住宅动态段单家邮件列表的透明豁免规则',
+  },
+];
+
+export default function MethodologyPage() {
+  return (
+    <PageShell>
+      <div className="mx-auto max-w-[900px] py-6">
+        <div className="mb-6">
+          <div
+            className="font-mono-qc mb-1.5 text-[11px] font-semibold tracking-[0.06em] uppercase"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            TRANSPARENT SCORING METHODOLOGY · {SCORING_MODEL_VERSION.toUpperCase()}
+          </div>
+          <h1 className="font-serif-qc m-0 text-[24px] leading-[1.25] font-bold sm:text-[28px]">
+            公开评分方法与数据源说明
+          </h1>
+          <p
+            className="m-0 mt-2 text-[13.5px] leading-[1.72]"
+            style={{ color: 'var(--ink-secondary)' }}
+          >
+            IPQC 不做黑盒打分、不放代理广告、不给任何商家网段开白名单。本页所有分档、扣分与硬上限直接由线上评分引擎的同一份元数据文件（
+            <code className="font-mono-qc text-[12px]">{SCORING_MODEL_VERSION}</code>
+            ）实时渲染，保证公开文档与代码执行 100% 一致。
+          </p>
+        </div>
+
+        <div className="space-y-6">
+          {/* 1. Core Principles */}
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-3 text-[18px] font-bold">
+              一、三条原则：结论拆开、硬上限封顶、证据不足不出分
+            </h2>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div
+                className="rounded-[10px] border p-3.5"
+                style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+              >
+                <strong className="block text-[13.5px]">1. 三类结论严格拆开</strong>
+                <p
+                  className="m-0 mt-1 text-[12.5px] leading-[1.6]"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  「IP 纯净度分」「浏览器与分流环境」「AI 平台网络层状态」独立评估。干净云机房纯净度可达 85 分，但在 AI 平台栏仍如实标为「IP 有风险」。
+                </p>
+              </div>
+              <div
+                className="rounded-[10px] border p-3.5"
+                style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+              >
+                <strong className="block text-[13.5px]">2. 扣分叠硬上限（Hard Cap）</strong>
+                <p
+                  className="m-0 mt-1 text-[12.5px] leading-[1.6]"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  所有公网 IP 从 {SCORING_CONSTANTS.baseScore} 分起算，命中 Tor、高危黑名单或重度邻居污染时直接触发封顶上限，绝不允许脏节点混出高分。
+                </p>
+              </div>
+              <div
+                className="rounded-[10px] border p-3.5"
+                style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+              >
+                <strong className="block text-[13.5px]">3. 证据不足不出总分</strong>
+                <p
+                  className="m-0 mt-1 text-[12.5px] leading-[1.6]"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  当独立信号源少于 {SCORING_CONSTANTS.minEvidenceCount} 个且无强风险命中，或遇到内网/保留地址时，直接输出「证据不足」，绝不把“查不到”包装成 100 分。
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Five-Tier Scale (Single Source of Truth) */}
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-3 text-[18px] font-bold">二、五档纯净度分级</h2>
+            <div className="space-y-2">
+              {SCORING_TIERS.map((tier) => {
+                const visual = getTierMeta(tier.grade);
+                return (
+                  <div
+                    key={tier.grade}
+                    className="flex flex-wrap items-center gap-3 rounded-[10px] border px-3.5 py-2.5 text-[12.5px]"
+                    style={{
+                      borderColor: 'var(--border-default)',
+                      background: 'var(--bg-elevated)',
+                    }}
+                  >
+                    <code
+                      className="font-mono-qc w-[78px] font-bold"
+                      style={{ color: visual.toneVar }}
+                    >
+                      {tier.range}
+                    </code>
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[11.5px] font-bold"
+                      style={{ background: visual.bgVar, color: visual.toneVar }}
+                    >
+                      {tier.label}
+                    </span>
+                    <span className="min-w-[220px] flex-1" style={{ color: 'var(--ink-secondary)' }}>
+                      {tier.description}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 3. Full Rules Table (Single Source of Truth, grouped) */}
+          <section className="panel-surface overflow-hidden">
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
+              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+            >
+              <h2 className="font-serif-qc m-0 text-[18px] font-bold">
+                三、全量扣分、硬上限与豁免规则（{SCORING_MODEL_VERSION}）
+              </h2>
+              <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                共 {SCORING_RULES_TABLE.length} 条公开规则 · 与引擎同源
+              </span>
+            </div>
+
+            <div className="divide-y" style={{ borderColor: 'var(--border-default)' }}>
+              {GROUP_SECTIONS.map((sec) => {
+                const rows = SCORING_RULES_TABLE.filter((r) => r.group === sec.group);
+                if (rows.length === 0) return null;
+                return (
+                  <div key={sec.group}>
+                    <div
+                      className="border-b px-5 py-2.5"
+                      style={{
+                        borderColor: 'var(--border-hairline)',
+                        background: 'var(--bg-subtle)',
+                      }}
+                    >
+                      <h3 className="m-0 text-[13.5px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+                        {sec.title}
+                      </h3>
+                      <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                        {sec.subtitle}
+                      </p>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse text-[12.5px]">
+                        <thead>
+                          <tr
+                            className="border-b text-left text-[11.5px]"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              color: 'var(--ink-muted)',
+                            }}
+                          >
+                            <th className="px-4 py-2 font-semibold">信号规则</th>
+                            <th className="px-4 py-2 font-semibold whitespace-nowrap">扣分</th>
+                            <th className="px-4 py-2 font-semibold whitespace-nowrap">封顶上限</th>
+                            <th className="px-4 py-2 font-semibold">判定依据与来源</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((rule) => (
+                            <tr
+                              key={rule.id}
+                              className="border-t"
+                              style={{ borderColor: 'var(--border-hairline)' }}
+                            >
+                              <td className="px-4 py-2.5 align-top font-semibold">
+                                {rule.signal}
+                              </td>
+                              <td
+                                className="font-mono-qc px-4 py-2.5 align-top font-bold whitespace-nowrap"
+                                style={{
+                                  color:
+                                    rule.group === 'exemption'
+                                      ? 'var(--tone-ok)'
+                                      : 'var(--tone-bad)',
+                                }}
+                              >
+                                {rule.delta}
+                              </td>
+                              <td
+                                className="font-mono-qc px-4 py-2.5 align-top font-semibold whitespace-nowrap"
+                                style={{
+                                  color:
+                                    rule.numericCap !== null
+                                      ? 'var(--tone-warn)'
+                                      : 'var(--ink-muted)',
+                                }}
+                              >
+                                {rule.cap}
+                              </td>
+                              <td
+                                className="px-4 py-2.5 align-top"
+                                style={{ color: 'var(--ink-secondary)' }}
+                              >
+                                <div>{rule.reason}</div>
+                                <div
+                                  className="font-mono-qc mt-0.5 text-[10.5px]"
+                                  style={{ color: 'var(--ink-muted)' }}
+                                >
+                                  来源：{rule.source}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 4. Interactive Benchmark Sample Links */}
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-2 text-[18px] font-bold">
+              四、典型样本 IP 实测对照
+            </h2>
+            <p className="m-0 mb-3 text-[12.5px]" style={{ color: 'var(--ink-secondary)' }}>
+              点击下方公开样本，可直接以真实引擎结果验证不同网络类型的扣分账单与档位差异：
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {SAMPLE_IP_PRESETS.map((sample) => (
+                <Link
+                  key={sample.ip}
+                  href={`/?ip=${encodeURIComponent(sample.ip)}`}
+                  className="lift-hover flex items-center justify-between gap-2 rounded-[10px] border px-3 py-2.5 text-[12.5px]"
+                  style={{
+                    borderColor: 'var(--border-default)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--ink-primary)',
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ background: sample.dotColor }}
+                      />
+                      <span className="truncate">{sample.label}</span>
+                    </div>
+                    <div
+                      className="font-mono-qc mt-0.5 text-[11.5px]"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      {sample.ip}
+                    </div>
+                  </div>
+                  <span
+                    className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                    style={{ background: 'var(--bg-paper)', color: 'var(--ink-secondary)' }}
+                  >
+                    {sample.tag}
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </section>
+
+          {/* 5. Native / Broadcast & Caching */}
+          <section className="panel-surface p-5 sm:p-6 text-[13px] leading-[1.75]">
+            <h2 className="font-serif-qc m-0 mb-2.5 text-[18px] font-bold">
+              五、原生 / 广播判定、平台标签与分层缓存
+            </h2>
+            <ul className="m-0 list-disc space-y-2 pl-5" style={{ color: 'var(--ink-secondary)' }}>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>原生 vs 广播判定</strong>：
+                离线解析全球五大 RIR（ARIN / RIPE / APNIC / LACNIC / AFRINIC）每日发布的 delegated 登记文件，对比登记国与地理定位国；报告中始终注明
+                <strong>「登记国与定位国一致不等于一定原生」</strong>。
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>平台网络层四档标签</strong>：
+                严格限定为「地区可访问 / IP 有风险 / 地区不支持 / 测不到」，并在旁提示“只代表网络和 IP 层面，账号、支付、使用行为另算”。
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>缓存分层防连坐</strong>：
+                网段级静态属性（ASN、归属地、机房段）按 IPv4 /24（IPv6 /48）缓存 7–30 天；单 IP 风险（Tor、黑名单、实时 DNSBL）按单 IP（IPv6 /64）缓存 24–72 小时，不因同段单个异常地址误伤整段正常用户。
+              </li>
+            </ul>
+          </section>
+
+          {/* 6. Open-Source Datasets & Licenses (Single Source of Truth) */}
+          <section className="panel-surface overflow-hidden">
+            <div
+              className="border-b px-5 py-3.5"
+              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+            >
+              <h2 className="font-serif-qc m-0 text-[18px] font-bold">
+                六、合规数据源与开源许可清单
+              </h2>
+            </div>
+            <div className="divide-y" style={{ borderColor: 'var(--border-default)' }}>
+              {SCORING_DATA_SOURCES.map((ds) => (
+                <div
+                  key={ds.name}
+                  className="flex flex-wrap items-baseline justify-between gap-2 px-5 py-3 text-[12.5px]"
+                >
+                  <div>
+                    <strong style={{ color: 'var(--ink-primary)' }}>{ds.name}</strong>
+                    <div className="mt-0.5 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+                      {ds.purpose}
+                    </div>
+                  </div>
+                  <span
+                    className="font-mono-qc rounded-full border px-2.5 py-0.5 text-[11px]"
+                    style={{
+                      borderColor: 'var(--border-default)',
+                      background: 'var(--bg-elevated)',
+                      color: 'var(--ink-secondary)',
+                    }}
+                  >
+                    {ds.license}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 7. Live Engine Snapshot */}
+          <LiveDatasetStatus />
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-[12.5px]">
+            <span style={{ color: 'var(--ink-muted)' }}>
+              发现某个 IP 分类不准、地区错误或评分偏差？可以直接提交纠错样本。
+            </span>
+            <Link
+              href="/corrections"
+              className="font-semibold underline underline-offset-4"
+              style={{ color: 'var(--ink-primary)' }}
+            >
+              提交纠错 / 查看公开纠错记录 →
+            </Link>
+          </div>
+        </div>
+      </div>
+    </PageShell>
+  );
+}

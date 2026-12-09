@@ -1,0 +1,438 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import postgres, { type Sql } from 'postgres';
+import type { FeedbackKind, FeedbackPlatform } from '@/types/ipqc';
+
+export interface NetworkCacheRecord {
+  countryCode: string | null;
+  countryName: string | null;
+  region: string | null;
+  city: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  timezone: string | null;
+  isp: string | null;
+  asn: number | null;
+  org: string | null;
+  companyType: string | null;
+  datacenterName: string | null;
+  source: string;
+  fetchedAt: string;
+}
+
+export interface IpRiskCacheRecord {
+  isDatacenter: boolean | null;
+  isVpn: boolean | null;
+  isProxy: boolean | null;
+  isTor: boolean | null;
+  isMobile: boolean | null;
+  isAbuser: boolean | null;
+  isBot: boolean | null;
+  isBogon: boolean | null;
+  abuserScore: number | null;
+  abuserLevel: string | null;
+  riskScore: number | null;
+  vpnService: string | null;
+  dnsblHits?: string[];
+  dnsblChecked?: number;
+  source: string;
+  fetchedAt: string;
+}
+
+export interface StoredCliSession {
+  token: string;
+  createdAt: string;
+  expiresAt: number;
+  browserIp: string | null;
+  browserCountry: string | null;
+  cliIp: string | null;
+  cliCountry: string | null;
+  cliAsn: string | null;
+  cliScore: number | null;
+  cliIpType: string | null;
+  cliUserAgent: string | null;
+  cliHitAt: string | null;
+}
+
+export interface StoredFeedback {
+  id: string;
+  ip: string;
+  cidr24: string | null;
+  asn: number | null;
+  outcome: FeedbackKind;
+  platform: FeedbackPlatform;
+  note: string | null;
+  createdAt: string;
+}
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+interface PersistedJsonStore {
+  networkCache: Record<string, CacheEntry<NetworkCacheRecord>>;
+  riskCache: Record<string, CacheEntry<IpRiskCacheRecord>>;
+  feedback: StoredFeedback[];
+}
+
+const MAX_MEMORY_ENTRIES = 5000;
+const NETWORK_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 天（网段级 /24 或 /48）
+const RISK_TTL_MS = 36 * 60 * 60 * 1000; // 36 小时（单 IP 或 /64）
+
+class StorageService {
+  private sql: Sql | null = null;
+  private pgReady = false;
+  private pgInitPromise: Promise<void> | null = null;
+
+  private readonly networkMem = new Map<string, CacheEntry<NetworkCacheRecord>>();
+  private readonly riskMem = new Map<string, CacheEntry<IpRiskCacheRecord>>();
+  private readonly cliSessions = new Map<string, StoredCliSession>();
+  private readonly feedbackMem: StoredFeedback[] = [];
+
+  private readonly filePath: string;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor() {
+    const cacheDir =
+      process.env.IPQC_CACHE_DIR?.trim() || path.join(process.cwd(), '.cache');
+    this.filePath = path.join(cacheDir, 'ipqc-store.json');
+    this.loadJsonFallback();
+  }
+
+  private loadJsonFallback(): void {
+    try {
+      if (!fs.existsSync(this.filePath)) return;
+      const raw = JSON.parse(
+        fs.readFileSync(this.filePath, 'utf8')
+      ) as Partial<PersistedJsonStore>;
+      const now = Date.now();
+      if (raw.networkCache) {
+        for (const [k, v] of Object.entries(raw.networkCache)) {
+          if (v && v.expiresAt > now) this.networkMem.set(k, v);
+        }
+      }
+      if (raw.riskCache) {
+        for (const [k, v] of Object.entries(raw.riskCache)) {
+          if (v && v.expiresAt > now) this.riskMem.set(k, v);
+        }
+      }
+      if (Array.isArray(raw.feedback)) {
+        this.feedbackMem.push(...raw.feedback.slice(-2000));
+      }
+    } catch {
+      // 忽略损坏的本地缓存文件
+    }
+  }
+
+  private scheduleJsonFlush(): void {
+    if (this.pgReady || process.env.NODE_ENV === 'test') return;
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      try {
+        const dir = path.dirname(this.filePath);
+        fs.mkdirSync(dir, { recursive: true });
+        const payload: PersistedJsonStore = {
+          networkCache: Object.fromEntries(
+            Array.from(this.networkMem.entries()).slice(-2000)
+          ),
+          riskCache: Object.fromEntries(
+            Array.from(this.riskMem.entries()).slice(-2000)
+          ),
+          feedback: this.feedbackMem.slice(-2000),
+        };
+        const tmp = `${this.filePath}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(payload));
+        fs.renameSync(tmp, this.filePath);
+      } catch {
+        // 只读文件系统或权限受限时静默保留纯内存态
+      }
+    }, 1500);
+    if (typeof this.flushTimer === 'object' && 'unref' in this.flushTimer) {
+      this.flushTimer.unref();
+    }
+  }
+
+  private async ensurePostgres(): Promise<Sql | null> {
+    const url = process.env.DATABASE_URL;
+    if (!url) return null;
+    if (this.pgReady && this.sql) return this.sql;
+    if (!this.pgInitPromise) {
+      this.pgInitPromise = (async () => {
+        try {
+          const client = postgres(url, {
+            max: 5,
+            idle_timeout: 20,
+            connect_timeout: 5,
+          });
+          await client`
+            CREATE TABLE IF NOT EXISTS ipqc_cache (
+              cache_key TEXT PRIMARY KEY,
+              tier TEXT NOT NULL,
+              payload JSONB NOT NULL,
+              expires_at TIMESTAMPTZ NOT NULL,
+              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+          `;
+          await client`
+            CREATE TABLE IF NOT EXISTS ipqc_cli_sessions (
+              token TEXT PRIMARY KEY,
+              payload JSONB NOT NULL,
+              expires_at TIMESTAMPTZ NOT NULL
+            )
+          `;
+          await client`
+            CREATE TABLE IF NOT EXISTS ipqc_feedback (
+              id TEXT PRIMARY KEY,
+              ip TEXT NOT NULL,
+              cidr24 TEXT,
+              asn INTEGER,
+              outcome TEXT NOT NULL,
+              platform TEXT NOT NULL,
+              note TEXT,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+          `;
+          this.sql = client;
+          this.pgReady = true;
+        } catch (err) {
+          console.warn(
+            '[ipqc/storage] Postgres 不可用，自动降级为内存 LRU + 本地文件缓存:',
+            err instanceof Error ? err.message : String(err)
+          );
+          this.sql = null;
+          this.pgReady = false;
+        }
+      })();
+    }
+    await this.pgInitPromise;
+    return this.sql;
+  }
+
+  private pruneLru<T>(map: Map<string, CacheEntry<T>>): void {
+    if (map.size <= MAX_MEMORY_ENTRIES) return;
+    const excess = map.size - MAX_MEMORY_ENTRIES;
+    let removed = 0;
+    for (const k of map.keys()) {
+      map.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 网段级缓存（/24、IPv6 /48，默认 14 天）
+  // -------------------------------------------------------------------------
+  public async getNetworkCache(key: string): Promise<NetworkCacheRecord | null> {
+    const now = Date.now();
+    const mem = this.networkMem.get(key);
+    if (mem) {
+      if (mem.expiresAt > now) {
+        // LRU touch
+        this.networkMem.delete(key);
+        this.networkMem.set(key, mem);
+        return mem.value;
+      }
+      this.networkMem.delete(key);
+    }
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return null;
+    try {
+      const rows = await sql<{ payload: NetworkCacheRecord; expires_at: Date }[]>`
+        SELECT payload, expires_at FROM ipqc_cache
+        WHERE cache_key = ${key} AND tier = 'network' AND expires_at > NOW()
+        LIMIT 1
+      `;
+      if (rows.length > 0) {
+        const exp = new Date(rows[0].expires_at).getTime();
+        this.networkMem.set(key, { value: rows[0].payload, expiresAt: exp });
+        this.pruneLru(this.networkMem);
+        return rows[0].payload;
+      }
+    } catch {
+      // ignore pg read error
+    }
+    return null;
+  }
+
+  public async setNetworkCache(
+    key: string,
+    value: NetworkCacheRecord,
+    ttlMs: number = NETWORK_TTL_MS
+  ): Promise<void> {
+    const expiresAt = Date.now() + ttlMs;
+    this.networkMem.set(key, { value, expiresAt });
+    this.pruneLru(this.networkMem);
+    this.scheduleJsonFlush();
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`
+        INSERT INTO ipqc_cache (cache_key, tier, payload, expires_at, updated_at)
+        VALUES (${key}, 'network', ${sql.json(value as unknown as postgres.JSONValue)}, ${new Date(expiresAt)}, NOW())
+        ON CONFLICT (cache_key) DO UPDATE SET
+          payload = EXCLUDED.payload,
+          expires_at = EXCLUDED.expires_at,
+          updated_at = NOW()
+      `;
+    } catch {
+      // ignore pg write error
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 单 IP 级风险缓存（单 IPv4 / IPv6 /64，默认 36 小时）
+  // -------------------------------------------------------------------------
+  public async getIpRiskCache(key: string): Promise<IpRiskCacheRecord | null> {
+    const now = Date.now();
+    const mem = this.riskMem.get(key);
+    if (mem) {
+      if (mem.expiresAt > now) {
+        this.riskMem.delete(key);
+        this.riskMem.set(key, mem);
+        return mem.value;
+      }
+      this.riskMem.delete(key);
+    }
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return null;
+    try {
+      const rows = await sql<{ payload: IpRiskCacheRecord; expires_at: Date }[]>`
+        SELECT payload, expires_at FROM ipqc_cache
+        WHERE cache_key = ${key} AND tier = 'ip_risk' AND expires_at > NOW()
+        LIMIT 1
+      `;
+      if (rows.length > 0) {
+        const exp = new Date(rows[0].expires_at).getTime();
+        this.riskMem.set(key, { value: rows[0].payload, expiresAt: exp });
+        this.pruneLru(this.riskMem);
+        return rows[0].payload;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  public async setIpRiskCache(
+    key: string,
+    value: IpRiskCacheRecord,
+    ttlMs: number = RISK_TTL_MS
+  ): Promise<void> {
+    const expiresAt = Date.now() + ttlMs;
+    this.riskMem.set(key, { value, expiresAt });
+    this.pruneLru(this.riskMem);
+    this.scheduleJsonFlush();
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`
+        INSERT INTO ipqc_cache (cache_key, tier, payload, expires_at, updated_at)
+        VALUES (${key}, 'ip_risk', ${sql.json(value as unknown as postgres.JSONValue)}, ${new Date(expiresAt)}, NOW())
+        ON CONFLICT (cache_key) DO UPDATE SET
+          payload = EXCLUDED.payload,
+          expires_at = EXCLUDED.expires_at,
+          updated_at = NOW()
+      `;
+    } catch {
+      // ignore
+    }
+  }
+
+  public async deleteIpRiskCache(key: string): Promise<void> {
+    this.riskMem.delete(key);
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`DELETE FROM ipqc_cache WHERE cache_key = ${key}`;
+    } catch {
+      // ignore
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // CLI 联动临时会话（2 分钟有效）
+  // -------------------------------------------------------------------------
+  public async saveCliSession(session: StoredCliSession): Promise<void> {
+    this.pruneCliSessions();
+    this.cliSessions.set(session.token, session);
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`
+        INSERT INTO ipqc_cli_sessions (token, payload, expires_at)
+        VALUES (${session.token}, ${sql.json(session as unknown as postgres.JSONValue)}, ${new Date(session.expiresAt)})
+        ON CONFLICT (token) DO UPDATE SET
+          payload = EXCLUDED.payload,
+          expires_at = EXCLUDED.expires_at
+      `;
+    } catch {
+      // ignore
+    }
+  }
+
+  public async getCliSession(token: string): Promise<StoredCliSession | null> {
+    const mem = this.cliSessions.get(token);
+    if (mem) return mem;
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return null;
+    try {
+      const rows = await sql<{ payload: StoredCliSession }[]>`
+        SELECT payload FROM ipqc_cli_sessions WHERE token = ${token} LIMIT 1
+      `;
+      if (rows.length > 0) {
+        this.cliSessions.set(token, rows[0].payload);
+        return rows[0].payload;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  private pruneCliSessions(): void {
+    const cutoff = Date.now() - 10 * 60 * 1000; // 过期 10 分钟后回收内存
+    for (const [k, v] of this.cliSessions.entries()) {
+      if (v.expiresAt < cutoff) this.cliSessions.delete(k);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 被封回报存储（一期只写入，不对外公开展示）
+  // -------------------------------------------------------------------------
+  public async saveFeedback(entry: StoredFeedback): Promise<void> {
+    this.feedbackMem.push(entry);
+    if (this.feedbackMem.length > 5000) {
+      this.feedbackMem.splice(0, this.feedbackMem.length - 5000);
+    }
+    this.scheduleJsonFlush();
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`
+        INSERT INTO ipqc_feedback (id, ip, cidr24, asn, outcome, platform, note, created_at)
+        VALUES (${entry.id}, ${entry.ip}, ${entry.cidr24}, ${entry.asn}, ${entry.outcome}, ${entry.platform}, ${entry.note}, ${new Date(entry.createdAt)})
+      `;
+    } catch {
+      // ignore
+    }
+  }
+}
+
+const globalForStorage = globalThis as unknown as {
+  __ipqcStorage?: StorageService;
+};
+
+export function getStorage(): StorageService {
+  if (!globalForStorage.__ipqcStorage) {
+    globalForStorage.__ipqcStorage = new StorageService();
+  }
+  return globalForStorage.__ipqcStorage;
+}

@@ -1,0 +1,569 @@
+'use client';
+
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ClipboardCopy,
+  RefreshCw,
+  Terminal,
+  Timer,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useUi } from '@/components/layout/ToastProvider';
+import { formatDisplayIp, isPrivateOrLoopbackIp } from '@/components/ui/theme-tokens';
+import type { CliSession } from '@/types/ipqc';
+
+interface CliLinkageWidgetProps {
+  browserIp?: string | null;
+  browserGeo?: string | null;
+  browserScore?: number | null;
+  browserGradeLabel?: string | null;
+  maskIp?: boolean;
+  variant?: 'full' | 'compact' | 'modal';
+  autoStart?: boolean;
+}
+
+const DEFAULT_ANTHROPIC_CMD =
+  'curl -sS -o /dev/null -w "HTTP %{http_code} | 耗时 %{time_total}s\\n" https://api.anthropic.com/v1/models';
+
+export function CliLinkageWidget({
+  browserIp,
+  browserGeo,
+  browserScore,
+  browserGradeLabel,
+  maskIp = false,
+  variant = 'full',
+  autoStart = true,
+}: CliLinkageWidgetProps) {
+  const { showToast } = useUi();
+  const [session, setSession] = useState<CliSession | null>(null);
+  const [siteOrigin, setSiteOrigin] = useState('https://ipqc.cc');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedAnthropic, setCopiedAnthropic] = useState(false);
+  const [stepsExpanded, setStepsExpanded] = useState(true);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const createAbortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+  const browserIpRef = useRef(browserIp);
+  const browserGeoRef = useRef(browserGeo);
+  browserIpRef.current = browserIp;
+  browserGeoRef.current = browserGeo;
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.origin) {
+      setSiteOrigin(window.location.origin);
+    }
+  }, []);
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  const createSession = useCallback(async () => {
+    stopPolling();
+    createAbortRef.current?.abort();
+    const controller = new AbortController();
+    createAbortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
+    setLoading(true);
+    setError(null);
+    setStepsExpanded(true);
+    try {
+      const safeBrowserIp = browserIpRef.current?.trim() || undefined;
+      const safeCountry = browserGeoRef.current?.trim().slice(0, 32) || undefined;
+      const res = await fetch('/api/cli-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        signal: controller.signal,
+        body: JSON.stringify({
+          browserIp: safeBrowserIp,
+          browserCountry: safeCountry,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as CliSession;
+      if (seq !== requestSeqRef.current) return;
+      setSession(data);
+      const expMs = Date.parse(data.expiresAt);
+      if (!Number.isNaN(expMs)) {
+        setSecondsLeft(Math.max(0, Math.floor((expMs - Date.now()) / 1000)));
+      } else {
+        setSecondsLeft(120);
+      }
+    } catch (err) {
+      if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setError('暂时无法生成对比命令，请稍后重试');
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [stopPolling]);
+
+  useEffect(() => {
+    if (!autoStart) return;
+    void createSession();
+    return () => {
+      stopPolling();
+      createAbortRef.current?.abort();
+    };
+  }, [autoStart, createSession, stopPolling]);
+
+  // Poll session status every 1.5s while waiting
+  useEffect(() => {
+    if (!session || session.status !== 'waiting') {
+      stopPolling();
+      return;
+    }
+
+    const token = session.token;
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/cli-session?t=${encodeURIComponent(token)}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const next = (await res.json()) as CliSession;
+        setSession(next);
+        if (next.status === 'matched') {
+          stopPolling();
+          setStepsExpanded(false);
+          const currentBrowserIp = browserIpRef.current ?? next.browserIp;
+          const computedSame =
+            currentBrowserIp && next.cliIp
+              ? currentBrowserIp === next.cliIp
+              : next.isSameEgress;
+          showToast(
+            computedSame
+              ? '终端已回传：网页和终端使用了同一个出口 IP'
+              : '终端已回传：两边访问 ipqc.cc 的出口 IP 不同',
+            computedSame ? 'success' : 'warn',
+          );
+        } else if (next.status === 'expired') {
+          stopPolling();
+        }
+      } catch {
+        // 静默等待下一轮轮询
+      }
+    };
+
+    pollTimerRef.current = setInterval(poll, 1500);
+    return () => stopPolling();
+  }, [session?.token, session?.status, stopPolling, showToast]);
+
+  // Countdown tick
+  useEffect(() => {
+    if (!session || session.status !== 'waiting') return;
+    const id = setInterval(() => {
+      const expMs = Date.parse(session.expiresAt);
+      if (Number.isNaN(expMs)) return;
+      const left = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
+      setSecondsLeft(left);
+      if (left <= 0) {
+        setSession((prev) =>
+          prev && prev.status === 'waiting' ? { ...prev, status: 'expired' } : prev,
+        );
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [session?.expiresAt, session?.status]);
+
+  const rawSessionBrowserIp = session?.browserIp ?? null;
+  const safeSessionBrowserIp =
+    rawSessionBrowserIp && !isPrivateOrLoopbackIp(rawSessionBrowserIp)
+      ? rawSessionBrowserIp
+      : null;
+  const safePropBrowserIp =
+    browserIp && !isPrivateOrLoopbackIp(browserIp) ? browserIp : null;
+  const effectiveBrowserIp = safePropBrowserIp ?? safeSessionBrowserIp;
+  const isMatched = session?.status === 'matched';
+  const isExpired = session?.status === 'expired';
+  const sameEgress =
+    effectiveBrowserIp && session?.cliIp
+      ? effectiveBrowserIp === session.cliIp
+      : (session?.isSameEgress ?? null);
+
+  const commandText = session?.command || `curl -s "${siteOrigin}/cli?t=..."`;
+  const anthropicCmd = session?.anthropicCommand || DEFAULT_ANTHROPIC_CMD;
+
+  const copyText = async (text: string, which: 'cli' | 'anthropic') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (which === 'cli') {
+        setCopiedCmd(true);
+        showToast('已复制对比命令（2 分钟内有效）');
+        setTimeout(() => setCopiedCmd(false), 1800);
+      } else {
+        setCopiedAnthropic(true);
+        showToast('已复制 Anthropic 接口核对命令');
+        setTimeout(() => setCopiedAnthropic(false), 1800);
+      }
+    } catch {
+      showToast('无法访问剪贴板，请手动选中复制', 'info');
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3.5">
+      {/* Scope Statement ABOVE the two cards so users know exactly what is being compared */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 text-[12px]"
+        style={{ color: 'var(--ink-secondary)' }}
+      >
+        <span>
+          本次比较的是<strong>访问 ipqc.cc 时</strong>网页与终端各自的出口 IP
+        </span>
+        {isMatched ? (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={createSession}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+            style={{
+              borderColor: 'var(--border-default)',
+              background: 'var(--bg-paper)',
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+            <span>重新对比</span>
+          </button>
+        ) : null}
+      </div>
+
+      {/* Diagnostic Banner Promoted to Top Once Matched */}
+      {isMatched ? (
+        <div
+          className="rounded-xl border px-3.5 py-3 text-[13px] leading-[1.6]"
+          style={
+            sameEgress
+              ? {
+                  background: 'var(--tone-ok-bg)',
+                  borderColor: 'color-mix(in srgb, var(--tone-ok) 35%, transparent)',
+                  color: 'var(--ink-primary)',
+                }
+              : {
+                  background: 'var(--tone-warn-bg)',
+                  borderColor: 'color-mix(in srgb, var(--tone-warn) 40%, transparent)',
+                  color: 'var(--ink-primary)',
+                }
+          }
+        >
+          {sameEgress ? (
+            <>
+              <strong style={{ color: 'var(--tone-ok)' }}>两边出口相同：</strong>
+              网页与终端访问 ipqc.cc 时均通过{' '}
+              <code className="font-mono-qc">{formatDisplayIp(session?.cliIp, maskIp)}</code>
+              。若仍怀疑访问目标站点不同，可用下方命令直接核对 Anthropic 响应。
+            </>
+          ) : (
+            <>
+              <strong style={{ color: 'var(--tone-warn)' }}>两边 IP 不同：</strong>
+              网页出口为{' '}
+              <code className="font-mono-qc">{formatDisplayIp(effectiveBrowserIp, maskIp)}</code>
+              ，终端出口为{' '}
+              <code className="font-mono-qc">{formatDisplayIp(session?.cliIp, maskIp)}</code>
+              。若这不是你的预期分流，可核查当前终端会话的网络环境设置。
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {/* Two-Side Comparison Cards */}
+      <div className="grid grid-cols-1 items-center gap-2.5 sm:grid-cols-[1fr_auto_1fr]">
+        {/* Left: Browser Egress */}
+        <div
+          className="rounded-xl border p-3.5 transition-colors"
+          style={{
+            borderColor: 'var(--border-default)',
+            background: 'var(--bg-elevated)',
+          }}
+        >
+          <div
+            className="flex items-center justify-between gap-2 text-[11.5px]"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <span>网页出口（当前浏览器）</span>
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{
+                background: effectiveBrowserIp ? 'var(--vivid-tier5)' : 'var(--vivid-tier0)',
+              }}
+            />
+          </div>
+          <div
+            className="font-mono-qc mt-1.5 text-[16px] font-semibold break-all"
+            style={{ color: 'var(--ink-primary)' }}
+          >
+            {formatDisplayIp(effectiveBrowserIp, maskIp)}
+          </div>
+          <div className="mt-1 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+            {browserGeo || session?.browserCountry || '当前网页连接出口'}
+            {typeof browserScore === 'number'
+              ? ` · ${browserScore} 分${browserGradeLabel ? `（${browserGradeLabel}）` : ''}`
+              : ''}
+          </div>
+        </div>
+
+        {/* Center Comparison Pill */}
+        <div className="flex flex-col items-center justify-center gap-1.5 py-1">
+          <svg
+            width="72"
+            height="14"
+            viewBox="0 0 72 14"
+            className="hidden sm:block"
+            aria-hidden="true"
+          >
+            <line
+              x1="4"
+              y1="7"
+              x2="68"
+              y2="7"
+              strokeWidth="2"
+              strokeDasharray={isMatched ? 'none' : '5 4'}
+              className={!isMatched && !isExpired ? 'animate-cli-dash' : ''}
+              style={{
+                stroke: isMatched
+                  ? sameEgress
+                    ? 'var(--vivid-tier5)'
+                    : 'var(--vivid-tier3)'
+                  : 'var(--border-strong)',
+              }}
+            />
+          </svg>
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-semibold whitespace-nowrap"
+            style={
+              isMatched
+                ? sameEgress
+                  ? { background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }
+                  : { background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }
+                : isExpired
+                  ? { background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }
+                  : { background: 'var(--tone-neutral-bg)', color: 'var(--tone-neutral)' }
+            }
+          >
+            {isMatched ? (
+              sameEgress ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>出口相同</span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>两边 IP 不同</span>
+                </>
+              )
+            ) : isExpired ? (
+              <span>命令已过期</span>
+            ) : (
+              <>
+                <span className="animate-breathe h-1.5 w-1.5 rounded-full bg-current" />
+                <span>等待终端回传…</span>
+              </>
+            )}
+          </span>
+        </div>
+
+        {/* Right: CLI Egress */}
+        <div
+          className="rounded-xl border p-3.5 transition-all"
+          style={{
+            borderColor: isMatched
+              ? sameEgress
+                ? 'var(--tone-ok)'
+                : 'var(--tone-warn)'
+              : 'var(--border-default)',
+            background: 'var(--bg-elevated)',
+          }}
+        >
+          <div
+            className="flex items-center justify-between gap-2 text-[11.5px]"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <span>终端出口（CLI）</span>
+            <span
+              className={`h-2 w-2 rounded-full ${!isMatched && !isExpired ? 'animate-breathe' : ''}`}
+              style={{
+                background: isMatched
+                  ? sameEgress
+                    ? 'var(--vivid-tier5)'
+                    : 'var(--vivid-tier3)'
+                  : 'var(--vivid-tier0)',
+              }}
+            />
+          </div>
+          <div
+            className="font-mono-qc mt-1.5 text-[16px] font-semibold break-all"
+            style={{ color: 'var(--ink-primary)' }}
+          >
+            {isMatched && session?.cliIp
+              ? formatDisplayIp(session.cliIp, maskIp)
+              : '—.—.—.—'}
+          </div>
+          <div className="mt-1 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+            {isMatched
+              ? [
+                  session?.cliCountry,
+                  session?.cliIpType,
+                  typeof session?.cliScore === 'number' ? `${session.cliScore} 分` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '已收到终端连接'
+              : '在终端运行下方命令后显示'}
+          </div>
+        </div>
+      </div>
+
+      {/* Collapsible Step 1 once matched so result stays front and center */}
+      {isMatched ? (
+        <div>
+          <button
+            type="button"
+            onClick={() => setStepsExpanded((v) => !v)}
+            aria-expanded={stepsExpanded}
+            className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-medium transition-colors hover:text-[var(--ink-primary)]"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <span>{stepsExpanded ? '收起已执行的对比命令' : '查看已执行的对比命令'}</span>
+            <ChevronDown
+              className="h-3.5 w-3.5 transition-transform duration-200"
+              style={{ transform: stepsExpanded ? 'rotate(180deg)' : 'rotate(0deg)' }}
+            />
+          </button>
+        </div>
+      ) : null}
+
+      {stepsExpanded ? (
+        <div>
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <span
+              className="inline-flex items-center gap-1.5 font-semibold"
+              style={{ color: 'var(--ink-primary)' }}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              <span>在终端运行对比命令</span>
+              <span className="font-normal text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                （只发一次查询，不执行远端脚本）
+              </span>
+            </span>
+            <div className="flex items-center gap-2">
+              {session?.status === 'waiting' ? (
+                <span
+                  className="font-mono-qc inline-flex items-center gap-1 text-[11px]"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  <Timer className="h-3 w-3" />
+                  <span>命令 2 分钟内有效 · 剩 {secondsLeft}s</span>
+                </span>
+              ) : null}
+              <button
+                type="button"
+                disabled={loading}
+                onClick={createSession}
+                className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                <span>{isExpired || isMatched ? '重新生成' : '换一条'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5"
+            style={{
+              background: 'var(--bg-inverse)',
+              color: 'var(--ink-inverse)',
+            }}
+          >
+            <code className="font-mono-qc min-w-0 flex-1 text-[12.5px] break-all">
+              {loading ? '正在生成对比命令…' : commandText}
+            </code>
+            <button
+              type="button"
+              disabled={loading || !session}
+              onClick={() => copyText(commandText, 'cli')}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2.5 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-50"
+              style={{
+                background: copiedCmd ? 'var(--tone-ok)' : 'var(--bg-paper)',
+                color: copiedCmd ? '#fff' : 'var(--ink-primary)',
+              }}
+            >
+              {copiedCmd ? <Check className="h-3 w-3" /> : <ClipboardCopy className="h-3 w-3" />}
+              <span>{copiedCmd ? '已复制' : '复制命令'}</span>
+            </button>
+          </div>
+          {error ? (
+            <p className="m-0 mt-1.5 text-[11.5px]" style={{ color: 'var(--tone-bad)' }}>
+              {error}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Command 2: Anthropic-only Response Check */}
+      {variant !== 'compact' || isMatched ? (
+        <div
+          className="rounded-xl border p-3"
+          style={{
+            background: 'var(--bg-elevated)',
+            borderColor: 'var(--border-default)',
+          }}
+        >
+          <div
+            className="mb-1.5 text-[12px] font-medium"
+            style={{ color: 'var(--ink-secondary)' }}
+          >
+            补充核对（仅核对 Anthropic 响应）：按域名分流时，可直接测本机终端访问 Anthropic 接口的状态码（401 代表到达认证层，403 代表被拒）
+          </div>
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
+            style={{
+              background: 'var(--bg-paper)',
+              borderColor: 'var(--border-default)',
+            }}
+          >
+            <code
+              className="font-mono-qc min-w-0 flex-1 text-[11.5px] break-all"
+              style={{ color: 'var(--ink-primary)' }}
+            >
+              {anthropicCmd}
+            </code>
+            <button
+              type="button"
+              onClick={() => copyText(anthropicCmd, 'anthropic')}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)]"
+              style={{
+                borderColor: copiedAnthropic ? 'var(--tone-ok)' : 'var(--border-default)',
+                background: copiedAnthropic ? 'var(--tone-ok-bg)' : 'var(--bg-paper)',
+                color: copiedAnthropic ? 'var(--tone-ok)' : 'var(--ink-primary)',
+              }}
+            >
+              {copiedAnthropic ? (
+                <Check className="h-3 w-3" />
+              ) : (
+                <ClipboardCopy className="h-3 w-3" />
+              )}
+              <span>{copiedAnthropic ? '已复制' : '复制'}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

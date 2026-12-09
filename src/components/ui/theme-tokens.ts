@@ -1,0 +1,447 @@
+import type {
+  PlatformStatus,
+  ProbeStatus,
+  ScoreGrade,
+  ScoreGradeLabel,
+} from '@/types/ipqc';
+
+export interface TierVisualMeta {
+  tier: 0 | 1 | 2 | 3 | 4 | 5;
+  toneVar: string;
+  bgVar: string;
+  vividVar: string;
+  gradeLabel: ScoreGradeLabel;
+  stampMain: string;
+  stampSub: string;
+  shortDesc: string;
+}
+
+export const TIER_META: Record<ScoreGrade, TierVisualMeta> = {
+  extremely_clean: {
+    tier: 5,
+    toneVar: 'var(--tone-tier5)',
+    bgVar: 'var(--tone-tier5-bg)',
+    vividVar: 'var(--vivid-tier5)',
+    gradeLabel: '极度纯净',
+    stampMain: '极度纯净',
+    stampSub: 'IPQC CERTIFIED',
+    shortDesc: '典型住宅宽带或极低滥用优质段',
+  },
+  clean: {
+    tier: 4,
+    toneVar: 'var(--tone-tier4)',
+    bgVar: 'var(--tone-tier4-bg)',
+    vividVar: 'var(--vivid-tier4)',
+    gradeLabel: '纯净',
+    stampMain: '已质检',
+    stampSub: 'IPQC PASSED',
+    shortDesc: '无黑名单命中，干净机房或稳健线路',
+  },
+  moderate: {
+    tier: 3,
+    toneVar: 'var(--tone-tier3)',
+    bgVar: 'var(--tone-tier3-bg)',
+    vividVar: 'var(--vivid-tier3)',
+    gradeLabel: '一般',
+    stampMain: '建议复核',
+    stampSub: 'IPQC NOTICE',
+    shortDesc: '机房特征伴随轻度邻居污染或中继信号',
+  },
+  risky: {
+    tier: 2,
+    toneVar: 'var(--tone-tier2)',
+    bgVar: 'var(--tone-tier2-bg)',
+    vividVar: 'var(--vivid-tier2)',
+    gradeLabel: '有风险',
+    stampMain: '存在风险',
+    stampSub: 'IPQC CAUTION',
+    shortDesc: '商业 VPN / 代理标记或同段多点命中黑名单',
+  },
+  high_risk: {
+    tier: 1,
+    toneVar: 'var(--tone-tier1)',
+    bgVar: 'var(--tone-tier1-bg)',
+    vividVar: 'var(--vivid-tier1)',
+    gradeLabel: '高风险',
+    stampMain: '高危拦截',
+    stampSub: 'IPQC HIGH RISK',
+    shortDesc: 'Tor 出口或高危黑名单命中，极易触发风控',
+  },
+  insufficient: {
+    tier: 0,
+    toneVar: 'var(--tone-tier0)',
+    bgVar: 'var(--tone-tier0-bg)',
+    vividVar: 'var(--vivid-tier0)',
+    gradeLabel: '证据不足',
+    stampMain: '信息不足',
+    stampSub: 'IPQC PENDING',
+    shortDesc: '独立信号源不足，不强行输出总分',
+  },
+};
+
+export function getTierMeta(grade?: ScoreGrade | null): TierVisualMeta {
+  if (!grade || !(grade in TIER_META)) {
+    return TIER_META.insufficient;
+  }
+  return TIER_META[grade];
+}
+
+export function getPlatformTone(status: PlatformStatus): 'ok' | 'warn' | 'bad' | 'neutral' {
+  switch (status) {
+    case 'accessible':
+      return 'ok';
+    case 'risky':
+      return 'warn';
+    case 'unsupported':
+      return 'bad';
+    case 'unavailable':
+    default:
+      return 'neutral';
+  }
+}
+
+export function getProbeTone(status: ProbeStatus): 'ok' | 'warn' | 'bad' | 'neutral' {
+  switch (status) {
+    case 'ok':
+      return 'ok';
+    case 'notice':
+    case 'risk':
+      return 'warn';
+    case 'critical':
+      return 'bad';
+    default:
+      return 'neutral';
+  }
+}
+
+/**
+ * 国家代码转中文国家/地区名（纯静态确定性表，保证 SSR 与 CSR 100% 一致）
+ */
+const COUNTRY_ZH_MAP: Record<string, string> = {
+  US: '美国',
+  CN: '中国大陆',
+  HK: '中国香港',
+  TW: '中国台湾',
+  MO: '中国澳门',
+  JP: '日本',
+  SG: '新加坡',
+  KR: '韩国',
+  GB: '英国',
+  UK: '英国',
+  DE: '德国',
+  FR: '法国',
+  CA: '加拿大',
+  AU: '澳大利亚',
+  NL: '荷兰',
+  CH: '瑞士',
+  SE: '瑞典',
+  NO: '挪威',
+  FI: '芬兰',
+  DK: '丹麦',
+  IE: '爱尔兰',
+  IT: '意大利',
+  ES: '西班牙',
+  PT: '葡萄牙',
+  PL: '波兰',
+  AT: '奥地利',
+  BE: '比利时',
+  LU: '卢森堡',
+  CZ: '捷克',
+  RO: '罗马尼亚',
+  BG: '保加利亚',
+  HU: '匈牙利',
+  GR: '希腊',
+  IS: '冰岛',
+  UA: '乌克兰',
+  RU: '俄罗斯',
+  BY: '白俄罗斯',
+  IN: '印度',
+  VN: '越南',
+  TH: '泰国',
+  MY: '马来西亚',
+  ID: '印度尼西亚',
+  PH: '菲律宾',
+  TR: '土耳其',
+  AE: '阿联酋',
+  SA: '沙特阿拉伯',
+  IL: '以色列',
+  ZA: '南非',
+  NZ: '新西兰',
+  BR: '巴西',
+  MX: '墨西哥',
+  AR: '阿根廷',
+  CL: '智利',
+  CO: '哥伦比亚',
+  KP: '朝鲜',
+  IR: '伊朗',
+  SY: '叙利亚',
+  CU: '古巴',
+};
+
+export function countryCodeToZhName(code?: string | null): string {
+  if (!code) return '未知';
+  const upper = code.trim().toUpperCase();
+  return COUNTRY_ZH_MAP[upper] ?? upper;
+}
+
+/**
+ * 国家代码转国旗 Emoji（纯 ASCII 区域指示符运算，无外部图片依赖）
+ */
+export function countryCodeToFlag(code?: string | null): string {
+  if (!code || code.length !== 2) return '🌐';
+  const upper = code.toUpperCase();
+  if (!/^[A-Z]{2}$/.test(upper)) return '🌐';
+  const A = 0x1f1e6;
+  return String.fromCodePoint(
+    A + (upper.charCodeAt(0) - 65),
+    A + (upper.charCodeAt(1) - 65),
+  );
+}
+
+/**
+ * 判断 IP 是否为私网 / 回环 / 链路本地 / 保留地址（前端纵深防御，避免自检首屏闪现 127.0.0.1 等本地地址）
+ */
+export function isPrivateOrLoopbackIp(raw?: string | null): boolean {
+  if (!raw) return false;
+  let ip = raw.trim().toLowerCase();
+  if (!ip) return false;
+  if (ip.startsWith('::ffff:')) {
+    ip = ip.slice(7);
+  }
+  if (ip === '::1' || ip === '::' || ip === '0:0:0:0:0:0:0:1' || ip === 'localhost') {
+    return true;
+  }
+  // IPv4 private / loopback / link-local / CGNAT / unspecified
+  const v4 = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  // IPv6 ULA (fc00::/7), link-local (fe80::/10)
+  if (ip.includes(':')) {
+    if (/^(?:fc|fd)[0-9a-f]{0,2}:/i.test(ip)) return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(ip)) return true;
+  }
+  return false;
+}
+
+/**
+ * 隐私打码：保留段首与段尾便于辨识网段特征，同时隐去关键定位段
+ */
+export function formatDisplayIp(ip: string | null | undefined, masked: boolean): string {
+  if (!ip) return '—.—.—.—';
+  if (!masked) return ip;
+  if (ip.includes('.')) {
+    const parts = ip.split('.');
+    if (parts.length === 4) {
+      return `${parts[0]}.${parts[1]}.***.${parts[3]}`;
+    }
+  }
+  if (ip.includes(':')) {
+    const parts = ip.split(':');
+    if (parts.length >= 2) {
+      return `${parts.slice(0, 2).join(':')}::****`;
+    }
+  }
+  return ip;
+}
+
+/**
+ * 当开启隐私打码时，同步对文案中内嵌的公网 IPv4 / IPv6（例如 WebRTC 暴露地址）进行脱敏
+ */
+export function maskIpsInText(text: string, masked: boolean): string {
+  if (!masked || !text) return text;
+  // IPv4
+  let out = text.replace(
+    /\b(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g,
+    (match) => formatDisplayIp(match, true),
+  );
+  // IPv6 (至少包含 2 个冒号的十六进制段，避免误伤时间格式 14:28:09)
+  out = out.replace(
+    /\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b/g,
+    (match) => {
+      if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(match)) return match;
+      return formatDisplayIp(match, true);
+    },
+  );
+  return out;
+}
+
+/**
+ * 格式化导出底部检测时间戳（hydration-safe：仅在已有 ISO 字符串时格式化）
+ */
+export function formatExportTimestamp(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/**
+ * 严格前端 IPv4 / IPv6 输入校验
+ */
+export function isValidIpInput(raw: string): boolean {
+  const value = raw.trim();
+  if (!value) return false;
+  const ipv4Re =
+    /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+  if (ipv4Re.test(value)) return true;
+
+  // 严谨 IPv6 校验（含 :: 缩写与分段长度校验）
+  if (!value.includes(':') || !/^[0-9a-fA-F:]+$/.test(value)) return false;
+  if (value.includes(':::')) return false;
+  const doubleColons = value.split('::');
+  if (doubleColons.length > 2) return false;
+  if (doubleColons.length === 2) {
+    const left = doubleColons[0] ? doubleColons[0].split(':') : [];
+    const right = doubleColons[1] ? doubleColons[1].split(':') : [];
+    if (left.length + right.length > 7) return false;
+    return [...left, ...right].every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
+  }
+  const groups = value.split(':');
+  return groups.length === 8 && groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
+}
+
+/**
+ * 容错提取 IPv4 / IPv6：
+ * 支持自动清洗前后空白/引号、`http(s)://ip:port/path`、`socks5://ip:port`、
+ * `ip:port`、`[ipv6]:port`、`[ipv6]` 及意外粘贴的 `/cidr` 后缀。
+ */
+export function extractIpFromUserInput(
+  raw: string,
+): { ip: string; cleaned: boolean } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // 已经是干净合法 IP
+  if (isValidIpInput(trimmed)) {
+    return { ip: trimmed, cleaned: trimmed !== raw };
+  }
+
+  let candidate = trimmed
+    .replace(/^[\s"'`<>()]+|[\s"'`<>()]+$/g, '')
+    .trim();
+
+  // 1. 尝试按 URL 解析（含 http:// / https:// / socks5:// / ss:// 等）
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+    try {
+      const parsed = new URL(candidate);
+      const host = parsed.hostname.replace(/^\[|\]$/g, '');
+      if (isValidIpInput(host)) {
+        return { ip: host, cleaned: true };
+      }
+    } catch {
+      // 继续走下方手工剥离规则
+    }
+    candidate = candidate.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  }
+
+  // 去掉可选 user:pass@ 与后续路径/查询/锚点
+  const atIdx = candidate.lastIndexOf('@');
+  if (atIdx !== -1) {
+    candidate = candidate.slice(atIdx + 1);
+  }
+  candidate = candidate.split(/[/?#]/)[0]?.trim() ?? '';
+
+  // 2. 处理方括号包裹的 IPv6（如 [2606:4700:4700::1111]:443 或 [2606::1]）
+  const bracketMatch = candidate.match(/^\[([^\]]+)\](?::\d{1,5})?$/);
+  if (bracketMatch) {
+    const inner = bracketMatch[1].trim();
+    if (isValidIpInput(inner)) {
+      return { ip: inner, cleaned: true };
+    }
+  }
+
+  // 3. 处理 IPv4:port（如 45.76.1.1:8080）
+  const v4PortMatch = candidate.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/);
+  if (v4PortMatch && isValidIpInput(v4PortMatch[1])) {
+    return { ip: v4PortMatch[1], cleaned: true };
+  }
+
+  // 4. 处理直接粘贴带 CIDR（如 45.76.1.1/24）
+  const rawBase = trimmed.split('/')[0]?.trim().replace(/^\[|\]$/g, '') ?? '';
+  if (rawBase && isValidIpInput(rawBase)) {
+    return { ip: rawBase, cleaned: true };
+  }
+
+  // 5. 直接校验清洗后主体
+  const stripped = candidate.replace(/^\[|\]$/g, '');
+  if (isValidIpInput(stripped)) {
+    return { ip: stripped, cleaned: true };
+  }
+
+  // 6. 兜底：从混合文本里提取第一个合法 IPv4（例如节点列表里复制了一小段）
+  const embeddedV4 = trimmed.match(
+    /\b((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})\b/,
+  );
+  if (embeddedV4 && isValidIpInput(embeddedV4[1])) {
+    return { ip: embeddedV4[1], cleaned: true };
+  }
+
+  return null;
+}
+
+export interface SampleIpPreset {
+  ip: string;
+  label: string;
+  tag: string;
+  dotColor: string;
+}
+
+/**
+ * 快捷体验样本 IP（覆盖真实代表性家宽 / 知名云 / 公共 VPS / Tor 出口）
+ */
+export const SAMPLE_IP_PRESETS: SampleIpPreset[] = [
+  {
+    ip: '73.158.20.5',
+    label: '美国家宽样本',
+    tag: 'Comcast',
+    dotColor: 'var(--vivid-tier5)',
+  },
+  {
+    ip: '1.1.1.1',
+    label: 'Cloudflare',
+    tag: 'Anycast',
+    dotColor: 'var(--vivid-tier4)',
+  },
+  {
+    ip: '45.76.1.1',
+    label: 'Vultr 机房样本',
+    tag: 'VPS',
+    dotColor: 'var(--vivid-tier3)',
+  },
+  {
+    ip: '185.220.101.1',
+    label: 'Tor 出口样本',
+    tag: '高危',
+    dotColor: 'var(--vivid-tier1)',
+  },
+];
+
+/**
+ * 生成质检单号（如 No. QC-20261209-0742）
+ * 注意：首帧 SSR 无时间戳时返回固定占位，避免静态预渲染与水合时钟不一致触发 Hydration #418。
+ */
+export function buildCertificateSerial(dateInput?: string | null, seedScore?: number | null): string {
+  if (!dateInput) {
+    return 'No. QC-LIVE';
+  }
+  const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) {
+    return 'No. QC-LIVE';
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const ymd = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+  const tail =
+    typeof seedScore === 'number'
+      ? `${pad(Math.min(99, Math.max(0, Math.round(seedScore))))}${pad(d.getSeconds())}`
+      : `${pad(d.getHours())}${pad(d.getMinutes())}`;
+  return `No. QC-${ymd}-${tail}`;
+}

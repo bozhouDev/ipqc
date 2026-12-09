@@ -1,0 +1,86 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { PageShell } from '@/components/layout/PageShell';
+
+export const metadata: Metadata = {
+  title: '关于我们',
+  description:
+    '了解 IPQC（ipqc.cc）的创立初衷、中立无广承诺、透明算法理念与技术边界。',
+  alternates: {
+    canonical: '/about',
+  },
+};
+
+export default function AboutPage() {
+  return (
+    <PageShell>
+      <div className="mx-auto max-w-[780px] py-6">
+        {/* Mandatory Draft Review Banner */}
+        <div
+          className="mb-5 rounded-[10px] border px-4 py-2.5 text-[12.5px] font-medium"
+          style={{
+            background: 'var(--tone-warn-bg)',
+            borderColor: 'color-mix(in srgb, var(--tone-warn) 38%, transparent)',
+            color: 'var(--ink-primary)',
+          }}
+        >
+          温馨提示：本页为草稿内容，<strong>上线前由站长最终审阅</strong>。
+        </div>
+
+        <h1 className="font-serif-qc m-0 text-[24px] leading-[1.25] font-bold sm:text-[28px]">
+          关于 IPQC（ipqc.cc）
+        </h1>
+        <p className="m-0 mt-2 text-[13.5px] leading-[1.75]" style={{ color: 'var(--ink-secondary)' }}>
+          IPQC 意为 IP Quality Control（IP 质检）。我们做一个安静、中立、一眼看懂结论的中文 IP 纯净度与网络环境诊断站。
+        </p>
+
+        <div className="mt-6 space-y-5 text-[13.5px] leading-[1.78]" style={{ color: 'var(--ink-secondary)' }}>
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-2.5 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+              为什么还要做一个新的 IP 检测站？
+            </h2>
+            <p className="m-0">
+              现有的 IP 检测工具普遍存在几个让人头疼的问题：要么首页挂满十几个代理商横幅广告，让人怀疑分数是否公正；要么只扔出一个毫无依据的“风控值”，却不说扣分来自哪里、环境哪里露馅；要么一进站就弹出繁琐的人机验证，或者把明显高污染的公共机房段打出虚假高分。
+            </p>
+            <p className="m-0 mt-2.5">
+              我们希望用一份像实验室质检报告一样清楚的页面解决这件事：打开即测，首屏 1 秒内给出出口与离线分，用大白话告诉你 IP 干不干净、最多 3 件最值得先排查的环境不一致，并把每一笔扣分的依据与公开数据源摆在明面上。
+            </p>
+          </section>
+
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-2.5 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+              我们坚持的四项原则
+            </h2>
+            <ul className="m-0 list-disc space-y-2 pl-5">
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>中立无广告</strong>：不接代理商横幅、不捆绑住宅 IP 销售、不对任何商家网段做商业调分。
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>公开可复核</strong>：完整公开评分模型、硬上限规则与开源数据集清单，公开记录纠错历史。
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>只做诊断，不越界</strong>：只分析网络连通性、IP 信誉与浏览器环境一致性，不替任何第三方平台承诺账号安全，也不提供代理软件配置或规避限制教程。
+              </li>
+              <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>尊重隐私</strong>：所有浏览器端环境特征只在你的设备本地计算，绝不上传指纹档案。
+              </li>
+            </ul>
+          </section>
+
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-2.5 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+              开源与数据致谢
+            </h2>
+            <p className="m-0">
+              IPQC 站在众多优秀开源社区与开放数据项目之上，包括 DB-IP Lite（CC BY 4.0）、sapics/ip-location-db、ipverse、stamparm/ipsum、bitwire-it/ipblocklist、SecOps Tor Exit List、Joe12387 Open Source VPN Lists、harrisonwang/detect-radar、yt1988/who-are-you 等。详见{' '}
+              <Link href="/methodology" className="font-semibold underline underline-offset-3" style={{ color: 'var(--ink-primary)' }}>
+                评分方法与许可说明
+              </Link>
+              。
+            </p>
+          </section>
+        </div>
+      </div>
+    </PageShell>
+  );
+}

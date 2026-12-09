@@ -1,0 +1,142 @@
+name: Update Offline Datasets
+
+on:
+  schedule:
+    # 每日 UTC 02:00（北京时间 10:00）在 7GB 内存 Runner 上构建全部离线二进制索引
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-datasets
+  cancel-in-progress: false
+
+jobs:
+  build-datasets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build 15-source compact binary indexes
+        run: node scripts/build-datasets.mjs
+
+      - name: Verify dataset integrity & quality gate
+        id: verify
+        run: |
+          set -euo pipefail
+          for f in manifest.json geo-v4.bin risk-v4.bin asn-v4.bin reg-v4.bin cloud-v4.bin asn-meta.json geo-strings.json; do
+            if [ ! -s "data/${f}" ]; then
+              echo "::error::Missing or empty dataset file: data/${f}"
+              exit 1
+            fi
+          done
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const m = JSON.parse(fs.readFileSync("data/manifest.json", "utf8"));
+            // 严格发布质量门禁：任一核心数据源异常直接阻断发布，严禁拿残缺包覆盖线上 datasets-latest
+            const gates = [
+              ["dbip-lite", 1000000],
+              ["origin-asn", 200000],
+              ["stamparm-ipsum", 50000],
+              ["bitwire-ipblocklist", 500000],
+              ["tor-exit-nodes", 500],
+              ["detect-radar-cloud", 50000],
+            ];
+            for (const [k, min] of gates) {
+              const rec = m.sources?.[k]?.records ?? 0;
+              if (rec < min) {
+                console.error(`::error::Quality gate failed: ${k} has ${rec} records (required >= ${min})`);
+                process.exit(1);
+              }
+            }
+            // 二进制魔数与长度强校验
+            for (const f of ["asn-v4.bin", "geo-v4.bin", "reg-v4.bin", "cloud-v4.bin"]) {
+              const b = fs.readFileSync(path.join("data", f));
+              if (b.byteLength < 16 || b.toString("ascii", 0, 4) !== "IPQ4") {
+                console.error(`::error::Bad binary header in ${f}`);
+                process.exit(1);
+              }
+              const cnt = b.readUInt32LE(8);
+              if (cnt === 0 || b.byteLength < 16 + cnt * 12) {
+                console.error(`::error::Truncated binary ${f}`);
+                process.exit(1);
+              }
+            }
+            const rb = fs.readFileSync("data/risk-v4.bin");
+            if (rb.byteLength < 24 || rb.toString("ascii", 0, 4) !== "IPQR") {
+              console.error("::error::Bad binary header in risk-v4.bin");
+              process.exit(1);
+            }
+            const ipCnt = rb.readUInt32LE(8);
+            const netCnt = rb.readUInt32LE(12);
+            const offKeys = ((24 + ipCnt * 4 + ipCnt) + 3) & ~3;
+            if (ipCnt < 50000 || rb.byteLength < offKeys + netCnt * 6) {
+              console.error("::error::Truncated or insufficient risk-v4.bin");
+              process.exit(1);
+            }
+            console.log("Quality gate passed:", m.builtAt, Object.keys(m.sources).length, "sources");
+          '
+
+          BUILT_AT="$(node -p 'JSON.parse(require("node:fs").readFileSync("data/manifest.json","utf8")).builtAt')"
+          echo "built_at=${BUILT_AT}" >> "$GITHUB_OUTPUT"
+
+      - name: Package datasets tarball + sha256
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+          tar -C data -czf dist/ipqc-data-latest.tar.gz .
+          (cd dist && sha256sum ipqc-data-latest.tar.gz > ipqc-data-latest.tar.gz.sha256)
+          ls -lh data/ dist/
+          cat dist/ipqc-data-latest.tar.gz.sha256
+
+      - name: Publish rolling release (datasets-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f datasets-latest "${GITHUB_SHA}"
+          git push -f origin refs/tags/datasets-latest
+
+          SUMMARY="$(node -e '
+            const m = JSON.parse(require("node:fs").readFileSync("data/manifest.json", "utf8"));
+            const rows = Object.entries(m.sources).map(([k, v]) => `- \`${k}\`: **${v.records.toLocaleString()}** (${v.license})`);
+            console.log(rows.join("\n"));
+          ')"
+
+          NOTES=$(cat <<EOF
+          Daily compact binary offline IP datasets for IPQC (\`ipqc.cc\`).
+
+          - Built at: \`${{ steps.verify.outputs.built_at }}\`
+          - Sources:
+          ${SUMMARY}
+          EOF
+          )
+
+          if gh release view datasets-latest >/dev/null 2>&1; then
+            gh release upload datasets-latest \
+              dist/ipqc-data-latest.tar.gz \
+              dist/ipqc-data-latest.tar.gz.sha256 \
+              --clobber
+            gh release edit datasets-latest --title "IPQC Datasets Latest (${{ steps.verify.outputs.built_at }})" --notes "${NOTES}"
+          else
+            gh release create datasets-latest \
+              dist/ipqc-data-latest.tar.gz \
+              dist/ipqc-data-latest.tar.gz.sha256 \
+              --title "IPQC Datasets Latest (${{ steps.verify.outputs.built_at }})" \
+              --notes "${NOTES}"
+          fi

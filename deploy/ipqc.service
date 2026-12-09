@@ -1,0 +1,51 @@
+[Unit]
+Description=IPQC - Chinese IP Purity & Network Diagnostics Web App (ipqc.cc)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ipqc
+Group=ipqc
+WorkingDirectory=/opt/ipqc/current
+
+# 可选环境配置（如 IPQC_SESSION_SECRET / DATABASE_URL / NEXT_PUBLIC_BASE_URL）
+EnvironmentFile=-/opt/ipqc/.env
+
+# 固定仅监听本机回环，由同机 Nginx 80 端口反代，严禁直接对外暴露 3000 端口
+Environment=NODE_ENV=production
+Environment=HOSTNAME=127.0.0.1
+Environment=PORT=3000
+Environment=NEXT_TELEMETRY_DISABLED=1
+
+# 共享持久化目录（/opt/ipqc/data 为指向 /opt/ipqc/data-releases/<ts> 的原子目录软链）
+Environment=IPQC_DATA_DIR=/opt/ipqc/data
+Environment=IPQC_CACHE_DIR=/opt/ipqc/cache
+
+# 严格内存护栏：适配 1GB RAM 低内存 VPS，避免挤占同机其他服务内存
+Environment=NODE_OPTIONS=--max-old-space-size=320
+MemoryHigh=360M
+MemoryMax=440M
+
+ExecStart=/usr/bin/node /opt/ipqc/current/server.js
+
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+# 最小权限沙箱加固（覆盖 data 软链与 data-releases 历史版本目录）
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/opt/ipqc/cache /opt/ipqc/data-releases -/opt/ipqc/data
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ipqc
+
+[Install]
+WantedBy=multi-user.target
