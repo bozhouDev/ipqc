@@ -109,7 +109,7 @@ const HOME_FAQS: FaqEntry[] = [
   },
   {
     q: '为什么同 /24 邻居污染也会拉低我的 IP 纯净度分数？',
-    a: '在威胁情报实战中，扫描器、垃圾邮件主机和共享代理通常成批出现在同一个 /24（256 个 IP）或同一个 ASN 下。如果同一 /24 邻段存在大量被 ipsum 标记的恶意主机，即使单个 IP 暂未被直接点名，许多网站的防火墙也会对整个 /24 段采取连坐降权或拦截，因此 v1.3 模型会按命中数量对高污染邻段扣分并封顶。',
+    a: '在威胁情报实战中，扫描器、垃圾邮件主机和共享代理通常成批出现在同一个 /24（256 个 IP）或同一个 ASN 下。如果同一 /24 邻段存在大量被 ipsum 标记的恶意主机，即使单个 IP 暂未被直接点名，许多网站的防火墙也会对整个 /24 段采取连坐降权或拦截，因此 v1.4 模型会按命中数量对高污染邻段扣分并封顶。',
   },
   {
     q: '为什么有些 IP 不给纯净度分数，而是显示「证据不足」？',
@@ -156,7 +156,7 @@ const HOME_JSON_LD: Record<string, unknown> = {
         priceCurrency: 'CNY',
       },
       featureList: [
-        'IP 纯净度 0–100 公开加权评分（模型 v1.3）',
+        'IP 纯净度 0–100 公开加权评分（模型 v1.4）',
         '家宽/住宅与数据中心机房 ASN 识别',
         '五大 RIR 登记国与地理库交叉比对（原生/广播判定）',
         '同 /24 邻居污染密度与公开黑名单溯源',
@@ -223,7 +223,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           <strong style={{ color: 'var(--ink-primary)' }}>IP检测</strong>
           ）的核心目的，是核实当前公网出口在公开威胁情报库、同{' '}
           <code className="font-mono-qc">/24</code> 网段邻居以及网络属性上的客观信誉。IPQC 采用全透明的{' '}
-          <code className="font-mono-qc">v1.3</code>{' '}
+          <code className="font-mono-qc">v1.4</code>{' '}
           开源加权评分模型，不设黑盒系数、不接代理商广告，在浏览器端与服务端把「IP 本身干不干净」「网络环境有没有泄露」「各站点分流落点」拆开呈现；如需排查特定平台连接特征，可按需前往{' '}
           <Link href="/claude" className="font-semibold underline underline-offset-3">
             Claude IP 检测
@@ -311,7 +311,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               style={{ color: 'var(--ink-secondary)' }}
             >
               一台刚开通且没有扫描滥用记录的云厂商 VPS，在没有任何黑名单命中时，
-              <code className="font-mono-qc">v1.3</code> 模型仅对数据中心（Datacenter）属性扣 15
+              <code className="font-mono-qc">v1.4</code> 模型仅对数据中心（Datacenter）属性扣 15
               分，因此 <strong style={{ color: 'var(--ink-primary)' }}>IP 纯净度</strong> 仍可达到{' '}
               <strong style={{ color: 'var(--ink-primary)' }}>85 分（纯净 · 低风险）</strong>
               。这说明该 IP 自身历史信誉良好，但因为它的 ASN
@@ -344,7 +344,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           width={1200}
           height={480}
           loading="lazy"
-          alt="IPQC 中文 IP 纯净度检测评分模型 v1.3 与三层独立判定流程图解"
+          alt="IPQC 中文 IP 纯净度检测评分模型 v1.4 与三层独立判定流程图解"
           className="mt-4 w-full rounded-xl border"
           style={{ borderColor: 'var(--border-default)' }}
         />

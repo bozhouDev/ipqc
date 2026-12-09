@@ -33,7 +33,7 @@ const AI_COLOR_TOKEN_STYLE: Record<
 
 const PAGE_TITLE = '公开评分方法与数据源说明';
 const PAGE_DESCRIPTION =
-  '完整公开 IPQC IP 纯净度评分模型 v1.3 与 AI 环境评估 ai-v1.0：加权扣分细则、硬上限封顶规则、证据不足不出分原则、原生/广播判定及开源数据许可。';
+  '完整公开 IPQC IP 纯净度评分模型 v1.4 与 AI 环境评估 ai-v1.0：加权扣分细则、硬上限封顶规则、证据不足不出分原则、原生/广播判定及开源数据许可。';
 
 export const metadata: Metadata = {
   title: PAGE_TITLE,
@@ -162,7 +162,7 @@ const GROUP_SECTIONS: Array<{
   {
     group: 'exemption',
     title: '误报豁免机制',
-    subtitle: '针对合规隐私中继、全球 Anycast 与住宅动态段单家邮件列表的透明豁免规则',
+    subtitle: '针对合规隐私中继、全球 Anycast 与住宅/移动接入网段单家邮件策略列表的透明豁免规则',
   },
 ];
 

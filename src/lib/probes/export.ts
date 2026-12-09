@@ -20,6 +20,7 @@ import {
   type PlatformId,
   type PlatformVerdict,
 } from '@/types/ipqc';
+import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import { resolvePlatformDisplayLabel } from './ai-platforms';
 import { maskIpAddress, sanitizeIpsInText } from './utils';
 
@@ -395,7 +396,7 @@ export function generateMarkdownCard(
 
   const displayIp = rawIp ? (maskPrimaryIp ? maskIpAddress(rawIp) : rawIp) : '未知 IP';
   const reportDate = formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt);
-  const modelVersion = report?.score.modelVersion ?? 'v1.3';
+  const modelVersion = report?.score.modelVersion ?? SCORING_MODEL_VERSION;
   const modeLabel = state.mode === 'lookup' ? '指定 IP 查询' : '本机出口自检';
 
   const scoreText =
@@ -576,7 +577,7 @@ export function renderExportCardDataUrl(
 
   const displayIp = rawIp ? (maskPrimaryIp ? maskIpAddress(rawIp) : rawIp) : '未知 IP';
   const reportDate = formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt);
-  const modelVersion = report?.score.modelVersion ?? 'v1.3';
+  const modelVersion = report?.score.modelVersion ?? SCORING_MODEL_VERSION;
   const focusedAi = buildAiExportHighlights(state, options.focusPlatform, {
     maskPrimaryIp,
     maskSecondaryIps,
@@ -702,7 +703,7 @@ export function generateStructuredSummary(
 
   return {
     reportDate: formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt),
-    modelVersion: report?.score.modelVersion ?? 'v1.3',
+    modelVersion: report?.score.modelVersion ?? SCORING_MODEL_VERSION,
     generatedAt: state.completedAt ?? new Date().toISOString(),
     mode: state.mode,
     ip: rawIp ? (maskPrimaryIp ? maskIpAddress(rawIp) : rawIp) : null,

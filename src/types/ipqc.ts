@@ -693,6 +693,7 @@ export interface HistoryEntry {
   countryName: string | null;
   asn: number | null;
   asnOrg: string | null;
+  modelVersion?: string;
   envStatus?: ProbeStatus;
   claudeStatus?: PlatformStatus;
   /** 是否观察到 WebRTC 额外公网地址（供换节点对比真实维度变化） */
@@ -707,6 +708,9 @@ export interface HistoryDiff {
   ipChanged: boolean;
   countryChanged: boolean;
   typeChanged: boolean;
+  modelVersionChanged?: boolean;
+  previousModelVersion?: string;
+  currentModelVersion?: string;
   /** 如："对比上一个不同出口" */
   baselineLabel?: string;
   /** 1-2 项真实可证的维度变化 */

@@ -576,6 +576,15 @@ export function InspectionWorkbench({
                     : ''}
                   {state.historyDiff.summary}
                 </span>
+                {state.historyDiff.modelVersionChanged &&
+                !state.historyDiff.summary.includes('评分规则已更新') ? (
+                  <span
+                    className="rounded-full px-1.5 py-[1px] text-[10.5px]"
+                    style={{ background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }}
+                  >
+                    评分规则已更新
+                  </span>
+                ) : null}
                 {state.historyDiff.dimensionChanges &&
                 state.historyDiff.dimensionChanges.length > 0 ? (
                   <span
@@ -675,6 +684,10 @@ export function InspectionWorkbench({
                   ? `${state.historyDiff.baselineLabel}：`
                   : ''}
                 {state.historyDiff.summary}
+                {state.historyDiff.modelVersionChanged &&
+                !state.historyDiff.summary.includes('评分规则已更新')
+                  ? ' · 评分规则已更新'
+                  : ''}
                 {state.historyDiff.dimensionChanges?.[0]
                   ? ` · ${state.historyDiff.dimensionChanges[0]}`
                   : ''}

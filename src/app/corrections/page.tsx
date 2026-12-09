@@ -88,6 +88,14 @@ const CORRECTIONS_JSON_LD: Record<string, unknown> = {
 
 const CALIBRATION_LOGS = [
   {
+    id: 'COR-2026-005',
+    date: '2026-12-09',
+    status: '已修正',
+    topic: '纯骨干转接 ASN（NTT/Level 3/Cogent 等）与泛化关键字误判为住宅家宽',
+    detail:
+      '在 62 组实测基准样本复核中发现，AS2914/AS3356/AS174/AS6461/AS3257/AS1299 等纯 Tier-1 骨干网在 ipverse 中标注为 isp，叠加泛化关键字（NTT/TELECOM/FIBER/BROADBAND/CABLE）后被误判为住宅家宽；同时 NTT Plala (AS4713) 因机构名含 DOCOMO 被关键字误判为移动网络，且 218.2.2.2/202.175.3.8 为运营商 DNS 解析器。现已升级至 v1.4 模型：独立识别纯骨干转接网段为「骨干网 · 非家宽」（-15 分），重排白名单与关键字优先级，收窄住宅关键字并限定单家 DNSBL 豁免仅适用于接入网段的邮件策略列表。',
+  },
+  {
     id: 'COR-2026-004',
     date: '2026-12-09',
     status: '已修正',

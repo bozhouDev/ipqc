@@ -8,7 +8,7 @@
 
 import type { ScoreGrade, ScoreGradeLabel } from '@/types/ipqc';
 
-export const SCORING_MODEL_VERSION = 'v1.3';
+export const SCORING_MODEL_VERSION = 'v1.4';
 
 export const MAIL_POLICY_DNSBL_NAMES: ReadonlySet<string> = new Set([
   'SpamCop',
@@ -164,7 +164,7 @@ export const SCORING_TIERS: readonly ScoringTierMeta[] = [
     riskRange: '0–10',
     riskLabel: '极低风险',
     verdict: '干净',
-    description: '干净住宅家宽或优质移动蜂窝，无异常记录。',
+    description: '未见黑名单与异常记录的高信誉接入网段。',
   },
   {
     grade: 'clean',

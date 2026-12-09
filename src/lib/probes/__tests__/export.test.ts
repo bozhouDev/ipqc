@@ -10,7 +10,7 @@ import {
   maskIpAddress,
   renderExportCardDataUrl,
 } from '../export';
-import { AI_RISK_DISCLAIMER } from '@/lib/scoring';
+import { AI_RISK_DISCLAIMER, SCORING_MODEL_VERSION } from '@/lib/scoring';
 
 function makeSampleState(overrides: Partial<FullScanState> = {}): FullScanState {
   return {
@@ -41,7 +41,7 @@ function makeSampleState(overrides: Partial<FullScanState> = {}): FullScanState 
         baseScore: 100,
         appliedCap: null,
         breakdown: [],
-        modelVersion: 'v1.3',
+        modelVersion: 'v1.4',
       },
       ipType: 'datacenter',
       ipTypeLabel: '数据中心/机房',
@@ -215,7 +215,7 @@ describe('export', () => {
     expect(md).not.toContain('203.0.113.42');
     expect(md).not.toContain('198.51.100.240');
     expect(md).not.toContain('/?ip=203.0.113.42');
-    expect(md).toContain('公开规则 v1.3');
+    expect(md).toContain('公开规则 v1.4');
     expect(md).toContain('DB-IP');
     expect(md).toContain(PLATFORM_DISCLAIMER);
     expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc)');
@@ -265,7 +265,23 @@ describe('export', () => {
     const summary = generateStructuredSummary(makeSampleState());
     expect(summary.ip).toBe('203.0.113.***');
     expect(summary.headline).not.toContain('198.51.100.240');
-    expect(summary.modelVersion).toBe('v1.3');
+    expect(summary.modelVersion).toBe('v1.4');
+
+    const base = makeSampleState();
+    const withoutModelVersion = makeSampleState({
+      ipReport: {
+        ...base.ipReport!,
+        score: {
+          ...base.ipReport!.score,
+          modelVersion: undefined,
+        },
+      },
+    });
+    expect(SCORING_MODEL_VERSION).toBe('v1.4');
+    expect(generateMarkdownCard(withoutModelVersion)).toContain('公开规则 v1.4');
+    expect(generateStructuredSummary(withoutModelVersion).modelVersion).toBe('v1.4');
+    const svgUrl = renderExportCardDataUrl(withoutModelVersion);
+    expect(decodeURIComponent(svgUrl)).toContain('v1.4');
   });
 
   it('exports faithful displayLabel and sanitized multi-domain latency & diagnostics', () => {

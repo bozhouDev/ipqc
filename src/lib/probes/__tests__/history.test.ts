@@ -215,6 +215,73 @@ describe('history', () => {
     expect(legacyDiff?.dimensionChanges?.join(' ')).not.toContain('WebRTC');
   });
 
+  it('tracks modelVersion and flags cross-version comparisons (legacy missing modelVersion defaults to v1.3)', () => {
+    const storage = createMemoryStorage();
+    // 模拟旧版 localStorage 存储：无 modelVersion 字段
+    const legacyRawEntry = {
+      id: 'legacy_v13',
+      timestamp: '2026-12-08T10:00:00.000Z',
+      ip: '129.250.35.250',
+      score: 100,
+      grade: 'extremely_clean',
+      ipType: 'residential',
+      ipTypeLabel: '住宅家宽',
+      countryCode: 'US',
+      countryName: '美国',
+      asn: 2914,
+      asnOrg: 'NTT America Inc.',
+    };
+    storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify([legacyRawEntry]));
+
+    const loaded = loadHistory(storage);
+    expect(loaded).toHaveLength(1);
+
+    const curr = createHistoryEntry(
+      makeIpReport({
+        ip: '129.250.35.250',
+        score: {
+          ...makeIpReport().score,
+          value: 85,
+          grade: 'clean',
+          label: '纯净',
+          modelVersion: 'v1.4',
+        },
+        ipType: 'business',
+        ipTypeLabel: '骨干网 · 非家宽',
+      }),
+      { timestamp: '2026-12-09T10:00:00.000Z', id: 'curr_v14' },
+    );
+    expect((curr as { modelVersion?: string }).modelVersion).toBe('v1.4');
+
+    const crossVersionDiff = computeHistoryDiff(curr, loaded[0]) as ReturnType<
+      typeof computeHistoryDiff
+    > & {
+      modelVersionChanged?: boolean;
+      previousModelVersion?: string;
+      currentModelVersion?: string;
+    };
+    expect(crossVersionDiff).not.toBeNull();
+    expect(crossVersionDiff?.modelVersionChanged).toBe(true);
+    expect(crossVersionDiff?.previousModelVersion).toBe('v1.3');
+    expect(crossVersionDiff?.currentModelVersion).toBe('v1.4');
+    expect(crossVersionDiff?.summary).toContain('评分规则已更新');
+
+    const sameVersionPrev = createHistoryEntry(
+      makeIpReport({
+        ip: '73.158.20.5',
+        score: { ...makeIpReport().score, modelVersion: 'v1.4' },
+      }),
+      { timestamp: '2026-12-09T09:00:00.000Z', id: 'prev_v14' },
+    );
+    const sameVersionDiff = computeHistoryDiff(curr, sameVersionPrev) as ReturnType<
+      typeof computeHistoryDiff
+    > & {
+      modelVersionChanged?: boolean;
+    };
+    expect(sameVersionDiff?.modelVersionChanged).toBe(false);
+    expect(sameVersionDiff?.summary).not.toContain('评分规则已更新');
+  });
+
   it('handles corrupted storage JSON gracefully', () => {
     const storage = createMemoryStorage();
     storage.setItem(HISTORY_STORAGE_KEY, '{invalid-json');

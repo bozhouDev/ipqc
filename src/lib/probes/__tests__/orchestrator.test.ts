@@ -49,7 +49,7 @@ function makeIpReport(overrides: Partial<IpReport> = {}): IpReport {
       baseScore: 100,
       appliedCap: null,
       breakdown: [],
-      modelVersion: 'v1.3',
+      modelVersion: 'v1.4',
     },
     ipType: 'datacenter',
     ipTypeLabel: '数据中心/机房',

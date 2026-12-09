@@ -8,6 +8,7 @@
  *   并产出 1–2 项真实可证的 dimensionChanges（旧记录缺失该字段时跳过，绝不臆测）。
  */
 
+import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import type {
   FullScanState,
   HistoryDiff,
@@ -103,6 +104,7 @@ export function createHistoryEntry(
     countryName: ipReport.geo.primary.countryName,
     asn: ipReport.asn.asn,
     asnOrg: ipReport.asn.org,
+    modelVersion: ipReport.score.modelVersion ?? SCORING_MODEL_VERSION,
     envStatus: options?.envStatus,
     claudeStatus: options?.claudeStatus,
     ...(typeof options?.webrtcHasExtraIp === 'boolean'
@@ -249,6 +251,10 @@ export function computeHistoryDiff(
 
   const topChanges = dimensionChanges.slice(0, 2);
 
+  const prevVersion = previous.modelVersion?.trim() || 'v1.3';
+  const currVersion = current.modelVersion?.trim() || SCORING_MODEL_VERSION;
+  const modelVersionChanged = prevVersion !== currVersion;
+
   let summary: string;
   if (scoreDelta !== null && previous.score !== null && current.score !== null) {
     const sign = scoreDelta > 0 ? `+${scoreDelta}` : `${scoreDelta}`;
@@ -271,12 +277,19 @@ export function computeHistoryDiff(
     summary = `${baselineLabel}：暂无明显变化`;
   }
 
+  if (modelVersionChanged) {
+    summary = `${summary} · 评分规则已更新（${prevVersion} → ${currVersion}）`;
+  }
+
   return {
     previous,
     scoreDelta,
     ipChanged,
     countryChanged,
     typeChanged,
+    modelVersionChanged,
+    previousModelVersion: prevVersion,
+    currentModelVersion: currVersion,
     baselineLabel,
     dimensionChanges: topChanges,
     summary,

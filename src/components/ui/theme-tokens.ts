@@ -31,7 +31,7 @@ export const TIER_META: Record<ScoreGrade, TierVisualMeta> = {
     rangeLabel: '90–100',
     stampMain: '极度纯净',
     stampSub: 'IPQC CERTIFIED',
-    shortDesc: '干净住宅家宽或优质移动蜂窝，无异常记录',
+    shortDesc: '未见黑名单与异常记录的高信誉接入网段',
   },
   clean: {
     tier: 5,
