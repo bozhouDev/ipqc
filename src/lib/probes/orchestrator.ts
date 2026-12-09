@@ -1128,12 +1128,10 @@ export function createScanOrchestrator(
               return;
             }
           }
-          fullReportArrived = true;
           doneUnits.add('ipReport');
           recomputeDerivedAndEmit();
         })
         .catch(() => {
-          fullReportArrived = true;
           doneUnits.add('ipReport');
           recomputeDerivedAndEmit();
         });

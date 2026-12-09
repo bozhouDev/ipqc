@@ -1152,4 +1152,119 @@ describe('orchestrator', () => {
       ),
     ).toBe(true);
   });
+
+  it('retains delayed offline ipReport when full /api/ip/:ip fetch fails with HTTP 500', async () => {
+    const offlineReport = makeIpReport({
+      ip: '73.158.20.5',
+      score: {
+        ...makeIpReport().score,
+        value: 100,
+        grade: 'extremely_clean',
+        label: '极度纯净',
+      },
+      ipType: 'residential',
+      ipTypeLabel: '住宅家宽',
+      flags: { ...makeIpReport().flags, isDatacenter: false, cloudProvider: null },
+    });
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/whoami')) {
+        return new Response(
+          JSON.stringify({
+            ip: '73.158.20.5',
+            version: 4,
+            isPrivate: false,
+            detectedVia: 'cf-connecting-ip',
+            cfCountry: 'US',
+            timestamp: '2026-12-09T01:00:00Z',
+          } satisfies WhoamiResponse),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/ip/73.158.20.5?offline=1')) {
+        await delay(50);
+        return new Response(JSON.stringify(offlineReport), { status: 200 });
+      }
+      if (url.includes('/api/ip/73.158.20.5') || url.endsWith('/api/ip')) {
+        return new Response('Internal Server Error', { status: 500 });
+      }
+      throw new Error(`Unexpected API URL: ${url}`);
+    };
+
+    const orch = createScanOrchestrator({
+      fetchImpl: mockFetch,
+      storage: createMemoryStorage(),
+      collectEnvironmentSnapshot: async () => cnBrowserSnapshot,
+      collectBrowserSignals: async () => normalBrowserSignals,
+      probeRunners: {
+        fastPublicIpv4: async () => null,
+        egress: async () => ({
+          probe: evaluateEgressEndpoints([]),
+          traces: { claude: null, chatgpt: null, cloudflare: null },
+          domesticDirectIpv6: null,
+        }),
+        webrtc: async () =>
+          wrapWebRtcProbeResult({
+            status: 'ok',
+            leakedIps: [],
+            globalStunIps: ['73.158.20.5'],
+            chinaStunIps: [],
+            hasDomesticLeak: false,
+            hasMdnsOnly: false,
+            candidates: [],
+            conclusion: '正常',
+            evidence: '一致',
+            latencyMs: 10,
+          }),
+        dns: async () =>
+          wrapDnsProbeResult({
+            status: 'ok',
+            beta: false,
+            resolvers: [{ ip: '1.1.1.1', country: 'US', isp: 'Cloudflare DNS', source: 'fastly' }],
+            hasLeak: false,
+            conclusion: '正常',
+            evidence: '正常',
+            latencyMs: 10,
+            source: 'fastly',
+          }),
+        claude: async () => ({
+          traceIp: '73.158.20.5',
+          traceCountry: 'US',
+          traceReachable: true,
+          apiHttpStatus: 401,
+          apiBodySnippet: '{"type":"error"}',
+          apiError: null,
+          latencyMs: 10,
+        }),
+        chatgpt: async () => ({
+          traceIp: '73.158.20.5',
+          traceCountry: 'US',
+          traceReachable: true,
+          apiHttpStatus: 200,
+          cookieConsentRequired: false,
+          unsupportedCountryFlag: false,
+          apiBodySnippet: '{}',
+          apiError: null,
+          latencyMs: 10,
+        }),
+        gemini: async () => ({
+          seenIp: '73.158.20.5',
+          seenCountry: 'US',
+          apiHttpStatus: 400,
+          apiKeyInvalidSeen: true,
+          locationUnsupportedSeen: false,
+          apiBodySnippet: 'API_KEY_INVALID',
+          apiError: null,
+          latencyMs: 10,
+        }),
+      },
+    });
+
+    const finalState = await orch.startSelfScan();
+    expect(finalState.phase).toBe('complete');
+    expect(finalState.ipReport).not.toBeNull();
+    expect(finalState.ipReport?.ip).toBe('73.158.20.5');
+    expect(finalState.ipReport?.score.value).toBe(100);
+  });
 });
