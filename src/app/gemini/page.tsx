@@ -199,8 +199,7 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
           开展 <strong style={{ color: 'var(--ink-primary)' }}>Gemini IP 检测</strong>（也常搜作{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>Gemini IP 地址检测</strong> 或{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>Gemini 出口检测</strong>
-          ），不能只看单一地理库返回的国家标签。IPQC 基于公开{' '}
-          <code className="font-mono-qc">ai-v1.0</code> 模型，分别对照 Google 面向消费级网页/App 与开发者 API（AI Studio）的{' '}
+          ），不能只看单一地理库返回的国家标签。IPQC 基于公开评分规则，分别对照 Google 面向消费级网页/App 与开发者 API（AI Studio）的{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>双轨地区名单</strong>，同步核查{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>IPv6 双栈</strong> 优先级、五大 RIR 跨区广播滞后、多地理库国家分歧以及 Gemini CLI 终端一致性，详细常数见{' '}
           <Link href="/methodology" className="font-semibold underline underline-offset-3">

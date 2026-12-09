@@ -81,8 +81,8 @@ const CLAUDE_FAQS: FaqEntry[] = [
     a: '完整的 Claude IP 检测不能只看归属国。本页从 100 分起算，结合 Anthropic 平台特点评估地区合规、出口 IP 纯净度与家宽/机房类型、同 /24 邻居与 ASN 污染、4 个核心域名实测（claude.ai、api.anthropic.com、控制台等）、DNS/WebRTC/IPv6 泄露、时区语言自洽度、7 日出口稳定性以及网页与 Claude Code 终端出口一致性共 9 个维度，并映射为 5 档风控等级（从「环境自然 · 极低风控风险」到「极高受限风险」）。',
   },
   {
-    q: '为什么探测 api.anthropic.com 返回 401 反而属于「地区可访问」信号？',
-    a: '因为我们在浏览器端发送的是不带任何 API Key 的公开只读请求。当出口 IP 位于 Anthropic 支持地区且通过边缘防火墙时，请求会顺利抵达平台认证层并返回标准的 HTTP 401（缺少鉴权凭证）；反之若返回 403，则说明网络层已触发地区限制或边缘风控拦截。',
+    q: '为什么探测 api.anthropic.com 返回 401 属于正常到达认证层？',
+    a: '因为我们在浏览器端发送的是不带任何 API Key 的公开只读请求。当出口网络顺利抵达接口鉴权层时，服务会返回标准的 HTTP 401（缺少鉴权凭证），仅说明本次探测已到达鉴权层；若返回 403，则仅说明本次请求在边缘或策略层被拒绝，不能直接等同于整个 ASN 被永久封锁。',
   },
   {
     q: 'Claude 封号前，IP 与环境通常有哪些高危信号？',
@@ -98,7 +98,7 @@ const CLAUDE_FAQS: FaqEntry[] = [
   },
   {
     q: '怎么看我的出口 IP 是原生家宽还是机房广播 IP？',
-    a: '在页面结果区与明细中，我们结合 ipverse、origin-asn、detect-radar 等离线数据集判定家宽（ISP/住宅）与机房（Hosting）属性，并通过五大 RIR delegated 登记文件对比登记国与地理定位国是否一致来识别跨区广播段。你也可以随时回到 IP 纯净度检测首页查看完整的六档纯净度账单。',
+    a: '在页面结果区与明细中，我们结合 ipverse、origin-asn、detect-radar 等离线数据集与经正向回验的 PTR 记录，区分能确认家庭接入的住宅宽带（并非所有运营商 ISP 段都是家宽）、未确认家宽的运营商网段、纯骨干网与机房（Hosting）属性，并通过五大 RIR delegated 登记文件对比登记国与地理定位国是否一致来识别跨区广播段。你也可以随时回到 IP 纯净度检测首页查看完整的六档纯净度账单。',
   },
   {
     q: 'Claude IP 检测拿了高分，就能保证一定不触发验证或封号吗？',
@@ -144,7 +144,7 @@ const CLAUDE_JSON_LD: Record<string, unknown> = {
       featureList: [
         'Claude 4 核心域名出口与耗时实测',
         'api.anthropic.com 认证层 401/403 网络探测',
-        '9 维综合环境核查与 5 档风控等级（ai-v1.0）',
+        '9 维综合环境核查与 5 档风控等级',
         '网页 vs Claude Code 终端出口只读联动对比',
         'DNS / WebRTC / IPv6 传输泄露与 7 日稳定性核验',
       ],
@@ -206,8 +206,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
           一次可靠的 <strong style={{ color: 'var(--ink-primary)' }}>Claude IP 检测</strong>
           （也常搜作 <strong style={{ color: 'var(--ink-primary)' }}>Claude AI IP 风险检测</strong>{' '}
           或 <strong style={{ color: 'var(--ink-primary)' }}>Claude 环境检测</strong>
-          ），绝不只是把出口 IP 拿去查一次静态国家表。IPQC 基于公开透明的{' '}
-          <code className="font-mono-qc">ai-v1.0</code> 模型，针对 Anthropic 的访问链路同步核查{' '}
+          ），绝不只是把出口 IP 拿去查一次静态国家表。IPQC 基于公开透明的评分规则，针对 Anthropic 的访问链路同步核查{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>4 个核心域名真实响应与耗时</strong>、
           <strong style={{ color: 'var(--ink-primary)' }}>9 维浏览器与传输环境</strong>，并输出
           0–100 综合环境分与 5 档风控等级（每笔扣分均可前往{' '}
@@ -235,7 +234,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
               同样显示为「美国」的 Claude IP，在风控层面的稳定性差距极大。第一看
               <strong style={{ color: 'var(--ink-primary)' }}>网络类型</strong>
-              ：家庭住宅宽带（ISP/家宽）在 ASN
+              ：确认为家庭住宅接入的宽带（而非泛泛所有运营商网段）在 ASN
               和用户画像上更贴近真实个人设备，而公共云数据中心（机房 IP）即使自身纯净度达到
               80+ 分，由于 ASN 特征明显且容易被多人复用，仍然更容易触发额外校验；第二看
               <strong style={{ color: 'var(--ink-primary)' }}>原生与广播</strong>
@@ -266,8 +265,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
                 <strong style={{ color: 'var(--ink-primary)' }}>
                   命中公开黑名单、Tor 或商业 VPN 共享出口
                 </strong>
-                ：属于 <code className="font-mono-qc">ai-v1.0</code> 中的硬封顶（Hard
-                Cap）项，极易直接触发边缘 403 拒绝；
+                ：属于公开规则中的硬封顶（Hard Cap）项，更容易在边缘层触发 403 拒绝或高强度人机验证；
               </li>
               <li>
                 <strong style={{ color: 'var(--ink-primary)' }}>多域名与多路径出口分裂</strong>
@@ -316,7 +314,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
               秒内即可把浏览器出口 IP 与终端出口 IP 并排比对，并实时重新参与上方 9
               维综合环境分计算；同时附带一条直接探测{' '}
               <code className="font-mono-qc">api.anthropic.com</code>{' '}
-              认证层的只读命令（返回 401 代表到达认证层，403 代表网络层受限）。
+              认证层的只读命令（返回 401 仅说明本次请求已到达鉴权层，403 仅说明本次请求在边缘或策略层被拒绝，不直接等同于整个 ASN 受限）。
             </p>
           </article>
 
@@ -325,11 +323,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
               我的环境会被识别成中国用户吗？中文系统与分流识别边界
             </h3>
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
-              针对常见的{' '}
-              <strong style={{ color: 'var(--ink-primary)' }}>Claude 中国人检测</strong>{' '}
-              自查担忧，需要把「真泄露风险」与「正常双语使用习惯」拆开看。大量海外华人与双语开发者日常同样使用简体中文系统与浏览器界面，因此
-              IPQC 的 <code className="font-mono-qc">ai-v1.0</code>{' '}
-              模型对中文语言、本地时区偏差以及国内域名直连造成的国内 STUN 分流保持克制——国内 STUN
+              大量海外华人与双语开发者日常同样使用简体中文系统与浏览器界面，因此 IPQC 的公开风控规则对中文语言、本地时区偏差以及国内域名直连造成的国内 STUN 分流保持克制——国内 STUN
               分流仅作客观提示（0 扣分），系统语言与时区差异设有严格扣分上限且绝不触发高危红牌。真正需要优先修复的，是受限地区出口、黑名单或高污染机房
               IP、海外 STUN 暴露真实地址、DNS 泄露，以及系统时钟偏差或浏览器自动化指纹矛盾。
             </p>

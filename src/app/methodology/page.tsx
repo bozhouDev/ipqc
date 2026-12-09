@@ -6,7 +6,6 @@ import { JsonLd } from '@/components/seo/JsonLd';
 import { SAMPLE_IP_PRESETS, getTierMeta } from '@/components/ui/theme-tokens';
 import {
   AI_RISK_DISCLAIMER,
-  AI_RISK_MODEL_VERSION,
   AI_RISK_RULE_GROUPS,
   AI_RISK_TIERS,
   type AiRiskColorToken,
@@ -14,7 +13,6 @@ import {
 import {
   SCORING_CONSTANTS,
   SCORING_DATA_SOURCES,
-  SCORING_MODEL_VERSION,
   SCORING_RULES_TABLE,
   SCORING_TIERS,
   type ScoringRuleGroup,
@@ -33,7 +31,7 @@ const AI_COLOR_TOKEN_STYLE: Record<
 
 const PAGE_TITLE = '公开评分方法与数据源说明';
 const PAGE_DESCRIPTION =
-  '完整公开 IPQC IP 纯净度评分模型 v1.4 与 AI 环境评估 ai-v1.0：加权扣分细则、硬上限封顶规则、证据不足不出分原则、原生/广播判定及开源数据许可。';
+  '完整公开 IPQC IP 纯净度评分规则与 AI 环境风控评估模型：加权扣分细则、硬上限封顶规则、证据不足不出分原则、原生/广播判定及开源数据许可。';
 
 export const metadata: Metadata = {
   title: PAGE_TITLE,
@@ -162,7 +160,7 @@ const GROUP_SECTIONS: Array<{
   {
     group: 'exemption',
     title: '误报豁免机制',
-    subtitle: '针对合规隐私中继、全球 Anycast 与住宅/移动接入网段单家邮件策略列表的透明豁免规则',
+    subtitle: '仅接入网（住宅家宽、移动蜂窝、未确认家宽）命中单家邮件策略类名单时豁免；攻击/扫描类名单与骨干网、机房均不豁免',
   },
 ];
 
@@ -194,7 +192,7 @@ export default function MethodologyPage() {
             className="font-mono-qc mb-1.5 text-[11px] font-semibold tracking-[0.06em] uppercase"
             style={{ color: 'var(--ink-muted)' }}
           >
-            TRANSPARENT SCORING METHODOLOGY · {SCORING_MODEL_VERSION.toUpperCase()}
+            TRANSPARENT SCORING METHODOLOGY
           </div>
           <h1 className="font-serif-qc m-0 text-[24px] leading-[1.25] font-bold sm:text-[28px]">
             公开评分方法与数据源说明
@@ -203,9 +201,7 @@ export default function MethodologyPage() {
             className="m-0 mt-2 text-[13.5px] leading-[1.72]"
             style={{ color: 'var(--ink-secondary)' }}
           >
-            IPQC 不做黑盒打分、不放代理广告、不给任何商家网段开白名单。本页所有分档、扣分与硬上限直接由线上评分引擎的同一份元数据文件（
-            <code className="font-mono-qc text-[12px]">{SCORING_MODEL_VERSION}</code>
-            ）实时渲染，保证公开文档与代码执行 100% 一致。
+            IPQC 不做黑盒打分、不放代理广告、不给任何商家网段开白名单。本页所有分档、扣分与硬上限直接由线上评分引擎的同一份规则元数据实时渲染，保证公开文档与代码执行 100% 一致。
           </p>
         </div>
 
@@ -319,7 +315,7 @@ export default function MethodologyPage() {
               style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
             >
               <h2 className="font-serif-qc m-0 text-[18px] font-bold">
-                三、全量扣分、硬上限与豁免规则（{SCORING_MODEL_VERSION}）
+                三、全量扣分、硬上限与豁免规则
               </h2>
               <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                 共 {SCORING_RULES_TABLE.length} 条公开规则 · 与引擎同源
@@ -436,7 +432,7 @@ export default function MethodologyPage() {
                 </p>
               </div>
               <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                模型 {AI_RISK_MODEL_VERSION} · 与代码同源
+                公开风控规则 · 与代码同源
               </span>
             </div>
 

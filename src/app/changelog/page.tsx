@@ -10,7 +10,7 @@ const PAGE_DESCRIPTION =
 export const metadata: Metadata = {
   title: PAGE_TITLE,
   description: PAGE_DESCRIPTION,
-  keywords: ['ipqc更新日志', 'ip纯净度规则迭代', 'ip检测版本历史', '评分模型v1.4', '评分模型v1.3', 'ipqc'],
+  keywords: ['ipqc更新日志', 'ip纯净度规则迭代', 'ip检测规则历史', 'ip检测校准日志', 'ipqc'],
   alternates: {
     canonical: '/changelog',
   },
@@ -82,19 +82,33 @@ const CHANGELOG_JSON_LD: Record<string, unknown> = {
 
 const RELEASES = [
   {
-    version: 'v1.4',
+    id: '2026-12-09-evidence-gate',
     date: '2026-12-09',
-    tag: '骨干识别与误报校准',
-    summary: '独立识别纯骨干转接/批发 ASN 为「骨干网 · 非家宽」，收窄住宅关键字误匹配与 DNSBL 单命中豁免范围，并支持跨版本历史提示。',
+    tag: '家宽实证分级与反向解析校验',
+    summary:
+      '缺少家庭接入实证的运营商网段启用「运营商网络 · 未确认家宽」（-4 分），接入 Cloudflare DoH PTR 正向回验与运营商域名归属表，并将判定依据与流程图升级为页面直显 HTML。',
     changes: [
-      '新增 16 个逐个核实的纯骨干/批发/IXP ASN 名单（AS2914 NTT America、AS3356 Level 3、AS174 Cogent、AS6461 Zayo、AS3257 GTT、AS1299 Arelion 等），归类为「骨干网 · 非家宽」（扣 15 分，替代商业宽带扣分），不再因 ipverse 标注 cat=isp 或机构名关键字误判为住宅家宽，同时保留 AS701/AS3320/AS7018/AS2856 等混合家宽运营商的住宅白名单。',
-      '调整分类优先级为「具体 IP/云段/Relay/VPN/已知移动或机房 ASN > 骨干名单 > 住宅白名单 > ipverse 类别 > 机构关键字」，并从住宅关键字中移除泛化词 NTT、BROADBAND、CABLE、FIBER、TELECOM，消除对商业专线与托管机房的误判。',
-      '实时 DNSBL 单命中豁免严格限定为住宅/移动接入网段且命中邮件策略类名单（Barracuda / SpamCop / UCEPROTECT L1 / S5H）；攻击/扫描类名单（如 Blocklist.de）与骨干网/机房均不豁免。',
-      '本地历史记录保存评分模型版本（modelVersion），在对比 v1.3 与 v1.4 等跨版本检测结果时明确提示「评分规则已更新」。',
+      '新增「运营商网络 · 未确认家宽」分类（纯净度 -4 分，干净时 96 分；AI 平台风控按中性 0 扣分），仅当命中已核实家宽白名单、ipverse 标注 access_provider 或通过正向 A/AAAA 回验的运营商住宅 PTR 域名时才标记为「住宅家宽」。',
+      '新增独立 Cloudflare DoH PTR 反向解析与正向 A/AAAA 回验（按完整单 IP 键缓存，不复用 /64 风险缓存），配合经核实的运营商域名归属后缀表，拦截基础设施/路由前缀与孤立片段词，且骨干转接 ASN 永不升级为家宽。',
+      '将网络类型判定依据与 PTR 状态直接呈现在结果事实表、CLI 文本及 Markdown 导出卡片中（默认隐私打码开启时同步脱敏 PTR 宿主前缀，防止反向还原 IP）。',
+      '全站静态页与导出结果不再对外展示内部规则版本号（更新均按日期记录），本地历史对比跨规则迭代时统一提示「评分规则已更新」；首页与 /claude 流程图升级为响应式服务端 HTML 组件。',
     ],
   },
   {
-    version: 'v1.3',
+    id: '2026-12-09-backbone-dnsbl',
+    date: '2026-12-09',
+    tag: '骨干识别与误报校准',
+    summary:
+      '独立识别纯骨干转接/批发 ASN 为「骨干网 · 非家宽」，收窄住宅关键字误匹配与 DNSBL 单命中豁免范围，并完善本地历史跨规则对比提示。',
+    changes: [
+      '新增逐个核实的纯骨干/批发/IXP ASN 名单（AS2914 NTT America、AS3356 Level 3、AS174 Cogent、AS6461 Zayo、AS3257 GTT、AS1299 Arelion 等），归类为「骨干网 · 非家宽」（扣 15 分，替代商业宽带扣分），不再因 ipverse 标注 cat=isp 或机构名关键字误判为住宅家宽，同时保留 AS701/AS3320/AS7018/AS2856 等混合家宽运营商的住宅白名单。',
+      '调整分类优先级为「具体 IP/云段/Relay/VPN/已知移动或机房 ASN > 骨干名单 > 住宅白名单 > ipverse 类别 > 机构关键字」，并从住宅关键字中移除泛化词 NTT、BROADBAND、CABLE、FIBER、TELECOM，消除对商业专线与托管机房的误判。',
+      '实时 DNSBL 单命中豁免严格限定为接入网段（住宅家宽、移动蜂窝、未确认家宽）且命中邮件策略类名单（Barracuda / SpamCop / UCEPROTECT L1 / S5H）；攻击/扫描类名单（如 Blocklist.de）与骨干网/机房均不豁免。',
+      '同段邻居文案去除「/254」伪精度分母，统一改为「同 /24 有 X 个地址被标记」；CLI Markdown 复制命令保留指定查询的 ?ip= 参数，并修复完整报告请求失败时的前端竞态。',
+    ],
+  },
+  {
+    id: '2026-12-09-rules-calibration',
     date: '2026-12-09',
     tag: '规则与口径校准',
     summary: '减少误报与过度告警，让纯净度分值、多库归属与平台网络层结论严格对齐实测证据。',
@@ -108,9 +122,9 @@ const RELEASES = [
     ],
   },
   {
-    version: 'v1.0',
+    id: '2026-12-09-initial-launch',
     date: '2026-12-09',
-    tag: '初始版本',
+    tag: '初始上线',
     summary: 'IPQC 中文 IP 纯净度检测站上线，无广告、免验证、公开扣分账单。',
     changes: [
       '接入 DB-IP Lite、origin-asn、ipverse、五大 RIR delegated、stamparm/ipsum、bitwire、Spamhaus DROP、SecOps Tor、Joe12387 VPN 与 Apple Private Relay 离线索引，配合实时 DNSBL 与多库地理交叉核验。',
@@ -154,7 +168,7 @@ export default function ChangelogPage() {
 
         <div className="space-y-4">
           {RELEASES.map((rel) => (
-            <article key={rel.version} className="panel-surface overflow-hidden">
+            <article key={rel.id} className="panel-surface overflow-hidden">
               <div
                 className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
                 style={{
@@ -163,7 +177,12 @@ export default function ChangelogPage() {
                 }}
               >
                 <div className="flex items-center gap-2.5">
-                  <span className="font-mono-qc text-[15px] font-bold">{rel.version}</span>
+                  <time
+                    className="font-mono-qc text-[14px] font-bold"
+                    style={{ color: 'var(--ink-primary)' }}
+                  >
+                    {rel.date}
+                  </time>
                   <span
                     className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                     style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
@@ -171,9 +190,6 @@ export default function ChangelogPage() {
                     {rel.tag}
                   </span>
                 </div>
-                <time className="font-mono-qc text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                  {rel.date}
-                </time>
               </div>
               <div className="p-5">
                 <p
