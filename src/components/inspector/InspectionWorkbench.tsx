@@ -320,7 +320,7 @@ export function InspectionWorkbench({
       tone:
         report.ipType === 'residential' || report.ipType === 'mobile'
           ? 'ok'
-          : report.ipType === 'datacenter'
+          : report.ipType === 'datacenter' || report.ipTypeReasonCode === 'backbone_transit'
             ? 'warn'
             : 'neutral',
       hint: [report.flags.cloudProvider, report.ipTypeSource].filter(Boolean).join(' · '),

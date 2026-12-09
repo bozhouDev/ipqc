@@ -154,7 +154,7 @@ describe('backbone transit ASN rules (deterministic)', () => {
     'classifies all 16 verified pure backbone/IXP ASNs including AS$asn ($org) as backbone_transit',
     ({ asn, org, country }) => {
       const report = evaluateIpReport({
-        parsed: parseIp('198.51.100.10')!,
+        parsed: parseIp('12.34.56.10')!,
         offline: makeOffline({
           asn: {
             asn,
@@ -172,7 +172,7 @@ describe('backbone transit ASN rules (deterministic)', () => {
           geo: { countryCode: country, region: null, city: null, source: 'DB-IP Lite' },
           secondaryGeoCountry: country,
           registeredCountry: country,
-          neighbor24: { cidr24: '198.51.100.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+          neighbor24: { cidr24: '12.34.56.0/24', flaggedCount: 0, highConfidenceCount: 0 },
         }),
       }) as ReportWithReasonCode;
 
@@ -192,7 +192,7 @@ describe('backbone transit ASN rules (deterministic)', () => {
     'does NOT treat mixed residential-access ASN AS$asn ($org) as backbone_transit',
     ({ asn, org, country }) => {
       const report = evaluateIpReport({
-        parsed: parseIp('198.51.100.20')!,
+        parsed: parseIp('12.34.56.20')!,
         offline: makeOffline({
           asn: {
             asn,
@@ -210,7 +210,7 @@ describe('backbone transit ASN rules (deterministic)', () => {
           geo: { countryCode: country, region: null, city: null, source: 'DB-IP Lite' },
           secondaryGeoCountry: country,
           registeredCountry: country,
-          neighbor24: { cidr24: '198.51.100.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+          neighbor24: { cidr24: '12.34.56.0/24', flaggedCount: 0, highConfidenceCount: 0 },
         }),
       }) as ReportWithReasonCode;
 
@@ -312,7 +312,7 @@ describe('RESIDENTIAL_ISP_KEYWORDS narrowing (both direct & hosting-suppression 
     'does NOT classify offline org "$org" as residential (expected: $expectedType)',
     ({ org, expectedType }) => {
       const report = evaluateIpReport({
-        parsed: parseIp('198.51.100.50')!,
+        parsed: parseIp('12.34.56.50')!,
         offline: makeOffline({
           asn: {
             asn: 64500,
@@ -327,7 +327,7 @@ describe('RESIDENTIAL_ISP_KEYWORDS narrowing (both direct & hosting-suppression 
             totalIpv4: 65536,
             inAsnDrop: false,
           },
-          neighbor24: { cidr24: '198.51.100.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+          neighbor24: { cidr24: '12.34.56.0/24', flaggedCount: 0, highConfidenceCount: 0 },
         }),
       });
 
@@ -341,7 +341,7 @@ describe('RESIDENTIAL_ISP_KEYWORDS narrowing (both direct & hosting-suppression 
     'does NOT classify online.org "$org" as residential when offline org is null (expected: $expectedType)',
     ({ org, expectedType }) => {
       const report = evaluateIpReport({
-        parsed: parseIp('198.51.100.51')!,
+        parsed: parseIp('12.34.56.51')!,
         offline: makeOffline({
           asn: {
             asn: 64500,
@@ -356,7 +356,7 @@ describe('RESIDENTIAL_ISP_KEYWORDS narrowing (both direct & hosting-suppression 
             totalIpv4: 65536,
             inAsnDrop: false,
           },
-          neighbor24: { cidr24: '198.51.100.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+          neighbor24: { cidr24: '12.34.56.0/24', flaggedCount: 0, highConfidenceCount: 0 },
         }),
         online: {
           source: 'ipwho.is',
@@ -376,7 +376,7 @@ describe('RESIDENTIAL_ISP_KEYWORDS narrowing (both direct & hosting-suppression 
     'keeps exact residential ISP keyword match for "%s"',
     (org) => {
       const report = evaluateIpReport({
-        parsed: parseIp('198.51.100.52')!,
+        parsed: parseIp('12.34.56.52')!,
         offline: makeOffline({
           asn: {
             asn: 64501,
@@ -391,7 +391,7 @@ describe('RESIDENTIAL_ISP_KEYWORDS narrowing (both direct & hosting-suppression 
             totalIpv4: 65536,
             inAsnDrop: false,
           },
-          neighbor24: { cidr24: '198.51.100.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+          neighbor24: { cidr24: '12.34.56.0/24', flaggedCount: 0, highConfidenceCount: 0 },
         }),
       });
 

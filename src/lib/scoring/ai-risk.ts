@@ -593,6 +593,32 @@ export function evaluateAiEnvironmentRisk(
         whenToCare: '日常使用遇到频繁验证码或高价值账号长期驻留场景。',
         howToVerify: '观察近期出口稳定性记录，确认无频繁跳变，或更换住宅/ISP 出口后复测。',
       });
+    } else if (effectiveIpReport.ipTypeReasonCode === 'backbone_transit') {
+      const provider = effectiveIpReport.asn.org ?? '骨干转接网络';
+      pushFactor(
+        {
+          id: 'backbone_transit',
+          category: 'ip',
+          label: `骨干转接网络（${provider}）`,
+          severity: 'medium',
+          detail: `当前出口未命中黑名单，但归属于纯骨干转接网络（${provider}），非自然住宅宽带，在 ${platformName} 上较住宅家宽更易触发额外人机校验。`,
+        },
+        w.datacenterClean,
+        `骨干转接网络属性，上限 ≤ ${w.datacenterClean.cap}`,
+      );
+      if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
+      ipIssues.push(`骨干转接网络（${provider}）`);
+      rawActions.push({
+        id: 'ai_backbone_transit',
+        severity: 'medium',
+        category: 'ip',
+        title: `出口归属于骨干转接网络（${provider}）`,
+        action: '骨干转接网段虽未命中恶意黑名单，但建议保持出口 IP 长期稳定不频繁切换；若反复遇到人机验证，可评估更换住宅/ISP 接入出口。',
+        detail: `骨干转接网络在 ${platformName} 侧带有非住宅基础风控权重，且对高频切换出口更为敏感。`,
+        observed: `当前出口识别为骨干转接网络（${provider}），综合分上限 ≤ ${w.datacenterClean.cap}。`,
+        whenToCare: '日常使用遇到频繁验证码或高价值账号长期驻留场景。',
+        howToVerify: '观察近期出口稳定性记录，确认无频繁跳变，或更换住宅/ISP 接入出口后复测。',
+      });
     } else if (f.isRelay) {
       pushFactor(
         {

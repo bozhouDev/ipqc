@@ -1,8 +1,10 @@
 import {
+  getBackboneTransitAsn,
   IP_TYPE_LABELS,
   KNOWN_ASNS,
   mapIpverseCategoryToType,
   matchAsnOrgKeywords,
+  resolveIpTypeLabel,
 } from '@/lib/datasets/asn-classify';
 import { countryCodeToZh, type ParsedIp } from '@/lib/datasets/ip-utils';
 import type { OfflineLookupResult } from '@/lib/datasets/store';
@@ -21,6 +23,7 @@ import type {
   IpDataFreshness,
   IpReport,
   IpType,
+  IpTypeReasonCode,
   NativeCheck,
   NeighborPollution,
   RiskFlags,
@@ -255,6 +258,8 @@ function mapBreakdownItemToConciseTag(
       return { group: 'network_type', tag: '苹果私密转发', specificity: 25 };
     case 'mobile_cgnat':
       return { group: 'network_type', tag: '移动蜂窝共享', specificity: 20 };
+    case 'backbone_transit':
+      return { group: 'network_type', tag: '骨干网非家宽', specificity: 22 };
     case 'org_network':
       return { group: 'network_type', tag: shortIpTypeTag(ipType), specificity: 15 };
 
@@ -657,71 +662,97 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
 
   const ipverseType = mapIpverseCategoryToType(offline.asn.category);
   const onlineCompanyType = mapIpverseCategoryToType(online?.companyType);
+  const backboneTransit = getBackboneTransitAsn(asnNum);
 
   let ipType: IpType = 'unknown';
+  let ipTypeReasonCode: IpTypeReasonCode = 'unknown';
   let ipTypeSource = '综合推断';
 
-  const isKnownMobile =
-    !isRelay &&
-    (Boolean(online?.isMobile) ||
-      knownAsn?.kind === 'mobile' ||
-      (kw.isMobile && ipverseType !== 'datacenter' && !offline.cloud.isDatacenter));
+  const isConfirmedMobile =
+    !isRelay && (Boolean(online?.isMobile) || knownAsn?.kind === 'mobile');
 
-  const isKnownDatacenter =
+  const isConfirmedDatacenter =
     !isRelay &&
     (Boolean(online?.isDatacenter) ||
       offline.cloud.isDatacenter ||
+      isOfflineVpn ||
       ipverseType === 'datacenter' ||
       onlineCompanyType === 'datacenter' ||
       knownAsn?.kind === 'cloud' ||
       knownAsn?.kind === 'vps_dirty' ||
       knownAsn?.kind === 'cdn' ||
-      knownAsn?.kind === 'vpn' ||
-      (kw.isHosting && !kw.isResidentialIsp && ipverseType !== 'residential'));
+      knownAsn?.kind === 'vpn');
 
   if (isRelay) {
     ipType = 'business';
+    ipTypeReasonCode = 'apple_private_relay';
     ipTypeSource = 'Apple Private Relay 官方出口段';
-  } else if (isKnownMobile) {
+  } else if (isConfirmedMobile) {
     ipType = 'mobile';
-    ipTypeSource = online?.isMobile
-      ? online.source
-      : knownAsn?.kind === 'mobile'
-        ? '已知移动运营商 ASN'
-        : 'ASN 机构特征';
-  } else if (isKnownDatacenter) {
+    ipTypeReasonCode = 'known_mobile';
+    ipTypeSource = online?.isMobile ? online.source : '已知移动运营商 ASN';
+  } else if (isConfirmedDatacenter) {
     ipType = 'datacenter';
+    ipTypeReasonCode =
+      !online?.isDatacenter &&
+      !offline.cloud.isDatacenter &&
+      !isOfflineVpn &&
+      !knownAsn &&
+      (ipverseType === 'datacenter' || onlineCompanyType === 'datacenter')
+        ? 'ipverse_category'
+        : 'known_datacenter';
     ipTypeSource = online?.isDatacenter
       ? `${online.source}${offline.cloud.matched ? ' + 离线云段库' : ''}`
       : offline.cloud.matched
         ? '离线云厂商/机房库 (detect-radar / rezmoss)'
-        : ipverseType === 'datacenter'
+        : ipverseType === 'datacenter' || onlineCompanyType === 'datacenter'
           ? 'ipverse/as-metadata'
           : 'ASN 机房特征库';
+  } else if (backboneTransit) {
+    ipType = 'business';
+    ipTypeReasonCode = 'backbone_transit';
+    ipTypeSource = `骨干转接网络 ASN 库 (${backboneTransit.source})`;
+  } else if (knownAsn?.kind === 'residential') {
+    ipType = 'residential';
+    ipTypeReasonCode = 'known_residential_whitelist';
+    ipTypeSource = '已知宽带运营商 ASN';
   } else if (ipverseType === 'education' || onlineCompanyType === 'education') {
     ipType = 'education';
+    ipTypeReasonCode = 'ipverse_category';
     ipTypeSource = 'ipverse/as-metadata';
   } else if (ipverseType === 'government' || onlineCompanyType === 'government') {
     ipType = 'government';
+    ipTypeReasonCode = 'ipverse_category';
     ipTypeSource = 'ipverse/as-metadata';
-  } else if (
-    ipverseType === 'residential' ||
-    onlineCompanyType === 'residential' ||
-    knownAsn?.kind === 'residential' ||
-    kw.isResidentialIsp
-  ) {
+  } else if (ipverseType === 'mobile' || onlineCompanyType === 'mobile') {
+    ipType = 'mobile';
+    ipTypeReasonCode = 'ipverse_category';
+    ipTypeSource = ipverseType === 'mobile' ? 'ipverse/as-metadata' : online?.source || '在线源';
+  } else if (kw.isMobile && ipverseType !== 'datacenter' && !offline.cloud.isDatacenter) {
+    ipType = 'mobile';
+    ipTypeReasonCode = 'asn_keyword';
+    ipTypeSource = 'ASN 机构特征';
+  } else if (ipverseType === 'residential' || onlineCompanyType === 'residential') {
     ipType = 'residential';
+    ipTypeReasonCode = 'ipverse_category';
     ipTypeSource =
-      ipverseType === 'residential'
-        ? 'ipverse/as-metadata (ISP)'
-        : onlineCompanyType === 'residential'
-          ? online?.source || '在线源'
-          : '已知宽带运营商 ASN';
+      ipverseType === 'residential' ? 'ipverse/as-metadata (ISP)' : online?.source || '在线源';
+  } else if (kw.isHosting && !kw.isResidentialIsp) {
+    ipType = 'datacenter';
+    ipTypeReasonCode = 'asn_keyword';
+    ipTypeSource = 'ASN 机房特征库';
   } else if (ipverseType === 'business' || onlineCompanyType === 'business') {
     ipType = 'business';
+    ipTypeReasonCode = 'ipverse_category';
     ipTypeSource = 'ipverse/as-metadata';
+  } else if (kw.isResidentialIsp) {
+    ipType = 'residential';
+    ipTypeReasonCode = 'asn_keyword';
+    ipTypeSource = 'ASN 机构特征';
   }
 
+  const ipTypeLabel = resolveIpTypeLabel(ipType, ipTypeReasonCode);
+  const isBackboneTransit = ipTypeReasonCode === 'backbone_transit';
   const isDatacenter = ipType === 'datacenter';
   const isMobile = ipType === 'mobile';
   const isResidentialOrMobile = ipType === 'residential' || ipType === 'mobile';
@@ -1213,6 +1244,17 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         severity: 'info',
         category: 'type',
       });
+    } else if (isBackboneTransit) {
+      addItem({
+        id: 'backbone_transit',
+        label: `骨干转接 / 批发网络（${backboneTransit?.provider ?? asnOrg ?? `AS${asnNum}`}）`,
+        reason:
+          '所属 ASN 属于纯骨干转接或互联网交换中心（非家庭宽带接入段），按骨干网络属性扣分并替代常规商业宽带扣分。',
+        delta: C.backboneTransit.delta,
+        source: ipTypeSource,
+        severity: 'low',
+        category: 'type',
+      });
     } else if (ipType === 'business' || ipType === 'education' || ipType === 'government') {
       addItem({
         id: 'org_network',
@@ -1419,33 +1461,38 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     {
       id: 'sig-type',
       name: 'IP 网络类型',
-      status: isRelay
-        ? 'notice'
-        : ipType === 'residential' || ipType === 'mobile'
-          ? 'clean'
-          : ipType === 'datacenter'
-            ? isDirtyVps
-              ? 'risk'
-              : 'notice'
-            : 'unknown',
+      status:
+        isRelay || isBackboneTransit
+          ? 'notice'
+          : ipType === 'residential' || ipType === 'mobile'
+            ? 'clean'
+            : ipType === 'datacenter'
+              ? isDirtyVps
+                ? 'risk'
+                : 'notice'
+              : 'unknown',
       value: isRelay
         ? '隐私中继 · Apple iCloud Private Relay'
         : isAnycastInfra
           ? `Anycast 基础设施 · ${cloudProvider ?? asnOrg ?? 'CDN/DNS'}`
-          : cloudProvider && isDatacenter
-            ? `${IP_TYPE_LABELS[ipType]} · ${cloudProvider}`
-            : IP_TYPE_LABELS[ipType],
+          : isBackboneTransit
+            ? '骨干网 · 非家宽'
+            : cloudProvider && isDatacenter
+              ? `${ipTypeLabel} · ${cloudProvider}`
+              : ipTypeLabel,
       reason: isRelay
         ? '命中 Apple 官方 iCloud Private Relay 出口段，属于合规隐私中继，已豁免机房/代理重扣。'
-        : ipType === 'residential'
-          ? '归属于常规宽带运营商（ISP），属于自然用户出口类型。'
-          : ipType === 'mobile'
-            ? '归属于移动蜂窝运营商，常见为 CGNAT 多人共享出口。'
-            : ipType === 'datacenter'
-              ? isDirtyVps
-                ? `属于高频 VPS/公共代理机房段（${cloudProvider ?? asnOrg ?? 'Datacenter'}），风控敏感度高。`
-                : `属于云服务或数据中心网段（${cloudProvider ?? asnOrg ?? 'Datacenter'}），非住宅宽带。`
-              : `当前归类为${IP_TYPE_LABELS[ipType]}。`,
+        : isBackboneTransit
+          ? `归属于纯骨干转接/批发传输网络（${backboneTransit?.provider ?? asnOrg ?? `AS${asnNum}`}），不直接提供家庭宽带接入。`
+          : ipType === 'residential'
+            ? '归属于常规宽带运营商（ISP），属于自然用户出口类型。'
+            : ipType === 'mobile'
+              ? '归属于移动蜂窝运营商，常见为 CGNAT 多人共享出口。'
+              : ipType === 'datacenter'
+                ? isDirtyVps
+                  ? `属于高频 VPS/公共代理机房段（${cloudProvider ?? asnOrg ?? 'Datacenter'}），风控敏感度高。`
+                  : `属于云服务或数据中心网段（${cloudProvider ?? asnOrg ?? 'Datacenter'}），非住宅宽带。`
+                : `当前归类为${ipTypeLabel}。`,
       source: ipTypeSource,
       category: 'type',
       severity:
@@ -1453,7 +1500,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
           ? isDirtyVps
             ? 'medium'
             : 'low'
-          : 'info',
+          : isBackboneTransit
+            ? 'low'
+            : 'info',
     },
     {
       id: 'sig-native',
@@ -1633,7 +1682,8 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     dataFreshness,
     score: scoreSummary,
     ipType,
-    ipTypeLabel: IP_TYPE_LABELS[ipType],
+    ipTypeLabel,
+    ipTypeReasonCode,
     ipTypeSource,
     asn: asnInfo,
     geo,

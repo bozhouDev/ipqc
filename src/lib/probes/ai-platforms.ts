@@ -207,6 +207,12 @@ export function classifyNetworkAndEnvRiskReasons(
           ? `属于数据中心/机房段（${f.cloudProvider}）`
           : '属于数据中心/机房段',
       );
+    } else if (report.ipTypeReasonCode === 'backbone_transit') {
+      datacenterOnly.push(
+        report.asn.org
+          ? `属于骨干转接网络（${report.asn.org}）`
+          : '属于骨干转接网络',
+      );
     }
   }
 

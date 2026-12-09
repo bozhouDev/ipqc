@@ -56,9 +56,23 @@ export type IpTypeLabel =
   | '移动蜂窝'
   | '数据中心/机房'
   | '商业宽带'
+  | '骨干网 · 非家宽'
   | '教育机构'
   | '政府机构'
   | '未知类型';
+
+export type IpTypeReasonCode =
+  | 'apple_private_relay'
+  | 'backbone_transit'
+  | 'known_mobile'
+  | 'known_datacenter'
+  | 'known_residential_whitelist'
+  | 'isp_access_provider'
+  | 'ptr_verified_residential'
+  | 'isp_unverified'
+  | 'ipverse_category'
+  | 'asn_keyword'
+  | 'unknown';
 
 export type NativeStatus = 'native' | 'broadcast' | 'unknown';
 
@@ -250,6 +264,7 @@ export interface IpReport {
   score: ScoreSummary;
   ipType: IpType;
   ipTypeLabel: IpTypeLabel;
+  ipTypeReasonCode?: IpTypeReasonCode;
   ipTypeSource: string;
   asn: AsnInfo;
   geo: GeoComparison;

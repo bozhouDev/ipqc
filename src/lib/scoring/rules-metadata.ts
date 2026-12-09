@@ -96,6 +96,10 @@ export const SCORING_CONSTANTS = {
     delta: -3,
   },
 
+  backboneTransit: {
+    delta: -15,
+  },
+
   neighbor24: {
     catastrophic: { minFlagged: 128, delta: -35, cap: 30 },
     heavy: { minFlagged: 64, minHigh: 25, delta: -26, cap: 42 },
@@ -501,6 +505,17 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     numericCap: null,
     source: '移动运营商 ASN 与特征库',
     reason: '蜂窝网络多位用户共享公网出口，纯净度高但偶有波动，仅作轻度扣分。',
+  },
+  {
+    id: 'backbone_transit',
+    group: 'type_origin',
+    signal: '纯骨干转接 / 批发传输 / IXP 网络（非住宅家宽）',
+    delta: `${C.backboneTransit.delta}`,
+    cap: '无硬上限（干净骨干约 85 分）',
+    numericDelta: C.backboneTransit.delta,
+    numericCap: null,
+    source: 'PeeringDB / CAIDA / IPQC 骨干 ASN 名单',
+    reason: '纯骨干转接或互联网交换中心不面向个人提供家宽接入，直接替代常规商业宽带扣分；不标为机房也不叠扣仅针对机房的污染项。',
   },
   {
     id: 'org_network',

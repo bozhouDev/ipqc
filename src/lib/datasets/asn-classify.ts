@@ -3,7 +3,56 @@
  * 结合 MIT 开源项目 harrisonwang/detect-radar 的公开 ASN 清单与关键字逻辑扩展整理。
  */
 
-import type { IpType } from '@/types/ipqc';
+import type { IpType, IpTypeLabel, IpTypeReasonCode } from '@/types/ipqc';
+
+export interface BackboneTransitAsnInfo {
+  provider: string;
+  source: string;
+  note: string;
+}
+
+/**
+ * 逐个核实的 16 个纯骨干转接 / 批发传输 / IXP ASN 名单：
+ * - 这些 ASN 在 ipverse 中常标注为 cat='isp' 且机构名含电信/运营商字样，但不面向个人住宅用户提供家庭宽带接入。
+ * - 已刻意移出 AS6830（Liberty Global，含大量欧洲家宽）、AS9304（HGC，含香港住宅宽带）与 AS20055（Wholesail/Ziply，含美国住宅光纤）。
+ * - 混合型 Tier-1 运营商 AS701（Verizon Business/FiOS）、AS3320（Deutsche Telekom）、AS7018（AT&T）与 AS2856（BT）
+ *   承载海量真实家宽接入，仍保留在下方 KNOWN_ASNS 住宅白名单中，仅对其具体云/VPN 出口网段按 IP 识别。
+ */
+export const BACKBONE_TRANSIT_ASNS: Record<number, BackboneTransitAsnInfo> = {
+  174: { provider: 'Cogent Communications', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  1299: { provider: 'Arelion (Telia Carrier)', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  2914: { provider: 'NTT America (GIN)', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  3257: { provider: 'GTT Communications', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  3356: { provider: 'Lumen / Level 3', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  3491: { provider: 'PCCW Global', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯国际骨干网络（不同于接入网 HKT AS4760）' },
+  3549: { provider: 'Level 3 (Global Crossing)', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  5511: { provider: 'Orange OpenTransit', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 国际纯骨干（不同于法国接入网 Orange AS3215）' },
+  6453: { provider: 'Tata Communications', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  6461: { provider: 'Zayo Bandwidth', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  6762: { provider: 'Telecom Italia Sparkle (Seabone)', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  12956: { provider: 'Telxius (Telefonica Global)', source: 'PeeringDB / CAIDA / ipverse', note: 'Tier-1 纯骨干转接网络' },
+  23764: { provider: 'China Telecom Global (CTGNet)', source: 'PeeringDB / CAIDA / ipverse', note: '国际批发骨干网络（不同于国内接入 AS4134）' },
+  1828: { provider: 'Unitas Global', source: 'PeeringDB / CAIDA / ipverse', note: '批发骨干与企业传输网络' },
+  30844: { provider: 'Liquid Intelligent Technologies', source: 'PeeringDB / CAIDA / ipverse', note: '跨区批发骨干传输网络' },
+  37704: { provider: 'TESPOK (KIXP Nairobi)', source: 'PeeringDB / CAIDA / ipverse', note: '互联网交换中心与纯骨干互联段' },
+};
+
+export function getBackboneTransitAsn(
+  asn: number | null | undefined,
+): BackboneTransitAsnInfo | null {
+  if (typeof asn !== 'number' || !Number.isFinite(asn)) return null;
+  return BACKBONE_TRANSIT_ASNS[asn] ?? null;
+}
+
+export function resolveIpTypeLabel(
+  ipType: IpType,
+  reasonCode?: IpTypeReasonCode | null,
+): IpTypeLabel {
+  if (reasonCode === 'backbone_transit') {
+    return '骨干网 · 非家宽';
+  }
+  return IP_TYPE_LABELS[ipType];
+}
 
 export interface KnownAsnInfo {
   provider: string;
@@ -268,7 +317,7 @@ export function mapIpverseCategoryToType(category: string | null | undefined): I
   return null;
 }
 
-export const IP_TYPE_LABELS: Record<IpType, import('@/types/ipqc').IpTypeLabel> = {
+export const IP_TYPE_LABELS: Record<IpType, IpTypeLabel> = {
   residential: '住宅家宽',
   mobile: '移动蜂窝',
   datacenter: '数据中心/机房',
