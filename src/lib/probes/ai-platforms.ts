@@ -22,6 +22,9 @@ import {
   type DnsLeakReport,
   type EnvironmentReport,
   type IpReport,
+  type PlatformDiagnostics,
+  type PlatformEndpointProbe,
+  type PlatformEndpointStatus,
   type PlatformEvidenceBasis,
   type PlatformId,
   type PlatformRiskTone,
@@ -241,28 +244,276 @@ export function collectNetworkAndEnvRiskReasons(context: RiskOverlayContext): st
 }
 
 // ============================================================================
+// 忠实展示标题 + 多域名排障诊断引擎（严禁标题比证据更吓人，绝不出现「能用」二字）
+// ============================================================================
+
+const SLOW_ENDPOINT_THRESHOLD_MS = 2500;
+
+function formatLatencyText(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms) || ms < 0) return '—';
+  const rounded = Math.round(ms);
+  if (rounded >= 1000) {
+    return `${(rounded / 1000).toFixed(2)}s`;
+  }
+  return `${rounded}ms`;
+}
+
+/**
+ * 忠实于实测证据的展示标题规则：
+ * - live-api pass: clean -> 接口已连通 · 地区放行 / datacenter-only -> 接口已连通 · 机房出口 / elevated-risk -> 接口已连通 · 出口高风险
+ * - 地区受限 -> 地区不支持
+ * - 接口未返回可读响应 / 403 原因未明 -> 测不到
+ * - ip-inferred: clean -> 地区可访问 / datacenter-only -> 地区可访问 · 机房段 / elevated-risk -> 出口有高危风险 / region-restricted -> 地区不支持 / unknown -> 暂无法推断
+ */
+export function resolvePlatformDisplayLabel(params: {
+  status: PlatformStatus;
+  evidenceBasis: PlatformEvidenceBasis;
+  apiProbeStatus: NonNullable<PlatformVerdict['apiProbeStatus']>;
+  riskTone: PlatformRiskTone;
+}): string {
+  const { status, evidenceBasis, apiProbeStatus, riskTone } = params;
+
+  if (status === 'unsupported' || riskTone === 'region-restricted') {
+    return '地区不支持';
+  }
+
+  if (evidenceBasis === 'ip-inferred') {
+    if (riskTone === 'clean') return '地区可访问';
+    if (riskTone === 'datacenter-only') return '地区可访问 · 机房段';
+    if (riskTone === 'elevated-risk') return '出口有高危风险';
+    if (riskTone === 'unknown' || status === 'unavailable') return '暂无法推断';
+  }
+
+  if (evidenceBasis === 'live-api' && apiProbeStatus === 'pass') {
+    if (riskTone === 'clean') return '接口已连通 · 地区放行';
+    if (riskTone === 'datacenter-only') return '接口已连通 · 机房出口';
+    if (riskTone === 'elevated-risk') return '接口已连通 · 出口高风险';
+  }
+
+  if (status === 'unavailable') {
+    return '测不到';
+  }
+
+  return PLATFORM_STATUS_LABELS[status];
+}
+
+export interface TraceEndpointRaw {
+  reachable: boolean;
+  ip: string | null;
+  country: string | null;
+  colo: string | null;
+  httpStatus: number | null;
+  latencyMs: number | null;
+  error: string | null;
+}
+
+function buildTraceEndpointProbe(params: {
+  id: string;
+  role: string;
+  host: string;
+  platform: PlatformId;
+  trace: TraceEndpointRaw;
+}): PlatformEndpointProbe {
+  const { id, role, host, platform, trace } = params;
+  const country = normalizeCountryCode(trace.country);
+  const supported = isCountrySupportedForPlatform(platform, country);
+  const latencyMs = trace.latencyMs;
+
+  let status: PlatformEndpointStatus;
+  let detail: string;
+
+  if (!trace.reachable) {
+    status = 'error';
+    detail = trace.httpStatus
+      ? `HTTP ${trace.httpStatus} · 未读到回显`
+      : trace.error
+        ? `请求超时或未连通（${trace.error}）`
+        : '请求超时或未连通';
+  } else if (supported === false) {
+    status = 'restricted';
+    detail = `回显地区受限（${country ? countryCodeToZh(country) : '受限地区'}）`;
+  } else if (latencyMs !== null && latencyMs >= SLOW_ENDPOINT_THRESHOLD_MS) {
+    status = 'slow';
+    detail = `回显可达 · 响应偏慢（${formatLatencyText(latencyMs)}）`;
+  } else {
+    status = 'ok';
+    detail = trace.colo ? `回显正常 · CF ${trace.colo}` : '回显正常';
+  }
+
+  return {
+    id,
+    role,
+    host,
+    reachable: trace.reachable,
+    ip: trace.ip,
+    country,
+    colo: trace.colo,
+    httpStatus: trace.httpStatus,
+    latencyMs,
+    status,
+    detail,
+  };
+}
+
+/**
+ * 基于多域名实测自动生成排障诊断（跨出口分流检测 + 网页/API 耗时落差检测 + 单域名失败检测）
+ */
+export function buildPlatformDiagnostics(
+  platform: PlatformId,
+  endpoints: PlatformEndpointProbe[],
+): PlatformDiagnostics {
+  const tracedEndpoints = endpoints.filter((e) => e.reachable && (e.ip || e.country));
+  const uniqueCountries = [
+    ...new Set(
+      tracedEndpoints
+        .map((e) => normalizeCountryCode(e.country))
+        .filter((c): c is string => Boolean(c)),
+    ),
+  ];
+  const uniqueIps = [
+    ...new Set(tracedEndpoints.map((e) => e.ip).filter((ip): ip is string => Boolean(ip))),
+  ];
+
+  const routingConsistent: boolean | null =
+    tracedEndpoints.length >= 2
+      ? uniqueCountries.length <= 1 && uniqueIps.length <= 1
+      : null;
+
+  // 1. 跨域名出口分流检测
+  let splitRoutingNote: string | null = null;
+  if (uniqueCountries.length > 1) {
+    const pairs = tracedEndpoints
+      .map((e) => `${e.role}(${e.host})→${e.country ? countryCodeToZh(e.country) : '未知'}`)
+      .join('，');
+    const restrictedEps = tracedEndpoints.filter(
+      (e) => isCountrySupportedForPlatform(platform, e.country) === false,
+    );
+    const restrictedWarn =
+      restrictedEps.length > 0
+        ? `其中 ${restrictedEps.map((e) => `${e.host}（${countryCodeToZh(e.country)}）`).join('、')} 落入受限地区，`
+        : '';
+    splitRoutingNote = `检测到跨地区分流：${pairs}。${restrictedWarn}多域名出口不一致易引发 OAuth 刷新、登录跳转或会话校验异常。`;
+  } else if (uniqueIps.length > 1) {
+    const pairs = tracedEndpoints
+      .filter((e) => e.ip)
+      .map((e) => `${e.role}(${e.host})→${e.ip}`)
+      .join('，');
+    splitRoutingNote = `检测到多域名走了 ${uniqueIps.length} 个不同出口 IP（${pairs}），同平台子域名分流可能引发 OAuth 刷新或会话校验异常。`;
+  }
+
+  // 2. 网页与 API 耗时落差 / 高延迟瓶颈检测
+  let latencyGapNote: string | null = null;
+  const webEp = endpoints.find((e) => e.role === '网页端');
+  const apiEp = endpoints.find((e) => e.role === 'API 接口');
+  if (apiEp && apiEp.reachable && apiEp.latencyMs !== null) {
+    const apiMs = apiEp.latencyMs;
+    const webMs = webEp && webEp.reachable && webEp.latencyMs !== null ? webEp.latencyMs : null;
+    const ratioTrigger =
+      webMs !== null && webMs > 0 && apiMs >= webMs * 3 && apiMs > 1500;
+    const highApiWithNormalWeb =
+      webMs !== null && apiMs > SLOW_ENDPOINT_THRESHOLD_MS && webMs < 2000;
+
+    if (webMs !== null && (ratioTrigger || highApiWithNormalWeb)) {
+      const ratioText = (apiMs / Math.max(webMs, 1)).toFixed(1);
+      latencyGapNote = `网页可达（${formatLatencyText(webMs)}），但 ${apiEp.host} 耗时达 ${formatLatencyText(apiMs)}（约 ${ratioText}×），瓶颈在 ${apiEp.host} 路由/链路。`;
+    } else if (apiMs > SLOW_ENDPOINT_THRESHOLD_MS) {
+      latencyGapNote = `${apiEp.host} 实测耗时达 ${formatLatencyText(apiMs)}，接口链路延迟偏高。`;
+    }
+  }
+
+  // 3. 单域名失败/超时而其他域名正常检测
+  const okEps = endpoints.filter(
+    (e) => e.reachable && e.status !== 'error' && e.status !== 'blocked',
+  );
+  const failedEps = endpoints.filter(
+    (e) => !e.reachable || e.status === 'error' || e.status === 'blocked',
+  );
+  const partialFailNote =
+    okEps.length > 0 && failedEps.length > 0
+      ? `部分域名异常：${failedEps.map((e) => `${e.role}(${e.host})`).join('、')}未正常响应，而${okEps.map((e) => e.role).join('、')}可达，建议排查对应子域名的分流或拦截规则。`
+      : null;
+
+  // 4. 综合排障摘要
+  const summaryParts: string[] = [];
+  if (splitRoutingNote) summaryParts.push(splitRoutingNote);
+  if (latencyGapNote) summaryParts.push(latencyGapNote);
+  if (partialFailNote) summaryParts.push(partialFailNote);
+
+  let summary: string;
+  if (summaryParts.length > 0) {
+    summary = summaryParts.join(' ');
+  } else if (endpoints.length === 0) {
+    summary = '暂无多域名实测记录。';
+  } else if (okEps.length === 0) {
+    const restrictedOnly = endpoints.some((e) => e.status === 'restricted');
+    summary = restrictedOnly
+      ? '实测域名均触发地区受限，请核对当前出口归属地区。'
+      : '核心域名均未返回有效响应，请检查当前网络连通性。';
+  } else if (routingConsistent === true) {
+    const countryStr = uniqueCountries[0] ? countryCodeToZh(uniqueCountries[0]) : '同一地区';
+    const colos = [
+      ...new Set(tracedEndpoints.map((e) => e.colo).filter((c): c is string => Boolean(c))),
+    ];
+    const coloStr =
+      colos.length === 1
+        ? ` · CF ${colos[0]}`
+        : colos.length > 1
+          ? ` · CF ${colos.slice(0, 2).join('/')}`
+          : '';
+    const latencies = endpoints
+      .map((e) => e.latencyMs)
+      .filter((n): n is number => typeof n === 'number' && n >= 0);
+    const maxLatency = latencies.length > 0 ? Math.max(...latencies) : null;
+    summary = `${endpoints.length} 个核心域名出口一致（${countryStr}${coloStr}）${maxLatency !== null ? `，最慢 ${formatLatencyText(maxLatency)}` : ''}，未发现跨域名分流或明显链路瓶颈。`;
+  } else {
+    const firstOk = okEps[0];
+    summary = `${firstOk.host} 实测可达${firstOk.latencyMs !== null ? `（耗时 ${formatLatencyText(firstOk.latencyMs)}）` : ''}，响应正常。`;
+  }
+
+  return {
+    routingConsistent,
+    uniqueCountries,
+    uniqueIps,
+    splitRoutingNote,
+    latencyGapNote,
+    summary,
+  };
+}
+
+// ============================================================================
 // 单平台原始信号结构 + 纯判定函数（100% 可单测）
 // ============================================================================
 
 export interface ClaudeRawProbe {
   traceIp: string | null;
   traceCountry: string | null;
+  traceColo?: string | null;
+  traceLatencyMs?: number | null;
   traceReachable: boolean;
   apiHttpStatus: number | null;
   apiBodySnippet: string | null;
   apiError: string | null;
+  apiLatencyMs?: number | null;
+  apiTrace?: TraceEndpointRaw | null;
+  platformTrace?: TraceEndpointRaw | null;
+  consoleTrace?: TraceEndpointRaw | null;
   latencyMs: number;
 }
 
 export interface ChatGptRawProbe {
   traceIp: string | null;
   traceCountry: string | null;
+  traceColo?: string | null;
+  traceLatencyMs?: number | null;
   traceReachable: boolean;
   apiHttpStatus: number | null;
   cookieConsentRequired: boolean | null;
   unsupportedCountryFlag: boolean;
   apiBodySnippet: string | null;
   apiError: string | null;
+  apiLatencyMs?: number | null;
+  apiTrace?: TraceEndpointRaw | null;
+  platformTrace?: TraceEndpointRaw | null;
   latencyMs: number;
 }
 
@@ -320,15 +571,17 @@ export function evaluateClaudeVerdict(
   raw: ClaudeRawProbe,
   riskContext: RiskOverlayContext = {},
 ): PlatformVerdict {
+  const primarySeenIp = raw.traceIp ?? raw.apiTrace?.ip ?? null;
   const {
     targetIp,
     usesDifferentEgress,
     egressReputationVerified,
     effectiveRiskContext,
-  } = resolveCrossEgressMeta(raw.traceIp, riskContext);
+  } = resolveCrossEgressMeta(primarySeenIp, riskContext);
 
   const seenCountry =
     normalizeCountryCode(raw.traceCountry) ??
+    normalizeCountryCode(raw.apiTrace?.country) ??
     normalizeCountryCode(effectiveRiskContext.ipReport?.geo.primary.countryCode);
   const inSupportedList = isCountrySupportedForPlatform('claude', seenCountry);
 
@@ -340,7 +593,7 @@ export function evaluateClaudeVerdict(
     bodyExplicitlyRestricted || (raw.apiHttpStatus === 403 && inSupportedList === false);
   const apiPassed = raw.apiHttpStatus === 401 || raw.apiHttpStatus === 200;
 
-  let apiProbeStatus: PlatformVerdict['apiProbeStatus'] = 'unverified';
+  let apiProbeStatus: NonNullable<PlatformVerdict['apiProbeStatus']> = 'unverified';
   if (apiPassed) apiProbeStatus = 'pass';
   else if (apiRegionRestricted) apiProbeStatus = 'restricted';
   else if (apiGenericForbidden) apiProbeStatus = 'blocked';
@@ -349,7 +602,7 @@ export function evaluateClaudeVerdict(
   const evidenceBasis: PlatformEvidenceBasis =
     apiPassed || apiRegionRestricted || apiGenericForbidden
       ? 'live-api'
-      : raw.traceReachable
+      : raw.traceReachable || Boolean(raw.apiTrace?.reachable)
         ? 'trace-only'
         : 'ip-inferred';
 
@@ -363,9 +616,9 @@ export function evaluateClaudeVerdict(
 
   const diffEgressNote =
     usesDifferentEgress && !egressReputationVerified
-      ? `（注意：claude.ai 走了独立出口 ${raw.traceIp}，与本站出口不同，该出口信誉暂未核实）`
+      ? `（注意：claude.ai 走了独立出口 ${primarySeenIp}，与本站出口不同，该出口信誉暂未核实）`
       : usesDifferentEgress && egressReputationVerified
-        ? `（claude.ai 走了独立出口 ${raw.traceIp}，以下信誉按该独立出口核实）`
+        ? `（claude.ai 走了独立出口 ${primarySeenIp}，以下信誉按该独立出口核实）`
         : '';
 
   if (inSupportedList === false || apiRegionRestricted) {
@@ -395,7 +648,7 @@ export function evaluateClaudeVerdict(
       if (classified.datacenterOnly.length > 0) {
         reasons.push(classified.datacenterOnly.join('；'));
       }
-      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（缺少密钥的认证提示，表明未按地区拦截），claude.ai 回显出口 ${raw.traceIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；但存在高危信号：${classified.all.join('，')}。${diffEgressNote}`;
+      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（缺少密钥的认证提示，表明未按地区拦截），claude.ai 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；但存在高危信号：${classified.all.join('，')}。${diffEgressNote}`;
       suggestion = '建议先核对置顶的高优先异常项，或评估更换未命中黑名单的出口。';
     } else if (classified.datacenterOnly.length > 0) {
       status = 'risky';
@@ -403,7 +656,7 @@ export function evaluateClaudeVerdict(
       reasons.push(
         `地区可访问 · 仅机房属性（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（认证响应，表明地区层放行），claude.ai 回显出口 ${raw.traceIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段标为「IP 有风险」。${diffEgressNote}`;
+      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（认证响应，表明地区层放行），claude.ai 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段，较家宽更易触发人机验证。${diffEgressNote}`;
       suggestion = null;
     } else {
       status = 'accessible';
@@ -411,7 +664,7 @@ export function evaluateClaudeVerdict(
       reasons.push(
         `api.anthropic.com 返回认证响应（地区层放行），${seenCountry ? `${countryCodeToZh(seenCountry)}不在已知受限地区列表内（参考快照 ${AI_REGION_SNAPSHOT_DATE}）` : '未触发地区拦截'}${usesDifferentEgress && !egressReputationVerified ? '；独立出口信誉暂未核实' : ''}`,
       );
-      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（仅提示缺少 API Key，表明未按地区拒绝），claude.ai 回显出口 ${raw.traceIp ?? '未读到'}（${seenCountry ? countryCodeToZh(seenCountry) : '地区未知'}）。${diffEgressNote}`;
+      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（仅提示缺少 API Key，表明未按地区拒绝），claude.ai 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? countryCodeToZh(seenCountry) : '地区未知'}）。${diffEgressNote}`;
       suggestion = null;
     }
   } else if (apiGenericForbidden) {
@@ -442,28 +695,132 @@ export function evaluateClaudeVerdict(
     suggestion = '可稍后重测，或在 /cli 页面使用透明只读命令在终端核对 api.anthropic.com 响应。';
   }
 
+  // 构建 Claude 多域名排障矩阵（网页 / API / 开发者控制台 / Console）
+  const webEndpoint = buildTraceEndpointProbe({
+    id: 'claude-web',
+    role: '网页端',
+    host: 'claude.ai',
+    platform: 'claude',
+    trace: {
+      reachable: raw.traceReachable,
+      ip: raw.traceIp,
+      country: raw.traceCountry,
+      colo: raw.traceColo ?? null,
+      httpStatus: raw.traceReachable ? 200 : null,
+      latencyMs: raw.traceLatencyMs ?? (raw.traceReachable ? raw.latencyMs : null),
+      error: raw.traceReachable ? null : '未读到回显',
+    },
+  });
+
+  const apiCountry = normalizeCountryCode(raw.apiTrace?.country ?? null);
+  const apiCountrySupported = isCountrySupportedForPlatform('claude', apiCountry);
+  const apiLatencyMs =
+    raw.apiLatencyMs !== undefined
+      ? raw.apiLatencyMs
+      : raw.apiHttpStatus !== null
+        ? raw.latencyMs
+        : raw.apiTrace?.latencyMs ?? null;
+  let apiEpStatus: PlatformEndpointStatus;
+  let apiEpDetail: string;
+  if (apiRegionRestricted || apiCountrySupported === false) {
+    apiEpStatus = 'restricted';
+    apiEpDetail =
+      apiCountrySupported === false && apiCountry
+        ? `HTTP ${raw.apiHttpStatus ?? 403} · 出口落入受限地区（${countryCodeToZh(apiCountry)}）`
+        : `HTTP ${raw.apiHttpStatus ?? 403} · 地区受限`;
+  } else if (apiGenericForbidden) {
+    apiEpStatus = 'blocked';
+    apiEpDetail = 'HTTP 403 · 拦截原因未明';
+  } else if (apiPassed) {
+    const isSlow = apiLatencyMs !== null && apiLatencyMs >= SLOW_ENDPOINT_THRESHOLD_MS;
+    apiEpStatus = isSlow ? 'slow' : 'ok';
+    apiEpDetail = `HTTP ${raw.apiHttpStatus} · 认证层放行${isSlow ? '（响应偏慢）' : ''}`;
+  } else {
+    apiEpStatus = 'error';
+    apiEpDetail = raw.apiTrace?.reachable
+      ? '边缘回显可达，接口未返回可读响应'
+      : raw.apiError
+        ? `接口未连通（${raw.apiError}）`
+        : '接口超时或未返回可读响应';
+  }
+
+  const apiEndpoint: PlatformEndpointProbe = {
+    id: 'claude-api',
+    role: 'API 接口',
+    host: 'api.anthropic.com',
+    reachable: apiPassed || apiRegionRestricted || apiGenericForbidden || Boolean(raw.apiTrace?.reachable),
+    ip: raw.apiTrace?.ip ?? null,
+    country: apiCountry,
+    colo: raw.apiTrace?.colo ?? null,
+    httpStatus: raw.apiHttpStatus,
+    latencyMs: apiLatencyMs,
+    status: apiEpStatus,
+    detail: apiEpDetail,
+  };
+
+  const endpoints: PlatformEndpointProbe[] = [webEndpoint, apiEndpoint];
+  if (raw.platformTrace) {
+    endpoints.push(
+      buildTraceEndpointProbe({
+        id: 'claude-platform',
+        role: '开发者控制台',
+        host: 'platform.claude.com',
+        platform: 'claude',
+        trace: raw.platformTrace,
+      }),
+    );
+  }
+  if (raw.consoleTrace) {
+    endpoints.push(
+      buildTraceEndpointProbe({
+        id: 'claude-console',
+        role: 'Console 控制台',
+        host: 'console.anthropic.com',
+        platform: 'claude',
+        trace: raw.consoleTrace,
+      }),
+    );
+  }
+
+  const diagnostics = buildPlatformDiagnostics('claude', endpoints);
+  if (!suggestion && diagnostics.splitRoutingNote) {
+    suggestion = '请核对 claude.ai、api.anthropic.com 与控制台域名的出口分流规则，确保同平台子域名走同一地区出口。';
+  } else if (!suggestion && diagnostics.latencyGapNote) {
+    suggestion = '网页端正常但 API 链路较慢，建议排查 api.anthropic.com 对应路由或直连延迟。';
+  }
+
+  const displayLabel = resolvePlatformDisplayLabel({
+    status,
+    evidenceBasis,
+    apiProbeStatus,
+    riskTone,
+  });
+
   return {
     platform: 'claude',
     name: 'Claude',
     status,
     label: PLATFORM_STATUS_LABELS[status],
+    displayLabel,
     disclaimer: PLATFORM_DISCLAIMER,
     targetIp,
     evidenceBasis,
     usesDifferentEgress,
     egressReputationVerified,
     riskTone,
-    seenIp: raw.traceIp,
+    seenIp: primarySeenIp,
     seenCountry,
     inSupportedList,
     snapshotDate: AI_REGION_SNAPSHOT_DATE,
     apiProbeStatus,
     apiHttpStatus: raw.apiHttpStatus,
     apiDetail,
+    endpoints,
+    diagnostics,
     reasons,
     evidence,
     suggestion,
-    source: `claude.ai 网站回显 + api.anthropic.com 接口响应（参考地区快照 ${AI_REGION_SNAPSHOT_DATE}）`,
+    source: `Claude 多域名实测（claude.ai / api.anthropic.com / platform.claude.com / console.anthropic.com，参考地区快照 ${AI_REGION_SNAPSHOT_DATE}）`,
     latencyMs: raw.latencyMs,
   };
 }
@@ -472,15 +829,17 @@ export function evaluateChatGptVerdict(
   raw: ChatGptRawProbe,
   riskContext: RiskOverlayContext = {},
 ): PlatformVerdict {
+  const primarySeenIp = raw.traceIp ?? raw.apiTrace?.ip ?? null;
   const {
     targetIp,
     usesDifferentEgress,
     egressReputationVerified,
     effectiveRiskContext,
-  } = resolveCrossEgressMeta(raw.traceIp, riskContext);
+  } = resolveCrossEgressMeta(primarySeenIp, riskContext);
 
   const seenCountry =
     normalizeCountryCode(raw.traceCountry) ??
+    normalizeCountryCode(raw.apiTrace?.country) ??
     normalizeCountryCode(effectiveRiskContext.ipReport?.geo.primary.countryCode);
   const inSupportedList = isCountrySupportedForPlatform('chatgpt', seenCountry);
 
@@ -492,7 +851,7 @@ export function evaluateChatGptVerdict(
     bodyExplicitlyRestricted || (raw.apiHttpStatus === 403 && inSupportedList === false);
   const apiPassed = raw.apiHttpStatus === 200 && !bodyExplicitlyRestricted;
 
-  let apiProbeStatus: PlatformVerdict['apiProbeStatus'] = 'unverified';
+  let apiProbeStatus: NonNullable<PlatformVerdict['apiProbeStatus']> = 'unverified';
   if (apiPassed) apiProbeStatus = 'pass';
   else if (apiRegionRestricted) apiProbeStatus = 'restricted';
   else if (apiGenericForbidden) apiProbeStatus = 'blocked';
@@ -501,7 +860,7 @@ export function evaluateChatGptVerdict(
   const evidenceBasis: PlatformEvidenceBasis =
     apiPassed || apiRegionRestricted || apiGenericForbidden
       ? 'live-api'
-      : raw.traceReachable
+      : raw.traceReachable || Boolean(raw.apiTrace?.reachable)
         ? 'trace-only'
         : 'ip-inferred';
 
@@ -515,9 +874,9 @@ export function evaluateChatGptVerdict(
 
   const diffEgressNote =
     usesDifferentEgress && !egressReputationVerified
-      ? `（注意：chatgpt.com 走了独立出口 ${raw.traceIp}，与本站出口不同，该出口信誉暂未核实）`
+      ? `（注意：chatgpt.com 走了独立出口 ${primarySeenIp}，与本站出口不同，该出口信誉暂未核实）`
       : usesDifferentEgress && egressReputationVerified
-        ? `（chatgpt.com 走了独立出口 ${raw.traceIp}，以下信誉按该独立出口核实）`
+        ? `（chatgpt.com 走了独立出口 ${primarySeenIp}，以下信誉按该独立出口核实）`
         : '';
 
   if (inSupportedList === false || apiRegionRestricted) {
@@ -545,7 +904,7 @@ export function evaluateChatGptVerdict(
       if (classified.datacenterOnly.length > 0) {
         reasons.push(classified.datacenterOnly.join('；'));
       }
-      evidence = `OpenAI 地区检查接口（api.openai.com/compliance/cookie_requirements）返回 HTTP 200 且无 unsupported_country 标志，chatgpt.com 回显出口 ${raw.traceIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；但存在高危信号：${classified.all.join('，')}。本次仅测浏览器端网络层。${diffEgressNote}`;
+      evidence = `OpenAI 地区检查接口（api.openai.com/compliance/cookie_requirements）返回 HTTP 200 且无 unsupported_country 标志，chatgpt.com 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；但存在高危信号：${classified.all.join('，')}。本次仅测浏览器端网络层。${diffEgressNote}`;
       suggestion = '建议先核对置顶的高优先异常项，或评估更换未命中黑名单的出口。';
     } else if (classified.datacenterOnly.length > 0) {
       status = 'risky';
@@ -553,7 +912,7 @@ export function evaluateChatGptVerdict(
       reasons.push(
         `地区可访问 · 仅机房属性（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `OpenAI 地区检查接口返回 HTTP 200 且未触发地区受限，chatgpt.com 回显出口 ${raw.traceIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段标为「IP 有风险」。本次仅测浏览器端网络层。${diffEgressNote}`;
+      evidence = `OpenAI 地区检查接口返回 HTTP 200 且未触发地区受限，chatgpt.com 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段，较家宽更易触发人机验证。本次仅测浏览器端网络层。${diffEgressNote}`;
       suggestion = null;
     } else {
       status = 'accessible';
@@ -561,7 +920,7 @@ export function evaluateChatGptVerdict(
       reasons.push(
         `OpenAI 地区检查接口有正常响应，${seenCountry ? `${countryCodeToZh(seenCountry)}不在已知受限地区列表内（参考快照 ${AI_REGION_SNAPSHOT_DATE}）` : '未触发地区限制'}${usesDifferentEgress && !egressReputationVerified ? '；独立出口信誉暂未核实' : ''}`,
       );
-      evidence = `api.openai.com/compliance/cookie_requirements 返回 HTTP 200（cookie_consent_required=${String(raw.cookieConsentRequired)}），chatgpt.com 回显出口 ${raw.traceIp ?? '未读到'}（${seenCountry ? countryCodeToZh(seenCountry) : '地区未知'}）。本次仅测浏览器端网络层。${diffEgressNote}`;
+      evidence = `api.openai.com/compliance/cookie_requirements 返回 HTTP 200（cookie_consent_required=${String(raw.cookieConsentRequired)}），chatgpt.com 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? countryCodeToZh(seenCountry) : '地区未知'}）。本次仅测浏览器端网络层。${diffEgressNote}`;
       suggestion = null;
     }
   } else if (apiGenericForbidden) {
@@ -586,28 +945,121 @@ export function evaluateChatGptVerdict(
     suggestion = '请稍后重试；若持续超时，说明当前网络到 api.openai.com 不稳定或未连通。';
   }
 
+  // 构建 ChatGPT 多域名排障矩阵（网页 / API / 开发者控制台）
+  const webEndpoint = buildTraceEndpointProbe({
+    id: 'chatgpt-web',
+    role: '网页端',
+    host: 'chatgpt.com',
+    platform: 'chatgpt',
+    trace: {
+      reachable: raw.traceReachable,
+      ip: raw.traceIp,
+      country: raw.traceCountry,
+      colo: raw.traceColo ?? null,
+      httpStatus: raw.traceReachable ? 200 : null,
+      latencyMs: raw.traceLatencyMs ?? (raw.traceReachable ? raw.latencyMs : null),
+      error: raw.traceReachable ? null : '未读到回显',
+    },
+  });
+
+  const apiCountry = normalizeCountryCode(raw.apiTrace?.country ?? null);
+  const apiCountrySupported = isCountrySupportedForPlatform('chatgpt', apiCountry);
+  const apiLatencyMs =
+    raw.apiLatencyMs !== undefined
+      ? raw.apiLatencyMs
+      : raw.apiHttpStatus !== null
+        ? raw.latencyMs
+        : raw.apiTrace?.latencyMs ?? null;
+  let apiEpStatus: PlatformEndpointStatus;
+  let apiEpDetail: string;
+  if (apiRegionRestricted || apiCountrySupported === false) {
+    apiEpStatus = 'restricted';
+    apiEpDetail =
+      apiCountrySupported === false && apiCountry
+        ? `HTTP ${raw.apiHttpStatus ?? 403} · 出口落入受限地区（${countryCodeToZh(apiCountry)}）`
+        : `HTTP ${raw.apiHttpStatus ?? 403} · 地区受限`;
+  } else if (apiGenericForbidden) {
+    apiEpStatus = 'blocked';
+    apiEpDetail = 'HTTP 403 · 拦截原因未明';
+  } else if (apiPassed) {
+    const isSlow = apiLatencyMs !== null && apiLatencyMs >= SLOW_ENDPOINT_THRESHOLD_MS;
+    apiEpStatus = isSlow ? 'slow' : 'ok';
+    apiEpDetail = `HTTP 200 · 合规接口放行${isSlow ? '（响应偏慢）' : ''}`;
+  } else {
+    apiEpStatus = 'error';
+    apiEpDetail = raw.apiTrace?.reachable
+      ? '边缘回显可达，合规接口未返回可读响应'
+      : raw.apiError
+        ? `接口未连通（${raw.apiError}）`
+        : '接口超时或未返回可读响应';
+  }
+
+  const apiEndpoint: PlatformEndpointProbe = {
+    id: 'chatgpt-api',
+    role: 'API 接口',
+    host: 'api.openai.com',
+    reachable: apiPassed || apiRegionRestricted || apiGenericForbidden || Boolean(raw.apiTrace?.reachable),
+    ip: raw.apiTrace?.ip ?? null,
+    country: apiCountry,
+    colo: raw.apiTrace?.colo ?? null,
+    httpStatus: raw.apiHttpStatus,
+    latencyMs: apiLatencyMs,
+    status: apiEpStatus,
+    detail: apiEpDetail,
+  };
+
+  const endpoints: PlatformEndpointProbe[] = [webEndpoint, apiEndpoint];
+  if (raw.platformTrace) {
+    endpoints.push(
+      buildTraceEndpointProbe({
+        id: 'chatgpt-platform',
+        role: '开发者控制台',
+        host: 'platform.openai.com',
+        platform: 'chatgpt',
+        trace: raw.platformTrace,
+      }),
+    );
+  }
+
+  const diagnostics = buildPlatformDiagnostics('chatgpt', endpoints);
+  if (!suggestion && diagnostics.splitRoutingNote) {
+    suggestion = '请核对 chatgpt.com、api.openai.com 与 platform.openai.com 的出口分流规则，避免跨区登录异常。';
+  } else if (!suggestion && diagnostics.latencyGapNote) {
+    suggestion = '网页端正常但 api.openai.com 链路偏慢，建议排查对应 API 路由延迟。';
+  }
+
+  const displayLabel = resolvePlatformDisplayLabel({
+    status,
+    evidenceBasis,
+    apiProbeStatus,
+    riskTone,
+  });
+
   return {
     platform: 'chatgpt',
     name: 'ChatGPT',
     status,
     label: PLATFORM_STATUS_LABELS[status],
+    displayLabel,
     disclaimer: PLATFORM_DISCLAIMER,
     targetIp,
     evidenceBasis,
     usesDifferentEgress,
     egressReputationVerified,
     riskTone,
-    seenIp: raw.traceIp,
+    seenIp: primarySeenIp,
     seenCountry,
     inSupportedList,
     snapshotDate: AI_REGION_SNAPSHOT_DATE,
     apiProbeStatus,
     apiHttpStatus: raw.apiHttpStatus,
     apiDetail,
+    endpoints,
+    diagnostics,
     reasons,
     evidence,
     suggestion,
-    source: `chatgpt.com 网站回显 + OpenAI 地区检查接口（参考地区快照 ${AI_REGION_SNAPSHOT_DATE}）`,
+    source: `OpenAI 多域名实测（chatgpt.com / api.openai.com / platform.openai.com，参考地区快照 ${AI_REGION_SNAPSHOT_DATE}）`,
     latencyMs: raw.latencyMs,
   };
 }
@@ -633,7 +1085,7 @@ export function evaluateGeminiVerdict(
   const apiRestricted = raw.locationUnsupportedSeen;
   const apiPassed = raw.apiKeyInvalidSeen || raw.apiHttpStatus === 200;
 
-  let apiProbeStatus: PlatformVerdict['apiProbeStatus'] = 'unverified';
+  let apiProbeStatus: NonNullable<PlatformVerdict['apiProbeStatus']> = 'unverified';
   if (apiPassed) apiProbeStatus = 'pass';
   else if (apiRestricted) apiProbeStatus = 'restricted';
   else if (raw.apiHttpStatus === 403 || raw.apiHttpStatus === 400) apiProbeStatus = 'blocked';
@@ -686,7 +1138,7 @@ export function evaluateGeminiVerdict(
       reasons.push(
         `地区可访问 · 仅机房属性（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `generativelanguage.googleapis.com 实测返回 HTTP ${raw.apiHttpStatus}（API_KEY_INVALID，测试密钥按预期被拒，表明接口地区放行）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段标为「IP 有风险」。${appApiNote}`;
+      evidence = `generativelanguage.googleapis.com 实测返回 HTTP ${raw.apiHttpStatus}（API_KEY_INVALID，测试密钥按预期被拒，表明接口地区放行）；该出口未命中黑名单与严重网络泄露，仅因属于数据中心/机房段，较家宽更易触发人机验证。${appApiNote}`;
       suggestion = null;
     } else {
       status = 'accessible';
@@ -713,11 +1165,56 @@ export function evaluateGeminiVerdict(
     suggestion = '请稍后重试，确认当前网络能否连通 generativelanguage.googleapis.com。';
   }
 
+  let geminiEpStatus: PlatformEndpointStatus;
+  let geminiEpDetail: string;
+  if (apiRestricted) {
+    geminiEpStatus = 'restricted';
+    geminiEpDetail = `HTTP ${raw.apiHttpStatus ?? 400} · 地区受限（location not supported）`;
+  } else if (apiPassed) {
+    const isSlow = raw.latencyMs >= SLOW_ENDPOINT_THRESHOLD_MS;
+    geminiEpStatus = isSlow ? 'slow' : 'ok';
+    geminiEpDetail =
+      raw.apiHttpStatus === 200
+        ? `HTTP 200 · 接口放行${isSlow ? '（响应偏慢）' : ''}`
+        : `HTTP ${raw.apiHttpStatus ?? 400} · API_KEY_INVALID（地区放行${isSlow ? '，响应偏慢' : ''}）`;
+  } else if (raw.apiHttpStatus === 403 || raw.apiHttpStatus === 400) {
+    geminiEpStatus = 'blocked';
+    geminiEpDetail = `HTTP ${raw.apiHttpStatus} · 响应未识别`;
+  } else {
+    geminiEpStatus = 'error';
+    geminiEpDetail = raw.apiError ? `接口未连通（${raw.apiError}）` : '接口超时或未返回可读响应';
+  }
+
+  const endpoints: PlatformEndpointProbe[] = [
+    {
+      id: 'gemini-api',
+      role: 'API 接口',
+      host: 'generativelanguage.googleapis.com',
+      reachable: apiPassed || apiRestricted || raw.apiHttpStatus !== null,
+      ip: raw.seenIp,
+      country: seenCountry,
+      colo: null,
+      httpStatus: raw.apiHttpStatus,
+      latencyMs: raw.apiHttpStatus !== null || !raw.apiError ? raw.latencyMs : null,
+      status: geminiEpStatus,
+      detail: geminiEpDetail,
+    },
+  ];
+  const diagnostics = buildPlatformDiagnostics('gemini', endpoints);
+
+  const displayLabel = resolvePlatformDisplayLabel({
+    status,
+    evidenceBasis,
+    apiProbeStatus,
+    riskTone,
+  });
+
   return {
     platform: 'gemini',
     name: 'Gemini',
     status,
     label: PLATFORM_STATUS_LABELS[status],
+    displayLabel,
     disclaimer: PLATFORM_DISCLAIMER,
     targetIp,
     evidenceBasis,
@@ -733,10 +1230,12 @@ export function evaluateGeminiVerdict(
     apiProbeStatus,
     apiHttpStatus: raw.apiHttpStatus,
     apiDetail,
+    endpoints,
+    diagnostics,
     reasons,
     evidence,
     suggestion,
-    source: `Gemini API 接口响应 + 网页/App 与 API 双轨地区快照（${AI_REGION_SNAPSHOT_DATE}）`,
+    source: `Gemini API 接口实测 + 网页/App 与 API 双轨地区快照（${AI_REGION_SNAPSHOT_DATE}）`,
     latencyMs: raw.latencyMs,
   };
 }
@@ -767,27 +1266,63 @@ export interface AiPlatformProbeBundle {
   };
 }
 
-async function fetchTraceIfMissing(
+async function fetchTraceEndpoint(
   url: string,
   existing: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null | undefined,
   timeoutMs: number,
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
-): Promise<{ ip: string | null; loc: string | null; reachable: boolean }> {
+): Promise<TraceEndpointRaw> {
   if (existing && (existing.ip || existing.loc)) {
-    return { ip: existing.ip, loc: existing.loc, reachable: existing.reachable };
+    return {
+      reachable: existing.reachable,
+      ip: existing.ip,
+      country: existing.loc,
+      colo: existing.colo ?? null,
+      httpStatus: existing.reachable ? 200 : null,
+      latencyMs: existing.latencyMs,
+      error: null,
+    };
   }
+  const startedAt = perfNow();
   try {
     const { response } = await fetchWithTimeout(
       url,
       { method: 'GET', timeoutMs, signal },
       fetchImpl,
     );
-    if (!response.ok) return { ip: null, loc: null, reachable: false };
+    const latencyMs = Math.max(0, Math.round(perfNow() - startedAt));
+    if (!response.ok) {
+      return {
+        reachable: false,
+        ip: null,
+        country: null,
+        colo: null,
+        httpStatus: response.status,
+        latencyMs,
+        error: `HTTP ${response.status}`,
+      };
+    }
     const parsed = parseCloudflareTrace(await response.text());
-    return { ip: parsed.ip, loc: parsed.loc, reachable: Boolean(parsed.ip) };
-  } catch {
-    return { ip: null, loc: null, reachable: false };
+    return {
+      reachable: Boolean(parsed.ip || parsed.loc),
+      ip: parsed.ip,
+      country: parsed.loc,
+      colo: parsed.colo,
+      httpStatus: response.status,
+      latencyMs,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      reachable: false,
+      ip: null,
+      country: null,
+      colo: null,
+      httpStatus: null,
+      latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
+      error: err instanceof Error ? err.message : '网络请求超时或失败',
+    };
   }
 }
 
@@ -801,15 +1336,23 @@ export async function probeClaudeRaw(
   const timeoutMs = options.timeoutMs ?? 4500;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
-  const [trace, apiRes] = await Promise.all([
-    fetchTraceIfMissing(
+  const [webTrace, apiTrace, apiRes, platformTrace, consoleTrace] = await Promise.all([
+    fetchTraceEndpoint(
       'https://claude.ai/cdn-cgi/trace',
       options.existingTraces?.claude,
       timeoutMs,
       fetchImpl,
       options.signal,
     ),
+    fetchTraceEndpoint(
+      'https://api.anthropic.com/cdn-cgi/trace',
+      null,
+      timeoutMs,
+      fetchImpl,
+      options.signal,
+    ),
     (async () => {
+      const apiStartedAt = perfNow();
       try {
         const { response } = await fetchWithTimeout(
           'https://api.anthropic.com/v1/models',
@@ -828,24 +1371,46 @@ export async function probeClaudeRaw(
           status: response.status,
           body: text.slice(0, 300),
           error: null as string | null,
+          latencyMs: Math.max(0, Math.round(perfNow() - apiStartedAt)),
         };
       } catch (err) {
         return {
           status: null as number | null,
           body: null as string | null,
           error: err instanceof Error ? err.message : '网络请求失败或无 CORS 头',
+          latencyMs: Math.max(0, Math.round(perfNow() - apiStartedAt)),
         };
       }
     })(),
+    fetchTraceEndpoint(
+      'https://platform.claude.com/cdn-cgi/trace',
+      null,
+      timeoutMs,
+      fetchImpl,
+      options.signal,
+    ),
+    fetchTraceEndpoint(
+      'https://console.anthropic.com/cdn-cgi/trace',
+      null,
+      timeoutMs,
+      fetchImpl,
+      options.signal,
+    ),
   ]);
 
   return {
-    traceIp: trace.ip,
-    traceCountry: trace.loc,
-    traceReachable: trace.reachable,
+    traceIp: webTrace.ip,
+    traceCountry: webTrace.country,
+    traceColo: webTrace.colo,
+    traceLatencyMs: webTrace.latencyMs,
+    traceReachable: webTrace.reachable,
     apiHttpStatus: apiRes.status,
     apiBodySnippet: apiRes.body,
     apiError: apiRes.error,
+    apiLatencyMs: apiRes.latencyMs,
+    apiTrace,
+    platformTrace,
+    consoleTrace,
     latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
   };
 }
@@ -860,15 +1425,23 @@ export async function probeChatGptRaw(
   const timeoutMs = options.timeoutMs ?? 4500;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
-  const [trace, apiRes] = await Promise.all([
-    fetchTraceIfMissing(
+  const [webTrace, apiTrace, apiRes, platformTrace] = await Promise.all([
+    fetchTraceEndpoint(
       'https://chatgpt.com/cdn-cgi/trace',
       options.existingTraces?.chatgpt,
       timeoutMs,
       fetchImpl,
       options.signal,
     ),
+    fetchTraceEndpoint(
+      'https://api.openai.com/cdn-cgi/trace',
+      null,
+      timeoutMs,
+      fetchImpl,
+      options.signal,
+    ),
     (async () => {
+      const apiStartedAt = perfNow();
       try {
         const { response } = await fetchWithTimeout(
           'https://api.openai.com/compliance/cookie_requirements',
@@ -898,6 +1471,7 @@ export async function probeChatGptRaw(
           unsupportedCountryFlag,
           body: text.slice(0, 300),
           error: null as string | null,
+          latencyMs: Math.max(0, Math.round(perfNow() - apiStartedAt)),
         };
       } catch (err) {
         return {
@@ -906,20 +1480,33 @@ export async function probeChatGptRaw(
           unsupportedCountryFlag: false,
           body: null as string | null,
           error: err instanceof Error ? err.message : '网络请求超时或失败',
+          latencyMs: Math.max(0, Math.round(perfNow() - apiStartedAt)),
         };
       }
     })(),
+    fetchTraceEndpoint(
+      'https://platform.openai.com/cdn-cgi/trace',
+      null,
+      timeoutMs,
+      fetchImpl,
+      options.signal,
+    ),
   ]);
 
   return {
-    traceIp: trace.ip,
-    traceCountry: trace.loc,
-    traceReachable: trace.reachable,
+    traceIp: webTrace.ip,
+    traceCountry: webTrace.country,
+    traceColo: webTrace.colo,
+    traceLatencyMs: webTrace.latencyMs,
+    traceReachable: webTrace.reachable,
     apiHttpStatus: apiRes.status,
     cookieConsentRequired: apiRes.cookieConsentRequired,
     unsupportedCountryFlag: apiRes.unsupportedCountryFlag,
     apiBodySnippet: apiRes.body,
     apiError: apiRes.error,
+    apiLatencyMs: apiRes.latencyMs,
+    apiTrace,
+    platformTrace,
     latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
   };
 }
@@ -1079,11 +1666,19 @@ export function evaluatePlatformsForLookupIp(
         ? '；注：Gemini 网页/App 与 API 地区政策存在差异，且网页端另看 Google 账号归属地（本站看不到）'
         : '';
 
+    const displayLabel = resolvePlatformDisplayLabel({
+      status,
+      evidenceBasis: 'ip-inferred',
+      apiProbeStatus: 'unverified',
+      riskTone,
+    });
+
     return {
       platform,
       name,
       status,
       label: PLATFORM_STATUS_LABELS[status],
+      displayLabel,
       disclaimer: PLATFORM_DISCLAIMER,
       targetIp: ipReport.ip,
       evidenceBasis: 'ip-inferred',

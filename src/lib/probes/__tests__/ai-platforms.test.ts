@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getPlatformDisplayLabel } from '@/components/ui/theme-tokens';
 import { PLATFORM_DISCLAIMER, PLATFORM_STATUS_LABELS, type IpReport } from '@/types/ipqc';
 import {
   evaluateChatGptVerdict,
@@ -162,8 +163,11 @@ describe('ai-platforms', () => {
 
     expect(dcVerdict.status).toBe('risky');
     expect(dcVerdict.label).toBe('IP 有风险');
+    expect(dcVerdict.displayLabel).toBe('接口已连通 · 机房出口');
+    expect(getPlatformDisplayLabel(dcVerdict)).toBe('接口已连通 · 机房出口');
     expect(dcVerdict.riskTone).toBe('datacenter-only');
     expect(dcVerdict.reasons[0]).toContain('仅机房属性');
+    expect(JSON.stringify(dcVerdict)).not.toContain('能用');
 
     const torReport = makeReport({
       ip: '204.8.96.141',
@@ -184,6 +188,9 @@ describe('ai-platforms', () => {
     );
     expect(torVerdict.status).toBe('risky');
     expect(torVerdict.riskTone).toBe('elevated-risk');
+    expect(torVerdict.displayLabel).toBe('接口已连通 · 出口高风险');
+    expect(getPlatformDisplayLabel(torVerdict)).toBe('接口已连通 · 出口高风险');
+    expect(JSON.stringify(torVerdict)).not.toContain('能用');
   });
 
   it('does NOT misattribute site IP A datacenter risk onto platform independent egress IP B', () => {
@@ -291,10 +298,12 @@ describe('ai-platforms', () => {
     expect(geminiBlocked.apiSupported).toBe(false);
   });
 
-  it('runs real probe flow and lookup-mode inferred verdicts with human-friendly copy', async () => {
+  it('runs 4-domain Claude, 3-domain ChatGPT, and Gemini probes concurrently and parses endpoints + diagnostics', async () => {
     let sawAnthropicHeader = false;
+    const seenUrls = new Set<string>();
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      seenUrls.add(url);
       if (url.includes('api.anthropic.com/v1/models')) {
         const headers = new Headers(init?.headers);
         sawAnthropicHeader =
@@ -304,10 +313,15 @@ describe('ai-platforms', () => {
           { status: 401 },
         );
       }
-      if (url.includes('claude.ai/cdn-cgi/trace')) {
-        return new Response('ip=73.158.20.5\nloc=US\ncolo=SJC\n', { status: 200 });
-      }
-      if (url.includes('chatgpt.com/cdn-cgi/trace')) {
+      if (
+        url.includes('claude.ai/cdn-cgi/trace') ||
+        url.includes('api.anthropic.com/cdn-cgi/trace') ||
+        url.includes('platform.claude.com/cdn-cgi/trace') ||
+        url.includes('console.anthropic.com/cdn-cgi/trace') ||
+        url.includes('chatgpt.com/cdn-cgi/trace') ||
+        url.includes('api.openai.com/cdn-cgi/trace') ||
+        url.includes('platform.openai.com/cdn-cgi/trace')
+      ) {
         return new Response('ip=73.158.20.5\nloc=US\ncolo=SJC\n', { status: 200 });
       }
       if (url.includes('api.openai.com/compliance/cookie_requirements')) {
@@ -330,15 +344,248 @@ describe('ai-platforms', () => {
     });
 
     expect(sawAnthropicHeader).toBe(true);
-    expect(bundle.verdicts.claude.apiDetail).toBe('已收到认证响应（地区放行）');
-    expect(bundle.verdicts.chatgpt.apiDetail).toBe('地区检查接口有响应');
-    expect(bundle.verdicts.gemini.apiDetail).toBe('接口已响应（测试密钥按预期被拒）');
+    expect(seenUrls.has('https://claude.ai/cdn-cgi/trace')).toBe(true);
+    expect(seenUrls.has('https://api.anthropic.com/cdn-cgi/trace')).toBe(true);
+    expect(seenUrls.has('https://platform.claude.com/cdn-cgi/trace')).toBe(true);
+    expect(seenUrls.has('https://console.anthropic.com/cdn-cgi/trace')).toBe(true);
+    expect(seenUrls.has('https://chatgpt.com/cdn-cgi/trace')).toBe(true);
+    expect(seenUrls.has('https://api.openai.com/cdn-cgi/trace')).toBe(true);
+    expect(seenUrls.has('https://platform.openai.com/cdn-cgi/trace')).toBe(true);
 
-    const lookupVerdicts = evaluatePlatformsForLookupIp(makeReport());
-    expect(lookupVerdicts.claude.evidenceBasis).toBe('ip-inferred');
-    expect(lookupVerdicts.claude.apiDetail).toBe('按归属地推断（未从此地址直连）');
-    expect(lookupVerdicts.gemini.appSupported).toBe(true);
-    expect(lookupVerdicts.gemini.apiSupported).toBe(true);
-    expect(JSON.stringify(lookupVerdicts)).not.toContain('能用');
+    // Claude 4 endpoints
+    expect(bundle.verdicts.claude.displayLabel).toBe('接口已连通 · 地区放行');
+    expect(bundle.verdicts.claude.apiDetail).toBe('已收到认证响应（地区放行）');
+    expect(bundle.verdicts.claude.endpoints).toHaveLength(4);
+    expect(bundle.verdicts.claude.endpoints?.map((e) => e.host)).toEqual([
+      'claude.ai',
+      'api.anthropic.com',
+      'platform.claude.com',
+      'console.anthropic.com',
+    ]);
+    expect(bundle.verdicts.claude.endpoints?.[1].colo).toBe('SJC');
+    expect(bundle.verdicts.claude.endpoints?.[1].httpStatus).toBe(401);
+    expect(bundle.verdicts.claude.diagnostics?.routingConsistent).toBe(true);
+    expect(bundle.verdicts.claude.diagnostics?.splitRoutingNote).toBeNull();
+    expect(bundle.verdicts.claude.diagnostics?.latencyGapNote).toBeNull();
+
+    // ChatGPT 3 endpoints
+    expect(bundle.verdicts.chatgpt.displayLabel).toBe('接口已连通 · 地区放行');
+    expect(bundle.verdicts.chatgpt.apiDetail).toBe('地区检查接口有响应');
+    expect(bundle.verdicts.chatgpt.endpoints).toHaveLength(3);
+    expect(bundle.verdicts.chatgpt.endpoints?.map((e) => e.host)).toEqual([
+      'chatgpt.com',
+      'api.openai.com',
+      'platform.openai.com',
+    ]);
+    expect(bundle.verdicts.chatgpt.diagnostics?.routingConsistent).toBe(true);
+
+    // Gemini 1 endpoint
+    expect(bundle.verdicts.gemini.displayLabel).toBe('接口已连通 · 地区放行');
+    expect(bundle.verdicts.gemini.apiDetail).toBe('接口已响应（测试密钥按预期被拒）');
+    expect(bundle.verdicts.gemini.endpoints).toHaveLength(1);
+    expect(bundle.verdicts.gemini.endpoints?.[0].host).toBe(
+      'generativelanguage.googleapis.com',
+    );
+    expect(JSON.stringify(bundle)).not.toContain('能用');
+
+    // Lookup-mode displayLabel across all risk tones
+    const cleanLookup = evaluatePlatformsForLookupIp(makeReport());
+    expect(cleanLookup.claude.evidenceBasis).toBe('ip-inferred');
+    expect(cleanLookup.claude.displayLabel).toBe('地区可访问');
+    expect(cleanLookup.claude.apiDetail).toBe('按归属地推断（未从此地址直连）');
+    expect(cleanLookup.gemini.appSupported).toBe(true);
+    expect(cleanLookup.gemini.apiSupported).toBe(true);
+
+    const dcLookup = evaluatePlatformsForLookupIp(
+      makeReport({
+        ipType: 'datacenter',
+        flags: { ...makeReport().flags, isDatacenter: true, cloudProvider: 'Vultr' },
+      }),
+    );
+    expect(dcLookup.claude.displayLabel).toBe('地区可访问 · 机房段');
+
+    const torLookup = evaluatePlatformsForLookupIp(
+      makeReport({
+        flags: { ...makeReport().flags, isTor: true },
+      }),
+    );
+    expect(torLookup.claude.displayLabel).toBe('出口有高危风险');
+
+    const hkLookup = evaluatePlatformsForLookupIp(
+      makeReport({
+        geo: {
+          primary: { source: 'dbip', countryCode: 'HK', countryName: '中国香港' },
+          sources: [],
+          hasDiscrepancy: false,
+        },
+      }),
+    );
+    expect(hkLookup.claude.displayLabel).toBe('地区不支持');
+
+    const unknownLookup = evaluatePlatformsForLookupIp(
+      makeReport({
+        geo: {
+          primary: { source: 'dbip', countryCode: null, countryName: null },
+          sources: [],
+          hasDiscrepancy: false,
+        },
+      }),
+    );
+    expect(unknownLookup.claude.displayLabel).toBe('暂无法推断');
+
+    expect(
+      JSON.stringify([cleanLookup, dcLookup, torLookup, hkLookup, unknownLookup]),
+    ).not.toContain('能用');
+  });
+
+  it('detects cross-domain split routing (e.g. web US vs developer console HK) and flags OAuth risk', () => {
+    const verdict = evaluateClaudeVerdict(
+      {
+        traceIp: '203.0.113.16',
+        traceCountry: 'US',
+        traceColo: 'LAX',
+        traceLatencyMs: 420,
+        traceReachable: true,
+        apiHttpStatus: 401,
+        apiBodySnippet: '{"type":"error"}',
+        apiError: null,
+        apiLatencyMs: 680,
+        apiTrace: {
+          reachable: true,
+          ip: '203.0.113.16',
+          country: 'US',
+          colo: 'LAX',
+          httpStatus: 200,
+          latencyMs: 390,
+          error: null,
+        },
+        platformTrace: {
+          reachable: true,
+          ip: '203.198.10.22',
+          country: 'HK',
+          colo: 'HKG',
+          httpStatus: 200,
+          latencyMs: 210,
+          error: null,
+        },
+        consoleTrace: {
+          reachable: true,
+          ip: '203.0.113.16',
+          country: 'US',
+          colo: 'LAX',
+          httpStatus: 200,
+          latencyMs: 440,
+          error: null,
+        },
+        latencyMs: 680,
+      },
+      { ipReport: makeReport({ ip: '203.0.113.16' }), primarySiteIp: '203.0.113.16' },
+    );
+
+    expect(verdict.diagnostics?.routingConsistent).toBe(false);
+    expect(verdict.diagnostics?.uniqueCountries).toEqual(['US', 'HK']);
+    expect(verdict.diagnostics?.uniqueIps).toEqual(['203.0.113.16', '203.198.10.22']);
+    expect(verdict.diagnostics?.splitRoutingNote).toContain('跨地区分流');
+    expect(verdict.diagnostics?.splitRoutingNote).toContain('platform.claude.com');
+    expect(verdict.diagnostics?.splitRoutingNote).toContain('OAuth');
+    expect(verdict.endpoints?.[2].status).toBe('restricted');
+    expect(JSON.stringify(verdict)).not.toContain('能用');
+  });
+
+  it('detects web-fast / API-slow latency gap and partial single-domain timeout cleanly', () => {
+    const slowApiVerdict = evaluateClaudeVerdict(
+      {
+        traceIp: '203.0.113.16',
+        traceCountry: 'US',
+        traceColo: 'SJC',
+        traceLatencyMs: 450,
+        traceReachable: true,
+        apiHttpStatus: 401,
+        apiBodySnippet: '{"type":"error"}',
+        apiError: null,
+        apiLatencyMs: 5720,
+        apiTrace: {
+          reachable: true,
+          ip: '203.0.113.16',
+          country: 'US',
+          colo: 'SJC',
+          httpStatus: 200,
+          latencyMs: 510,
+          error: null,
+        },
+        platformTrace: {
+          reachable: true,
+          ip: '203.0.113.16',
+          country: 'US',
+          colo: 'SJC',
+          httpStatus: 200,
+          latencyMs: 490,
+          error: null,
+        },
+        consoleTrace: {
+          reachable: false,
+          ip: null,
+          country: null,
+          colo: null,
+          httpStatus: null,
+          latencyMs: 4500,
+          error: 'AbortError',
+        },
+        latencyMs: 5720,
+      },
+      {
+        ipReport: makeReport({
+          ip: '203.0.113.16',
+          ipType: 'datacenter',
+          flags: { ...makeReport().flags, isDatacenter: true, cloudProvider: 'IT7 Networks' },
+        }),
+        primarySiteIp: '203.0.113.16',
+      },
+    );
+
+    expect(slowApiVerdict.displayLabel).toBe('接口已连通 · 机房出口');
+    expect(slowApiVerdict.endpoints?.[1].status).toBe('slow');
+    expect(slowApiVerdict.endpoints?.[3].status).toBe('error');
+    expect(slowApiVerdict.diagnostics?.latencyGapNote).toContain('网页可达');
+    expect(slowApiVerdict.diagnostics?.latencyGapNote).toContain('api.anthropic.com');
+    expect(slowApiVerdict.diagnostics?.summary).toContain('部分域名异常');
+    expect(slowApiVerdict.diagnostics?.summary).toContain('console.anthropic.com');
+    expect(JSON.stringify(slowApiVerdict)).not.toContain('能用');
+
+    // Also test ChatGPT 3x latency gap (e.g. web 400ms vs API 1800ms)
+    const gptGap = evaluateChatGptVerdict({
+      traceIp: '73.158.20.5',
+      traceCountry: 'US',
+      traceColo: 'SJC',
+      traceLatencyMs: 400,
+      traceReachable: true,
+      apiHttpStatus: 200,
+      cookieConsentRequired: false,
+      unsupportedCountryFlag: false,
+      apiBodySnippet: '{"cookie_consent_required":false}',
+      apiError: null,
+      apiLatencyMs: 1800,
+      apiTrace: {
+        reachable: true,
+        ip: '73.158.20.5',
+        country: 'US',
+        colo: 'SJC',
+        httpStatus: 200,
+        latencyMs: 420,
+        error: null,
+      },
+      platformTrace: {
+        reachable: true,
+        ip: '73.158.20.5',
+        country: 'US',
+        colo: 'SJC',
+        httpStatus: 200,
+        latencyMs: 460,
+        error: null,
+      },
+      latencyMs: 1800,
+    });
+    expect(gptGap.diagnostics?.latencyGapNote).toContain('api.openai.com');
+    expect(JSON.stringify(gptGap)).not.toContain('能用');
   });
 });

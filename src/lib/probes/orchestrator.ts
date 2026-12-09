@@ -552,9 +552,11 @@ export function createScanOrchestrator(
       }
 
       // 4. 若发现跨出口，按需触发轻量 /api/ip/${B}?offline=1（仅在拿到真实主出口后触发）
+      const claudeSeenIp = rawClaude?.traceIp ?? rawClaude?.apiTrace?.ip ?? null;
+      const chatgptSeenIp = rawChatGpt?.traceIp ?? rawChatGpt?.apiTrace?.ip ?? null;
       if (primarySiteIp) {
-        if (rawClaude?.traceIp) ensureExtraEgressVerified(rawClaude.traceIp, primarySiteIp);
-        if (rawChatGpt?.traceIp) ensureExtraEgressVerified(rawChatGpt.traceIp, primarySiteIp);
+        if (claudeSeenIp) ensureExtraEgressVerified(claudeSeenIp, primarySiteIp);
+        if (chatgptSeenIp) ensureExtraEgressVerified(chatgptSeenIp, primarySiteIp);
       }
 
       // 5. 门控重算三大 AI 平台标签（杜绝先绿后橙与跨出口错扣）
@@ -571,14 +573,14 @@ export function createScanOrchestrator(
         platforms: {
           claude: computeSafePlatformVerdict(
             rawClaude,
-            rawClaude?.traceIp ?? null,
+            claudeSeenIp,
             evaluateClaudeVerdict,
             next,
             finalize,
           ),
           chatgpt: computeSafePlatformVerdict(
             rawChatGpt,
-            rawChatGpt?.traceIp ?? null,
+            chatgptSeenIp,
             evaluateChatGptVerdict,
             next,
             finalize,

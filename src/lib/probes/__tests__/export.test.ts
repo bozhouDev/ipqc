@@ -261,4 +261,68 @@ describe('export', () => {
     expect(summary.headline).not.toContain('198.51.100.240');
     expect(summary.modelVersion).toBe('v1.3');
   });
+
+  it('exports faithful displayLabel and sanitized multi-domain latency & diagnostics', () => {
+    const base = makeSampleState();
+    const state = makeSampleState({
+      platforms: {
+        ...base.platforms,
+        claude: {
+          ...base.platforms.claude!,
+          displayLabel: '接口已连通 · 机房出口',
+          evidenceBasis: 'live-api',
+          riskTone: 'datacenter-only',
+          endpoints: [
+            {
+              id: 'claude-web',
+              role: '网页端',
+              host: 'claude.ai',
+              reachable: true,
+              ip: '203.0.113.42',
+              country: 'US',
+              colo: 'LAX',
+              httpStatus: 200,
+              latencyMs: 420,
+              status: 'ok',
+              detail: '回显正常 · CF LAX',
+            },
+            {
+              id: 'claude-api',
+              role: 'API 接口',
+              host: 'api.anthropic.com',
+              reachable: true,
+              ip: '203.0.113.42',
+              country: 'US',
+              colo: 'LAX',
+              httpStatus: 401,
+              latencyMs: 3200,
+              status: 'slow',
+              detail: 'HTTP 401 · 认证层放行（响应偏慢）',
+            },
+          ],
+          diagnostics: {
+            routingConsistent: true,
+            uniqueCountries: ['US'],
+            uniqueIps: ['203.0.113.42'],
+            splitRoutingNote: null,
+            latencyGapNote: '网页可达（420ms），但 api.anthropic.com 耗时达 3.20s（约 7.6×），瓶颈在 api.anthropic.com 路由/链路。',
+            summary: '网页可达（420ms），但 api.anthropic.com 耗时达 3.20s。',
+          },
+        },
+      },
+    });
+
+    const md = generateMarkdownCard(state, { siteUrl: 'https://ipqc.cc' });
+    expect(md).toContain('接口已连通 · 机房出口');
+    expect(md).toContain('多域名实测耗时');
+    expect(md).toContain('网页 420ms / API 3.20s（出口一致）');
+    expect(md).toContain('多域名排障提示');
+    expect(md).not.toContain('203.0.113.42');
+    expect(md).not.toContain('能用');
+
+    const summary = generateStructuredSummary(state);
+    expect(summary.platforms.claude?.displayLabel).toBe('接口已连通 · 机房出口');
+    expect(summary.platforms.claude?.routingConsistent).toBe(true);
+    expect(summary.platforms.claude?.endpoints).toHaveLength(2);
+  });
 });

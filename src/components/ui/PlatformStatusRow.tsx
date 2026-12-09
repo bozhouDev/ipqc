@@ -2,7 +2,12 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { countryCodeToZhName, getPlatformTone } from '@/components/ui/theme-tokens';
+import {
+  countryCodeToZhName,
+  formatEndpointLatency,
+  getPlatformDisplayLabel,
+  getPlatformVisualStyle,
+} from '@/components/ui/theme-tokens';
 import {
   PLATFORM_DISCLAIMER,
   PLATFORM_STATUS_LABELS,
@@ -86,16 +91,40 @@ function buildCompactMeta(
 
   const parts: string[] = [];
   if (countryLabel) parts.push(`出口 ${countryLabel}`);
-  if (verdict.usesDifferentEgress) {
-    parts.push('走了不同出口');
-  } else {
+
+  const webEp = verdict.endpoints?.find((e) => e.role === '网页端');
+  const apiEp = verdict.endpoints?.find((e) => e.role === 'API 接口');
+  const hasWebLatency = Boolean(
+    webEp && webEp.reachable && webEp.latencyMs !== null && webEp.latencyMs >= 0,
+  );
+  const hasApiLatency = Boolean(
+    apiEp && apiEp.reachable && apiEp.latencyMs !== null && apiEp.latencyMs >= 0,
+  );
+
+  if (verdict.diagnostics?.routingConsistent === false) {
+    parts.push('多域名分流');
+  } else if (verdict.usesDifferentEgress) {
+    parts.push('独立出口');
+  }
+
+  if (hasWebLatency && webEp) {
+    parts.push(`网页 ${formatEndpointLatency(webEp.latencyMs, true)}`);
+  }
+  if (hasApiLatency && apiEp) {
+    parts.push(`API ${formatEndpointLatency(apiEp.latencyMs, true)}`);
+  }
+
+  if (!hasWebLatency && !hasApiLatency) {
     const apiMsg = humanizeApiDetail(verdict);
     if (apiMsg) {
       parts.push(apiMsg);
     } else if (!sharedDcNote && verdict.reasons[0]) {
       parts.push(verdict.reasons[0]);
     }
+  } else if (verdict.diagnostics?.latencyGapNote && apiEp && apiEp.status === 'slow') {
+    parts.push('API 偏慢');
   }
+
   return parts.join(' · ') || verdict.evidence;
 }
 
@@ -150,6 +179,9 @@ export function PlatformStatusRow({
         (v.riskTone === 'datacenter-only' ||
           (!v.riskTone && v.reasons.some((r) => /机房|数据中心|云/.test(r)))),
     );
+  const allLivePassed =
+    verdicts.length === 3 &&
+    verdicts.every((v) => v.evidenceBasis === 'live-api' && v.apiProbeStatus === 'pass');
 
   return (
     <div className="my-3.5" id="ai-row">
@@ -171,7 +203,7 @@ export function PlatformStatusRow({
               style={{ color: 'var(--ink-muted)' }}
             >
               {' '}
-              · 点开看各平台专检
+              · 点开看多域名排障矩阵
             </span>
           )}
         </span>
@@ -182,39 +214,39 @@ export function PlatformStatusRow({
 
       {allDatacenterOnly ? (
         <div
-          className="mb-2 rounded-lg px-2.5 py-1.5 text-[11.5px]"
+          className="mb-2 flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11.5px] leading-[1.5]"
           style={{
-            background: 'var(--tone-warn-bg)',
-            color: 'var(--tone-warn)',
+            borderColor: 'color-mix(in srgb, var(--vivid-tier4) 24%, var(--border-default))',
+            background: 'var(--tone-tier4-bg)',
+            color: 'var(--ink-secondary)',
           }}
         >
-          共同原因：该出口属于数据中心机房段，并非黑名单，但三大 AI 平台对机房段均更易触发验证。
+          <span
+            className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ background: 'var(--vivid-tier4)' }}
+          />
+          <span>
+            {!isLookupMode && allLivePassed
+              ? '三家接口均已实测连通；当前为数据中心机房出口（未命中黑名单），常规请求可正常到达，但较住宅宽带更易触发人机验证。'
+              : '当前地址属于数据中心机房段（未命中黑名单），三家平台地区均放行，但机房段较住宅宽带更易触发人机验证。'}
+          </span>
         </div>
       ) : null}
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {PLATFORM_CARDS.map((card) => {
           const verdict = hasRealIpReport ? platforms[card.id] : null;
-          const baseTone = verdict ? getPlatformTone(verdict.status) : 'neutral';
-          const isElevatedRisk =
-            verdict?.status === 'risky' && verdict.riskTone === 'elevated-risk';
+          const visual = getPlatformVisualStyle(verdict);
           const isHighlighted = highlightPlatform === card.id;
           const isPending = !verdict && isLoading;
 
-          const pillStyles =
-            baseTone === 'ok'
-              ? { background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }
-              : baseTone === 'warn'
-                ? isElevatedRisk
-                  ? { background: 'var(--tone-tier2-bg)', color: 'var(--tone-tier2)' }
-                  : { background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }
-                : baseTone === 'bad'
-                  ? { background: 'var(--tone-bad-bg)', color: 'var(--tone-bad)' }
-                  : { background: 'var(--tone-neutral-bg)', color: 'var(--tone-neutral)' };
+          const pillStyles = {
+            background: visual.bg,
+            color: visual.color,
+          };
 
-          // Strictly use PLATFORM_STATUS_LABELS (4 canonical tiers only)
           const statusLabel = verdict
-            ? PLATFORM_STATUS_LABELS[verdict.status]
+            ? getPlatformDisplayLabel(verdict)
             : isPending
               ? '核验中'
               : PLATFORM_STATUS_LABELS.unavailable;

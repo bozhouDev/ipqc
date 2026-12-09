@@ -704,7 +704,13 @@ describe('orchestrator', () => {
     expect(finalState.platforms.claude?.usesDifferentEgress).toBe(true);
     expect(finalState.platforms.claude?.egressReputationVerified).toBe(true);
     expect(finalState.platforms.claude?.label).toBe('地区可访问');
+    expect(finalState.platforms.claude?.displayLabel).toBe('接口已连通 · 地区放行');
     expect(finalState.platforms.chatgpt?.riskTone).toBe('datacenter-only');
+    expect(finalState.platforms.chatgpt?.displayLabel).toBe('接口已连通 · 机房出口');
+    expect(finalState.platforms.gemini?.displayLabel).toBe('接口已连通 · 机房出口');
+    expect(finalState.platforms.claude?.endpoints?.length).toBeGreaterThanOrEqual(2);
+    expect(finalState.platforms.claude?.diagnostics?.summary).toBeTruthy();
+    expect(JSON.stringify(finalState.platforms)).not.toContain('能用');
     expect(finalState.suggestions).toHaveLength(1);
     expect(finalState.suggestions[0].id).toBe('fix-webrtc-domestic');
 
@@ -742,6 +748,8 @@ describe('orchestrator', () => {
     expect(valid.environment).toBeNull();
     expect(valid.platforms.claude?.evidenceBasis).toBe('ip-inferred');
     expect(valid.platforms.claude?.riskTone).toBe('datacenter-only');
+    expect(valid.platforms.claude?.displayLabel).toBe('地区可访问 · 机房段');
+    expect(JSON.stringify(valid.platforms)).not.toContain('能用');
     expect(valid.suggestions).toHaveLength(0);
     expect(valid.headline).not.toContain('指定 IP 离线与在线核验完成');
   });
