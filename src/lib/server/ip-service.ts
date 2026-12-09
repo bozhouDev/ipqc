@@ -88,10 +88,17 @@ export async function queryIpReport(
   const offline = store.lookup(parsed);
 
   if (parsed.isPrivate || parsed.isBogon || options.offlineOnly) {
+    const ptrNotQueried: PtrInfo = {
+      status: 'not_queried',
+      hostname: null,
+      forwardConfirmed: false,
+      ownershipVerified: false,
+    };
     const report = evaluateIpReport({
       parsed,
       offline,
       online: null,
+      ptr: ptrNotQueried,
       cacheStatus: options.offlineOnly ? 'bypass' : 'miss',
       degraded: Boolean(options.offlineOnly),
       degradeReason: options.offlineOnly
@@ -99,12 +106,6 @@ export async function queryIpReport(
         : null,
       latencyMs: Math.round(performance.now() - t0),
     });
-    report.ptr = {
-      status: 'not_queried',
-      hostname: null,
-      forwardConfirmed: false,
-      ownershipVerified: false,
-    };
     if (options.includeFeedbackToken && !parsed.isPrivate) {
       report.feedbackToken = signFeedbackToken(parsed.normalized);
     }
@@ -240,12 +241,12 @@ export async function queryIpReport(
     parsed,
     offline,
     online,
+    ptr: ptrResult.ptr,
     cacheStatus,
     degraded,
     degradeReason,
     latencyMs: Math.round(performance.now() - t0),
   });
-  report.ptr = ptrResult.ptr;
 
   if (options.includeFeedbackToken) {
     report.feedbackToken = signFeedbackToken(parsed.normalized);
@@ -311,6 +312,7 @@ export function formatCliReport(
     '',
     `  纯净度评分 : ${scoreVal}  ${bar}  【${report.score.label}】`,
     `  网络类型   : ${report.ipTypeLabel}${report.flags.cloudProvider ? ` (${report.flags.cloudProvider})` : ''}`,
+    ...(report.ipTypeEvidence ? [`  判定依据   : ${report.ipTypeEvidence}`] : []),
     `  归属地     : ${loc}`,
     `  所属网络   : ${asnLine}`,
     `  原生/广播  : ${report.nativeCheck.label} (登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'})`,
@@ -384,6 +386,7 @@ export function formatCliMarkdownCard(report: IpReport, siteOrigin: string): str
     '|---|---|',
     `| 纯净度评分 | ${scoreVal} |`,
     `| 网络类型 | ${report.ipTypeLabel}${report.flags.cloudProvider ? ` (${report.flags.cloudProvider})` : ''} |`,
+    ...(report.ipTypeEvidence ? [`| 判定依据 | ${report.ipTypeEvidence} |`] : []),
     `| 归属地 | ${loc} |`,
     `| ASN | ${asnLine} |`,
     `| 原生 / 广播 | ${report.nativeCheck.label}（登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'}） |`,

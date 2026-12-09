@@ -20,6 +20,7 @@ const KNOWN_CATEGORIES = new Set([
   'private_relay',
   'backbone_transit',
   'infrastructure',
+  'small_isp',
 ]);
 
 const KNOWN_ENTRY_FIELDS = new Set([
@@ -40,6 +41,7 @@ const KNOWN_ENTRY_FIELDS = new Set([
 
 const VALID_IP_TYPES = new Set<IpType>([
   'residential',
+  'isp_unverified',
   'mobile',
   'datacenter',
   'business',
@@ -157,6 +159,10 @@ describe('benchmark-ips.json real-data redlines (integration)', () => {
     store.forceReload();
 
     const failures: string[] = [];
+    let smallIspTotal = 0;
+    let smallIspResidentialCount = 0;
+    let smallIspUnverifiedCount = 0;
+    let smallIspCappedCount = 0;
 
     for (const item of entries) {
       const parsed = parseIp(item.ip)!;
@@ -222,6 +228,13 @@ describe('benchmark-ips.json real-data redlines (integration)', () => {
         }
       }
 
+      if (item.category === 'small_isp') {
+        smallIspTotal++;
+        if (report.ipType === 'residential') smallIspResidentialCount++;
+        if (report.ipType === 'isp_unverified') smallIspUnverifiedCount++;
+        if (report.score.appliedCap !== null) smallIspCappedCount++;
+      }
+
       if (score < minS || score > maxS) {
         failures.push(
           `${item.ip} (${item.label}): score ${score} outside [${minS}, ${maxS}]`,
@@ -230,5 +243,17 @@ describe('benchmark-ips.json real-data redlines (integration)', () => {
     }
 
     expect(failures).toEqual([]);
+    expect(smallIspTotal).toBeGreaterThanOrEqual(6);
+    const smallIspResidentialRate = smallIspResidentialCount / smallIspTotal;
+    const smallIspUnverifiedRate = smallIspUnverifiedCount / smallIspTotal;
+    const smallIspCapRate = smallIspCappedCount / smallIspTotal;
+    console.info(
+      `[benchmark small_isp] total=${smallIspTotal}, residential=${smallIspResidentialCount} (${(smallIspResidentialRate * 100).toFixed(1)}%), isp_unverified=${smallIspUnverifiedCount} (${(smallIspUnverifiedRate * 100).toFixed(1)}%), capped=${smallIspCappedCount} (${(smallIspCapRate * 100).toFixed(1)}%)`,
+    );
+    expect(smallIspResidentialRate).toBeGreaterThan(0);
+    expect(smallIspResidentialRate).toBeLessThan(1);
+    expect(smallIspUnverifiedRate).toBeGreaterThan(0);
+    expect(smallIspUnverifiedRate).toBeLessThan(1);
+    expect(smallIspCapRate).toBe(0);
   });
 });

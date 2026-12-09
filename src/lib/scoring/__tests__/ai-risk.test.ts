@@ -1055,4 +1055,58 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     expect(routingCheck?.status).toBe('notice');
     expect(routingCheck?.currentValue).toContain('单 API 端点已测');
   });
+
+  it('treats isp_unverified neutrally (0 type penalty) across all 3 AI platforms', () => {
+    const unverifiedReport = makeIpReport({
+      ip: '1.11.20.10',
+      ipType: 'isp_unverified',
+      ipTypeLabel: '运营商网络 · 未确认家宽',
+      ipTypeReasonCode: 'isp_unverified',
+      score: {
+        ...makeIpReport().score,
+        value: 96,
+      },
+      asn: {
+        asn: 38091,
+        org: 'LG HelloVision Corp.',
+        country: 'KR',
+        source: 'origin-asn + ipverse/as-metadata',
+      },
+      geo: {
+        primary: {
+          source: 'DB-IP Lite',
+          countryCode: 'KR',
+          countryName: '韩国',
+          city: 'Seoul',
+          timezone: 'Asia/Seoul',
+        },
+        sources: [],
+        sourceCount: 2,
+        discrepancyLevel: 'none',
+        hasDiscrepancy: false,
+      },
+      nativeCheck: {
+        status: 'native',
+        label: '疑似原生',
+        registeredCountry: 'KR',
+        locatedCountry: 'KR',
+        note: '登记国与定位国一致不等于一定原生',
+        source: 'RIR',
+      },
+    });
+
+    for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
+      const res = evaluateAiEnvironmentRisk({
+        platform,
+        mode: 'lookup',
+        ipReport: unverifiedReport,
+      });
+      expect(res.score).toBe(100);
+      expect(res.tier).toBe('minimal');
+      expect(res.factors.every((f) => f.impact >= 0)).toBe(true);
+      const ipCheck = res.checks.find((c) => c.key === 'ip_reputation');
+      expect(ipCheck?.status).toBe('pass');
+      expect(ipCheck?.currentValue).toContain('运营商网络 · 未确认家宽');
+    }
+  });
 });

@@ -278,7 +278,7 @@ export function computeHistoryDiff(
   }
 
   if (modelVersionChanged) {
-    summary = `${summary} · 评分规则已更新（${prevVersion} → ${currVersion}）`;
+    summary = `${summary} · 评分规则已更新，分差可能来自规则调整`;
   }
 
   return {

@@ -265,6 +265,19 @@ describe('history', () => {
     expect(crossVersionDiff?.previousModelVersion).toBe('v1.3');
     expect(crossVersionDiff?.currentModelVersion).toBe('v1.4');
     expect(crossVersionDiff?.summary).toContain('评分规则已更新');
+    expect(crossVersionDiff?.summary).not.toMatch(/v\d+\.\d+/i);
+
+    const unverifiedEntry = createHistoryEntry(
+      makeIpReport({
+        ip: '1.11.20.10',
+        score: { ...makeIpReport().score, value: 96, modelVersion: 'v1.4' },
+        ipType: 'isp_unverified',
+        ipTypeLabel: '运营商网络 · 未确认家宽',
+      }),
+      { timestamp: '2026-12-09T11:00:00.000Z', id: 'curr_unverified' },
+    );
+    expect(unverifiedEntry.ipType).toBe('isp_unverified');
+    expect(unverifiedEntry.ipTypeLabel).toBe('运营商网络 · 未确认家宽');
 
     const sameVersionPrev = createHistoryEntry(
       makeIpReport({
