@@ -1691,8 +1691,8 @@ export async function renderBackboneGuideOgImage(): Promise<ImageResponse> {
   const sampleRows = [
     { ip: '129.250.35.250', asn: 'AS2914 NTT', label: '骨干网 · 非家宽', score: '85', tone: '#B45309', bg: '#FFF8EB' },
     { ip: '154.54.1.1', asn: 'AS174 Cogent', label: '骨干网 · 非家宽', score: '85', tone: '#B45309', bg: '#FFF8EB' },
-    { ip: '67.223.196.10', asn: 'AS11339 Haxtun', label: '未确认家宽', score: '96', tone: '#0369A1', bg: '#F0F9FF' },
-    { ip: '86.140.10.5', asn: 'AS2856 BT', label: '住宅家宽 (FCrDNS)', score: '100', tone: '#047857', bg: '#ECFDF5' },
+    { ip: '67.223.x.x', asn: 'AS11339 Haxtun', label: '未确认家宽', score: '96', tone: '#0369A1', bg: '#F0F9FF' },
+    { ip: '86.140.x.x', asn: 'AS2856 BT', label: '住宅家宽 (FCrDNS)', score: '100', tone: '#047857', bg: '#ECFDF5' },
   ] as const;
 
   return createOgPng(

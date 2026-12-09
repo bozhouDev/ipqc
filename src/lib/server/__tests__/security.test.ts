@@ -6,8 +6,12 @@ import {
   formatCliReport,
 } from '@/lib/server/ip-service';
 import {
+  MAX_RATE_BUCKETS,
   checkRateLimit,
+  clearRateLimitBuckets,
   extractClientIp,
+  getRateLimitBucketCount,
+  isRateLimitExceeded,
   signFeedbackToken,
   verifyFeedbackToken,
 } from '@/lib/server/security';
@@ -47,13 +51,33 @@ describe('server security helpers', () => {
     expect(verifyFeedbackToken('45.76.1.1', '1000.abcdef')).toBe(false);
   });
 
-  it('enforces sliding window rate limits', () => {
+  it('enforces sliding window rate limits, read-only pre-check, and hard eviction cap <= 10,000', () => {
+    clearRateLimitBuckets('test-cap-');
     const key = `test-rate-${Date.now()}`;
+    const beforeCount = getRateLimitBucketCount();
+    // 只读预检不会新建桶键
+    expect(isRateLimitExceeded(key, 2, 60_000)).toBe(false);
+    expect(getRateLimitBucketCount()).toBe(beforeCount);
+
     expect(checkRateLimit(key, 2, 60_000).allowed).toBe(true);
+    expect(isRateLimitExceeded(key, 2, 60_000)).toBe(false);
     expect(checkRateLimit(key, 2, 60_000).allowed).toBe(true);
+    expect(isRateLimitExceeded(key, 2, 60_000)).toBe(true);
+
     const blocked = checkRateLimit(key, 2, 60_000);
     expect(blocked.allowed).toBe(false);
     expect(blocked.retryAfterSec).toBeGreaterThanOrEqual(1);
+
+    // 硬上限淘汰：同一窗口内灌入超过 10,000 个活跃键，桶总数仍恒 <= 10,000
+    clearRateLimitBuckets();
+    for (let i = 0; i < MAX_RATE_BUCKETS + 250; i += 1) {
+      checkRateLimit(`test-cap-${i}`, 10, 60_000);
+    }
+    expect(getRateLimitBucketCount()).toBeLessThanOrEqual(MAX_RATE_BUCKETS);
+    // 最旧键已被淘汰，最新键保留
+    expect(isRateLimitExceeded('test-cap-0', 1, 60_000)).toBe(false);
+    expect(isRateLimitExceeded(`test-cap-${MAX_RATE_BUCKETS + 249}`, 1, 60_000)).toBe(true);
+    clearRateLimitBuckets();
   });
 
   it('formats CLI text & markdown reports without curl|bash and with clear egress disclaimers', () => {

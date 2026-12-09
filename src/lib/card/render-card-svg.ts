@@ -267,13 +267,14 @@ export function renderVisitorCardSvg(
 
   const displayIp = escapeXml(truncateCardText(formatCardIp(parsed, mask), 26));
   const region = escapeXml(truncateCardText(formatRegionLabel(report), 14));
-  const typeLabel = escapeXml(truncateCardText(formatShortIpType(report), 16));
+  const shortIpType = formatShortIpType(report);
+  const typeLabel = escapeXml(truncateCardText(shortIpType, 16));
   const nativeLabel = escapeXml(report.nativeCheck.label || '无法判定');
   const asnFooter = escapeXml(formatAsnFooter(report));
   const scoreText = escapeXml(scoreInfo.scoreText);
   const tierLabel = escapeXml(scoreInfo.tierLabel);
   const ariaLabel = escapeXml(
-    `IPQC 访客 IP 卡片：${formatCardIp(parsed, mask)}，${report.ipTypeLabel}，${scoreInfo.scoreText} ${scoreInfo.tierLabel}`,
+    `IPQC 访客 IP 卡片：${formatCardIp(parsed, mask)}，${shortIpType}，${scoreInfo.scoreText} ${scoreInfo.tierLabel}`,
   );
 
   if (size === 'compact') {

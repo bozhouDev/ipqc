@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
 import {
+  recordCardRateLimit,
+  recordCardRequest,
+} from '@/lib/card/card-metrics';
+import {
   getFallbackCardSvg,
   parseCardOptions,
   renderPrivateIpCardSvg,
@@ -10,6 +14,7 @@ import {
   checkRateLimit,
   extractClientIp,
   getRateLimitIdentity,
+  isRateLimitExceeded,
 } from '@/lib/server/security';
 
 export const runtime = 'nodejs';
@@ -69,6 +74,8 @@ async function handleCardRequest(
   request: Request,
   headOnly: boolean,
 ): Promise<NextResponse> {
+  recordCardRequest();
+
   // 第 4 重防护：URL 总长 <= 256 字节；超长直接返回预置静态占位 SVG，不解析恶意超长参数
   if (request.url.length > MAX_URL_LENGTH) {
     return buildSvgResponse(getFallbackCardSvg('standard', 'auto'), {
@@ -89,6 +96,16 @@ async function handleCardRequest(
 
   const options = parseCardOptions(searchParams);
 
+  // 第 0 重：只读预检全站总熔断（600 req / 60s）
+  // 一旦全站已熔断，直接 O(1) 返回静态占位 SVG，不再写入新的 card-ip / card-ref 内存桶键
+  if (isRateLimitExceeded('card-global', GLOBAL_RATE_LIMIT, RATE_WINDOW_MS)) {
+    recordCardRateLimit('global');
+    return buildSvgResponse(getFallbackCardSvg(options.size, options.theme), {
+      headOnly,
+      fallbackReason: 'rate-limited',
+    });
+  }
+
   // 第 1 重：单 IP / IPv6 /64 限流（30 req / 60s）
   const ipIdentity = getRateLimitIdentity(request.headers);
   const ipLimit = checkRateLimit(
@@ -97,6 +114,7 @@ async function handleCardRequest(
     RATE_WINDOW_MS,
   );
   if (!ipLimit.allowed) {
+    recordCardRateLimit('ip');
     return buildSvgResponse(getFallbackCardSvg(options.size, options.theme), {
       headOnly,
       fallbackReason: 'rate-limited',
@@ -112,6 +130,7 @@ async function handleCardRequest(
       RATE_WINDOW_MS,
     );
     if (!refLimit.allowed) {
+      recordCardRateLimit('referer');
       return buildSvgResponse(getFallbackCardSvg(options.size, options.theme), {
         headOnly,
         fallbackReason: 'rate-limited',
@@ -126,6 +145,7 @@ async function handleCardRequest(
     RATE_WINDOW_MS,
   );
   if (!globalLimit.allowed) {
+    recordCardRateLimit('global');
     return buildSvgResponse(getFallbackCardSvg(options.size, options.theme), {
       headOnly,
       fallbackReason: 'rate-limited',
@@ -167,6 +187,8 @@ function methodNotAllowed() {
       Allow: 'GET, HEAD',
       'X-Robots-Tag': 'noindex, nofollow',
       'Cache-Control': 'no-store',
+      'CDN-Cache-Control': 'no-store',
+      'Cloudflare-CDN-Cache-Control': 'no-store',
     },
   });
 }

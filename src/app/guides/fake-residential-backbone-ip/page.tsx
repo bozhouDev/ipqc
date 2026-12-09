@@ -134,16 +134,16 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
 
 const CONTRAST_EMPIRICAL_SAMPLES = [
   {
-    ip: '86.140.10.5',
+    ip: '86.140.x.x',
     asn: 'AS2856 · BT Group',
     role: '白名单 + FCrDNS 通过',
-    ptrNote: 'host86-140-10-5.range86-140.btcentralplus.com',
+    ptrNote: 'host86-140-x-x.range86-140.btcentralplus.com',
     score: '100 分（极度纯净）',
     verdict: '住宅家宽',
     lesson: '真家宽正例：大运营商接入段且正向回验闭环',
   },
   {
-    ip: '86.54.81.76',
+    ip: '86.54.x.x',
     asn: 'AS2856 · BT Group',
     role: '同 ASN 命中商业 VPN 库',
     ptrNote: '命中公开商业 VPN 出口清单（广播 HK → GB）',
@@ -152,10 +152,10 @@ const CONTRAST_EMPIRICAL_SAMPLES = [
     lesson: '同网段反例：细粒度前缀/单 IP 风险优先于 ASN 背景',
   },
   {
-    ip: '27.114.0.5',
+    ip: '27.114.x.x',
     asn: 'AS4713 · NTT Plala',
     role: '白名单 + FCrDNS 通过',
-    ptrNote: 'i27-114-0-5.s41.a013.ap.plala.or.jp',
+    ptrNote: 'i27-114-x-x.s41.a013.ap.plala.or.jp',
     score: '100 分（极度纯净）',
     verdict: '住宅家宽',
     lesson: '对照 AS2914：同属 NTT 集团，AS4713 才是日本家宽接入网',
@@ -167,10 +167,10 @@ const CONTRAST_EMPIRICAL_SAMPLES = [
     ptrNote: 'dns1.ctcdma.com（命中 dns1 基础设施词）',
     score: '移出家宽标杆',
     verdict: '基础设施反例',
-    lesson: '运营商内部解析器不是家庭拨号，已由纯接入段 1.48.0.5 替代',
+    lesson: '运营商内部解析器不是家庭拨号，已由纯接入段 1.48.x.x 替代',
   },
   {
-    ip: '61.115.0.1',
+    ip: '61.115.x.x',
     asn: 'AS9595 · NTT-ME',
     role: 'ipverse content_network',
     ptrNote: '无 PTR 记录（NXDOMAIN）',
@@ -179,25 +179,25 @@ const CONTRAST_EMPIRICAL_SAMPLES = [
     lesson: '内容/接入基础设施无家宽实证，保守降档不硬标家宽',
   },
   {
-    ip: '62.147.0.10',
+    ip: '62.147.x.x',
     asn: 'AS12322 · Free SAS',
     role: 'access_provider + FCrDNS 通过',
-    ptrNote: 'c5850-a2-1-62-147-0-10.dial.proxad.net',
+    ptrNote: 'c5850-a2-1-62-147-x-x.dial.proxad.net',
     score: '100 分（极度纯净）',
     verdict: '住宅家宽',
     lesson: '区域宽带商同时满足接入角色与反向域正向回验',
   },
   {
-    ip: '67.223.196.10',
+    ip: '67.223.x.x',
     asn: 'AS11339 · Haxtun',
     role: 'stub（正向 A 回验未过）',
-    ptrNote: '67-223-196-10.haxtuntel.net（仅反向有记录）',
+    ptrNote: '67-223-x-x.haxtuntel.net（仅反向有记录）',
     score: '96 分（极度纯净）',
     verdict: '运营商网络 · 未确认家宽',
     lesson: '宁可保守绝不瞎猜：无正向 A 记录闭环时保持未确认档',
   },
   {
-    ip: '1.11.20.10',
+    ip: '1.11.x.x',
     asn: 'AS38091 · LG HelloVision',
     role: 'stub（无 PTR）',
     ptrNote: '无 PTR 记录（NXDOMAIN）',
@@ -357,8 +357,7 @@ export default function FakeResidentialBackboneIpGuidePage() {
           </span>
         </div>
         <p className="m-0 mb-3.5 text-[13.5px] leading-[1.78]" style={{ color: 'var(--ink-secondary)' }}>
-          为避免空泛概念科普，下文所有样例、分值与分类均直接取自 IPQC 自建的 68 个代表性公开 IP
-          基准集及同源评分规则。读者可将文中任意样本地址复制到首页输入框独立复验完整扣分账单。
+          为避免空泛概念科普，下文所有样例、分值与分类均直接取自 IPQC 自建的 68 个代表性基准集及同源评分规则。为保护隐私，公开基础设施与骨干路由接口保留完整地址供复验，住宅家宽及区域运营商接入样本一律脱敏隐去末两段（<code className="font-mono-qc">a.b.x.x</code>）及 PTR 主机名中嵌入的对应数字。
         </p>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {BENCHMARK_COMPOSITION.map((row) => (
@@ -446,7 +445,7 @@ export default function FakeResidentialBackboneIpGuidePage() {
               <code className="font-mono-qc">dns1.ctcdma.com</code>）、
               <code className="font-mono-qc">202.175.3.8</code>（PTR 为{' '}
               <code className="font-mono-qc">vassun2.macau.ctm.net</code>）与{' '}
-              <code className="font-mono-qc">61.115.0.1</code>（内容网络段），不能代表普通家庭拨号地址。
+              <code className="font-mono-qc">61.115.x.x</code>（内容网络段），不能代表普通家庭拨号地址。
             </p>
           </div>
         </div>
@@ -724,8 +723,8 @@ export default function FakeResidentialBackboneIpGuidePage() {
             color: 'var(--ink-muted)',
           }}
         >
-          注：特别观察 <code className="font-mono-qc">67.223.196.10</code>（美国 Haxtun Telephone，AS11339）：虽反向查到{' '}
-          <code className="font-mono-qc">67-223-196-10.haxtuntel.net</code>，但因正向 A 记录回验未通过，IPQC
+          注：除公开 DNS <code className="font-mono-qc">218.2.2.2</code> 外，上表住宅与接入网段样本均按 <code className="font-mono-qc">a.b.x.x</code> 脱敏展示。特别观察 <code className="font-mono-qc">67.223.x.x</code>（美国 Haxtun Telephone，AS11339）：虽反向查到{' '}
+          <code className="font-mono-qc">67-223-x-x.haxtuntel.net</code>，但因正向 A 记录回验未通过，IPQC
           仍保守保留 96 分「运营商网络 · 未确认家宽」，宁可保守、绝不无证据猜测。
         </div>
       </section>
@@ -745,8 +744,8 @@ export default function FakeResidentialBackboneIpGuidePage() {
               先看具体 IP 与前缀是否命中云段、商业 VPN、Tor 或黑名单
             </strong>
             ：细粒度地址证据永远高于 ASN 背景。正如上表同属英国 BT（AS2856）的对照样本：
-            <code className="font-mono-qc">86.140.10.5</code> 是 100 分真实家宽，而{' '}
-            <code className="font-mono-qc">86.54.81.76</code> 命中公开商业 VPN 出口清单后直接判为「数据中心/机房」50 分偏杂。
+            <code className="font-mono-qc">86.140.x.x</code> 是 100 分真实家宽，而{' '}
+            <code className="font-mono-qc">86.54.x.x</code> 命中公开商业 VPN 出口清单后直接判为「数据中心/机房」50 分偏杂。
           </li>
           <li>
             <strong style={{ color: 'var(--ink-primary)' }}>

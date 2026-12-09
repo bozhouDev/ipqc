@@ -93,10 +93,34 @@ export function extractClientIp(headers: Headers): ExtractedClientIp {
 // ============================================================================
 
 const rateBuckets = new Map<string, number[]>();
+export const MAX_RATE_BUCKETS = 10_000;
 
 export function getRateLimitIdentity(headers: Headers): string {
   const { parsed } = extractClientIp(headers);
   return parsed.version === 6 && parsed.cidr64 ? parsed.cidr64 : parsed.normalized;
+}
+
+/**
+ * 只读限流预检：不新建也不修改任何桶键，供全局熔断前 O(1) 快速短路防内存放大。
+ */
+export function isRateLimitExceeded(
+  bucketKey: string,
+  limit: number,
+  windowMs: number,
+): boolean {
+  const existing = rateBuckets.get(bucketKey);
+  if (!existing || existing.length === 0) return false;
+  const cutoff = Date.now() - windowMs;
+  let activeCount = 0;
+  for (let i = existing.length - 1; i >= 0; i -= 1) {
+    if (existing[i] > cutoff) {
+      activeCount += 1;
+      if (activeCount >= limit) return true;
+    } else {
+      break;
+    }
+  }
+  return false;
 }
 
 export function checkRateLimit(
@@ -110,16 +134,28 @@ export function checkRateLimit(
   if (list.length >= limit) {
     const oldest = list[0];
     const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    // 刷新插入顺序使活跃键不被硬上限淘汰
+    rateBuckets.delete(bucketKey);
     rateBuckets.set(bucketKey, list);
     return { allowed: false, remaining: 0, retryAfterSec };
   }
   list.push(now);
+  rateBuckets.delete(bucketKey);
   rateBuckets.set(bucketKey, list);
 
-  // 防止 map 无限增长
-  if (rateBuckets.size > 10_000) {
+  // 防止 map 无限增长：先清理过期键，若仍超出 MAX_RATE_BUCKETS 则按插入顺序淘汰最旧键
+  if (rateBuckets.size > MAX_RATE_BUCKETS) {
     for (const [k, v] of rateBuckets.entries()) {
-      if (v.length === 0 || v[v.length - 1] < cutoff) rateBuckets.delete(k);
+      if (v.length === 0 || v[v.length - 1] < cutoff) {
+        rateBuckets.delete(k);
+      }
+    }
+    if (rateBuckets.size > MAX_RATE_BUCKETS) {
+      for (const k of rateBuckets.keys()) {
+        if (rateBuckets.size <= MAX_RATE_BUCKETS) break;
+        if (k === bucketKey) continue;
+        rateBuckets.delete(k);
+      }
     }
   }
   return {
@@ -127,6 +163,11 @@ export function checkRateLimit(
     remaining: Math.max(0, limit - list.length),
     retryAfterSec: 0,
   };
+}
+
+/** 返回当前内存限流桶数量（供监控与单测核验） */
+export function getRateLimitBucketCount(): number {
+  return rateBuckets.size;
 }
 
 /** 仅用于单测隔离滑动窗口限流桶，生产代码不调用 */

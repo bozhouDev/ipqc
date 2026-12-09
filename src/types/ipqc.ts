@@ -819,6 +819,17 @@ export interface DatasetSourceMeta {
   url?: string;
 }
 
+export interface CardAggregateMetrics {
+  startedAt: string;
+  requests: number;
+  rateLimited: number;
+  rateLimitedBy: {
+    ip: number;
+    referer: number;
+    global: number;
+  };
+}
+
 export interface VersionInfo {
   name: string;
   version: string;
@@ -829,6 +840,8 @@ export interface VersionInfo {
     builtAt: string | null;
     sources: Record<string, DatasetSourceMeta>;
   };
+  /** /api/card 进程内零隐私纯聚合计数（不含任何 IP / Referer / 明细） */
+  cardMetrics?: CardAggregateMetrics;
 }
 
 // ============================================================================

@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET, HEAD, POST } from '@/app/api/card/route';
+import { GET as getVersion } from '@/app/api/version/route';
+import { buildHeaderRules } from '@/config/security-headers';
+import { resetCardAggregateMetrics } from '@/lib/card/card-metrics';
 import {
   escapeXml,
   formatCardIp,
@@ -11,12 +14,17 @@ import {
 } from '@/lib/card/render-card-svg';
 import { parseIp } from '@/lib/datasets/ip-utils';
 import { evaluateIpReport } from '@/lib/scoring';
-import { clearRateLimitBuckets } from '@/lib/server/security';
+import {
+  clearRateLimitBuckets,
+  getRateLimitBucketCount,
+} from '@/lib/server/security';
 import * as storageModule from '@/lib/server/storage';
+import type { VersionInfo } from '@/types/ipqc';
 
 describe('/api/card stateless visitor SVG card', () => {
   beforeEach(() => {
     clearRateLimitBuckets('card-');
+    resetCardAggregateMetrics();
   });
 
   it('static & runtime zero-storage guarantee: never imports or calls StorageService', async () => {
@@ -28,8 +36,13 @@ describe('/api/card stateless visitor SVG card', () => {
       path.join(process.cwd(), 'src', 'lib', 'card', 'render-card-svg.ts'),
       'utf8',
     );
+    const metricsSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'lib', 'card', 'card-metrics.ts'),
+      'utf8',
+    );
     expect(routeSrc).not.toMatch(/\/server\/storage|getStorage\b/);
     expect(rendererSrc).not.toMatch(/\/server\/storage|getStorage\b/);
+    expect(metricsSrc).not.toMatch(/\/server\/storage|getStorage\b/);
 
     const getStorageSpy = vi.spyOn(storageModule, 'getStorage');
     const res = await GET(
@@ -89,6 +102,13 @@ describe('/api/card stateless visitor SVG card', () => {
     const postRes = POST();
     expect(postRes.status).toBe(405);
     expect(postRes.headers.get('allow')).toBe('GET, HEAD');
+    expect(postRes.headers.get('cache-control')).toBe('no-store');
+    expect(postRes.headers.get('cdn-cache-control')).toBe('no-store');
+    expect(postRes.headers.get('cloudflare-cdn-cache-control')).toBe('no-store');
+
+    // 确认 next.config 静态头规则不对 /api/card 硬写 Cache-Control（避免覆写 405 为 private, max-age=60）
+    const cardRule = buildHeaderRules().find((r) => r.source === '/api/card');
+    expect(cardRule?.headers.some((h) => h.key.toLowerCase() === 'cache-control')).toBe(false);
   });
 
   it('ignores ?ip= and unknown parameters, enforces mask/theme/size allowlist, and guards URL length <= 256', async () => {
@@ -337,7 +357,8 @@ describe('/api/card stateless visitor SVG card', () => {
     expect(selfRef.headers.get('x-ipqc-card-fallback')).toBeNull();
   });
 
-  it('enforces tier-3 global circuit breaker (600 req/min) with HTTP 200 static fallback SVG', async () => {
+  it('enforces tier-3 global circuit breaker (600 req/min), prevents bucket amplification, and tracks zero-privacy aggregate metrics', async () => {
+    clearRateLimitBuckets();
     for (let i = 0; i < 600; i += 1) {
       const b = 1 + Math.floor(i / 250);
       const c = 1 + (i % 250);
@@ -350,13 +371,32 @@ describe('/api/card stateless visitor SVG card', () => {
       expect(res.headers.get('x-ipqc-card-fallback')).toBeNull();
     }
 
-    const globalBlocked = await GET(
-      new Request('https://ipqc.cc/api/card', {
-        headers: { 'cf-connecting-ip': '24.1.1.1' },
-      }),
-    );
-    expect(globalBlocked.status).toBe(200);
-    expect(globalBlocked.headers.get('x-ipqc-card-fallback')).toBe('rate-limited');
-    expect(await globalBlocked.text()).toContain('ipqc.cc');
+    const bucketCountAtCircuitBreak = getRateLimitBucketCount();
+
+    // 全局熔断后，连续 30 个全新随机 IP + 全新外站 Referer 必须 O(1) 直接降级，绝不新增任何内存桶键
+    for (let j = 0; j < 30; j += 1) {
+      const globalBlocked = await GET(
+        new Request('https://ipqc.cc/api/card', {
+          headers: {
+            'cf-connecting-ip': `24.10.20.${j + 1}`,
+            referer: `https://spam-site-${j}.example.net/page`,
+          },
+        }),
+      );
+      expect(globalBlocked.status).toBe(200);
+      expect(globalBlocked.headers.get('x-ipqc-card-fallback')).toBe('rate-limited');
+      expect(await globalBlocked.text()).toContain('ipqc.cc');
+    }
+    expect(getRateLimitBucketCount()).toBe(bucketCountAtCircuitBreak);
+
+    // 通过只读运维端点 /api/version 核验零隐私纯聚合计数
+    const verRes = await getVersion();
+    const ver = (await verRes.json()) as VersionInfo;
+    expect(ver.cardMetrics?.requests).toBe(630);
+    expect(ver.cardMetrics?.rateLimited).toBe(30);
+    expect(ver.cardMetrics?.rateLimitedBy).toEqual({ ip: 0, referer: 0, global: 30 });
+    const serializedMetrics = JSON.stringify(ver.cardMetrics);
+    expect(serializedMetrics).not.toContain('24.10.20.');
+    expect(serializedMetrics).not.toContain('spam-site-');
   });
 });

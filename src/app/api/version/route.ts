@@ -1,3 +1,4 @@
+import { getCardAggregateMetrics } from '@/lib/card/card-metrics';
 import { getDatasetStore } from '@/lib/datasets/store';
 import { extractClientIp, jsonNoStore } from '@/lib/server/security';
 import type { VersionInfo } from '@/types/ipqc';
@@ -40,6 +41,7 @@ export async function GET(request?: Request) {
     commit: process.env.APP_BUILD_COMMIT || 'unknown',
     builtAt: process.env.APP_BUILD_TIME || new Date().toISOString(),
     datasets: dsMeta,
+    cardMetrics: getCardAggregateMetrics(),
   };
 
   return jsonNoStore(payload);

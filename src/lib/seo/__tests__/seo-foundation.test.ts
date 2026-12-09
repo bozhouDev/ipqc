@@ -504,5 +504,38 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
 
     // 确认纯骨干 ASN 单一真源为 16 个
     expect(Object.keys(BACKBONE_TRANSIT_ASNS)).toHaveLength(16);
+
+    // 确认研究页与对应 OG 图已将住宅/接入端 IP 及嵌入 PTR 后两段彻底脱敏
+    const unmaskedAccessIps = [
+      '86.140.10.5',
+      '86.54.81.76',
+      '27.114.0.5',
+      '61.115.0.1',
+      '62.147.0.10',
+      '67.223.196.10',
+      '1.11.20.10',
+      '1.48.0.5',
+      '86-140-10-5',
+      '27-114-0-5',
+      '62-147-0-10',
+      '67-223-196-10',
+    ];
+    for (const rawIp of unmaskedAccessIps) {
+      expect(guideSrc, `guide page should mask ${rawIp}`).not.toContain(rawIp);
+    }
+    const ogSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'lib', 'og', 'render-og.tsx'),
+      'utf8',
+    );
+    const guideOgSlice = ogSrc.slice(ogSrc.indexOf('export async function renderBackboneGuideOgImage'));
+    expect(guideOgSlice).not.toContain('67.223.196.10');
+    expect(guideOgSlice).not.toContain('86.140.10.5');
+
+    // 确认 /card 落地页不含评价或对比其他挂件的语句
+    const cardPageSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'card', 'page.tsx'),
+      'utf8',
+    );
+    expect(cardPageSrc).not.toContain('与充斥商业代理横幅的挂件不同');
   });
 });

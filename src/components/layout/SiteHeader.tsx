@@ -291,7 +291,7 @@ export function SiteHeader() {
           <button
             type="button"
             onClick={openBookmark}
-            title="收藏本站或添加到桌面（换节点随时复测）"
+            title="收藏本站或添加到桌面（切换网络出口后随时复测）"
             aria-label="收藏本站"
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] sm:h-8 sm:w-8 md:w-auto md:gap-1.5 md:px-2.5"
             style={

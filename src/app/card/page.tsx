@@ -230,7 +230,7 @@ export default function CardPage() {
               中立无广告：把读者导回透明公开的检测工具
             </h3>
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
-              与充斥商业代理横幅的挂件不同，IPQC 坚持全站无广告、不与任何线路商绑定、不收白名单费用。读者在你的博客或
+              IPQC 坚持全站不放广告、不与任何线路商绑定、不收白名单费用。读者在你的博客或
               README 看到离线快检徽章后，点击卡片即可直达{' '}
               <Link href="/" className="font-semibold underline underline-offset-3">
                 IP 纯净度检测
