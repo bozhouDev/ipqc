@@ -314,6 +314,7 @@ export function mapIpverseCategoryToType(category: string | null | undefined): I
 
 export const IP_TYPE_LABELS: Record<IpType, IpTypeLabel> = {
   residential: '住宅家宽',
+  isp_unverified: '运营商网络 · 未确认家宽',
   mobile: '移动蜂窝',
   datacenter: '数据中心/机房',
   business: '商业宽带',

@@ -252,6 +252,39 @@ export function getIpRiskCacheKey(parsed: ParsedIp): string {
   return `ip:${parsed.normalized}`;
 }
 
+export function ipToReverseArpaName(parsed: ParsedIp): string | null {
+  if (!parsed || !parsed.normalized) return null;
+  if (parsed.version === 4) {
+    if (parsed.ipv4Int === null || !Number.isFinite(parsed.ipv4Int)) return null;
+    const u = parsed.ipv4Int >>> 0;
+    const a = (u >>> 24) & 255;
+    const b = (u >>> 16) & 255;
+    const c = (u >>> 8) & 255;
+    const d = u & 255;
+    if (intToIpv4(u) !== parsed.normalized) return null;
+    return `${d}.${c}.${b}.${a}.in-addr.arpa`;
+  }
+  if (parsed.version === 6) {
+    if (parsed.ipv6Hi === null || parsed.ipv6Lo === null) return null;
+    if (parsed.ipv6Hi < 0n || parsed.ipv6Lo < 0n) return null;
+    if (parsed.ipv6Hi > 0xffffffffffffffffn || parsed.ipv6Lo > 0xffffffffffffffffn) {
+      return null;
+    }
+    const hiHex = parsed.ipv6Hi.toString(16).padStart(16, '0');
+    const loHex = parsed.ipv6Lo.toString(16).padStart(16, '0');
+    const fullHex = `${hiHex}${loHex}`;
+    if (fullHex.length !== 32) return null;
+    return `${fullHex.split('').reverse().join('.')}.ip6.arpa`;
+  }
+  return null;
+}
+
+export function getPtrCacheKey(parsed: ParsedIp): string {
+  if (parsed.version === 4) return `ptr4:${parsed.normalized}`;
+  if (parsed.version === 6) return `ptr6:${parsed.normalized}`;
+  return `ptr:${parsed.normalized}`;
+}
+
 /** 常用 ISO-3166-1 alpha-2 国家/地区中文名映射 */
 export const COUNTRY_NAMES_ZH: Record<string, string> = {
   US: '美国',

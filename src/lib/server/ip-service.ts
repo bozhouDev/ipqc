@@ -8,13 +8,14 @@ import {
 import { getDatasetStore } from '@/lib/datasets/store';
 import { evaluateIpReport, type OnlineEnrichment } from '@/lib/scoring';
 import { fetchCompliantOnlineSignals } from '@/lib/server/online-sources';
+import { lookupPtrWithCache } from '@/lib/server/ptr';
 import { signFeedbackToken } from '@/lib/server/security';
 import {
   getStorage,
   type IpRiskCacheRecord,
   type NetworkCacheRecord,
 } from '@/lib/server/storage';
-import type { IpReport } from '@/types/ipqc';
+import type { IpReport, PtrInfo } from '@/types/ipqc';
 
 export interface QueryIpOptions {
   /** 强制跳过单 IP 缓存刷新实时风险源 */
@@ -98,6 +99,12 @@ export async function queryIpReport(
         : null,
       latencyMs: Math.round(performance.now() - t0),
     });
+    report.ptr = {
+      status: 'not_queried',
+      hostname: null,
+      forwardConfirmed: false,
+      ownershipVerified: false,
+    };
     if (options.includeFeedbackToken && !parsed.isPrivate) {
       report.feedbackToken = signFeedbackToken(parsed.normalized);
     }
@@ -128,20 +135,43 @@ export async function queryIpReport(
 
   const needGeo = !cachedNet;
   const needRisk = !cachedRisk;
+  const ptrTimeoutMs = Math.min(options.onlineTimeoutMs ?? 900, 900);
+  const ptrPromise = lookupPtrWithCache(parsed, {
+    refresh: options.refresh,
+    timeoutMs: ptrTimeoutMs,
+    storage,
+  }).catch(() => ({
+    ptr: {
+      status: 'error',
+      hostname: null,
+      forwardConfirmed: false,
+      ownershipVerified: false,
+      queriedAt: new Date().toISOString(),
+      source: 'Cloudflare DoH PTR',
+    } satisfies PtrInfo,
+    cacheHit: false,
+  }));
+
+  let ptrResult: { ptr: PtrInfo; cacheHit: boolean };
 
   if (!needGeo && !needRisk) {
+    ptrResult = await ptrPromise;
     online = mergeCachedRecords(cachedNet, cachedRisk);
-    cacheStatus = 'hit';
+    cacheStatus = options.refresh
+      ? 'bypass'
+      : ptrResult.cacheHit
+        ? 'hit'
+        : 'partial';
   } else {
-    const fetched = await fetchCompliantOnlineSignals(
-      parsed.normalized,
-      parsed.version,
-      {
+    const [fetched, resolvedPtr] = await Promise.all([
+      fetchCompliantOnlineSignals(parsed.normalized, parsed.version, {
         needGeo,
         needRisk,
         timeoutMs: options.onlineTimeoutMs ?? 1200,
-      }
-    );
+      }),
+      ptrPromise,
+    ]);
+    ptrResult = resolvedPtr;
     degraded = fetched.degraded;
     degradeReason = fetched.degradeReason;
 
@@ -200,7 +230,7 @@ export async function queryIpReport(
 
     cacheStatus = options.refresh
       ? 'bypass'
-      : cachedNet || cachedRisk
+      : cachedNet || cachedRisk || ptrResult.cacheHit
         ? 'partial'
         : 'miss';
     online = mergeCachedRecords(nextNet, nextRisk);
@@ -215,6 +245,7 @@ export async function queryIpReport(
     degradeReason,
     latencyMs: Math.round(performance.now() - t0),
   });
+  report.ptr = ptrResult.ptr;
 
   if (options.includeFeedbackToken) {
     report.feedbackToken = signFeedbackToken(parsed.normalized);
