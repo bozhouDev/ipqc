@@ -509,7 +509,7 @@ export interface EnvironmentCheckItem {
 
 export interface FixSuggestion {
   id: string;
-  priority: 1 | 2 | 3;
+  priority: 1 | 2 | 3 | 4;
   severity: 'critical' | 'high' | 'medium';
   /** 一句话清晰标题 */
   title: string;
@@ -526,6 +526,9 @@ export interface FixSuggestion {
   category: 'ip' | 'environment' | 'routing' | 'platform';
 }
 
+/** 别名：供 AI 环境风控评估与 UI 统一引用 */
+export type PrioritySuggestion = FixSuggestion;
+
 export interface EnvironmentReport {
   status: ProbeStatus;
   consistencyScore: number;
@@ -533,7 +536,130 @@ export interface EnvironmentReport {
   headline: string;
   items: EnvironmentCheckItem[];
   suggestions: FixSuggestion[];
+  timezoneAlignment?: TimezoneAlignmentResult | null;
+  languageAlignment?: LanguageAlignmentResult | null;
   latencyMs: number;
+}
+
+// ============================================================================
+// AI 平台综合环境与风控评估模型（Claude / ChatGPT / Gemini）
+// ============================================================================
+
+export type AiPlatformKey = PlatformId;
+
+export interface TimezoneAlignmentResult {
+  status: 'aligned' | 'offset-match' | 'mismatch' | 'unknown';
+  browserTimezone: string | null;
+  exitTimezone: string | null;
+  browserOffsetMinutes: number | null;
+  exitOffsetMinutes: number | null;
+  offsetDiffMinutes: number | null;
+  isChinaMainlandTimezone: boolean;
+  summary: string;
+  recommendation: string | null;
+}
+
+export interface LanguageAlignmentResult {
+  status: 'aligned' | 'mismatch' | 'unknown';
+  primaryLanguage: string | null;
+  expectedLanguages: string[];
+  exitCountry: string | null;
+  isChinesePrimary: boolean;
+  summary: string;
+  recommendation: string | null;
+}
+
+export interface BrowserAuthenticitySignals {
+  geolocationPermission: 'denied' | 'prompt' | 'granted' | 'unsupported';
+  webdriver: boolean;
+  headlessHints: string[];
+  platformConsistency: 'consistent' | 'mismatch' | 'unknown';
+  platformMismatchDetail: string | null;
+  osLabel: string;
+  browserLabel: string;
+  cookieEnabled: boolean;
+  hardwareConcurrency: number | null;
+  deviceMemory: number | null;
+  webglRenderer: string | null;
+  canvasHash: string | null;
+  webglHash: string | null;
+}
+
+export interface PlatformExitRecord {
+  ip: string;
+  countryCode: string | null;
+  countryName: string | null;
+  ipType: string | null;
+  asn: number | null;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  hits: number;
+}
+
+export interface PlatformStabilitySummary {
+  platform: AiPlatformKey;
+  records: PlatformExitRecord[];
+  uniqueIps7d: number;
+  uniqueCountries7d: number;
+  hoppingRisk: 'none' | 'moderate' | 'high';
+  summary: string;
+}
+
+export interface CliLinkageFeedback {
+  status: 'idle' | 'matched' | 'mismatch';
+  browserIp: string | null;
+  cliIp: string | null;
+  checkedAt?: number;
+}
+
+export type AiRiskTier = 'minimal' | 'low' | 'elevated' | 'high' | 'critical';
+
+export interface AiRiskFactor {
+  id: string;
+  category: 'region' | 'ip' | 'routing' | 'leak' | 'environment' | 'stability';
+  label: string;
+  impact: number;
+  hardCap?: number;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'positive';
+  detail: string;
+}
+
+export type AiEnvCheckKey =
+  | 'region'
+  | 'ip_reputation'
+  | 'routing_parity'
+  | 'dns_leak'
+  | 'webrtc_leak'
+  | 'ipv6_stack'
+  | 'locale_timezone'
+  | 'browser_integrity'
+  | 'ip_stability';
+
+export interface AiEnvCheckItem {
+  key: AiEnvCheckKey;
+  title: string;
+  status: 'pass' | 'notice' | 'warn' | 'fail' | 'unknown';
+  currentValue: string;
+  recommendedValue: string;
+  detail: string;
+}
+
+export interface AiEnvironmentAssessment {
+  platform: AiPlatformKey;
+  score: number;
+  riskIndex: number;
+  tier: AiRiskTier;
+  tierLabel: string;
+  banLikelihoodLabel: string;
+  summary: string;
+  disclaimer: string;
+  hardCapApplied: { cap: number; reason: string } | null;
+  factors: AiRiskFactor[];
+  checks: AiEnvCheckItem[];
+  priorityActions: PrioritySuggestion[];
+  evaluatedIp: string | null;
+  mode: 'self' | 'lookup';
+  isPartial: boolean;
 }
 
 // ============================================================================
@@ -688,7 +814,16 @@ export interface FullScanState {
   headline: string;
   historyDiff: HistoryDiff | null;
   feedbackToken: string | null;
+  /** 浏览器真实性与指纹自洽信号（仅 self 模式采集） */
+  browserSignals?: BrowserAuthenticitySignals | null;
+  /** 分平台综合环境与风控评估结果（Claude / ChatGPT / Gemini） */
+  aiAssessments?: Partial<Record<AiPlatformKey, AiEnvironmentAssessment>>;
+  /** 分平台 7 日本地出口 IP 稳定性摘要 */
+  platformStability?: Partial<Record<AiPlatformKey, PlatformStabilitySummary>>;
   startedAt: string | null;
   completedAt: string | null;
   error?: string | null;
 }
+
+/** 别名：兼容 ScanState 引用 */
+export type ScanState = FullScanState;

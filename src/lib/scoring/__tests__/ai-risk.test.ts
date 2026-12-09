@@ -1,0 +1,935 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AI_RISK_DISCLAIMER,
+  AI_RISK_PLATFORM_WEIGHTS,
+  AI_RISK_RULE_GROUPS,
+  AI_RISK_TIERS,
+  evaluateAiEnvironmentRisk,
+  resolveAiRiskTier,
+  type AiRiskEvaluationInput,
+} from '@/lib/scoring';
+import {
+  PLATFORM_DISCLAIMER,
+  type BrowserAuthenticitySignals,
+  type DnsLeakReport,
+  type EgressReport,
+  type EnvironmentReport,
+  type IpReport,
+  type LanguageAlignmentResult,
+  type PlatformStabilitySummary,
+  type PlatformVerdict,
+  type TimezoneAlignmentResult,
+  type WebRtcReport,
+} from '@/types/ipqc';
+
+const FORBIDDEN_COPY_RE = /能用|露馅|真实出口/;
+const FORBIDDEN_PROXY_TOOL_RE =
+  /\b(?:clash|surge|shadowrocket|mihomo|v2ray|sing-box|xray|shadowsocks|quantumult|loon|stash|v2rayn|nekoray)\b/i;
+
+function makeIpReport(overrides: Partial<IpReport> = {}): IpReport {
+  return {
+    ip: '73.158.20.5',
+    version: 4,
+    isPrivate: false,
+    queriedAt: '2026-12-09T01:00:00Z',
+    cacheStatus: 'miss',
+    dataFreshness: {
+      offlineBuiltAt: '2026-12-09T00:00:00Z',
+      onlineFetchedAt: null,
+      onlineSource: null,
+      degraded: false,
+    },
+    score: {
+      value: 100,
+      grade: 'extremely_clean',
+      label: '极度纯净',
+      verdict: '干净',
+      insufficientEvidence: false,
+      evidenceCount: 5,
+      baseScore: 100,
+      appliedCap: null,
+      breakdown: [],
+      modelVersion: 'v1.3',
+    },
+    ipType: 'residential',
+    ipTypeLabel: '住宅家宽',
+    ipTypeSource: 'ipverse',
+    asn: {
+      asn: 7922,
+      org: 'Comcast Cable Communications, LLC',
+      country: 'US',
+      source: 'origin-asn',
+    },
+    geo: {
+      primary: {
+        source: 'DB-IP Lite',
+        countryCode: 'US',
+        countryName: '美国',
+        city: 'San Jose',
+        timezone: 'America/Los_Angeles',
+      },
+      sources: [],
+      sourceCount: 2,
+      discrepancyLevel: 'none',
+      hasDiscrepancy: false,
+    },
+    nativeCheck: {
+      status: 'native',
+      label: '疑似原生',
+      registeredCountry: 'US',
+      locatedCountry: 'US',
+      note: '登记国与定位国一致不等于一定原生',
+      source: 'RIR',
+    },
+    neighbor: {
+      cidr24: '73.158.20.0/24',
+      flaggedCount: 0,
+      highConfidenceCount: 0,
+      ratio: 0,
+      level: 'clean',
+      summary: '同网段未见黑名单邻居',
+      source: 'ipsum',
+    },
+    flags: {
+      isTor: false,
+      isVpn: false,
+      isProxy: false,
+      isDatacenter: false,
+      isMobile: false,
+      isAbuser: false,
+      isBot: false,
+      isRelay: false,
+      isBogon: false,
+      ipsumHits: 0,
+      inBitwire: false,
+      inSpamhausDrop: false,
+      inAsnDrop: false,
+      isBotProxy: false,
+      effectiveDnsblHits: [],
+      abuserScore: 0,
+    },
+    signals: [],
+    latencyMs: 20,
+    ...overrides,
+  };
+}
+
+function makeCleanVerdict(
+  platform: 'claude' | 'chatgpt' | 'gemini',
+  overrides: Partial<PlatformVerdict> = {},
+): PlatformVerdict {
+  return {
+    platform,
+    name: platform === 'claude' ? 'Claude' : platform === 'chatgpt' ? 'ChatGPT' : 'Gemini',
+    status: 'accessible',
+    label: '地区可访问',
+    disclaimer: PLATFORM_DISCLAIMER,
+    targetIp: '73.158.20.5',
+    seenIp: '73.158.20.5',
+    seenCountry: 'US',
+    inSupportedList: true,
+    appSupported: platform === 'gemini' ? true : undefined,
+    apiSupported: platform === 'gemini' ? true : undefined,
+    snapshotDate: '2026-12-09',
+    apiProbeStatus: 'pass',
+    apiHttpStatus: platform === 'claude' ? 401 : 200,
+    diagnostics: {
+      routingConsistent: true,
+      uniqueCountries: ['US'],
+      uniqueIps: ['73.158.20.5'],
+      splitRoutingNote: null,
+      latencyGapNote: null,
+      summary: '核心域名出口一致（美国）',
+    },
+    reasons: [],
+    evidence: '实测接口地区放行',
+    source: 'live',
+    latencyMs: 180,
+    ...overrides,
+  };
+}
+
+function makeCleanEgress(overrides: Partial<EgressReport> = {}): EgressReport {
+  return {
+    ipv4: '73.158.20.5',
+    ipv6: null,
+    hasIpv6: false,
+    chinaIp: null,
+    endpoints: [],
+    splitRoutingDetected: false,
+    uniqueIps: ['73.158.20.5'],
+    summary: '已测站点出口一致',
+    ...overrides,
+  };
+}
+
+function makeCleanWebRtc(overrides: Partial<WebRtcReport> = {}): WebRtcReport {
+  return {
+    status: 'ok',
+    leakedIps: [],
+    globalStunIps: [],
+    chinaStunIps: [],
+    hasDomesticLeak: false,
+    hasMdnsOnly: true,
+    candidates: [],
+    conclusion: '未观察到额外公网地址（mDNS 保护）',
+    evidence: '',
+    latencyMs: 120,
+    ...overrides,
+  };
+}
+
+function makeCleanDns(overrides: Partial<DnsLeakReport> = {}): DnsLeakReport {
+  return {
+    status: 'ok',
+    beta: false,
+    resolvers: [{ ip: '1.1.1.1', country: 'US', isp: 'Cloudflare', source: 'doh' }],
+    hasLeak: false,
+    conclusion: 'DNS 位于美国（Cloudflare 公共解析）',
+    evidence: '',
+    source: 'dns-probe',
+    latencyMs: 150,
+    ...overrides,
+  };
+}
+
+function makeCleanBrowserSignals(
+  overrides: Partial<BrowserAuthenticitySignals> = {},
+): BrowserAuthenticitySignals {
+  return {
+    geolocationPermission: 'prompt',
+    webdriver: false,
+    headlessHints: [],
+    platformConsistency: 'consistent',
+    platformMismatchDetail: null,
+    osLabel: 'macOS',
+    browserLabel: 'Chrome 132',
+    cookieEnabled: true,
+    hardwareConcurrency: 8,
+    deviceMemory: 8,
+    webglRenderer: 'Apple M2',
+    canvasHash: 'a1b2c3d4',
+    webglHash: 'e5f60718',
+    ...overrides,
+  };
+}
+
+function makeCleanEnv(overrides: Partial<EnvironmentReport> = {}): EnvironmentReport {
+  return {
+    status: 'ok',
+    consistencyScore: 100,
+    chineseTraceLevel: 'none',
+    headline: '未发现明显内部矛盾',
+    items: [
+      {
+        id: 'utc_offset',
+        name: '时区偏移自洽',
+        status: 'normal',
+        weight: 20,
+        detectedValue: 'UTC-8',
+        evidence: 'Date 与 Intl 一致',
+        source: 'browser',
+      },
+    ],
+    suggestions: [],
+    latencyMs: 10,
+    ...overrides,
+  };
+}
+
+function makeStableHistory(
+  platform: 'claude' | 'chatgpt' | 'gemini',
+  overrides: Partial<PlatformStabilitySummary> = {},
+): PlatformStabilitySummary {
+  return {
+    platform,
+    records: [
+      {
+        ip: '73.158.20.5',
+        countryCode: 'US',
+        countryName: '美国',
+        ipType: 'residential',
+        asn: 7922,
+        firstSeenAt: 1_700_000_000_000,
+        lastSeenAt: 1_700_100_000_000,
+        hits: 3,
+      },
+    ],
+    uniqueIps7d: 1,
+    uniqueCountries7d: 1,
+    hoppingRisk: 'none',
+    summary: '近 7 日出口地址稳定（1 个出口 IP，归属美国）。',
+    ...overrides,
+  };
+}
+
+function makeAlignedTz(): TimezoneAlignmentResult {
+  return {
+    status: 'aligned',
+    browserTimezone: 'America/Los_Angeles',
+    exitTimezone: 'America/Los_Angeles',
+    browserOffsetMinutes: -480,
+    exitOffsetMinutes: -480,
+    offsetDiffMinutes: 0,
+    isChinaMainlandTimezone: false,
+    summary: '浏览器时区与出口时区完全一致',
+    recommendation: null,
+  };
+}
+
+function makeAlignedLang(): LanguageAlignmentResult {
+  return {
+    status: 'aligned',
+    primaryLanguage: 'en-US',
+    expectedLanguages: ['en', 'es'],
+    exitCountry: 'US',
+    isChinesePrimary: false,
+    summary: '浏览器首选语言与出口地区一致',
+    recommendation: null,
+  };
+}
+
+function makeFullCleanInput(
+  platform: 'claude' | 'chatgpt' | 'gemini',
+  overrides: Partial<AiRiskEvaluationInput> = {},
+): AiRiskEvaluationInput {
+  return {
+    platform,
+    mode: 'self',
+    ipReport: makeIpReport(),
+    verdict: makeCleanVerdict(platform),
+    egress: makeCleanEgress(),
+    webrtc: makeCleanWebRtc(),
+    dns: makeCleanDns(),
+    environment: makeCleanEnv(),
+    timezoneAlignment: makeAlignedTz(),
+    languageAlignment: makeAlignedLang(),
+    browserSignals: makeCleanBrowserSignals(),
+    cliLinkage: { status: 'matched', browserIp: '73.158.20.5', cliIp: '73.158.20.5' },
+    platformStability: makeStableHistory(platform),
+    ...overrides,
+  };
+}
+
+describe('AI environment & ban-risk scoring rules & tiers', () => {
+  it('defines all 5 contiguous tiers covering 0-100 and per-platform rule groups', () => {
+    expect(AI_RISK_TIERS).toHaveLength(5);
+    expect(resolveAiRiskTier(100).tier).toBe('minimal');
+    expect(resolveAiRiskTier(86).tier).toBe('minimal');
+    expect(resolveAiRiskTier(85).tier).toBe('low');
+    expect(resolveAiRiskTier(70).tier).toBe('low');
+    expect(resolveAiRiskTier(69).tier).toBe('elevated');
+    expect(resolveAiRiskTier(50).tier).toBe('elevated');
+    expect(resolveAiRiskTier(49).tier).toBe('high');
+    expect(resolveAiRiskTier(25).tier).toBe('high');
+    expect(resolveAiRiskTier(24).tier).toBe('critical');
+    expect(resolveAiRiskTier(0).tier).toBe('critical');
+
+    expect(AI_RISK_RULE_GROUPS.map((g) => g.platform)).toEqual([
+      'claude',
+      'chatgpt',
+      'gemini',
+    ]);
+    for (const group of AI_RISK_RULE_GROUPS) {
+      expect(group.rules.length).toBeGreaterThanOrEqual(10);
+    }
+    expect(
+      AI_RISK_RULE_GROUPS.find((g) => g.platform === 'gemini')?.rules.some(
+        (r) => r.id === 'region_single_track_unsupported',
+      ),
+    ).toBe(true);
+  });
+
+  it('scores a fully clean residential environment at 100 (minimal risk) across all 3 platforms', () => {
+    for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
+      const res = evaluateAiEnvironmentRisk(makeFullCleanInput(platform));
+      expect(res.score).toBe(100);
+      expect(res.riskIndex).toBe(0);
+      expect(res.tier).toBe('minimal');
+      expect(res.tierLabel).toBe('环境自然');
+      expect(res.banLikelihoodLabel).toBe('极低风控风险');
+      expect(res.hardCapApplied).toBeNull();
+      expect(res.priorityActions).toHaveLength(0);
+      expect(res.isPartial).toBe(false);
+      expect(res.checks).toHaveLength(9);
+      expect(res.checks.every((c) => c.status === 'pass')).toBe(true);
+      expect(res.disclaimer).toBe(AI_RISK_DISCLAIMER);
+    }
+  });
+
+  it('NEVER marks normal Chinese OS + clean residential US IP as red/high risk (scores ~82-93 minimal/low)', () => {
+    const cnTzMismatch: TimezoneAlignmentResult = {
+      status: 'mismatch',
+      browserTimezone: 'Asia/Shanghai',
+      exitTimezone: 'America/Los_Angeles',
+      browserOffsetMinutes: 480,
+      exitOffsetMinutes: -480,
+      offsetDiffMinutes: 960,
+      isChinaMainlandTimezone: true,
+      summary: '浏览器时区 Asia/Shanghai 与出口时区 America/Los_Angeles 相差 16 小时',
+      recommendation: '建议浏览器时区与出口所在时区 America/Los_Angeles 保持一致',
+    };
+    const cnLangMismatch: LanguageAlignmentResult = {
+      status: 'mismatch',
+      primaryLanguage: 'zh-CN',
+      expectedLanguages: ['en', 'es'],
+      exitCountry: 'US',
+      isChinesePrimary: true,
+      summary: '首选语言为 zh-CN，出口地区常见语言为 en / es',
+      recommendation: null,
+    };
+    const chinaStunOnlyWebRtc = makeCleanWebRtc({
+      status: 'notice',
+      chinaStunIps: ['198.51.100.240'],
+      hasDomesticLeak: true,
+      hasMdnsOnly: false,
+      conclusion: '仅国内 STUN 观察到直连地址',
+    });
+
+    const claudeRes = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        timezoneAlignment: cnTzMismatch,
+        languageAlignment: cnLangMismatch,
+        webrtc: chinaStunOnlyWebRtc,
+      }),
+    );
+
+    // 100 - 6 (tz) - 4 (lang) + 0 (China STUN notice) = 90 -> minimal (环境自然)
+    expect(claudeRes.score).toBe(90);
+    expect(['minimal', 'low']).toContain(claudeRes.tier);
+    expect(claudeRes.hardCapApplied).toBeNull();
+    expect(claudeRes.priorityActions).toHaveLength(0);
+    expect(claudeRes.checks.find((c) => c.key === 'webrtc_leak')?.status).toBe('notice');
+    expect(claudeRes.checks.find((c) => c.key === 'locale_timezone')?.status).toBe('notice');
+
+    // Even with clean mobile CGNAT (-4) -> 86 (minimal), or active IPv6 (-7) -> 83 (low / 较低风控风险)
+    const claudeWithIpv6 = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        timezoneAlignment: cnTzMismatch,
+        languageAlignment: cnLangMismatch,
+        webrtc: chinaStunOnlyWebRtc,
+        egress: makeCleanEgress({ hasIpv6: true, ipv6: '2601:646:8000::1' }),
+      }),
+    );
+    expect(claudeWithIpv6.score).toBe(83);
+    expect(claudeWithIpv6.tier).toBe('low');
+    expect(claudeWithIpv6.banLikelihoodLabel).toBe('较低风控风险');
+
+    // ChatGPT & Gemini stay >= 90
+    const gptRes = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('chatgpt', {
+        timezoneAlignment: cnTzMismatch,
+        languageAlignment: cnLangMismatch,
+        webrtc: chinaStunOnlyWebRtc,
+      }),
+    );
+    expect(gptRes.score).toBe(93);
+    expect(gptRes.tier).toBe('minimal');
+
+    const geminiRes = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('gemini', {
+        timezoneAlignment: cnTzMismatch,
+        languageAlignment: cnLangMismatch,
+        webrtc: chinaStunOnlyWebRtc,
+      }),
+    );
+    expect(geminiRes.score).toBe(93);
+    expect(geminiRes.tier).toBe('minimal');
+  });
+
+  it('enforces platform-specific unsupported region hard caps (Claude <=12, ChatGPT <=15, Gemini dual-track)', () => {
+    const cnReport = makeIpReport({
+      ip: '218.2.2.2',
+      geo: {
+        primary: {
+          source: 'DB-IP Lite',
+          countryCode: 'CN',
+          countryName: '中国',
+          timezone: 'Asia/Shanghai',
+        },
+        sources: [],
+        discrepancyLevel: 'none',
+        hasDiscrepancy: false,
+      },
+      nativeCheck: {
+        status: 'native',
+        label: '疑似原生',
+        registeredCountry: 'CN',
+        locatedCountry: 'CN',
+        note: '',
+        source: 'RIR',
+      },
+    });
+
+    const claudeCn = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: cnReport,
+        verdict: makeCleanVerdict('claude', {
+          status: 'unsupported',
+          label: '地区不支持',
+          seenCountry: 'CN',
+          inSupportedList: false,
+          apiProbeStatus: 'restricted',
+        }),
+      }),
+    );
+    expect(claudeCn.score).toBeLessThanOrEqual(12);
+    expect(claudeCn.tier).toBe('critical');
+    expect(claudeCn.hardCapApplied?.cap).toBe(12);
+    expect(claudeCn.checks.find((c) => c.key === 'region')?.status).toBe('fail');
+
+    const gptCn = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('chatgpt', {
+        ipReport: cnReport,
+        verdict: makeCleanVerdict('chatgpt', {
+          status: 'unsupported',
+          label: '地区不支持',
+          seenCountry: 'HK',
+          inSupportedList: false,
+          apiProbeStatus: 'restricted',
+        }),
+      }),
+    );
+    expect(gptCn.score).toBeLessThanOrEqual(15);
+    expect(gptCn.tier).toBe('critical');
+    expect(gptCn.hardCapApplied?.cap).toBe(15);
+
+    const geminiBothUnsupported = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('gemini', {
+        ipReport: cnReport,
+        verdict: makeCleanVerdict('gemini', {
+          status: 'unsupported',
+          label: '地区不支持',
+          seenCountry: 'CN',
+          appSupported: false,
+          apiSupported: false,
+          inSupportedList: false,
+        }),
+      }),
+    );
+    expect(geminiBothUnsupported.score).toBeLessThanOrEqual(12);
+    expect(geminiBothUnsupported.tier).toBe('critical');
+
+    const geminiSingleTrack = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('gemini', {
+        verdict: makeCleanVerdict('gemini', {
+          status: 'accessible',
+          seenCountry: 'CF',
+          appSupported: true,
+          apiSupported: false,
+          inSupportedList: false,
+        }),
+      }),
+    );
+    expect(geminiSingleTrack.score).toBe(55);
+    expect(geminiSingleTrack.tier).toBe('elevated');
+    expect(geminiSingleTrack.hardCapApplied?.cap).toBe(55);
+    expect(geminiSingleTrack.checks.find((c) => c.key === 'region')?.status).toBe('warn');
+  });
+
+  it('differentiates IP reputation weights across Claude, ChatGPT, and Gemini', () => {
+    // 1. Tor exit & Spamhaus DROP -> <= 20 critical
+    const torReport = makeIpReport({
+      flags: { ...makeIpReport().flags, isTor: true },
+    });
+    const claudeTor = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', { ipReport: torReport }),
+    );
+    expect(claudeTor.score).toBeLessThanOrEqual(20);
+    expect(claudeTor.tier).toBe('critical');
+    expect(claudeTor.hardCapApplied?.cap).toBe(20);
+
+    // 2. Active blacklist -> Claude <= 34
+    const blReport = makeIpReport({
+      flags: {
+        ...makeIpReport().flags,
+        ipsumHits: 5,
+        inBitwire: true,
+        blacklistSummary: '命中 IPsum 5 源 · Bitwire 出站',
+      },
+    });
+    const claudeBl = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', { ipReport: blReport }),
+    );
+    expect(claudeBl.score).toBeLessThanOrEqual(34);
+    expect(claudeBl.tier).toBe('high');
+    expect(claudeBl.hardCapApplied?.cap).toBe(34);
+
+    // 3. Clean AWS Cloud DC: ChatGPT (<=64) stricter than Claude (<=68) & Gemini (<=70)
+    const awsReport = makeIpReport({
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      asn: { asn: 16509, org: 'Amazon.com, Inc.', country: 'US', source: 'origin-asn' },
+      flags: { ...makeIpReport().flags, isDatacenter: true, cloudProvider: 'AWS' },
+    });
+    const claudeDc = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', { ipReport: awsReport }),
+    );
+    const gptDc = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('chatgpt', { ipReport: awsReport }),
+    );
+    const geminiDc = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('gemini', { ipReport: awsReport }),
+    );
+    expect(claudeDc.score).toBe(68);
+    expect(gptDc.score).toBe(64);
+    expect(geminiDc.score).toBe(70);
+    expect(gptDc.score).toBeLessThan(claudeDc.score);
+
+    // 4. Dirty VPS (Vultr AS20473) + heavy neighbor + ASN pollution: ChatGPT penalized most
+    const dirtyVpsReport = makeIpReport({
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      asn: { asn: 20473, org: 'The Constant Company, LLC', country: 'US', source: 'origin-asn' },
+      neighbor: {
+        cidr24: '45.32.10.0/24',
+        flaggedCount: 30,
+        highConfidenceCount: 15,
+        ratio: 0.12,
+        level: 'heavy',
+        summary: '同段 30 个异常邻居',
+        source: 'ipsum',
+      },
+      flags: {
+        ...makeIpReport().flags,
+        isDatacenter: true,
+        cloudProvider: 'Vultr',
+        abuserScore: 0.08,
+      },
+    });
+    const claudeDirty = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', { ipReport: dirtyVpsReport }),
+    );
+    const gptDirty = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('chatgpt', { ipReport: dirtyVpsReport }),
+    );
+    expect(claudeDirty.score).toBeLessThanOrEqual(44);
+    expect(gptDirty.score).toBeLessThan(claudeDirty.score);
+  });
+
+  it('weights Gemini heaviest on IPv6 dual-stack mismatch, Broadcast IP, and multi-DB geo country discrepancy', () => {
+    const broadcastAndGeoSplit = makeIpReport({
+      nativeCheck: {
+        status: 'broadcast',
+        label: '广播 IP',
+        registeredCountry: 'HK',
+        locatedCountry: 'US',
+        note: '跨区广播',
+        source: 'RIR',
+      },
+      geo: {
+        ...makeIpReport().geo,
+        discrepancyLevel: 'country',
+        hasDiscrepancy: true,
+        discrepancyNote: '不同地理库国家定位分歧（美国 vs 香港）',
+      },
+    });
+
+    const claudeBcast = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', { ipReport: broadcastAndGeoSplit }),
+    );
+    const geminiBcast = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('gemini', { ipReport: broadcastAndGeoSplit }),
+    );
+    // Claude: -6 -6 = 88; Gemini: -14 -12 = 74 capped at <= 62!
+    expect(claudeBcast.score).toBe(88);
+    expect(geminiBcast.score).toBe(62);
+    expect(geminiBcast.hardCapApplied?.cap).toBe(62);
+
+    // IPv6 cross-country mismatch (CN ISP IPv6 prefix while US IPv4)
+    const cnIpv6Egress = makeCleanEgress({
+      hasIpv6: true,
+      ipv6: '240e:390:1234::1',
+      endpoints: [
+        {
+          id: 'ipv6-cf',
+          label: 'IPv6',
+          category: 'ipv6',
+          ip: '240e:390:1234::1',
+          country: 'CN',
+          reachable: true,
+          status: 'ok',
+          latencyMs: 60,
+          source: 'cf',
+        },
+      ],
+    });
+    const claudeV6 = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', { egress: cnIpv6Egress }),
+    );
+    const gptV6 = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('chatgpt', { egress: cnIpv6Egress }),
+    );
+    const geminiV6 = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('gemini', { egress: cnIpv6Egress }),
+    );
+    expect(geminiV6.score).toBe(48);
+    expect(claudeV6.score).toBe(52);
+    expect(gptV6.score).toBe(58);
+    expect(geminiV6.score).toBeLessThan(claudeV6.score);
+    expect(claudeV6.score).toBeLessThan(gptV6.score);
+  });
+
+  it('penalizes DNS leak, Global WebRTC leak, split routing, CLI mismatch, browser contradictions, and DC IP hopping', () => {
+    // DNS leak to CN
+    const dnsLeak = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        dns: makeCleanDns({
+          status: 'critical',
+          hasLeak: true,
+          resolvers: [{ ip: '223.5.5.5', country: 'CN', isp: 'AliDNS', source: 'doh' }],
+          conclusion: 'DNS 解析经过中国大陆服务器',
+        }),
+      }),
+    );
+    expect(dnsLeak.score).toBeLessThanOrEqual(42);
+    expect(dnsLeak.hardCapApplied?.cap).toBe(42);
+    expect(dnsLeak.checks.find((c) => c.key === 'dns_leak')?.status).toBe('fail');
+
+    // Global WebRTC leak
+    const webrtcLeak = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        webrtc: makeCleanWebRtc({
+          status: 'critical',
+          globalStunIps: ['198.51.100.77'],
+          leakedIps: ['198.51.100.77'],
+          hasMdnsOnly: false,
+          conclusion: '国外 STUN 观察到非主出口公网地址',
+        }),
+      }),
+    );
+    expect(webrtcLeak.score).toBeLessThanOrEqual(44);
+    expect(webrtcLeak.hardCapApplied?.cap).toBe(44);
+    expect(webrtcLeak.checks.find((c) => c.key === 'webrtc_leak')?.status).toBe('fail');
+
+    // Multi-domain split routing + CLI mismatch
+    const splitAndCli = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        verdict: makeCleanVerdict('claude', {
+          diagnostics: {
+            routingConsistent: false,
+            uniqueCountries: ['US', 'JP'],
+            uniqueIps: ['73.158.20.5', '153.120.1.2'],
+            splitRoutingNote: '检测到跨地区分流',
+            latencyGapNote: null,
+            summary: '跨地区分流',
+          },
+        }),
+        cliLinkage: { status: 'mismatch', browserIp: '73.158.20.5', cliIp: '153.120.1.2' },
+      }),
+    );
+    expect(splitAndCli.score).toBeLessThanOrEqual(48);
+    expect(splitAndCli.checks.find((c) => c.key === 'routing_parity')?.status).toBe('fail');
+    expect(splitAndCli.factors.some((f) => f.id === 'split_routing_cross_country')).toBe(true);
+    expect(splitAndCli.factors.some((f) => f.id === 'cli_egress_mismatch')).toBe(true);
+
+    // Browser contradictions: Date vs Intl + webdriver + UA mismatch + geolocation granted
+    const browserBad = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        environment: makeCleanEnv({
+          items: [
+            {
+              id: 'utc_offset',
+              name: '时区偏移自洽',
+              status: 'severe',
+              weight: 20,
+              detectedValue: 'Date UTC+8 vs Intl UTC-8',
+              evidence: '时钟冲突',
+              source: 'browser',
+            },
+          ],
+        }),
+        browserSignals: makeCleanBrowserSignals({
+          webdriver: true,
+          headlessHints: ['HeadlessChrome'],
+          platformConsistency: 'mismatch',
+          platformMismatchDetail: 'UA 声明 Windows，但 navigator.platform 为 MacIntel',
+          geolocationPermission: 'granted',
+        }),
+      }),
+    );
+    expect(browserBad.score).toBeLessThanOrEqual(46);
+    expect(browserBad.hardCapApplied?.cap).toBe(46);
+    expect(browserBad.checks.find((c) => c.key === 'browser_integrity')?.status).toBe('fail');
+    expect(browserBad.factors.map((f) => f.id)).toEqual(
+      expect.arrayContaining([
+        'clock_contradiction',
+        'webdriver_or_headless',
+        'platform_consistency_mismatch',
+        'geolocation_granted',
+      ]),
+    );
+
+    // High IP hopping
+    const hopping = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        platformStability: makeStableHistory('claude', {
+          uniqueIps7d: 5,
+          uniqueCountries7d: 3,
+          hoppingRisk: 'high',
+          summary: '近 7 日在 3 个国家间切换 5 个出口 IP',
+        }),
+      }),
+    );
+    expect(hopping.score).toBeLessThanOrEqual(52);
+    expect(hopping.hardCapApplied?.cap).toBe(52);
+    expect(hopping.checks.find((c) => c.key === 'ip_stability')?.status).toBe('fail');
+  });
+
+  it('guards against cross-egress misattribution when platform uses an unverified independent exit IP', () => {
+    const blacklistedSiteReport = makeIpReport({
+      ip: '198.51.100.10',
+      flags: { ...makeIpReport().flags, isTor: true, ipsumHits: 8 },
+    });
+
+    const res = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: blacklistedSiteReport,
+        verdict: makeCleanVerdict('claude', {
+          targetIp: '73.158.20.5',
+          seenIp: '73.158.20.5',
+          seenCountry: 'US',
+          usesDifferentEgress: true,
+          egressReputationVerified: false,
+        }),
+      }),
+    );
+
+    expect(res.evaluatedIp).toBe('73.158.20.5');
+    expect(res.isPartial).toBe(true);
+    expect(res.factors.some((f) => f.id === 'tor_exit')).toBe(false);
+    expect(res.checks.find((c) => c.key === 'ip_reputation')?.status).toBe('unknown');
+  });
+
+  it('handles lookup mode cleanly: zero browser penalties, all local checks marked unknown, isPartial=true', () => {
+    const lookupRes = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'lookup',
+      ipReport: makeIpReport(),
+      verdict: makeCleanVerdict('claude', { evidenceBasis: 'ip-inferred' }),
+      // Even if browser-local data were passed in lookup mode, it MUST be ignored!
+      dns: makeCleanDns({ status: 'critical', hasLeak: true }),
+      webrtc: makeCleanWebRtc({ status: 'critical' }),
+      browserSignals: makeCleanBrowserSignals({ webdriver: true }),
+      platformStability: makeStableHistory('claude', { hoppingRisk: 'high', uniqueIps7d: 6 }),
+    });
+
+    expect(lookupRes.mode).toBe('lookup');
+    expect(lookupRes.isPartial).toBe(true);
+    expect(lookupRes.score).toBe(100);
+    expect(lookupRes.tier).toBe('minimal');
+
+    const localKeys = [
+      'routing_parity',
+      'dns_leak',
+      'webrtc_leak',
+      'ipv6_stack',
+      'locale_timezone',
+      'browser_integrity',
+      'ip_stability',
+    ] as const;
+
+    for (const key of localKeys) {
+      const item = lookupRes.checks.find((c) => c.key === key);
+      expect(item?.status).toBe('unknown');
+      expect(item?.currentValue).toBe('查询指定 IP 未测本机');
+    }
+  });
+
+  it('strictly obeys copy guardrails: zero forbidden words or proxy client names anywhere', () => {
+    const corpus: string[] = [
+      AI_RISK_DISCLAIMER,
+      ...AI_RISK_TIERS.flatMap((t) => [t.label, t.banLikelihoodLabel, t.description]),
+      ...AI_RISK_RULE_GROUPS.flatMap((g) => [
+        g.focusSummary,
+        ...g.rules.flatMap((r) => [r.signal, r.reason, r.delta, r.cap]),
+      ]),
+      ...Object.values(AI_RISK_PLATFORM_WEIGHTS).map((w) => w.focusSummary),
+    ];
+
+    const scenarios: AiRiskEvaluationInput[] = [
+      makeFullCleanInput('claude'),
+      makeFullCleanInput('chatgpt'),
+      makeFullCleanInput('gemini'),
+      makeFullCleanInput('claude', {
+        ipReport: makeIpReport({
+          flags: {
+            ...makeIpReport().flags,
+            isTor: true,
+            isVpn: true,
+            inSpamhausDrop: true,
+            ipsumHits: 6,
+            blacklistSummary: '命中 IPsum 6 源',
+          },
+          nativeCheck: {
+            status: 'broadcast',
+            label: '广播 IP',
+            registeredCountry: 'CN',
+            locatedCountry: 'US',
+            note: '',
+            source: 'RIR',
+          },
+        }),
+        verdict: makeCleanVerdict('claude', {
+          status: 'unsupported',
+          inSupportedList: false,
+          seenCountry: 'CN',
+        }),
+        dns: makeCleanDns({ status: 'critical', hasLeak: true }),
+        webrtc: makeCleanWebRtc({ status: 'critical' }),
+        egress: makeCleanEgress({ hasIpv6: true, ipv6: '240e:390::1' }),
+        browserSignals: makeCleanBrowserSignals({
+          webdriver: true,
+          platformConsistency: 'mismatch',
+          geolocationPermission: 'granted',
+        }),
+        cliLinkage: { status: 'mismatch', browserIp: '1.1.1.1', cliIp: '2.2.2.2' },
+        platformStability: makeStableHistory('claude', {
+          hoppingRisk: 'high',
+          uniqueIps7d: 5,
+          uniqueCountries7d: 3,
+        }),
+      }),
+      makeFullCleanInput('gemini', {
+        ipReport: makeIpReport({
+          nativeCheck: {
+            status: 'broadcast',
+            label: '广播 IP',
+            registeredCountry: 'HK',
+            locatedCountry: 'US',
+            note: '',
+            source: 'RIR',
+          },
+          geo: { ...makeIpReport().geo, discrepancyLevel: 'country', hasDiscrepancy: true },
+        }),
+        verdict: makeCleanVerdict('gemini', { appSupported: true, apiSupported: false }),
+        egress: makeCleanEgress({ hasIpv6: true, ipv6: '240e:390::1' }),
+      }),
+    ];
+
+    for (const sc of scenarios) {
+      const res = evaluateAiEnvironmentRisk(sc);
+      corpus.push(
+        res.summary,
+        res.disclaimer,
+        res.tierLabel,
+        res.banLikelihoodLabel,
+        res.hardCapApplied?.reason ?? '',
+        ...res.factors.flatMap((f) => [f.label, f.detail]),
+        ...res.checks.flatMap((c) => [c.title, c.currentValue, c.recommendedValue, c.detail]),
+        ...res.priorityActions.flatMap((a) => [
+          a.title,
+          a.action,
+          a.detail,
+          a.observed ?? '',
+          a.whenToCare ?? '',
+          a.howToVerify ?? '',
+        ]),
+      );
+    }
+
+    const joined = corpus.join('\n');
+    expect(joined).not.toMatch(FORBIDDEN_COPY_RE);
+    expect(joined).not.toMatch(FORBIDDEN_PROXY_TOOL_RE);
+  });
+});
