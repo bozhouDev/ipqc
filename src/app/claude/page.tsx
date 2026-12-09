@@ -5,6 +5,7 @@ import {
   SiblingPlatformLinks,
 } from '@/components/inspector/AiPlatformWorkbenches';
 import { PageShell } from '@/components/layout/PageShell';
+import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
@@ -216,15 +217,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
           核对常数），助你在登录前先完成完整网络层质检。
         </p>
 
-        <img
-          src="/images/claude-ip-check-flow.webp"
-          width={1200}
-          height={460}
-          loading="lazy"
-          alt="Claude IP 检测 9 维环境核查与 Claude Code 网页终端出口联动示意图"
-          className="mt-4 w-full rounded-xl border"
-          style={{ borderColor: 'var(--border-default)' }}
-        />
+        <ClaudeCheckFlowDiagram />
 
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">

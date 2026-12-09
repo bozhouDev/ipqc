@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { InspectionWorkbench } from '@/components/inspector/InspectionWorkbench';
 import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
+import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput, getTierMeta } from '@/components/ui/theme-tokens';
 import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
@@ -355,15 +356,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
         </div>
 
         {/* Diagram */}
-        <img
-          src="/images/ipqc-scoring-pipeline.webp"
-          width={1200}
-          height={480}
-          loading="lazy"
-          alt="IPQC 中文 IP 纯净度检测评分规则与三层独立判定流程图解"
-          className="mt-4 w-full rounded-xl border"
-          style={{ borderColor: 'var(--border-default)' }}
-        />
+        <ScoringPipelineDiagram />
 
         {/* 9 SSR FAQ Accordions */}
         <div className="mt-6">
