@@ -10,6 +10,7 @@ import { GET as getIp } from '@/app/api/ip/route';
 import { GET as getVersion } from '@/app/api/version/route';
 import { GET as getWhoami } from '@/app/api/whoami/route';
 import { middleware } from '@/middleware';
+import nextConfig from '../../../../next.config';
 import type { CliSession, IpReport, VersionInfo, WhoamiResponse } from '@/types/ipqc';
 
 const HAS_REAL_DATASETS = fs.existsSync(
@@ -253,12 +254,25 @@ describe('API route handlers & middleware integration', () => {
     expect(corr.kind).toBe('correction');
   });
 
-  it('middleware negotiates curl to /api/cli-text and marks /?ip= as noindex', () => {
+  it('next.config beforeFiles rewrites CLI UA to /api/cli-text and middleware sets Vary/noindex headers', async () => {
+    const rewrites = await nextConfig.rewrites?.();
+    const beforeFiles = Array.isArray(rewrites) ? rewrites : (rewrites?.beforeFiles ?? []);
+    const rootRule = beforeFiles.find((r) => r.source === '/');
+    const cliRule = beforeFiles.find((r) => r.source === '/cli');
+    expect(rootRule?.destination).toBe('/api/cli-text');
+    expect(cliRule?.destination).toBe('/api/cli-text');
+    const uaHas = rootRule?.has?.find((h) => h.type === 'header' && h.key === 'user-agent');
+    expect(uaHas && 'value' in uaHas ? uaHas.value : '').toBeTruthy();
+    const re = new RegExp(`^${uaHas && 'value' in uaHas ? uaHas.value : ''}$`);
+    expect(re.test('curl/8.7.1')).toBe(true);
+    expect(re.test('Wget/1.21.4')).toBe(true);
+    expect(re.test('HTTPie/3.2.2')).toBe(true);
+    expect(re.test('Mozilla/5.0 Chrome/131.0.0.0')).toBe(false);
+
     const curlReq = new NextRequest('https://ipqc.cc/cli?t=abcd1234', {
       headers: { 'user-agent': 'curl/8.7.1' },
     });
     const curlRes = middleware(curlReq);
-    expect(curlRes.headers.get('x-middleware-rewrite')).toContain('/api/cli-text?t=abcd1234');
     expect(curlRes.headers.get('vary')).toBe('User-Agent');
     expect(curlRes.headers.get('cache-control')).toContain('no-store');
 

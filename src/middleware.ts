@@ -16,11 +16,10 @@ function isCliClient(request: NextRequest): boolean {
 export function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
 
-  // 1. curl / wget / HTTPie 访问 `/` 或 `/cli` 时，重写至纯文本终端质检接口
+  // 1. curl / wget / HTTPie 访问 `/` 或 `/cli` 的路由重写由 next.config.ts beforeFiles
+  //    以纯相对路径 /api/cli-text 完成；此处补充响应头防缓存与 UA 协商标识
   if ((pathname === '/' || pathname === '/cli') && isCliClient(request)) {
-    const rewriteUrl = request.nextUrl.clone();
-    rewriteUrl.pathname = '/api/cli-text';
-    const res = NextResponse.rewrite(rewriteUrl);
+    const res = NextResponse.next();
     res.headers.set('Vary', 'User-Agent');
     res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     return res;
@@ -30,6 +29,7 @@ export function middleware(request: NextRequest) {
   if (pathname === '/' && searchParams.has('ip')) {
     const res = NextResponse.next();
     res.headers.set('X-Robots-Tag', 'noindex, follow');
+    res.headers.set('Vary', 'User-Agent');
     return res;
   }
 
@@ -41,7 +41,9 @@ export function middleware(request: NextRequest) {
     return res;
   }
 
-  return NextResponse.next();
+  const res = NextResponse.next();
+  res.headers.set('Vary', 'User-Agent');
+  return res;
 }
 
 export const config = {

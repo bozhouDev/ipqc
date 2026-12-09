@@ -81,7 +81,9 @@ export async function GET(request: Request) {
   }
 
   if (format === 'md' || format === 'markdown') {
-    return textNoStore(formatCliMarkdownCard(report, siteOrigin));
+    return textNoStore(formatCliMarkdownCard(report, siteOrigin), {
+      headers: { Vary: 'User-Agent' },
+    });
   }
 
   return textNoStore(
@@ -89,6 +91,7 @@ export async function GET(request: Request) {
       siteOrigin,
       isExplicitLookup: Boolean(ipParam),
       cliSessionLinked,
-    })
+    }),
+    { headers: { Vary: 'User-Agent' } }
   );
 }
