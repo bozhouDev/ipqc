@@ -9,6 +9,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:benchmark": "vitest run --exclude node_modules src/lib/scoring/__tests__/benchmark-real-data.integration.test.ts",
     "test:watch": "vitest",
     "datasets:build": "node scripts/build-datasets.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm build"

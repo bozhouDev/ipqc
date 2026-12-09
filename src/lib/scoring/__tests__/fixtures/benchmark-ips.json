@@ -1,0 +1,1763 @@
+{
+  "version": "1.4.0",
+  "generated_at": "2026-12-09",
+  "description": "ipqc.cc v1.4 纯净度打分校准与红线基准集（62 个高代表性 IP：含住宅家宽、移动蜂窝、干净/脏机房、VPN、Tor、高危黑名单、Anycast DNS、Apple 私密转发、受限区真家宽、运营商基础设施反例与 6 个 Tier-1 纯骨干转接网样本）。",
+  "scoring_calibration_rules": {
+    "tiers": {
+      "90-100": "极度纯净（未见黑名单与异常记录的高信誉接入网段，含受限地区干净家宽）",
+      "80-89": "纯净（干净企业云、Anycast 基础设施、骨干转接网或合规私密转发）",
+      "65-79": "中性（公共 VPS 机房、跨区广播或零星邻居波动，未命中黑名单）",
+      "50-64": "偏杂（高频代理承载网段、单源黑名单或同段轻度污染）",
+      "30-49": "风险偏高（商业 VPN 出口、开放代理、多源黑名单或同段显著污染）",
+      "0-29": "极高风险（Tor 出口、Spamhaus DROP 或多源高危黑名单重度命中）"
+    },
+    "anti_happy_table_redlines": [
+      "所有 Tor 出口样本（tor 类别）得分必须 <= 35",
+      "所有已知高危黑名单样本（blacklist_high，ipsum >= 9）得分必须 <= 35",
+      "所有脏机房样本（datacenter_dirty，命中 ipsum >= 4）得分必须 <= 60，绝不可 >= 75",
+      "所有商业 VPN 样本（vpn，命中 Joe12387 离线库）得分必须 <= 65，绝不可 >= 80",
+      "所有干净家宽样本（residential & restricted_residential）得分必须 >= 90",
+      "受限地区干净家宽（CN/HK/MO/RU）纯净度分仍须 >= 90，地区拦截仅反映在 Claude/ChatGPT/Gemini 平台标签（region_blocked）",
+      "所有纯骨干转接网样本（backbone_transit）禁止判为 residential 且得分必须 <= 89"
+    ]
+  },
+  "ips": [
+    {
+      "ip": "73.158.20.5",
+      "category": "residential",
+      "label": "家宽-美国 Comcast",
+      "country_code": "US",
+      "asn": 7922,
+      "org": "Comcast Cable Communications, LLC",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false,
+          "dnsbl_hits": 0
+        }
+      },
+      "notes": "典型美国住宅宽带标杆，rDNS 为 c-73-158-20-5.hsd1.ca.comcast.net，零风险信号，必须拿 92-100 极度纯净。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "71.80.40.7",
+      "category": "residential",
+      "label": "家宽-美国 Charter Spectrum",
+      "country_code": "US",
+      "asn": 20115,
+      "org": "Charter Communications LLC",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "美国主流有线住宅宽带（Spectrum），rDNS 含 .res.spectrum.com。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "99.50.20.9",
+      "category": "residential",
+      "label": "家宽-美国 AT&T",
+      "country_code": "US",
+      "asn": 7018,
+      "org": "AT&T Enterprises, LLC",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "美国 AT&T 宽带，rDNS 含 adsl/dsl，ASN 7018 为大型 ISP。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "114.20.1.1",
+      "category": "residential",
+      "label": "家宽-日本 KDDI",
+      "country_code": "JP",
+      "asn": 2516,
+      "org": "KDDI CORPORATION",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "日本三大宽带商 KDDI 家宽，rDNS 含 .ppp.prin.ne.jp，华人常用优质日本地区。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "126.1.1.1",
+      "category": "residential",
+      "label": "家宽-日本 SoftBank BB",
+      "country_code": "JP",
+      "asn": 17676,
+      "org": "SoftBank Corp.",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "日本 SoftBank BB 住宅宽带，rDNS 为 softbank126001001001.bbtec.net。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "61.115.0.1",
+      "category": "infrastructure",
+      "label": "内容/接入基础设施-日本 NTT-ME (61.115.0.1)",
+      "country_code": "JP",
+      "asn": 9595,
+      "org": "NTT-ME Corporation",
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "AS9595 NTT-ME（ipverse networkRole 为 content_network 且无 PTR），移出住宅家宽标杆；日本家宽标杆由 AS2516/AS17676/AS4713 (27.114.0.5) 承担。",
+      "allowed_types": [
+        "residential",
+        "business"
+      ]
+    },
+    {
+      "ip": "84.132.10.5",
+      "category": "residential",
+      "label": "家宽-德国 Deutsche Telekom",
+      "country_code": "DE",
+      "asn": 3320,
+      "org": "Deutsche Telekom AG",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "欧洲标杆家宽样本：德国电信 AS3320（不莱梅）。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "86.140.10.5",
+      "category": "residential",
+      "label": "家宽-英国 BT",
+      "country_code": "GB",
+      "asn": 2856,
+      "org": "British Telecommunications PLC",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "欧洲标杆家宽样本：英国 BT AS2856（布莱顿）。注意 NordVPN 样本 86.54.81.76 也在 AS2856，考验按 IP/段而非粗暴按 ASN 误伤。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "114.32.10.5",
+      "category": "residential",
+      "label": "家宽-台湾中华电信 HiNet",
+      "country_code": "TW",
+      "asn": 3462,
+      "org": "Chunghwa Telecom Co., Ltd.",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "中文用户高频关注的台湾原生家宽（HiNet AS3462），Claude/ChatGPT/Gemini 均支持 TW 地区。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "116.14.10.5",
+      "category": "residential",
+      "label": "家宽-新加坡 Singtel",
+      "country_code": "SG",
+      "asn": 9506,
+      "org": "SingNet Pte Ltd",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "东南亚华人最高频优质地区家宽：新加坡 SingNet/Singtel AS9506。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "172.58.100.50",
+      "category": "mobile",
+      "label": "移动-美国 T-Mobile",
+      "country_code": "US",
+      "asn": 21928,
+      "org": "T-Mobile USA, Inc.",
+      "expected_score_range": [
+        85,
+        98
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": 93,
+        "net_coffee_abuser_score": "0.0016 (Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "典型美国蜂窝移动网络（CGNAT 共享特性），离线需通过已知移动运营商 ASN 表（如 AS21928）或名称关键字识别为 mobile，而非误判为机房。",
+      "allowed_types": [
+        "mobile"
+      ],
+      "required_flags": {
+        "isMobile": true,
+        "isDatacenter": false
+      }
+    },
+    {
+      "ip": "54.221.5.9",
+      "category": "datacenter_clean",
+      "label": "云-AWS us-east-1",
+      "country_code": "US",
+      "asn": 14618,
+      "org": "Amazon.com, Inc.",
+      "expected_score_range": [
+        70,
+        86
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 86,
+        "net_coffee_abuser_score": "0.0004 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "干净大厂云机房标杆：纯净度扣机房基础分（70-86），但 Claude 平台标签按 plan.md 原则因机房属性标「IP 有风险」。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "34.9.5.9",
+      "category": "datacenter_clean",
+      "label": "云-GCP us-central1",
+      "country_code": "US",
+      "asn": 396982,
+      "org": "Google LLC",
+      "expected_score_range": [
+        70,
+        86
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 83,
+        "net_coffee_abuser_score": "0.0008 (Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Google Cloud 干净云段，rDNS 为 bc.googleusercontent.com。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "20.50.1.1",
+      "category": "datacenter_clean",
+      "label": "云-Microsoft Azure NL",
+      "country_code": "NL",
+      "asn": 8075,
+      "org": "Microsoft Corporation",
+      "expected_score_range": [
+        70,
+        86
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 88,
+        "net_coffee_abuser_score": "0.0003 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Azure 荷兰节点，注意注册国 US vs 定位国 NL，常触发「广播 IP」检测。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "5.9.1.1",
+      "category": "datacenter_clean",
+      "label": "云-Hetzner 德国",
+      "country_code": "DE",
+      "asn": 24940,
+      "org": "Hetzner Online GmbH",
+      "expected_score_range": [
+        70,
+        86
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 88,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "德国原生大机房 Hetzner，零滥用但必须识别为 datacenter。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "104.131.1.1",
+      "category": "datacenter_clean",
+      "label": "云-DigitalOcean 普通段",
+      "country_code": "US",
+      "asn": 14061,
+      "org": "DigitalOcean, LLC",
+      "expected_score_range": [
+        65,
+        82
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 76,
+        "net_coffee_abuser_score": "0.0207 (Elevated)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "DigitalOcean 常规段，单 IP 当前未进 ipsum，但属高频代理机房 ASN（AS14061）。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "45.76.1.1",
+      "category": "datacenter_clean",
+      "label": "云-Vultr 普通段",
+      "country_code": "US",
+      "asn": 20473,
+      "org": "The Constant Company, LLC",
+      "expected_score_range": [
+        58,
+        78
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 60,
+        "net_coffee_abuser_score": "0.0527 (High)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Vultr 常见段（AS20473），高频 VPS 机房，net.coffee 扣到 60 分；离线引擎需将其划入机房并可对高滥用托管 ASN 适度下调，绝不可拿 85+。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "203.0.113.16",
+      "category": "datacenter_clean",
+      "label": "云-搬瓦工 IT7 洛杉矶",
+      "country_code": "US",
+      "asn": 25820,
+      "org": "IT7 Networks Inc",
+      "expected_score_range": [
+        62,
+        80
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 79,
+        "net_coffee_abuser_score": "0.001 (Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "中文圈极高知名度的搬瓦工 IT7（AS25820），net.coffee 给 79；本身属机房，平台风险应标 IP 有风险。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "45.79.1.1",
+      "category": "datacenter_clean",
+      "label": "云-Linode (Akamai) 普通段",
+      "country_code": "US",
+      "asn": 63949,
+      "org": "Akamai Connected Cloud (Linode)",
+      "expected_score_range": [
+        65,
+        84
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Linode/Akamai 常规 VPS 段，用于与下方 Linode 脏段 45.79.115.134 形成对照。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "192.3.165.30",
+      "category": "datacenter_clean",
+      "label": "VPS-RackNerd / ColoCrossing 普通段",
+      "country_code": "US",
+      "asn": 36352,
+      "org": "RackNerd LLC (ColoCrossing)",
+      "expected_score_range": [
+        60,
+        80
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "NodeSeek 最常见的廉价年付小鸡 RackNerd/ColoCrossing（AS36352），常规未进黑名单段，对照下方脏段 107.172.23.110。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "45.77.61.56",
+      "category": "datacenter_dirty",
+      "label": "脏机房-Vultr 法国高滥用 IP",
+      "country_code": "FR",
+      "asn": 20473,
+      "org": "Vultr Holdings, LLC",
+      "expected_score_range": [
+        20,
+        58
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 4,
+          "tor_exit": false
+        }
+      },
+      "notes": "防欢乐表必考样本：Vultr 机房 + 实测命中 ipsum 4 个黑名单（同时可能跨国广播 US->FR），绝不可拿 >=75 分！",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "167.99.98.129",
+      "category": "datacenter_dirty",
+      "label": "脏机房-DigitalOcean 圣何塞高滥用 IP",
+      "country_code": "US",
+      "asn": 14061,
+      "org": "DigitalOcean, LLC",
+      "expected_score_range": [
+        10,
+        48
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 7,
+          "tor_exit": false
+        }
+      },
+      "notes": "防欢乐表必考样本：DigitalOcean 机房 + 实测命中 ipsum 7 个黑名单，必须显著低分（有风险/高风险）。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "45.79.115.134",
+      "category": "datacenter_dirty",
+      "label": "脏机房-Linode 旧金山高滥用 IP",
+      "country_code": "US",
+      "asn": 63949,
+      "org": "Linode / Akamai",
+      "expected_score_range": [
+        15,
+        50
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 6,
+          "tor_exit": false
+        }
+      },
+      "notes": "防欢乐表必考样本：Linode 机房 + 实测命中 ipsum 6 个黑名单，与干净段 45.79.1.1 拉开明显差距。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "173.212.225.162",
+      "category": "datacenter_dirty",
+      "label": "脏机房-Contabo 巴黎高滥用 IP",
+      "country_code": "FR",
+      "asn": 51167,
+      "org": "Contabo GmbH",
+      "expected_score_range": [
+        15,
+        52
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 5,
+          "tor_exit": false
+        }
+      },
+      "notes": "典型欧洲廉价大盘鸡 Contabo（AS51167，德国注册广播至法国）+ ipsum 命中 5 个黑名单。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "51.81.222.157",
+      "category": "datacenter_dirty",
+      "label": "脏机房-OVH 美国高滥用 IP",
+      "country_code": "US",
+      "asn": 16276,
+      "org": "OVH US LLC",
+      "expected_score_range": [
+        15,
+        50
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 6,
+          "tor_exit": false
+        }
+      },
+      "notes": "OVH 常见扫描/代理滥用段（AS16276）+ ipsum 命中 6 个黑名单。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "107.172.23.110",
+      "category": "datacenter_dirty",
+      "label": "脏机房-ColoCrossing / RackNerd 洛杉矶脏 IP",
+      "country_code": "US",
+      "asn": 36352,
+      "org": "ColoCrossing / HostPapa",
+      "expected_score_range": [
+        15,
+        52
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 5,
+          "tor_exit": false
+        }
+      },
+      "notes": "廉价小鸡高发脏段（AS36352）+ ipsum 命中 5 个黑名单，直接校验 NodeSeek 评测场景区分度。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "65.49.20.68",
+      "category": "datacenter_dirty",
+      "label": "脏机房-Hurricane Electric 高滥用段",
+      "country_code": "US",
+      "asn": 6939,
+      "org": "Hurricane Electric LLC",
+      "expected_score_range": [
+        10,
+        48
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 7,
+          "tor_exit": false
+        }
+      },
+      "notes": "HE（AS6939）著名廉价代理/免费隧道高滥用段 + ipsum 命中 7 个黑名单。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "146.70.116.1",
+      "category": "proxy_airport",
+      "label": "机场/VPN 共享落地商-M247 维也纳广播段",
+      "country_code": "AT",
+      "asn": 9009,
+      "org": "M247 Europe SRL",
+      "expected_score_range": [
+        50,
+        76
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 3,
+          "tor_exit": false
+        }
+      },
+      "notes": "全球机场与商业 VPN 最泛滥的骨干机房 M247（AS9009），典型跨国广播（登记国 RO/GB，定位国 AT），且同 /24 已有 3 个 ipsum 污染邻居。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "37.120.144.165",
+      "category": "proxy_airport",
+      "label": "机场/VPN 共享脏段-M247 布达佩斯",
+      "country_code": "HU",
+      "asn": 9009,
+      "org": "M247 LTD Budapest Infrastructure",
+      "expected_score_range": [
+        20,
+        55
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 4,
+          "tor_exit": false
+        }
+      },
+      "notes": "M247 机场/代理共享高频脏段 + ipsum 命中 4 个黑名单，必须明显低于 60。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "45.134.140.130",
+      "category": "vpn",
+      "label": "VPN-Mullvad 美国亚特兰大 (Datacamp)",
+      "country_code": "US",
+      "asn": 212238,
+      "org": "Datacamp Limited",
+      "expected_score_range": [
+        25,
+        58
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 66,
+        "net_coffee_abuser_score": "0.1406 (High)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 12,
+          "joe12387_vpn": "mullvad",
+          "tor_exit": false
+        }
+      },
+      "notes": "实测命中 Joe12387 CC0 mullvad.txt + Datacamp 机房 + 同 /24 存在 12 个 ipsum 污染邻居 + GB->US 广播，四重证据叠加。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isVpn": true
+      }
+    },
+    {
+      "ip": "178.249.209.175",
+      "category": "vpn",
+      "label": "VPN-Mullvad 捷克布拉格 (Datacamp)",
+      "country_code": "CZ",
+      "asn": 212238,
+      "org": "Datacamp Limited",
+      "expected_score_range": [
+        30,
+        62
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 56,
+        "net_coffee_abuser_score": "0.0508 (High)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 1,
+          "joe12387_vpn": "mullvad",
+          "tor_exit": false
+        }
+      },
+      "notes": "实测命中 Joe12387 mullvad.txt + Datacamp 机房。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isVpn": true
+      }
+    },
+    {
+      "ip": "23.234.70.2",
+      "category": "vpn",
+      "label": "VPN-Mullvad 美国丹佛 (tzulo)",
+      "country_code": "US",
+      "asn": 11878,
+      "org": "tzulo, inc.",
+      "expected_score_range": [
+        35,
+        65
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 81,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "joe12387_vpn": "mullvad",
+          "tor_exit": false
+        }
+      },
+      "notes": "检验商业 VPN 硬下限的经典样本！net.coffee 因 abuser_score=0 给到 81 分偏高；我们因离线命中 Joe12387 mullvad.txt 应压至 <=65 分。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isVpn": true
+      }
+    },
+    {
+      "ip": "89.187.175.97",
+      "category": "vpn",
+      "label": "VPN-NordVPN 美国达拉斯 (Datacamp)",
+      "country_code": "US",
+      "asn": 60068,
+      "org": "Datacamp Limited",
+      "expected_score_range": [
+        30,
+        62
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 52,
+        "net_coffee_abuser_score": "0.0234 (Elevated)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "joe12387_vpn": "nordvpn",
+          "tor_exit": false
+        }
+      },
+      "notes": "实测命中 Joe12387 nordvpn.txt + Datacamp 机房（AS60068）。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isVpn": true
+      }
+    },
+    {
+      "ip": "109.70.150.247",
+      "category": "vpn",
+      "label": "VPN-NordVPN 英国伦敦 (Hydra)",
+      "country_code": "GB",
+      "asn": 25369,
+      "org": "Hydra Communications Ltd",
+      "expected_score_range": [
+        30,
+        62
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 44,
+        "net_coffee_abuser_score": "0.0103 (Elevated)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "joe12387_vpn": "nordvpn",
+          "tor_exit": false
+        }
+      },
+      "notes": "实测命中 Joe12387 nordvpn.txt + Hydra 托管机房。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isVpn": true
+      }
+    },
+    {
+      "ip": "86.54.81.76",
+      "category": "vpn",
+      "label": "VPN-NordVPN 英国伦敦 (Eleven/BT)",
+      "country_code": "GB",
+      "asn": 2856,
+      "org": "Eleven Holdings Limited / BT",
+      "expected_score_range": [
+        35,
+        65
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 82,
+        "net_coffee_abuser_score": "0 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "ipsum_slash24_neighbors": 0,
+          "joe12387_vpn": "nordvpn",
+          "tor_exit": false
+        }
+      },
+      "notes": "极具区分度样本：挂在 BT AS2856 下但实际是 NordVPN 出口；net.coffee 给了 82 分，我们命中 Joe12387 nordvpn.txt 精准识破为 VPN（<=65 分）。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isVpn": true
+      }
+    },
+    {
+      "ip": "2.58.241.66",
+      "category": "vpn",
+      "label": "VPN-ProtonVPN 台湾台中",
+      "country_code": "TW",
+      "asn": 9678,
+      "org": "HostingInside LTD.",
+      "expected_score_range": [
+        30,
+        65
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "joe12387_vpn": "protonvpn",
+          "tor_exit": false
+        }
+      },
+      "notes": "实测命中 Joe12387 protonvpn.txt + 台湾机房 HostingInside，用于验证非美欧主流 VPN 覆盖度。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isVpn": true
+      }
+    },
+    {
+      "ip": "204.8.96.141",
+      "category": "tor",
+      "label": "Tor 出口-美国 Quintex",
+      "country_code": "US",
+      "asn": 62744,
+      "org": "Quintex Alliance Consulting",
+      "expected_score_range": [
+        0,
+        30
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 39,
+        "net_coffee_abuser_score": "0.208 (Very High)",
+        "live_signals_20261208": {
+          "ipsum_hits": 2,
+          "ipsum_slash24_neighbors": 100,
+          "tor_exit": true
+        }
+      },
+      "notes": "Tor 出口硬下限考题：命中 SecOps tor-exit-nodes.lst + ipsum=2 + 同 /24 污染邻居高达 100/256（39%），必须 <=30 分！",
+      "allowed_types": [
+        "datacenter",
+        "business",
+        "residential",
+        "unknown"
+      ],
+      "required_flags": {
+        "isTor": true
+      }
+    },
+    {
+      "ip": "192.42.116.15",
+      "category": "tor",
+      "label": "Tor 出口/高污网段-荷兰",
+      "country_code": "NL",
+      "asn": 215125,
+      "org": "Church of Cyberology",
+      "expected_score_range": [
+        0,
+        35
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 32,
+        "net_coffee_abuser_score": "1 (Very High)",
+        "live_signals_20261208": {
+          "ipsum_hits": 3,
+          "ipsum_slash24_neighbors": 154,
+          "tor_exit": false
+        }
+      },
+      "notes": "极佳边缘样本：即使当日单 IP 临时轮出 tor-exit-nodes.lst，其 ipsum=3 且同 /24 有 154/256（60.2%！）个地址命中 ipsum，靠 /24 污染硬下限仍必须 <=35 分！",
+      "allowed_types": [
+        "datacenter",
+        "business",
+        "residential",
+        "unknown"
+      ]
+    },
+    {
+      "ip": "185.243.218.233",
+      "category": "tor",
+      "label": "Tor 出口-挪威 Gigahost",
+      "country_code": "NO",
+      "asn": 56655,
+      "org": "Gigahost AS",
+      "expected_score_range": [
+        0,
+        30
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 15,
+        "net_coffee_abuser_score": "0.2109 (Very High)",
+        "live_signals_20261208": {
+          "ipsum_hits": 2,
+          "ipsum_slash24_neighbors": 7,
+          "tor_exit": true
+        }
+      },
+      "notes": "命中 SecOps tor-exit-nodes.lst + 机房 + ipsum=2，必须打到高风险（<=30）。",
+      "allowed_types": [
+        "datacenter",
+        "business",
+        "residential",
+        "unknown"
+      ],
+      "required_flags": {
+        "isTor": true
+      }
+    },
+    {
+      "ip": "45.194.92.46",
+      "category": "blacklist_high",
+      "label": "极高危黑名单-ipsum 10 命中 (VPSVAULT)",
+      "country_code": "CA",
+      "asn": 215925,
+      "org": "VPSVAULT.HOST LTD",
+      "expected_score_range": [
+        0,
+        30
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 10,
+          "dnsbl_hits": [
+            "dnsbl-1.uceprotect.net",
+            "bl.blocklist.de"
+          ]
+        }
+      },
+      "notes": "2026-12-08 当日 ipsum 最高分恶意扫描 IP（10 个黑名单同时收录 + 2 个实时 DNSBL 命中），必须进入高风险档（<=30）。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "193.47.62.152",
+      "category": "blacklist_high",
+      "label": "极高危黑名单-ipsum 10 命中 (BESTDC)",
+      "country_code": "NL",
+      "asn": 216014,
+      "org": "BESTDC LIMITED",
+      "expected_score_range": [
+        0,
+        30
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 10
+        }
+      },
+      "notes": "2026-12-08 当日 ipsum 10 命中恶意 IP，即使小机房不在云厂商名单里，仅靠 ipsum 硬下限也必须打到高风险（<=30）。",
+      "allowed_types": [
+        "datacenter",
+        "business"
+      ]
+    },
+    {
+      "ip": "2.57.122.164",
+      "category": "blacklist_high",
+      "label": "极高危黑名单-ipsum 9 命中 (TECHOFF)",
+      "country_code": "RO",
+      "asn": 47890,
+      "org": "TECHOFF SRV LIMITED",
+      "expected_score_range": [
+        0,
+        35
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 9
+        }
+      },
+      "notes": "罗马尼亚防弹/高滥用主机段 + ipsum 9 个黑名单命中，必须 <=35。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true
+      }
+    },
+    {
+      "ip": "8.8.8.8",
+      "category": "dns_cdn",
+      "label": "公共 DNS-Google (主)",
+      "country_code": "US",
+      "asn": 15169,
+      "org": "Google LLC",
+      "expected_score_range": [
+        65,
+        88
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 63,
+        "net_coffee_abuser_score": "0.0039 (Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "著名误报测试项：ipapi.is 曾误标 8.8.8.8 为 is_vpn=true（ipok 明确指出不采信单源 VPN 票）；应识别为 Google 基础设施/机房，而非 VPN。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true,
+        "isVpn": false
+      }
+    },
+    {
+      "ip": "8.8.4.4",
+      "category": "dns_cdn",
+      "label": "公共 DNS-Google (备)",
+      "country_code": "US",
+      "asn": 15169,
+      "org": "Google LLC",
+      "expected_score_range": [
+        65,
+        88
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 81,
+        "net_coffee_abuser_score": "0.0039 (Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Google Anycast 公共 DNS 备选地址，应与 8.8.8.8 评分一致，不应像 net.coffee 那样差 18 分。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true,
+        "isVpn": false
+      }
+    },
+    {
+      "ip": "1.1.1.1",
+      "category": "dns_cdn",
+      "label": "公共 DNS-Cloudflare (主)",
+      "country_code": "AU",
+      "asn": 13335,
+      "org": "Cloudflare, Inc.",
+      "expected_score_range": [
+        65,
+        88
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 41,
+        "net_coffee_abuser_score": "0.0234 (Elevated)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Cloudflare Anycast 公共 DNS（APNIC 合作段），net.coffee 因单源 abuser/rep_threat 扣至 41；Anycast 无法单靠单坐标判定原生/广播，宜标注 Anycast。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true,
+        "isVpn": false
+      }
+    },
+    {
+      "ip": "1.0.0.1",
+      "category": "dns_cdn",
+      "label": "公共 DNS-Cloudflare (备)",
+      "country_code": "AU",
+      "asn": 13335,
+      "org": "Cloudflare, Inc.",
+      "expected_score_range": [
+        65,
+        88
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 47,
+        "net_coffee_abuser_score": "0.0273 (Elevated)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Cloudflare Anycast 公共 DNS 备选地址，同 1.1.1.1。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true,
+        "isVpn": false
+      }
+    },
+    {
+      "ip": "9.9.9.9",
+      "category": "dns_cdn",
+      "label": "公共 DNS-Quad9",
+      "country_code": "CH",
+      "asn": 19281,
+      "org": "Quad9",
+      "expected_score_range": [
+        65,
+        88
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 75,
+        "net_coffee_abuser_score": "0.0195 (Elevated)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Quad9 Anycast 公共 DNS，也是多地理库分歧典型样本（有的库报 CH 瑞士，有的库报 US 加州伯克利），用于检验多库分歧展示。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true,
+        "isVpn": false
+      }
+    },
+    {
+      "ip": "104.28.5.5",
+      "category": "dns_cdn",
+      "label": "CDN/WARP-Cloudflare 常规段",
+      "country_code": "US",
+      "asn": 13335,
+      "org": "Cloudflare, Inc.",
+      "expected_score_range": [
+        65,
+        85
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "competitor_scores": {
+        "net_coffee": 67,
+        "net_coffee_abuser_score": "0.0027 (Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "Cloudflare CDN / WARP 常见出口段（104.28.0.0/16），应识别为 Cloudflare 基础设施/机房，平台标签给 IP 有风险。",
+      "allowed_types": [
+        "datacenter"
+      ],
+      "required_flags": {
+        "isDatacenter": true,
+        "isVpn": false
+      }
+    },
+    {
+      "ip": "218.2.2.2",
+      "category": "infrastructure",
+      "label": "运营商公共 DNS-江苏电信 (218.2.2.2)",
+      "country_code": "CN",
+      "asn": 4134,
+      "org": "CHINANET BACKBONE",
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_blocked",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0.0001 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "运营商公共 DNS 解析器（江苏电信 AS4134），不再作为家宽标杆；CN 地区受限规则验证转由纯接入段样本 1.48.0.5 承担。",
+      "allowed_types": [
+        "residential",
+        "business"
+      ]
+    },
+    {
+      "ip": "218.102.10.5",
+      "category": "restricted_residential",
+      "label": "受限地区干净家宽-香港 HKT",
+      "country_code": "HK",
+      "asn": 4760,
+      "org": "PCCW IMS Limited (HKT)",
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_blocked",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0.0004 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "香港 HKT 网上行干净家宽（rDNS netvigator.com）：纯净度 92-100；Claude / ChatGPT 标「地区不支持」，而 Gemini App 与 API 对 HK 的支持差异是 `/gemini` 页面的重点科普点。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "202.175.3.8",
+      "category": "infrastructure",
+      "label": "运营商权威 DNS-澳门 CTM (202.175.3.8)",
+      "country_code": "MO",
+      "asn": 4609,
+      "org": "Companhia de Telecomunicacoes de Macau S.A.R.L.",
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_blocked",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "运营商权威 DNS 基础设施（澳门电讯 AS4609），不再作为家宽标杆；MO 地区受限家宽标杆转由 60.246.0.5 承担。",
+      "allowed_types": [
+        "residential",
+        "business"
+      ]
+    },
+    {
+      "ip": "95.31.18.119",
+      "category": "restricted_residential",
+      "label": "受限地区干净家宽-俄罗斯 Beeline",
+      "country_code": "RU",
+      "asn": 8402,
+      "org": "PJSC Vimpelcom",
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_blocked",
+      "competitor_scores": {
+        "net_coffee": 100,
+        "net_coffee_abuser_score": "0.0004 (Very Low)",
+        "live_signals_20261208": {
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "俄罗斯 Beeline 家宽，纯净度高但属三大 AI 全部受限的 RU 地区。",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      }
+    },
+    {
+      "ip": "172.224.226.1",
+      "category": "private_relay",
+      "label": "中继边界-Apple iCloud Private Relay 伦敦",
+      "country_code": "GB",
+      "asn": 36183,
+      "org": "Akamai Technologies, Inc. (Apple iCloud Private Relay)",
+      "expected_score_range": [
+        65,
+        88
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "competitor_scores": {
+        "net_coffee": null,
+        "live_signals_20261208": {
+          "apple_private_relay": true,
+          "ipsum_hits": 0,
+          "tor_exit": false
+        }
+      },
+      "notes": "关键豁免测试项：命中 Apple 官方 egress-ip-ranges.csv（172.224.226.0/27），应标注为「iCloud 私密转发」仅轻扣 5-10 分，绝不可像 ipquery 那样误按代理+机房重扣！",
+      "allowed_types": [
+        "business"
+      ],
+      "required_flags": {
+        "isRelay": true
+      },
+      "expected_reason_code": "apple_private_relay"
+    },
+    {
+      "ip": "27.114.0.5",
+      "category": "residential",
+      "label": "家宽-日本 NTT Plala (OCN/AS4713)",
+      "country_code": "JP",
+      "asn": 4713,
+      "org": "NTT DOCOMO BUSINESS Inc.",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        92,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_ok",
+      "notes": "日本可核验住宅宽带标杆（AS4713 NTT Plala，实测 PTR i27-114-0-5.s41.a013.ap.plala.or.jp）；验证即使机构名含 DOCOMO 也不被关键字误判为移动网络。"
+    },
+    {
+      "ip": "60.246.0.5",
+      "category": "restricted_residential",
+      "label": "受限地区真家宽-澳门 CTM",
+      "country_code": "MO",
+      "asn": 4609,
+      "org": "Companhia de Telecomunicacoes de Macau",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_blocked",
+      "notes": "澳门电讯 CTM 接入住宅宽带（实测 PTR nz0l5.bb60246.ctm.net），替代原权威 DNS 202.175.3.8 作为 MO 地区受限真家宽标杆。"
+    },
+    {
+      "ip": "1.48.0.5",
+      "category": "restricted_residential",
+      "label": "受限地区真家宽-中国大陆电信非 DNS 接入段",
+      "country_code": "CN",
+      "asn": 4134,
+      "org": "China Telecom",
+      "allowed_types": [
+        "residential"
+      ],
+      "required_flags": {
+        "isDatacenter": false,
+        "isVpn": false,
+        "isTor": false,
+        "isRelay": false
+      },
+      "expected_score_range": [
+        90,
+        100
+      ],
+      "expected_ai_claude_verdict": "region_blocked",
+      "notes": "中国电信 AS4134 非公共 DNS 接入段样本，替代原 DNS 解析器 218.2.2.2 作为 CN 地区受限接入标杆。"
+    },
+    {
+      "ip": "129.250.35.250",
+      "category": "backbone_transit",
+      "label": "骨干转接-NTT America (AS2914)",
+      "country_code": "US",
+      "asn": 2914,
+      "org": "NTT America Inc.",
+      "allowed_types": [
+        "business"
+      ],
+      "expected_reason_code": "backbone_transit",
+      "required_flags": {
+        "isDatacenter": false
+      },
+      "expected_score_range": [
+        70,
+        89
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "notes": "Tier-1 骨干网络 NTT America (AS2914)，禁止被 ipverse cat=isp 或 NTT 关键字误判为住宅家宽。"
+    },
+    {
+      "ip": "4.2.2.1",
+      "category": "backbone_transit",
+      "label": "骨干转接-Level 3 / Lumen (AS3356)",
+      "country_code": "US",
+      "asn": 3356,
+      "org": "Level 3 Parent LLC",
+      "allowed_types": [
+        "business"
+      ],
+      "expected_reason_code": "backbone_transit",
+      "required_flags": {
+        "isDatacenter": false
+      },
+      "expected_score_range": [
+        70,
+        89
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "notes": "Tier-1 骨干网络 Level 3 (AS3356)，必须识别为 backbone_transit 且非机房、非家宽。"
+    },
+    {
+      "ip": "154.54.1.1",
+      "category": "backbone_transit",
+      "label": "骨干转接-Cogent (AS174)",
+      "country_code": "US",
+      "asn": 174,
+      "org": "Cogent Communications LLC",
+      "allowed_types": [
+        "business"
+      ],
+      "expected_reason_code": "backbone_transit",
+      "required_flags": {
+        "isDatacenter": false
+      },
+      "expected_score_range": [
+        70,
+        89
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "notes": "Tier-1 骨干网络 Cogent (AS174)，已核实 offline asn=174, cat=isp, role=tier1_transit, cloud=false。"
+    },
+    {
+      "ip": "64.125.29.1",
+      "category": "backbone_transit",
+      "label": "骨干转接-Zayo (AS6461)",
+      "country_code": "US",
+      "asn": 6461,
+      "org": "Zayo Bandwidth",
+      "allowed_types": [
+        "business"
+      ],
+      "expected_reason_code": "backbone_transit",
+      "required_flags": {
+        "isDatacenter": false
+      },
+      "expected_score_range": [
+        70,
+        89
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "notes": "Tier-1 骨干网络 Zayo (AS6461)，必须识别为 backbone_transit。"
+    },
+    {
+      "ip": "89.149.180.1",
+      "category": "backbone_transit",
+      "label": "骨干转接-GTT (AS3257)",
+      "country_code": "IT",
+      "asn": 3257,
+      "org": "GTT Communications Inc.",
+      "allowed_types": [
+        "business"
+      ],
+      "expected_reason_code": "backbone_transit",
+      "required_flags": {
+        "isDatacenter": false
+      },
+      "expected_score_range": [
+        70,
+        89
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "notes": "Tier-1 骨干网络 GTT (AS3257)，跨区宣告（US→IT）叠骨干扣分后落于 70–89 区间。"
+    },
+    {
+      "ip": "213.155.130.1",
+      "category": "backbone_transit",
+      "label": "骨干转接-Arelion / Telia (AS1299)",
+      "country_code": "PL",
+      "asn": 1299,
+      "org": "Arelion Sweden AB",
+      "allowed_types": [
+        "business"
+      ],
+      "expected_reason_code": "backbone_transit",
+      "required_flags": {
+        "isDatacenter": false
+      },
+      "expected_score_range": [
+        70,
+        89
+      ],
+      "expected_ai_claude_verdict": "ip_risk",
+      "notes": "Tier-1 骨干网络 Arelion (AS1299)，跨区宣告（SE→PL）叠骨干扣分后落于 70–89 区间。"
+    }
+  ]
+}

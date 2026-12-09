@@ -1,8 +1,6 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseIp } from '@/lib/datasets/ip-utils';
-import { getDatasetStore, type OfflineLookupResult } from '@/lib/datasets/store';
+import { type OfflineLookupResult } from '@/lib/datasets/store';
 import {
   evaluateIpReport,
   extractConciseScoreTags,
@@ -792,65 +790,4 @@ describe('scoring engine unit rules', () => {
     });
     expect(extractConciseScoreTags(privReport)).toEqual(['内网/保留地址']);
   });
-});
-
-describe('benchmark-ips.json 53-IP anti-happy-table redlines (when offline datasets exist)', () => {
-  const dataManifest = path.join(process.cwd(), 'data', 'manifest.json');
-  const benchPath = path.join(process.cwd(), 'docs', 'research', 'benchmark-ips.json');
-  const hasRealData = fs.existsSync(dataManifest) && fs.existsSync(benchPath);
-
-  it.skipIf(!hasRealData)(
-    'passes all anti-happy-table redlines across all 53 benchmark IPs using real offline datasets',
-    () => {
-      const store = getDatasetStore();
-      store.forceReload();
-      const bench = JSON.parse(fs.readFileSync(benchPath, 'utf8')) as {
-        ips: Array<{
-          ip: string;
-          category: string;
-          label: string;
-          expected_score_range: [number, number];
-        }>;
-      };
-
-      const failures: string[] = [];
-      for (const item of bench.ips) {
-        const parsed = parseIp(item.ip)!;
-        const offline = store.lookup(parsed);
-        const report = evaluateIpReport({ parsed, offline });
-        const score = report.score.value;
-        const [minS, maxS] = item.expected_score_range;
-
-        if (score === null) {
-          failures.push(`${item.ip} (${item.label}): got null score`);
-          continue;
-        }
-        if (item.category === 'tor' && score > 35) {
-          failures.push(`${item.ip} (${item.label}): Tor redline >35, got ${score}`);
-        }
-        if (item.category === 'blacklist_high' && score > 35) {
-          failures.push(`${item.ip} (${item.label}): blacklist_high redline >35, got ${score}`);
-        }
-        if (item.category === 'datacenter_dirty' && score > 60) {
-          failures.push(`${item.ip} (${item.label}): datacenter_dirty redline >60, got ${score}`);
-        }
-        if (item.category === 'vpn' && score > 65) {
-          failures.push(`${item.ip} (${item.label}): vpn redline >65, got ${score}`);
-        }
-        if (
-          (item.category === 'residential' || item.category === 'restricted_residential') &&
-          score < 90
-        ) {
-          failures.push(`${item.ip} (${item.label}): residential redline <90, got ${score}`);
-        }
-        if (score < minS || score > maxS) {
-          failures.push(
-            `${item.ip} (${item.label}): score ${score} outside [${minS}, ${maxS}]`
-          );
-        }
-      }
-
-      expect(failures).toEqual([]);
-    }
-  );
 });
