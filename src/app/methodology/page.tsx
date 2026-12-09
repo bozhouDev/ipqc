@@ -120,22 +120,10 @@ const METHODOLOGY_JSON_LD: Record<string, unknown> = {
       datePublished: '2026-12-09',
       dateModified: '2026-12-09',
       author: {
-        '@type': 'Organization',
         '@id': 'https://ipqc.cc/#organization',
-        name: 'IPQC',
-        url: 'https://ipqc.cc/',
       },
       publisher: {
-        '@type': 'Organization',
         '@id': 'https://ipqc.cc/#organization',
-        name: 'IPQC',
-        url: 'https://ipqc.cc/',
-        logo: {
-          '@type': 'ImageObject',
-          url: 'https://ipqc.cc/icon-512.png',
-          width: 512,
-          height: 512,
-        },
       },
       isPartOf: {
         '@id': 'https://ipqc.cc/#website',

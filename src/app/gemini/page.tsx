@@ -100,7 +100,7 @@ const GEMINI_JSON_LD: Record<string, unknown> = {
         {
           '@type': 'ListItem',
           position: 1,
-          name: 'IP 纯净度检测',
+          name: '首页',
           item: 'https://ipqc.cc/',
         },
         {
@@ -115,6 +115,8 @@ const GEMINI_JSON_LD: Record<string, unknown> = {
       '@type': 'WebApplication',
       '@id': 'https://ipqc.cc/gemini#app',
       name: 'IPQC Gemini IP 检测与双轨地区 / IPv6 排查工具',
+      description:
+        '在线 Gemini IP 检测与双轨地区排查：核对 Gemini 网页 App 与 API 可用地区名单，排查 IPv6 双栈分流、跨区广播段滞后、多库位置分歧与终端出口一致性。',
       url: 'https://ipqc.cc/gemini',
       applicationCategory: 'UtilitiesApplication',
       operatingSystem: 'Web',
@@ -133,6 +135,7 @@ const GEMINI_JSON_LD: Record<string, unknown> = {
         '网页 vs Gemini CLI 终端出口只读联动对比',
       ],
       isPartOf: { '@id': 'https://ipqc.cc/#website' },
+      provider: { '@id': 'https://ipqc.cc/#organization' },
     },
     {
       '@type': 'FAQPage',

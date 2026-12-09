@@ -713,7 +713,12 @@ export function DetailsSection({
   }, [report]);
 
   return (
-    <section className="mt-10" id="details" aria-label="全维度质检明细">
+    <section
+      className="mt-10"
+      id="details"
+      aria-label="全维度质检明细"
+      data-seo-protect="ipqc-details-section"
+    >
       {/* Header + Filter Tabs */}
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-serif-qc m-0 inline-flex items-center gap-2.5 text-[17px] font-semibold tracking-[-0.015em] sm:text-[19px]">

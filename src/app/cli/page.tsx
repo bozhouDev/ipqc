@@ -76,7 +76,7 @@ const CLI_JSON_LD: Record<string, unknown> = {
         {
           '@type': 'ListItem',
           position: 1,
-          name: 'IP 纯净度检测',
+          name: '首页',
           item: 'https://ipqc.cc/',
         },
         {
@@ -91,6 +91,8 @@ const CLI_JSON_LD: Record<string, unknown> = {
       '@type': 'WebApplication',
       '@id': 'https://ipqc.cc/cli#app',
       name: 'IPQC 网页 vs 终端 CLI 出口对比工具',
+      description:
+        '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致，排查 Claude Code、Codex 与 Gemini CLI 命令行分流异常。',
       url: 'https://ipqc.cc/cli',
       applicationCategory: 'UtilitiesApplication',
       operatingSystem: 'Web',
@@ -108,6 +110,7 @@ const CLI_JSON_LD: Record<string, unknown> = {
         '支持服务器 / VPS 直接 curl https://ipqc.cc 输出纯文本质检报告',
       ],
       isPartOf: { '@id': 'https://ipqc.cc/#website' },
+      provider: { '@id': 'https://ipqc.cc/#organization' },
     },
     {
       '@type': 'FAQPage',

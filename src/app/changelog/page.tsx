@@ -183,20 +183,20 @@ export default function ChangelogPage() {
                   background: 'var(--bg-elevated)',
                 }}
               >
-                <div className="flex items-center gap-2.5">
+                <h2 className="m-0 flex items-center gap-2.5 text-[14px] font-bold">
                   <time
                     className="font-mono-qc text-[14px] font-bold"
                     style={{ color: 'var(--ink-primary)' }}
                   >
                     {rel.date}
-                  </time>
+                  </time>{' '}
                   <span
                     className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                     style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
                   >
                     {rel.tag}
                   </span>
-                </div>
+                </h2>
               </div>
               <div className="p-5">
                 <p

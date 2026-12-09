@@ -37,6 +37,7 @@ export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionPr
   return (
     <div
       data-faq-accordion="true"
+      data-seo-protect="ipqc-faq-accordion"
       className="divide-y overflow-hidden rounded-2xl border"
       style={{
         background: 'var(--bg-paper)',
@@ -67,14 +68,13 @@ export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionPr
                 <span className="flex min-w-0 items-baseline gap-3.5">
                   <span
                     aria-hidden="true"
-                    className="font-mono-qc tabular-nums-qc hidden shrink-0 rounded-md px-1.5 py-[1px] text-[12px] font-semibold sm:inline-block"
+                    data-faq-index={indexLabel}
+                    className="font-mono-qc tabular-nums-qc hidden shrink-0 rounded-md px-1.5 py-[1px] text-[12px] font-semibold before:content-[attr(data-faq-index)] sm:inline-block"
                     style={{
                       background: isOpen ? 'var(--active-tone-bg)' : 'var(--bg-subtle)',
                       color: isOpen ? 'var(--active-tone)' : 'var(--ink-muted)',
                     }}
-                  >
-                    {indexLabel}
-                  </span>
+                  />
                   <span className="text-[15px] leading-[1.55] font-semibold">
                     {item.q}
                   </span>

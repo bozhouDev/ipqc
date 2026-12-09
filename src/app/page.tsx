@@ -121,30 +121,11 @@ const HOME_JSON_LD: Record<string, unknown> = {
   '@context': 'https://schema.org',
   '@graph': [
     {
-      '@type': 'Organization',
-      '@id': 'https://ipqc.cc/#organization',
-      name: 'IPQC',
-      url: 'https://ipqc.cc/',
-      logo: {
-        '@type': 'ImageObject',
-        url: 'https://ipqc.cc/icon-512.png',
-        width: 512,
-        height: 512,
-      },
-      description: '中立、无广告、评分算法公开的中文 IP 纯净度与网络环境检测站。',
-    },
-    {
-      '@type': 'WebSite',
-      '@id': 'https://ipqc.cc/#website',
-      url: 'https://ipqc.cc/',
-      name: 'IPQC · 中文 IP 纯净度检测',
-      inLanguage: 'zh-CN',
-      publisher: { '@id': 'https://ipqc.cc/#organization' },
-    },
-    {
       '@type': 'WebApplication',
       '@id': 'https://ipqc.cc/#app',
       name: 'IPQC IP 纯净度检测工具',
+      description:
+        '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与 AI 平台风险。',
       url: 'https://ipqc.cc/',
       applicationCategory: 'UtilitiesApplication',
       operatingSystem: 'Web',
@@ -162,6 +143,7 @@ const HOME_JSON_LD: Record<string, unknown> = {
         '同 /24 邻居污染密度与公开黑名单溯源',
         'WebRTC / DNS / IPv6 与时区语言一致性本地检测',
       ],
+      isPartOf: { '@id': 'https://ipqc.cc/#website' },
       provider: { '@id': 'https://ipqc.cc/#organization' },
     },
     {
@@ -333,7 +315,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               时建议按三步阅读上方质检报告：先看「打分账单」是否命中高危黑名单或高污染{' '}
               <code className="font-mono-qc">/24</code>{' '}
               邻段；再看「原生 / 广播」与「多库归属地」是否存在跨区登记或地理分歧；最后核对「多站出口对照」与
-              WebRTC/DNS 是否漏出本地直连地址。若发现某个 IP 分类或定位存在偏差，欢迎随时前往{' '}
+              WebRTC/DNS 是否漏出本地直连地址。如在桌面端遇到浏览器与命令行出口不一致，可使用{' '}
+              <Link href="/cli" className="font-semibold underline underline-offset-3">
+                网页 vs 终端出口对比
+              </Link>{' '}
+              10 秒核对。若发现某个 IP 分类或定位存在偏差，欢迎随时前往{' '}
               <Link href="/corrections" className="font-semibold underline underline-offset-3">
                 误判纠错页
               </Link>{' '}
@@ -351,9 +337,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
 
         {/* 9 SSR FAQ Accordions */}
         <div className="mt-6">
-          <h3 className="font-serif-qc m-0 mb-3 text-[15.5px] font-bold">
+          <h2 className="font-serif-qc m-0 mb-3 text-[17px] font-bold">
             IP 纯净度检测常见问题（FAQ）
-          </h3>
+          </h2>
           <FaqAccordion items={HOME_FAQS} />
         </div>
       </section>

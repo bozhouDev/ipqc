@@ -100,7 +100,7 @@ const CHATGPT_JSON_LD: Record<string, unknown> = {
         {
           '@type': 'ListItem',
           position: 1,
-          name: 'IP 纯净度检测',
+          name: '首页',
           item: 'https://ipqc.cc/',
         },
         {
@@ -115,6 +115,8 @@ const CHATGPT_JSON_LD: Record<string, unknown> = {
       '@type': 'WebApplication',
       '@id': 'https://ipqc.cc/chatgpt#app',
       name: 'IPQC ChatGPT IP 检测与 OpenAI / Codex 出口排查工具',
+      description:
+        '在线 ChatGPT IP 检测与环境风控排查：实测 chatgpt.com 与 api.openai.com 分流，识别机房 ASN、邻段污染与 Turnstile 风险，核对网页与 Codex 终端出口。',
       url: 'https://ipqc.cc/chatgpt',
       applicationCategory: 'UtilitiesApplication',
       operatingSystem: 'Web',
@@ -133,6 +135,7 @@ const CHATGPT_JSON_LD: Record<string, unknown> = {
         '网页 vs Codex CLI 终端出口只读联动对比',
       ],
       isPartOf: { '@id': 'https://ipqc.cc/#website' },
+      provider: { '@id': 'https://ipqc.cc/#organization' },
     },
     {
       '@type': 'FAQPage',

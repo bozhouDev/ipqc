@@ -16,8 +16,7 @@ const DESKTOP_NAV = [
   { href: '/cli', label: '终端对比' },
 ];
 
-const AI_DROPDOWN_ITEMS = [
-  { href: '/claude', label: 'Claude 专检', sub: '网站出口 · 接口响应 · 终端核对' },
+const MOBILE_MORE_AI_ITEMS = [
   { href: '/chatgpt', label: 'ChatGPT 专检', sub: '网站出口 · OpenAI 地区检查' },
   { href: '/gemini', label: 'Gemini 专检', sub: 'App / API 双轨地区名单' },
 ];
@@ -76,18 +75,14 @@ export function SiteHeader() {
     showToast(next === 'dark' ? '已切换深色主题' : '已切换浅色主题', 'info');
   };
 
-  const isAiRoute =
-    pathname.startsWith('/claude') ||
-    pathname.startsWith('/chatgpt') ||
-    pathname.startsWith('/gemini');
+  const isMoreAiRoute =
+    pathname.startsWith('/chatgpt') || pathname.startsWith('/gemini');
 
-  const mobileAiLabel = pathname.startsWith('/claude')
-    ? 'Claude'
-    : pathname.startsWith('/chatgpt')
-      ? 'ChatGPT'
-      : pathname.startsWith('/gemini')
-        ? 'Gemini'
-        : 'AI 专检';
+  const mobileMoreLabel = pathname.startsWith('/chatgpt')
+    ? 'ChatGPT'
+    : pathname.startsWith('/gemini')
+      ? 'Gemini'
+      : '更多';
 
   return (
     <header
@@ -99,19 +94,19 @@ export function SiteHeader() {
         WebkitBackdropFilter: 'saturate(180%) blur(14px)',
       }}
     >
-      <div className="ipqc-container flex h-[50px] items-center gap-2 md:h-[56px] md:gap-5">
+      <div className="ipqc-container flex h-[50px] items-center gap-1 max-[380px]:px-3 sm:gap-2 md:h-[56px] md:gap-5">
         {/* Brand */}
         <Link
           href="/"
           aria-label="ipqc.cc 首页"
-          className="group inline-flex shrink-0 items-center gap-1.5 sm:gap-2"
+          className="group inline-flex shrink-0 items-center gap-1 sm:gap-2"
           style={{ color: 'var(--ink-primary)' }}
         >
           {/* 品牌图标「查验镜」：与 public/icon.svg 同一图形，颜色走主题变量，深色主题下自动反白 */}
           <svg
             aria-hidden="true"
             viewBox="0 0 64 64"
-            className="h-[20px] w-[20px] shrink-0 transition-transform duration-300 group-hover:rotate-[-8deg] sm:h-[22px] sm:w-[22px]"
+            className="h-[18px] w-[18px] shrink-0 transition-transform duration-300 group-hover:rotate-[-8deg] sm:h-[22px] sm:w-[22px]"
           >
             <rect width="64" height="64" rx="14" style={{ fill: 'var(--bg-inverse)' }} />
             <circle
@@ -132,7 +127,7 @@ export function SiteHeader() {
               style={{ stroke: 'var(--vivid-tier1)' }}
             />
           </svg>
-          <span className="font-mono-qc text-[16px] font-bold tracking-[-0.03em] sm:text-[17px]">
+          <span className="font-mono-qc text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
             ipqc<span className="max-[420px]:hidden" style={{ color: 'var(--ink-muted)' }}>.cc</span>
           </span>
         </Link>
@@ -169,12 +164,12 @@ export function SiteHeader() {
           })}
         </nav>
 
-        {/* Compact Single-Row Mobile Nav: 纯净度 / AI 专检(下拉) / 终端 */}
-        <nav aria-label="移动端主导航" className="flex min-w-0 items-center gap-0.5 md:hidden">
+        {/* Compact Single-Row Mobile Nav: 纯净度 / Claude / 更多(ChatGPT·Gemini) / 终端 */}
+        <nav aria-label="移动端主导航" className="flex min-w-0 items-center gap-0 min-[390px]:gap-0.5 md:hidden">
           <Link
             href="/"
             aria-current={pathname === '/' ? 'page' : undefined}
-            className="whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
+            className="whitespace-nowrap rounded-full px-1 py-1 text-[11.5px] transition-colors min-[390px]:px-1.5 min-[390px]:text-[12px]"
             style={{
               background: pathname === '/' ? 'var(--bg-subtle)' : 'transparent',
               color: pathname === '/' ? 'var(--ink-primary)' : 'var(--ink-secondary)',
@@ -184,22 +179,42 @@ export function SiteHeader() {
             纯净度
           </Link>
 
+          <Link
+            href="/claude"
+            aria-current={pathname.startsWith('/claude') ? 'page' : undefined}
+            onClick={() =>
+              trackEvent('ai_nav_click', {
+                from: resolveAnalyticsPage(pathname),
+                to: 'claude',
+                source: 'header',
+              })
+            }
+            className="whitespace-nowrap rounded-full px-1 py-1 text-[11.5px] transition-colors min-[390px]:px-1.5 min-[390px]:text-[12px]"
+            style={{
+              background: pathname.startsWith('/claude') ? 'var(--bg-subtle)' : 'transparent',
+              color: pathname.startsWith('/claude') ? 'var(--ink-primary)' : 'var(--ink-secondary)',
+              fontWeight: pathname.startsWith('/claude') ? 600 : 500,
+            }}
+          >
+            Claude
+          </Link>
+
           <div ref={aiMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setAiMenuOpen((o) => !o)}
               aria-expanded={aiMenuOpen}
               aria-haspopup="menu"
-              className="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
+              className="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full px-1 py-1 text-[11.5px] transition-colors min-[390px]:px-1.5 min-[390px]:text-[12px]"
               style={{
-                background: isAiRoute || aiMenuOpen ? 'var(--bg-subtle)' : 'transparent',
-                color: isAiRoute || aiMenuOpen ? 'var(--ink-primary)' : 'var(--ink-secondary)',
-                fontWeight: isAiRoute ? 600 : 500,
+                background: isMoreAiRoute || aiMenuOpen ? 'var(--bg-subtle)' : 'transparent',
+                color: isMoreAiRoute || aiMenuOpen ? 'var(--ink-primary)' : 'var(--ink-secondary)',
+                fontWeight: isMoreAiRoute ? 600 : 500,
               }}
             >
-              <span>{mobileAiLabel}</span>
+              <span>{mobileMoreLabel}</span>
               <ChevronDown
-                className="h-3 w-3 transition-transform duration-150"
+                className="h-3 w-3 shrink-0 transition-transform duration-150"
                 style={{ transform: aiMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
               />
             </button>
@@ -207,14 +222,14 @@ export function SiteHeader() {
             {aiMenuOpen ? (
               <div
                 role="menu"
-                className="absolute top-full left-0 z-50 mt-1.5 w-[216px] overflow-hidden rounded-xl border p-1"
+                className="absolute top-full left-1/2 z-50 mt-1.5 w-[204px] -translate-x-1/2 overflow-hidden rounded-xl border p-1 sm:left-0 sm:translate-x-0"
                 style={{
                   background: 'var(--bg-paper)',
                   borderColor: 'var(--border-default)',
                   boxShadow: 'var(--shadow-float)',
                 }}
               >
-                {AI_DROPDOWN_ITEMS.map((sub) => {
+                {MOBILE_MORE_AI_ITEMS.map((sub) => {
                   const active = pathname.startsWith(sub.href);
                   return (
                     <Link
@@ -260,7 +275,7 @@ export function SiteHeader() {
                 source: 'header',
               })
             }
-            className="whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
+            className="whitespace-nowrap rounded-full px-1 py-1 text-[11.5px] transition-colors min-[390px]:px-1.5 min-[390px]:text-[12px]"
             style={{
               background: pathname.startsWith('/cli') ? 'var(--bg-subtle)' : 'transparent',
               color: pathname.startsWith('/cli') ? 'var(--ink-primary)' : 'var(--ink-secondary)',
@@ -272,13 +287,13 @@ export function SiteHeader() {
         </nav>
 
         {/* Right Utility Controls */}
-        <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-0 sm:gap-1.5">
           <button
             type="button"
             onClick={openBookmark}
             title="收藏本站或添加到桌面（换节点随时复测）"
             aria-label="收藏本站"
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] md:w-auto md:gap-1.5 md:px-2.5"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] sm:h-8 sm:w-8 md:w-auto md:gap-1.5 md:px-2.5"
             style={
               isBookmarked
                 ? { background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }
@@ -294,7 +309,7 @@ export function SiteHeader() {
             onClick={openHistory}
             title={historyCount >= 2 ? '和上次检测对比' : '本地检测历史'}
             aria-label="本地检测历史"
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2 text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] sm:gap-1.5 sm:px-2.5"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-1.5 text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] sm:h-8 sm:gap-1.5 sm:px-2.5"
             style={{ color: 'var(--ink-secondary)' }}
           >
             <History className="h-3.5 w-3.5 shrink-0" />
@@ -314,7 +329,7 @@ export function SiteHeader() {
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
             title="切换浅色 / 深色"
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.94]"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.94] sm:h-8 sm:w-8"
             style={{ color: 'var(--ink-primary)' }}
           >
             <span

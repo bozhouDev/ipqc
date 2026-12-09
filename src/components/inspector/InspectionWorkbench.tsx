@@ -639,7 +639,7 @@ export function InspectionWorkbench({
     (history.length >= 2 || Boolean(state.historyDiff));
 
   return (
-    <div style={certStyleVars} className="relative">
+    <div style={certStyleVars} className="relative" data-seo-protect="ipqc-workbench">
       {/* Tone-reactive ambient glow */}
       <div className="page-glow" aria-hidden="true" />
 
@@ -1149,6 +1149,7 @@ export function InspectionWorkbench({
                       />
                     ) : (
                       <div
+                        data-seo-protect="ipqc-export-actions"
                         className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
                         style={{ borderColor: 'var(--border-default)' }}
                       >

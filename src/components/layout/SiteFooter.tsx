@@ -48,16 +48,7 @@ export function SiteFooter() {
           className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-[11.5px]"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
-          <span>
-            完整数据源与开源许可详见{' '}
-            <Link
-              href="/methodology"
-              className="underline underline-offset-3 transition-colors hover:text-[var(--ink-primary)]"
-              style={{ color: 'var(--ink-secondary)' }}
-            >
-              评分方法
-            </Link>
-          </span>
+          <span>完整数据源与开源许可详见页脚「评分方法」页</span>
           <span className="shrink-0">
             <a
               href="https://db-ip.com"

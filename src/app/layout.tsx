@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from 'next';
 import { IBM_Plex_Mono, Inter } from 'next/font/google';
 import type { ReactNode } from 'react';
 import { UmamiAnalytics } from '@/components/analytics/UmamiAnalytics';
+import { JsonLd } from '@/components/seo/JsonLd';
+import { SITE_ENTITY_GRAPH } from '@/lib/seo/site-schema';
 import './globals.css';
 
 const inter = Inter({
@@ -86,6 +88,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen antialiased selection:bg-teal-200/60 dark:selection:bg-teal-500/30">
+        <JsonLd data={SITE_ENTITY_GRAPH} />
         {children}
         <UmamiAnalytics />
       </body>

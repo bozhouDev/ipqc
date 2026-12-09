@@ -1169,7 +1169,7 @@ function AiPlatformDedicatedBody({
   const showAdvanced = advancedOpen || hasEndpointAnomaly;
 
   return (
-    <div>
+    <div data-seo-protect="ai-platform-workbench">
       {/* 1. 结论卡：先给分数、风险等级、出口线路与核心影响项 */}
       {mounted ? (
         <div data-nosnippet>
@@ -1622,6 +1622,7 @@ function AiPlatformDedicatedBody({
           />
         ) : (
           <div
+            data-seo-protect="ipqc-export-actions"
             className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
             style={{ borderColor: 'var(--border-default)' }}
           >

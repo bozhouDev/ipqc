@@ -498,6 +498,7 @@ export function ExportActions({
     <>
       <div
         data-export-hide="true"
+        data-seo-protect="ipqc-export-actions"
         className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
         style={{ borderColor: 'var(--border-default)' }}
       >

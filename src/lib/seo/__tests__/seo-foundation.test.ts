@@ -16,19 +16,25 @@ import GeminiTwitterImage from '@/app/gemini/twitter-image';
 import HomeOgImage from '@/app/opengraph-image';
 import HomeTwitterImage from '@/app/twitter-image';
 import { metadata as aboutMetadata } from '@/app/about/page';
-import { metadata as changelogMetadata } from '@/app/changelog/page';
+import ChangelogPage, { metadata as changelogMetadata } from '@/app/changelog/page';
 import { generateMetadata as generateCorrectionsMetadata } from '@/app/corrections/page';
 import { metadata as methodologyMetadata } from '@/app/methodology/page';
 import { metadata as privacyMetadata } from '@/app/privacy/page';
 import { metadata as termsMetadata } from '@/app/terms/page';
 import robots from '@/app/robots';
 import sitemap from '@/app/sitemap';
+import { SiteFooter } from '@/components/layout/SiteFooter';
 import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
 import { FaqAccordion } from '@/components/ui/FaqAccordion';
 import { AI_RISK_PLATFORM_WEIGHTS, AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
 import { SCORING_CONSTANTS, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
+import {
+  SITE_ENTITY_GRAPH,
+  SITE_ORGANIZATION_NODE,
+  SITE_WEBSITE_NODE,
+} from '@/lib/seo/site-schema';
 import { config as middlewareConfig, middleware } from '@/middleware';
 import nextConfig from '../../../../next.config';
 
@@ -248,9 +254,37 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
         ],
       }),
     );
+    expect(faqHtml).toContain('data-seo-protect="ipqc-faq-accordion"');
+    expect(faqHtml).toContain('data-faq-index="01"');
     expect(faqHtml).toMatch(/<h3[^>]*class="m-0 font-inherit"[^>]*><button[^>]*>.*IP 纯净度怎么查？/);
+    // 确保 h3 纯文本不含 01 粘连前缀
+    const h3Texts = [...faqHtml.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/g)].map((m) =>
+      m[1].replace(/<[^>]+>/g, '').trim(),
+    );
+    expect(h3Texts).toEqual(['IP 纯净度怎么查？', '是否支持 IPv6？']);
     expect(faqHtml).toContain('打开首页即可检测。');
     expect(faqHtml).toContain('支持完整 IPv4 与 IPv6。');
+  });
+
+  it('SITE_ENTITY_GRAPH, SiteFooter and ChangelogPage satisfy P1 Part A schema/semantics rules', () => {
+    expect(SITE_ORGANIZATION_NODE['@id']).toBe('https://ipqc.cc/#organization');
+    expect(SITE_ORGANIZATION_NODE.sameAs).toEqual(['https://github.com/bozhouDev/ipqc-cli']);
+    expect(SITE_WEBSITE_NODE['@id']).toBe('https://ipqc.cc/#website');
+    expect(JSON.stringify(SITE_ENTITY_GRAPH)).not.toContain('SearchAction');
+    expect(JSON.stringify(SITE_ENTITY_GRAPH)).not.toContain('potentialAction');
+
+    const footerHtml = renderToStaticMarkup(React.createElement(SiteFooter));
+    const methodologyLinks = footerHtml.match(/href="\/methodology"/g) ?? [];
+    expect(methodologyLinks).toHaveLength(1);
+    expect(footerHtml).toContain('https://db-ip.com');
+    expect(footerHtml).toContain('CC BY 4.0');
+
+    const changelogSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'changelog', 'page.tsx'),
+      'utf8',
+    );
+    expect(changelogSrc).toContain('<h2 className="m-0 flex items-center gap-2.5 text-[14px] font-bold">');
+    expect(typeof ChangelogPage).toBe('function');
   });
 
   it('public/llms.txt and IndexNow key file exist and follow compliance boundaries', () => {

@@ -108,7 +108,7 @@ const CLAUDE_JSON_LD: Record<string, unknown> = {
         {
           '@type': 'ListItem',
           position: 1,
-          name: 'IP 纯净度检测',
+          name: '首页',
           item: 'https://ipqc.cc/',
         },
         {
@@ -123,6 +123,8 @@ const CLAUDE_JSON_LD: Record<string, unknown> = {
       '@type': 'WebApplication',
       '@id': 'https://ipqc.cc/claude#app',
       name: 'IPQC Claude IP 检测与 9 维风控排查工具',
+      description:
+        '免费在线 Claude IP 检测与环境风控排查：实测多域名出口与耗时，查清 IP 纯净度、家宽/机房、原生/广播、同 /24 污染，并对比网页与 Claude Code 终端出口。',
       url: 'https://ipqc.cc/claude',
       applicationCategory: 'UtilitiesApplication',
       operatingSystem: 'Web',
@@ -141,6 +143,7 @@ const CLAUDE_JSON_LD: Record<string, unknown> = {
         'DNS / WebRTC / IPv6 传输泄露与 7 日稳定性核验',
       ],
       isPartOf: { '@id': 'https://ipqc.cc/#website' },
+      provider: { '@id': 'https://ipqc.cc/#organization' },
     },
     {
       '@type': 'FAQPage',
