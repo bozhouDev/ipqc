@@ -164,3 +164,75 @@ jobs:
               --title "IPQC App Latest (${{ steps.pkg.outputs.short_sha }})" \
               --notes "${NOTES}"
           fi
+
+  deploy-vps:
+    name: Auto-Deploy to Production VPS
+    needs: build-and-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger atomic update on VPS via restricted SSH key
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${DEPLOY_HOST:-}" ] || [ -z "${DEPLOY_SSH_KEY:-}" ]; then
+            echo "[SKIP] DEPLOY_HOST 或 DEPLOY_SSH_KEY 未配置，跳过自动部署"
+            exit 0
+          fi
+
+          SSH_DIR="$(mktemp -d)"
+          trap 'rm -rf "${SSH_DIR}"' EXIT
+          chmod 700 "${SSH_DIR}"
+
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${SSH_DIR}/id_ed25519"
+          chmod 600 "${SSH_DIR}/id_ed25519"
+
+          PORT="${DEPLOY_PORT:-22}"
+          USER_NAME="${DEPLOY_USER:-root}"
+
+          if [ -n "${DEPLOY_HOST_KEY:-}" ]; then
+            printf '%s\n' "${DEPLOY_HOST_KEY}" > "${SSH_DIR}/known_hosts"
+            HOST_CHECK="yes"
+          else
+            ssh-keyscan -p "${PORT}" -H "${DEPLOY_HOST}" > "${SSH_DIR}/known_hosts" 2>/dev/null
+            HOST_CHECK="yes"
+          fi
+          chmod 600 "${SSH_DIR}/known_hosts"
+
+          echo "Connecting to ${USER_NAME}@${DEPLOY_HOST}:${PORT} (forced command: /opt/ipqc/bin/update-app.sh)..."
+          ssh -i "${SSH_DIR}/id_ed25519" \
+            -p "${PORT}" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 \
+            -o StrictHostKeyChecking="${HOST_CHECK}" \
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts" \
+            "${USER_NAME}@${DEPLOY_HOST}"
+
+      - name: Verify live production commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED="${GITHUB_SHA}"
+          BASE_URL="${{ vars.NEXT_PUBLIC_BASE_URL || 'https://ipqc.cc' }}"
+          BASE_URL="${BASE_URL%/}"
+
+          for attempt in 1 2 3 4 5; do
+            BODY="$(curl -fsS --max-time 10 "${BASE_URL}/api/version" 2>/dev/null || true)"
+            if echo "${BODY}" | grep -q "\"commit\":\"${EXPECTED}\""; then
+              echo "✅ Live production verified at commit ${EXPECTED::7} (${BASE_URL}/api/version)"
+              exit 0
+            fi
+            echo "Attempt ${attempt}/5: waiting for ${EXPECTED::7}..."
+            sleep 2
+          done
+
+          echo "❌ Live commit did not match ${EXPECTED}: ${BODY:-empty}" >&2
+          exit 1
