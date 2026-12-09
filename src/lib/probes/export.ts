@@ -531,18 +531,13 @@ export function generateMarkdownCard(
     lines.push(`> *注：AI 平台标签${PLATFORM_DISCLAIMER}。*`);
   }
 
-  // 严格防链接旁路泄露：只有 lookup 模式且显式允许公开主 IP 时才拼 /?ip=；
-  // 若来自 /claude /chatgpt /gemini 专属页（focusPlatform）且非明文主 IP lookup，链接指向对应专页
-  const isPlainLookup = state.mode === 'lookup' && Boolean(rawIp) && !maskPrimaryIp;
-  const targetLink = isPlainLookup
-    ? `${siteUrl}/?ip=${encodeURIComponent(rawIp!)}`
-    : options.focusPlatform
-      ? `${siteUrl}/${options.focusPlatform}`
-      : siteUrl;
-  const sourceLabel =
-    !isPlainLookup && options.focusPlatform
-      ? `ipqc.cc ${platformDisplayName(options.focusPlatform)} IP 检测`
-      : 'ipqc.cc 中文 IP 纯净度质检';
+  // 权威来源回链一律指向对应规范 URL，不再指向带 noindex 的 /?ip= 查询参数页
+  const targetLink = options.focusPlatform
+    ? `${siteUrl}/${options.focusPlatform}`
+    : `${siteUrl}/`;
+  const sourceLabel = options.focusPlatform
+    ? `ipqc.cc ${platformDisplayName(options.focusPlatform)} IP 检测`
+    : 'ipqc.cc 中文 IP 纯净度质检';
 
   lines.push(
     `> 检测来源：[${sourceLabel}](${targetLink})（公开规则 · 地理数据 DB-IP · 中立无广）`,
@@ -746,6 +741,6 @@ export function generateStructuredSummary(
       maskPrimaryIp,
       maskSecondaryIps,
     }),
-    sourceUrl: options.focusPlatform ? `${siteUrl}/${options.focusPlatform}` : siteUrl,
+    sourceUrl: options.focusPlatform ? `${siteUrl}/${options.focusPlatform}` : `${siteUrl}/`,
   };
 }

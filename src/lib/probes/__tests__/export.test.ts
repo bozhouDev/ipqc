@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { CorrectionForm } from '@/components/corrections/CorrectionForm';
 import { UiProvider } from '@/components/layout/ToastProvider';
+import { resolveShareCardScore } from '@/components/ui/ExportActions';
 import { getIpTypeTone } from '@/components/ui/theme-tokens';
 import { VerdictHeadline } from '@/components/ui/VerdictHeadline';
 import { PLATFORM_DISCLAIMER, type FullScanState } from '@/types/ipqc';
@@ -226,7 +227,7 @@ describe('export', () => {
     expect(md).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
     expect(md).toContain('DB-IP');
     expect(md).toContain(PLATFORM_DISCLAIMER);
-    expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc)');
+    expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
     expect(md).not.toContain('能用');
   });
 
@@ -355,7 +356,7 @@ describe('export', () => {
     expect(md).toContain('网页 420ms / API 3.20s（出口一致）');
     expect(md).toContain('多域名排障提示');
     expect(md).not.toContain('203.0.113.42');
-    expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc)');
+    expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
     expect(md).not.toContain('能用');
 
     const summary = generateStructuredSummary(state);
@@ -467,13 +468,14 @@ describe('export', () => {
     expect(buildAiExportHighlights(state, 'gemini')).toBeNull();
   });
 
-  it('points Markdown source link to focused platform path unless exporting plaintext primary-IP lookup', () => {
+  it('always points Markdown source link to canonical home or AI platform URL without /?ip=', () => {
     const claudeSelfMd = generateMarkdownCard(makeSampleState({ mode: 'self' }), {
       siteUrl: 'https://ipqc.cc',
       focusPlatform: 'claude',
       maskPrimaryIp: false,
     });
     expect(claudeSelfMd).toContain('[ipqc.cc Claude IP 检测](https://ipqc.cc/claude)');
+    expect(claudeSelfMd).not.toContain('/?ip=');
 
     const chatgptMaskedLookupMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
       siteUrl: 'https://ipqc.cc',
@@ -488,13 +490,60 @@ describe('export', () => {
       focusPlatform: 'gemini',
     });
     expect(geminiSelfMd).toContain('[ipqc.cc Gemini IP 检测](https://ipqc.cc/gemini)');
+    expect(geminiSelfMd).not.toContain('/?ip=');
 
-    const plainLookupMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
+    const plainLookupClaudeMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
       siteUrl: 'https://ipqc.cc',
       focusPlatform: 'claude',
       maskPrimaryIp: false,
     });
-    expect(plainLookupMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/?ip=203.0.113.42)');
+    expect(plainLookupClaudeMd).toContain('[ipqc.cc Claude IP 检测](https://ipqc.cc/claude)');
+    expect(plainLookupClaudeMd).not.toContain('/?ip=');
+
+    const plainLookupHomeMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
+      siteUrl: 'https://ipqc.cc',
+      maskPrimaryIp: false,
+    });
+    expect(plainLookupHomeMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(plainLookupHomeMd).not.toContain('/?ip=');
+  });
+
+  it('resolveShareCardScore displays AI assessment score on AI pages and general purity score on home page without versions', () => {
+    const stateWithAi = makeSampleState({
+      aiAssessments: {
+        claude: {
+          platform: 'claude',
+          score: 44,
+          riskIndex: 56,
+          tier: 'high',
+          tierLabel: '高危风控特征',
+          banLikelihoodLabel: '高风控风险',
+          summary: 'Claude 综合环境分 44',
+          disclaimer: AI_RISK_DISCLAIMER,
+          hardCapApplied: null,
+          factors: [],
+          checks: [],
+          priorityActions: [],
+          evaluatedIp: '203.0.113.42',
+          mode: 'self',
+          isPartial: false,
+        },
+      },
+    });
+
+    const homeScore = resolveShareCardScore(stateWithAi);
+    expect(homeScore.mode).toBe('purity');
+    expect(homeScore.scoreValue).toBe('78');
+    expect(homeScore.badgeText).toBe('纯净');
+    expect(JSON.stringify(homeScore)).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
+
+    const claudeScore = resolveShareCardScore(stateWithAi, 'claude');
+    expect(claudeScore.mode).toBe('ai');
+    expect(claudeScore.scoreValue).toBe('44');
+    expect(claudeScore.scoreHeading).toBe('Claude 环境评分');
+    expect(claudeScore.badgeText).toBe('高危风控特征 · 高风控风险');
+    expect(claudeScore.titleText).toContain('Claude');
+    expect(JSON.stringify(claudeScore)).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
   });
 
   it('masks PTR hostnames down to registrable domain suffix when maskIp is true and preserves full PTR when false', () => {

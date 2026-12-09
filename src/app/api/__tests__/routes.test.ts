@@ -132,6 +132,8 @@ describe('API route handlers & middleware integration', () => {
     expect(txt).toContain('45.76.1.1');
     expect(txt).toContain('访问本站');
     expect(txt).toContain('不一致');
+    expect(txt).toContain('完整报告与环境检测: https://ipqc.cc/');
+    expect(txt).not.toContain('完整报告与环境检测: https://ipqc.cc/?ip=');
     expect(txt).toContain('/?format=md"');
 
     // 网页轮询拿到亮灯结果
@@ -148,12 +150,16 @@ describe('API route handlers & middleware integration', () => {
 
     // 验证 ?format=md 输出
     const mdRes = await getCliText(
-      new Request('http://localhost:3000/api/cli-text?ip=45.76.1.1&format=md')
+      new Request('http://localhost:3000/api/cli-text?ip=45.76.1.1&format=md', {
+        headers: { host: 'ipqc.cc' },
+      })
     );
     const mdText = await mdRes.text();
     expect(mdText).toContain('### IPQC 质检报告');
     expect(mdText).toContain('45.76.1.1');
     expect(mdText).toContain('| 判定依据 |');
+    expect(mdText).toContain('[IPQC 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(mdText).not.toContain('/?ip=');
     expect(mdText).not.toMatch(/v\d+\.\d+|ai-v\d+/i);
     expect(mdText).not.toMatch(/能用|露馅|真实出口/);
     expect(mdText).toMatch(/同 \/24 有 \d+ 个地址被标记/);

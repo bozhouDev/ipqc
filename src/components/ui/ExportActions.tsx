@@ -33,9 +33,103 @@ import { generateMarkdownCard, getPendingDimensions } from '@/lib/probes/export'
 import {
   PLATFORM_DISCLAIMER,
   PLATFORM_STATUS_LABELS,
+  type AiRiskTier,
   type FullScanState,
   type PlatformId,
 } from '@/types/ipqc';
+
+const AI_TIER_CARD_COLORS: Record<
+  AiRiskTier,
+  { toneVar: string; bgVar: string; vividVar: string }
+> = {
+  minimal: {
+    toneVar: 'var(--tone-tier6)',
+    bgVar: 'var(--tone-tier6-bg)',
+    vividVar: 'var(--vivid-tier6)',
+  },
+  low: {
+    toneVar: 'var(--tone-tier4)',
+    bgVar: 'var(--tone-tier4-bg)',
+    vividVar: 'var(--vivid-tier4)',
+  },
+  elevated: {
+    toneVar: 'var(--tone-tier3)',
+    bgVar: 'var(--tone-tier3-bg)',
+    vividVar: 'var(--vivid-tier3)',
+  },
+  high: {
+    toneVar: 'var(--tone-tier2)',
+    bgVar: 'var(--tone-tier2-bg)',
+    vividVar: 'var(--vivid-tier2)',
+  },
+  critical: {
+    toneVar: 'var(--tone-tier1)',
+    bgVar: 'var(--tone-tier1-bg)',
+    vividVar: 'var(--vivid-tier1)',
+  },
+};
+
+export interface ShareCardScoreDisplay {
+  mode: 'ai' | 'purity';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | null;
+  titleText: string;
+  scoreHeading: string | null;
+  scoreValue: string;
+  showOutOf100: boolean;
+  badgeText: string;
+  toneVar: string;
+  bgVar: string;
+  vividVar: string;
+}
+
+export function resolveShareCardScore(
+  scanState: FullScanState,
+  focusPlatform?: PlatformId,
+): ShareCardScoreDisplay {
+  const report = scanState.ipReport;
+  const platformName =
+    focusPlatform === 'claude'
+      ? 'Claude'
+      : focusPlatform === 'chatgpt'
+        ? 'ChatGPT'
+        : focusPlatform === 'gemini'
+          ? 'Gemini'
+          : null;
+  const focusedAssessment = focusPlatform
+    ? (scanState.aiAssessments?.[focusPlatform] ?? null)
+    : null;
+
+  if (focusedAssessment && platformName) {
+    const colors = AI_TIER_CARD_COLORS[focusedAssessment.tier];
+    return {
+      mode: 'ai',
+      platformName,
+      titleText: `IP 纯净度质检 · ${platformName} 环境风控`,
+      scoreHeading: `${platformName} 环境评分`,
+      scoreValue: String(focusedAssessment.score),
+      showOutOf100: true,
+      badgeText: `${focusedAssessment.tierLabel} · ${focusedAssessment.banLikelihoodLabel}`,
+      toneVar: colors.toneVar,
+      bgVar: colors.bgVar,
+      vividVar: colors.vividVar,
+    };
+  }
+
+  const tier = getTierMeta(report?.score.grade ?? 'insufficient');
+  const insufficient = Boolean(report?.score.insufficientEvidence);
+  return {
+    mode: 'purity',
+    platformName,
+    titleText: platformName ? `IP 纯净度质检报告 · ${platformName}` : 'IP 纯净度质检报告',
+    scoreHeading: null,
+    scoreValue: insufficient ? '—' : String(report?.score.value ?? '—'),
+    showOutOf100: !insufficient,
+    badgeText: report?.score.label ?? '证据不足',
+    toneVar: tier.toneVar,
+    bgVar: tier.bgVar,
+    vividVar: tier.vividVar,
+  };
+}
 
 interface ExportActionsProps {
   scanState: FullScanState;
@@ -124,7 +218,13 @@ export function ExportActions({
   const primaryIp = report?.ip ?? scanState.targetIp ?? scanState.whoami?.ip ?? null;
   const shareDisplayIp = formatDisplayIp(primaryIp, !revealTargetIp);
   const dateLabel = formatDateOnly(scanState.completedAt ?? scanState.startedAt);
-  const tier = getTierMeta(report?.score.grade ?? 'insufficient');
+  const focusedAssessment = focusPlatform
+    ? (scanState.aiAssessments?.[focusPlatform] ?? null)
+    : null;
+  const cardScore = useMemo(
+    () => resolveShareCardScore(scanState, focusPlatform),
+    [scanState, focusPlatform],
+  );
 
   const getSiteUrl = () => {
     if (typeof window !== 'undefined' && window.location.origin) {
@@ -146,9 +246,30 @@ export function ExportActions({
     return sanitizePublicText(baseMd, primaryIp, revealTargetIp);
   }, [ready, scanState, revealTargetIp, primaryIp, focusPlatform]);
 
-  // Actual top 1-2 reasons from score breakdown for the clean PNG card
+  // Actual top 1-2 reasons from focused AI assessment (on AI pages) or score breakdown (on homepage)
   const actualReasons = useMemo(() => {
     if (!report) return [];
+    if (focusedAssessment) {
+      const negativeFactors = focusedAssessment.factors
+        .filter((f) => f.impact < 0 || typeof f.hardCap === 'number')
+        .sort((a, b) => a.impact - b.impact)
+        .slice(0, 2)
+        .map((f) => {
+          const cleanLabel = sanitizePublicText(f.label, primaryIp, revealTargetIp);
+          return typeof f.hardCap === 'number'
+            ? `${cleanLabel}（上限 ≤ ${f.hardCap}）`
+            : cleanLabel;
+        });
+      if (negativeFactors.length > 0) {
+        return negativeFactors;
+      }
+      if (focusedAssessment.hardCapApplied) {
+        return [
+          sanitizePublicText(focusedAssessment.hardCapApplied.reason, primaryIp, revealTargetIp),
+        ];
+      }
+      return ['综合环境信号自然，未见明显风控异常'];
+    }
     if (report.score.insufficientEvidence) {
       return ['独立信号源不足，按中立原则不出总分'];
     }
@@ -161,7 +282,7 @@ export function ExportActions({
       return ['未命中公开黑名单与匿名代理库'];
     }
     return items;
-  }, [report]);
+  }, [report, focusedAssessment, primaryIp, revealTargetIp]);
 
   // Clean core facts for the public PNG card (no personal browser settings!)
   const publicFacts = useMemo(() => {
@@ -204,6 +325,16 @@ export function ExportActions({
             : `${srcCount} 库一致`;
 
     const rows: Array<{ k: string; v: string; fullWidth?: boolean }> = [
+      ...(focusedAssessment
+        ? [
+            {
+              k: '基础 IP 纯净度',
+              v: report.score.insufficientEvidence
+                ? '证据不足'
+                : `${report.score.value ?? '—'} / 100（${report.score.label}）`,
+            },
+          ]
+        : []),
       { k: '网络类型', v: report.ipTypeLabel },
       { k: '归属登记', v: originText },
       { k: '黑名单', v: blText },
@@ -229,7 +360,7 @@ export function ExportActions({
       fullWidth: true,
     });
     return rows;
-  }, [report, primaryIp, revealTargetIp]);
+  }, [report, focusedAssessment, primaryIp, revealTargetIp]);
 
   const triggerDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
@@ -573,9 +704,9 @@ export function ExportActions({
                       className="cert-export-frame"
                       style={
                         {
-                          '--active-tone': tier.toneVar,
-                          '--active-tone-bg': tier.bgVar,
-                          '--active-vivid': tier.vividVar,
+                          '--active-tone': cardScore.toneVar,
+                          '--active-tone-bg': cardScore.bgVar,
+                          '--active-vivid': cardScore.vividVar,
                         } as React.CSSProperties
                       }
                     >
@@ -603,12 +734,7 @@ export function ExportActions({
                             >
                               ipqc.cc
                             </strong>
-                            <span>
-                              IP 纯净度质检报告
-                              {focusPlatform
-                                ? ` · ${focusPlatform === 'claude' ? 'Claude' : focusPlatform === 'chatgpt' ? 'ChatGPT' : 'Gemini'}`
-                                : ''}
-                            </span>
+                            <span>{cardScore.titleText}</span>
                           </span>
                           {dateLabel ? <span className="font-mono-qc">{dateLabel}</span> : null}
                         </div>
@@ -656,16 +782,22 @@ export function ExportActions({
                               background: 'var(--bg-elevated)',
                             }}
                           >
+                            {cardScore.scoreHeading ? (
+                              <span
+                                className="mb-0.5 text-[10px] font-medium"
+                                style={{ color: 'var(--ink-muted)' }}
+                              >
+                                {cardScore.scoreHeading}
+                              </span>
+                            ) : null}
                             <div className="flex items-baseline gap-1">
                               <span
                                 className="font-display-num text-[32px] leading-none font-bold"
-                                style={{ color: tier.toneVar }}
+                                style={{ color: cardScore.toneVar }}
                               >
-                                {report.score.insufficientEvidence
-                                  ? '—'
-                                  : (report.score.value ?? '—')}
+                                {cardScore.scoreValue}
                               </span>
-                              {!report.score.insufficientEvidence ? (
+                              {cardScore.showOutOf100 ? (
                                 <span
                                   className="font-mono-qc text-[11px]"
                                   style={{ color: 'var(--ink-muted)' }}
@@ -676,9 +808,9 @@ export function ExportActions({
                             </div>
                             <span
                               className="mt-1 rounded-full px-2 py-[2px] text-[11px] font-semibold"
-                              style={{ background: tier.bgVar, color: tier.toneVar }}
+                              style={{ background: cardScore.bgVar, color: cardScore.toneVar }}
                             >
-                              {report.score.label}
+                              {cardScore.badgeText}
                             </span>
                           </div>
                         </div>

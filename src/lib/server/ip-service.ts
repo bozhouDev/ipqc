@@ -354,10 +354,11 @@ export function formatCliReport(
   lines.push(`  ${ANTHROPIC_DIRECT_CHECK_CMD}`);
   lines.push('  说明: 401 仅说明本次无 Key 请求到达鉴权层，403 仅说明本次请求被拒，不代表整个 ASN 受限。');
   lines.push('');
+  const normalizedOrigin = opts.siteOrigin.replace(/\/+$/, '');
   const mdUrl = opts.isExplicitLookup
-    ? `${opts.siteOrigin}/?ip=${encodeURIComponent(report.ip)}&format=md`
-    : `${opts.siteOrigin}/?format=md`;
-  lines.push(`  完整报告与环境检测: ${opts.siteOrigin}/?ip=${encodeURIComponent(report.ip)}`);
+    ? `${normalizedOrigin}/?ip=${encodeURIComponent(report.ip)}&format=md`
+    : `${normalizedOrigin}/?format=md`;
+  lines.push(`  完整报告与环境检测: ${normalizedOrigin}/`);
   lines.push(`  一键复制 Markdown 卡: curl -s "${mdUrl}"`);
   lines.push('  数据署名: IP Geolocation by DB-IP (https://db-ip.com)');
   lines.push('');
@@ -380,6 +381,7 @@ export function formatCliMarkdownCard(report: IpReport, siteOrigin: string): str
     ? `AS${report.asn.asn}${report.asn.org ? ` ${report.asn.org}` : ''}`
     : '未知';
 
+  const canonicalHome = `${siteOrigin.replace(/\/+$/, '')}/`;
   const lines = [
     `### IPQC 质检报告 · \`${report.ip}\``,
     '',
@@ -393,7 +395,7 @@ export function formatCliMarkdownCard(report: IpReport, siteOrigin: string): str
     `| 原生 / 广播 | ${report.nativeCheck.label}（登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'}） |`,
     `| 同 /24 邻居污染 | ${report.neighbor.cidr24 ? `同 /24 有 ${report.neighbor.flaggedCount} 个地址被标记` : 'IPv6 暂不适用'} |`,
     '',
-    `> 检测来源：[IPQC 中文 IP 纯净度质检](${siteOrigin}/?ip=${encodeURIComponent(report.ip)}) · 算法公开透明 · 数据署名 DB-IP`,
+    `> 检测来源：[IPQC 中文 IP 纯净度质检](${canonicalHome}) · 算法公开透明 · 数据署名 DB-IP`,
     '',
   ];
   return lines.join('\n');
