@@ -88,11 +88,12 @@
   --scan-glow: color-mix(in srgb, var(--active-vivid) 22%, transparent);
   --page-glow-strength: 13%;
 
-  /* Fonts */
-  --font-display: "Inter", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  /* Fonts — 纯无衬线现代排版（数字与 IP 用等宽数字无衬线，告别衬线感） */
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --font-serif: var(--font-display);
-  --font-sans: "Inter", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-code: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace;
 
   /* Radii */
   --r-cert: 16px;
@@ -189,8 +190,8 @@ body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: 15px;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -216,11 +217,18 @@ body {
 
 .font-serif-qc {
   font-family: var(--font-display);
-  letter-spacing: -0.012em;
+  letter-spacing: -0.015em;
 }
 
 .font-mono-qc {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+code,
+pre {
+  font-family: var(--font-code);
 }
 
 .tabular-nums-qc {

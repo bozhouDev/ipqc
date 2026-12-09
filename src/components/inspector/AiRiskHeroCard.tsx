@@ -315,7 +315,7 @@ export function AiRiskHeroCard({
             {/* Micro label + Risk Index */}
             <div className="mb-3 flex items-center justify-between gap-2">
               <span
-                className="inline-flex items-center gap-1.5 text-[12px] font-semibold"
+                className="inline-flex items-center gap-1.5 text-[14px] font-semibold"
                 style={{ color: 'var(--ink-secondary)' }}
               >
                 <span>{platformName} 环境评分</span>
@@ -339,7 +339,7 @@ export function AiRiskHeroCard({
             {/* Ring + 5-Tier Badge + Ban-Risk Severity Subtitle */}
             <div className="flex items-center gap-3.5 sm:gap-4">
               <div
-                className="relative h-[96px] w-[96px] shrink-0 sm:h-[106px] sm:w-[106px]"
+                className="relative h-[108px] w-[108px] shrink-0 sm:h-[120px] sm:w-[120px]"
                 role="img"
                 aria-label={
                   isSettled && assessment
@@ -419,8 +419,8 @@ export function AiRiskHeroCard({
                     <span
                       className={`font-display-num leading-none font-bold ${
                         displayScore.length >= 3
-                          ? 'text-[30px] sm:text-[34px]'
-                          : 'text-[35px] sm:text-[40px]'
+                          ? 'text-[34px] sm:text-[38px]'
+                          : 'text-[40px] sm:text-[46px]'
                       }`}
                       style={{
                         color: isErrorNoReport ? 'var(--ink-muted)' : 'var(--ink-primary)',
@@ -430,7 +430,7 @@ export function AiRiskHeroCard({
                     </span>
                   )}
                   <span
-                    className="font-mono-qc mt-1 text-[10px]"
+                    className="font-mono-qc mt-1 text-[11.5px]"
                     style={{ color: 'var(--ink-muted)' }}
                   >
                     {isSettled ? '/ 100' : isLoading ? '核验中' : '未评估'}
@@ -441,7 +441,7 @@ export function AiRiskHeroCard({
               <div className="min-w-0 flex-1">
                 {/* 5-tier Ban/Risk Severity Badge */}
                 <span
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-[3.5px] text-[12px] leading-tight font-bold"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 text-[13.5px] leading-tight font-bold"
                   style={
                     isSettled && activeVisual
                       ? { background: activeVisual.bgVar, color: activeVisual.toneVar }
@@ -467,7 +467,7 @@ export function AiRiskHeroCard({
                 {/* Explicit Ban-Risk Severity Subtitle (concise plain Chinese) */}
                 {isSettled && assessment && activeVisual ? (
                   <p
-                    className="m-0 mt-2 text-[12.5px] leading-[1.55]"
+                    className="m-0 mt-2 text-[14px] leading-[1.55]"
                     style={{ color: 'var(--ink-secondary)' }}
                   >
                     {activeVisual.severitySubtitle}
@@ -535,14 +535,14 @@ export function AiRiskHeroCard({
                 ) : null}
               </div>
 
-              <div className="mt-1.5 grid grid-cols-5 gap-[3px] text-center leading-none">
+              <div className="mt-2 grid grid-cols-5 gap-[3px] text-center leading-none">
                 {AI_RISK_TIERS.map((tierItem) => {
                   const visual = AI_TIER_VISUAL[tierItem.tier];
                   const isActive = isSettled && assessment?.tier === tierItem.tier;
                   return (
                     <span
                       key={tierItem.tier}
-                      className={`text-[10.5px] ${isActive ? 'font-bold' : 'font-medium'}`}
+                      className={`text-[12px] ${isActive ? 'font-bold' : 'font-medium'}`}
                       style={{ color: isActive ? visual.toneVar : 'var(--ink-muted)' }}
                     >
                       {visual.shortLabel}
@@ -620,7 +620,7 @@ export function AiRiskHeroCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-[3.5px] text-[12px] font-semibold"
+                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-semibold"
                 style={{
                   background: reachabilityPillStyle.bg,
                   color: reachabilityPillStyle.color,
@@ -634,7 +634,7 @@ export function AiRiskHeroCard({
               </span>
 
               {report ? (
-                <span className="text-[12.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                <span className="text-[14px]" style={{ color: 'var(--ink-secondary)' }}>
                   {report.ipTypeLabel} · {report.nativeCheck.label}
                 </span>
               ) : null}
@@ -644,7 +644,7 @@ export function AiRiskHeroCard({
               <button
                 type="button"
                 onClick={onInspectScore}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-[3px] text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)]"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1 text-[13px] font-semibold transition-colors hover:border-[var(--border-strong)]"
                 style={{
                   borderColor: 'var(--border-default)',
                   background: 'var(--bg-elevated)',
@@ -668,7 +668,7 @@ export function AiRiskHeroCard({
               background: 'var(--bg-elevated)',
             }}
           >
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
               <span
                 className="inline-flex items-center gap-1.5 font-semibold"
                 style={{ color: 'var(--ink-secondary)' }}
@@ -680,10 +680,10 @@ export function AiRiskHeroCard({
                 isPlatformSplit ? (
                   <span className="inline-flex items-center gap-1">
                     <span
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[11px] font-semibold"
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-[2px] text-[12px] font-semibold"
                       style={{ background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }}
                     >
-                      <AlertTriangle className="h-3 w-3" />
+                      <AlertTriangle className="h-3.5 w-3.5" />
                       <span>线路不一致</span>
                     </span>
                     <InfoTip
@@ -694,10 +694,10 @@ export function AiRiskHeroCard({
                   </span>
                 ) : (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[11px] font-semibold"
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-[2px] text-[12px] font-semibold"
                     style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
                   >
-                    <CheckCircle2 className="h-3 w-3" />
+                    <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>线路一致</span>
                   </span>
                 )
@@ -728,30 +728,30 @@ export function AiRiskHeroCard({
                 </span>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {/* Path 1: China Direct */}
                 <div
-                  className="rounded-lg border px-3 py-2.5"
+                  className="rounded-xl border px-3.5 py-3"
                   style={{
                     borderColor: 'var(--border-hairline)',
                     background: 'var(--bg-paper)',
                   }}
                 >
-                  <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  <div className="text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
                     国内出口
                   </div>
                   {isLoading ? (
-                    <div className="skeleton-shimmer mt-1.5 h-4 w-24 rounded" />
+                    <div className="skeleton-shimmer mt-1.5 h-5 w-28 rounded" />
                   ) : (
                     <>
                       <div
-                        className="font-mono-qc mt-1 truncate text-[12.5px] font-semibold"
+                        className="font-mono-qc mt-1 truncate text-[16px] font-bold sm:text-[17px]"
                         style={{ color: chinaIp ? 'var(--ink-primary)' : 'var(--ink-muted)' }}
                         title={chinaIp ? formatDisplayIp(chinaIp, maskIp) : '未测到'}
                       >
                         {chinaIp ? formatDisplayIp(chinaIp, maskIp) : '未测到'}
                       </div>
-                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      <div className="mt-1 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
                         {chinaIp && chinaCountry
                           ? `${countryCodeToFlag(chinaCountry)} ${countryCodeToZhName(chinaCountry)}`
                           : '无国内直连'}
@@ -762,27 +762,27 @@ export function AiRiskHeroCard({
 
                 {/* Path 2: Site / CF */}
                 <div
-                  className="rounded-lg border px-3 py-2.5"
+                  className="rounded-xl border px-3.5 py-3"
                   style={{
                     borderColor: 'var(--border-hairline)',
                     background: 'var(--bg-paper)',
                   }}
                 >
-                  <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  <div className="text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
                     本站出口
                   </div>
                   {isLoading ? (
-                    <div className="skeleton-shimmer mt-1.5 h-4 w-24 rounded" />
+                    <div className="skeleton-shimmer mt-1.5 h-5 w-28 rounded" />
                   ) : (
                     <>
                       <div
-                        className="font-mono-qc mt-1 truncate text-[12.5px] font-semibold"
+                        className="font-mono-qc mt-1 truncate text-[16px] font-bold sm:text-[17px]"
                         style={{ color: siteIp ? 'var(--ink-primary)' : 'var(--ink-muted)' }}
                         title={siteIp ? formatDisplayIp(siteIp, maskIp) : '—'}
                       >
                         {siteIp ? formatDisplayIp(siteIp, maskIp) : '—'}
                       </div>
-                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      <div className="mt-1 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
                         {siteCountry
                           ? `${countryCodeToFlag(siteCountry)} ${countryCodeToZhName(siteCountry)}`
                           : '识别中'}
@@ -793,7 +793,7 @@ export function AiRiskHeroCard({
 
                 {/* Path 3: Platform Actual */}
                 <div
-                  className="rounded-lg border px-3 py-2.5"
+                  className="rounded-xl border px-3.5 py-3"
                   style={{
                     borderColor: isPlatformSplit
                       ? 'color-mix(in srgb, var(--tone-warn) 42%, var(--border-default))'
@@ -801,21 +801,21 @@ export function AiRiskHeroCard({
                     background: 'var(--bg-paper)',
                   }}
                 >
-                  <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  <div className="text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
                     {platformName} 出口
                   </div>
                   {isLoading ? (
-                    <div className="skeleton-shimmer mt-1.5 h-4 w-24 rounded" />
+                    <div className="skeleton-shimmer mt-1.5 h-5 w-28 rounded" />
                   ) : (
                     <>
                       <div
-                        className="font-mono-qc mt-1 truncate text-[12.5px] font-semibold"
+                        className="font-mono-qc mt-1 truncate text-[16px] font-bold sm:text-[17px]"
                         style={{ color: platformIp ? 'var(--ink-primary)' : 'var(--ink-muted)' }}
                         title={platformIp ? formatDisplayIp(platformIp, maskIp) : '沿用主出口'}
                       >
                         {platformIp ? formatDisplayIp(platformIp, maskIp) : '沿用主出口'}
                       </div>
-                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      <div className="mt-1 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
                         {platformCountry
                           ? `${countryCodeToFlag(platformCountry)} ${countryCodeToZhName(platformCountry)}`
                           : '待回显'}
@@ -829,7 +829,7 @@ export function AiRiskHeroCard({
 
           {/* Key Factors (compact pills; full explanation in InfoTip!) */}
           <div className="pt-1">
-            <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--ink-secondary)' }}>
+            <div className="mb-2.5 flex items-center gap-1.5 text-[13px] font-semibold" style={{ color: 'var(--ink-secondary)' }}>
               <span>主要影响项</span>
               <InfoTip
                 align="left"
@@ -843,12 +843,12 @@ export function AiRiskHeroCard({
             </div>
 
             {isLoading ? (
-              <div className="flex flex-wrap gap-1.5">
-                <div className="skeleton-shimmer h-6 w-32 rounded-md" />
-                <div className="skeleton-shimmer h-6 w-28 rounded-md" />
+              <div className="flex flex-wrap gap-2">
+                <div className="skeleton-shimmer h-7 w-36 rounded-lg" />
+                <div className="skeleton-shimmer h-7 w-32 rounded-lg" />
               </div>
             ) : isSettled && assessment ? (
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {assessment.factors.slice(0, 4).map((factor) => {
                   const st = FACTOR_STYLE[factor.severity];
                   const impactTag =
@@ -859,7 +859,7 @@ export function AiRiskHeroCard({
                     <span
                       key={factor.id}
                       title={maskIpsInText(factor.detail, maskIp)}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] leading-tight"
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] leading-tight"
                       style={{
                         background: st.bg,
                         borderColor: st.border,
@@ -870,7 +870,7 @@ export function AiRiskHeroCard({
                         {maskIpsInText(factor.label, maskIp)}
                       </span>
                       <span
-                        className="font-mono-qc tabular-nums-qc shrink-0 rounded px-1 py-[1px] text-[10.5px] font-bold"
+                        className="font-mono-qc tabular-nums-qc shrink-0 rounded px-1.5 py-[1px] text-[11.5px] font-bold"
                         style={{ background: st.badgeBg }}
                       >
                         {impactTag}

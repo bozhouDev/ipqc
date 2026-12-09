@@ -1070,35 +1070,39 @@ function AiPlatformDedicatedBody({
 
       {/* 4. 各网站访问速度与进阶工具（默认折叠，异常自动展开） */}
       <div
-        className="mt-5 overflow-hidden rounded-2xl border"
+        className="mt-5 rounded-2xl border"
         style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
       >
-        <button
-          type="button"
-          onClick={() => setAdvancedOpen((prev) => !prev)}
-          aria-expanded={showAdvanced}
-          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left sm:px-5"
-        >
-          <span className="flex items-center gap-2">
-            <span className="text-[13.5px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((prev) => !prev)}
+              aria-expanded={showAdvanced}
+              className="cursor-pointer text-left text-[15px] font-bold"
+              style={{ color: 'var(--ink-primary)' }}
+            >
               各网站访问速度与进阶工具
-            </span>
+            </button>
             <InfoTip
               align="left"
               label="进阶工具说明"
               content="包含各核心域名连通速度、终端 CLI 出口对比、7 日出口记录和浏览器硬件摘要，适合排查复杂网络问题。"
             />
-          </span>
-          <span
-            className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium"
-            style={{ color: 'var(--ink-muted)' }}
+          </div>
+          <button
+            type="button"
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            aria-expanded={showAdvanced}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+            style={{ color: 'var(--ink-secondary)' }}
           >
             <span>{showAdvanced ? '收起' : '展开'}</span>
             <ChevronDown
               className={`h-4 w-4 transition-transform duration-150 ${showAdvanced ? 'rotate-180' : ''}`}
             />
-          </span>
-        </button>
+          </button>
+        </div>
 
         {showAdvanced ? (
           <div

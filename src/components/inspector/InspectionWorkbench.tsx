@@ -525,11 +525,11 @@ export function InspectionWorkbench({
         {/* ==================== Title Row ==================== */}
         <section className="flex items-end justify-between gap-x-3 gap-y-2 pt-3 pb-2.5 sm:pt-7 sm:pb-4">
           <div className="min-w-0">
-            <h1 className="font-serif-qc m-0 text-[20px] leading-[1.2] font-bold tracking-[-0.02em] sm:text-[26px]">
+            <h1 className="font-serif-qc m-0 text-[24px] leading-[1.2] font-bold tracking-[-0.02em] sm:text-[30px]">
               {heading}
             </h1>
             <p
-              className="m-0 mt-1 hidden text-[13px] leading-[1.48] sm:block"
+              className="m-0 mt-1.5 hidden text-[14px] leading-[1.55] sm:block sm:text-[15px]"
               style={{ color: 'var(--ink-secondary)' }}
             >
               {subheading}
@@ -590,7 +590,7 @@ export function InspectionWorkbench({
               aria-checked={maskIp}
               onClick={handleToggleMaskIp}
               title={maskIp ? '点击恢复完整 IP 显示' : '一键隐藏页面中所有 IP 地址，方便截图分享'}
-              className="lift-hover inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:px-3"
+              className="lift-hover inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border px-3 text-[13px] font-medium transition-colors sm:px-3.5"
               style={{
                 background: maskIp ? 'var(--bg-subtle)' : 'var(--bg-glass)',
                 borderColor: maskIp ? 'var(--border-strong)' : 'var(--border-default)',
@@ -620,7 +620,7 @@ export function InspectionWorkbench({
               onClick={handleRetest}
               disabled={isScanning}
               aria-label={isScanning ? '检测中' : '重新检测'}
-              className="lift-hover inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold disabled:cursor-default disabled:opacity-60 sm:px-3"
+              className="lift-hover inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold disabled:cursor-default disabled:opacity-60 sm:px-3.5"
               style={{
                 background: 'var(--bg-glass)',
                 borderColor: 'var(--border-default)',
@@ -742,7 +742,7 @@ export function InspectionWorkbench({
                 <div className="mt-1 flex min-w-0 items-center gap-1">
                   {displayIpRaw ? (
                     <p
-                      className="font-mono-qc m-0 min-w-0 truncate text-[21px] leading-[1.2] font-semibold tracking-[-0.02em] sm:text-[26px]"
+                      className="font-mono-qc m-0 min-w-0 truncate text-[24px] leading-[1.2] font-bold tracking-[-0.02em] sm:text-[32px]"
                       style={{ color: 'var(--ink-primary)' }}
                       title={displayIpText}
                     >
@@ -805,7 +805,7 @@ export function InspectionWorkbench({
 
                 {/* Geo · ASN */}
                 <div
-                  className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] sm:text-[13px]"
+                  className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13.5px] sm:text-[14px]"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
                   {report ? (
@@ -815,7 +815,7 @@ export function InspectionWorkbench({
                       </span>
                       {report.asn.asn || report.asn.org ? (
                         <span
-                          className="font-mono-qc min-w-0 truncate text-[11.5px] sm:text-[12px]"
+                          className="font-mono-qc min-w-0 truncate text-[13px] sm:text-[13.5px]"
                           style={{ color: 'var(--ink-muted)' }}
                         >
                           {[report.asn.asn ? `AS${report.asn.asn}` : null, report.asn.org]

@@ -150,7 +150,7 @@ export function ChecklistSection({
     >
       {/* Header */}
       <div
-        className="flex items-center justify-between gap-3 border-b px-3.5 py-2 text-[12px] leading-normal"
+        className="flex items-center justify-between gap-3 border-b px-4 py-2.5 text-[14px] leading-normal"
         style={{ borderColor: 'var(--border-default)' }}
       >
         <span
@@ -216,7 +216,7 @@ export function ChecklistSection({
           >
             <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
           </span>
-          <strong className="text-[13px] font-semibold" style={{ color: 'var(--tone-ok)' }}>
+          <strong className="text-[14.5px] font-semibold" style={{ color: 'var(--tone-ok)' }}>
             未发现需要处理的问题
           </strong>
         </motion.div>
@@ -273,7 +273,7 @@ export function ChecklistSection({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className="shrink-0 rounded px-1.5 py-[1px] text-[10.5px] font-semibold"
+                          className="shrink-0 rounded px-2 py-[2px] text-[11.5px] font-semibold"
                           style={{
                             background: isSevere ? 'var(--tone-bad-bg)' : 'var(--tone-warn-bg)',
                             color: isSevere ? 'var(--tone-bad)' : 'var(--tone-warn)',
@@ -282,14 +282,14 @@ export function ChecklistSection({
                           {isSevere ? '重点' : '留意'}
                         </span>
                         <span
-                          className="text-[13px] font-semibold sm:text-[13.5px]"
+                          className="text-[14.5px] font-semibold sm:text-[15px]"
                           style={{ color: 'var(--ink-primary)' }}
                         >
                           {displayTitle}
                         </span>
                       </div>
                       <p
-                        className="m-0 mt-0.5 text-[12px] leading-[1.5]"
+                        className="m-0 mt-1 text-[13.5px] leading-[1.6]"
                         style={{ color: 'var(--ink-secondary)' }}
                       >
                         {displayAction}

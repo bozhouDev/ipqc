@@ -129,11 +129,11 @@ export function AiEnvironmentMatrix({
       aria-label="环境体检"
     >
       {/* Header */}
-      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <Activity className="h-4 w-4" style={{ color: 'var(--active-tone)' }} />
+          <Activity className="h-4.5 w-4.5" style={{ color: 'var(--active-tone)' }} />
           <h2
-            className="m-0 text-[14px] font-bold"
+            className="m-0 text-[16px] font-bold"
             style={{ color: 'var(--ink-primary)' }}
           >
             环境体检
@@ -145,7 +145,7 @@ export function AiEnvironmentMatrix({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
           {isLoading ? (
             <span className="font-mono-qc" style={{ color: 'var(--ink-muted)' }}>
               检测中…
@@ -189,7 +189,7 @@ export function AiEnvironmentMatrix({
       </div>
 
       {/* Airy 3x3 grid: click any tile to expand recommendation & detail */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {readyChecks
           ? readyChecks.map((item) => {
               const st = CHECK_STATUS_META[item.status];
@@ -213,18 +213,18 @@ export function AiEnvironmentMatrix({
                     type="button"
                     onClick={() => setOpenKey(isOpen ? null : item.key)}
                     aria-expanded={isOpen}
-                    className="flex w-full cursor-pointer flex-col gap-2 p-3.5 text-left"
+                    className="flex w-full cursor-pointer flex-col gap-2.5 p-4 text-left"
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-2">
                         <span
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
                           style={{ background: st.bg, color: st.color }}
                         >
-                          <Icon className="h-3.5 w-3.5" />
+                          <Icon className="h-4 w-4" />
                         </span>
                         <span
-                          className="truncate text-[13px] font-semibold"
+                          className="truncate text-[14.5px] font-semibold"
                           style={{ color: 'var(--ink-primary)' }}
                         >
                           {shortTitle}
@@ -232,7 +232,7 @@ export function AiEnvironmentMatrix({
                       </span>
 
                       <span
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-[2px] text-[11px] font-semibold whitespace-nowrap"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-[3px] text-[12px] font-semibold whitespace-nowrap"
                         style={{ background: st.bg, color: st.color }}
                       >
                         <span
@@ -245,7 +245,7 @@ export function AiEnvironmentMatrix({
 
                     <div className="flex w-full items-center justify-between gap-2">
                       <span
-                        className="min-w-0 truncate text-[12px]"
+                        className="min-w-0 truncate text-[13.5px]"
                         style={{
                           color:
                             item.status === 'fail'
@@ -259,7 +259,7 @@ export function AiEnvironmentMatrix({
                         {currentText}
                       </span>
                       <ChevronDown
-                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                        className={`h-4 w-4 shrink-0 transition-transform duration-150 ${
                           isOpen ? 'rotate-180' : ''
                         }`}
                         style={{ color: 'var(--ink-muted)' }}
@@ -269,7 +269,7 @@ export function AiEnvironmentMatrix({
 
                   {isOpen ? (
                     <div
-                      className="space-y-1.5 border-t px-3.5 py-2.5 text-[12px] leading-[1.55]"
+                      className="space-y-1.5 border-t px-4 py-3 text-[13px] leading-[1.6]"
                       style={{
                         borderColor: 'var(--border-hairline)',
                         color: 'var(--ink-secondary)',
@@ -281,7 +281,7 @@ export function AiEnvironmentMatrix({
                         </span>
                         {recommendedText}
                       </div>
-                      <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      <p className="m-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
                         {detailText}
                       </p>
                     </div>

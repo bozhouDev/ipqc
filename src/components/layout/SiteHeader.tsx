@@ -131,7 +131,7 @@ export function SiteHeader() {
               style={{ stroke: 'var(--vivid-tier1)' }}
             />
           </svg>
-          <span className="font-mono-qc text-[15px] font-semibold tracking-[-0.03em] sm:text-[16px]">
+          <span className="font-mono-qc text-[16px] font-bold tracking-[-0.03em] sm:text-[17px]">
             ipqc<span className="max-[420px]:hidden" style={{ color: 'var(--ink-muted)' }}>.cc</span>
           </span>
         </Link>
@@ -146,7 +146,7 @@ export function SiteHeader() {
                 key={item.href}
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
-                className="relative whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] transition-colors duration-150 hover:text-[var(--ink-primary)]"
+                className="relative whitespace-nowrap rounded-full px-3.5 py-1.5 text-[14px] transition-colors duration-150 hover:text-[var(--ink-primary)]"
                 style={{
                   background: active ? 'var(--bg-subtle)' : 'transparent',
                   color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)',

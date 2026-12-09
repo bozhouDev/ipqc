@@ -185,7 +185,7 @@ export function PlatformStatusRow({
     <div className="my-4" id="ai-row">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <span
-          className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold"
+          className="inline-flex items-center gap-1.5 text-[14px] font-semibold"
           style={{ color: 'var(--ink-secondary)' }}
         >
           <span>AI 平台</span>
@@ -235,7 +235,7 @@ export function PlatformStatusRow({
             <Link
               key={card.id}
               href={linkHref}
-              className={`lift-hover group relative flex flex-col gap-1 rounded-xl border px-3 py-2.5 ${
+              className={`lift-hover group relative flex flex-col gap-1.5 rounded-xl border px-3.5 py-3 ${
                 flashing[card.id] ? 'animate-card-flash' : ''
               }`}
               style={{
@@ -245,13 +245,13 @@ export function PlatformStatusRow({
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span
-                  className="text-[13px] font-semibold"
+                  className="text-[15px] font-semibold"
                   style={{ color: 'var(--ink-primary)' }}
                 >
                   {card.name}
                 </span>
                 <span
-                  className="inline-flex items-center gap-1.5 rounded-full px-2 py-[2px] text-[11px] font-semibold whitespace-nowrap transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-[3px] text-[12px] font-semibold whitespace-nowrap transition-colors"
                   style={pillStyles}
                 >
                   <span
@@ -272,7 +272,7 @@ export function PlatformStatusRow({
               </div>
 
               <div
-                className="truncate text-[11px]"
+                className="truncate text-[13px]"
                 style={{ color: 'var(--ink-muted)' }}
                 title={verdict ? verdict.evidence : card.loadingText}
               >

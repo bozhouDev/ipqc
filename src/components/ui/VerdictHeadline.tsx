@@ -69,7 +69,7 @@ export function VerdictHeadline({
 
   return (
     <p
-      className="font-serif-qc m-0 text-[16px] leading-[1.48] font-semibold tracking-[-0.015em] text-balance sm:text-[19px]"
+      className="font-serif-qc m-0 text-[18px] leading-[1.5] font-semibold tracking-[-0.015em] text-balance sm:text-[21px]"
       style={{ color: 'var(--ink-primary)' }}
     >
       {renderHighlightedSegments(displayHeadline)}
