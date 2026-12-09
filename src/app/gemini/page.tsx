@@ -53,21 +53,12 @@ export async function generateMetadata({
       title: 'Gemini IP 检测 - Google 双轨地区与 IPv6 风险排查 | IPQC',
       description:
         '在线 Gemini IP 检测与双轨地区排查：核对 Gemini 网页 App 与 API 可用地区名单，排查 IPv6 双栈分流、跨区广播段滞后、多库位置分歧与终端出口一致性。',
-      images: [
-        {
-          url: '/og/og-gemini.png',
-          width: 1200,
-          height: 630,
-          alt: 'IPQC Gemini IP 检测与双轨地区 / IPv6 风险排查',
-        },
-      ],
     },
     twitter: {
       card: 'summary_large_image',
       title: 'Gemini IP 检测 - Google 双轨地区与 IPv6 风险排查 | IPQC',
       description:
         '核对 Gemini 网页 App 与 API 双轨地区名单，排查 IPv6 双栈优先级、跨区广播滞后与终端出口一致性。',
-      images: ['/og/og-gemini.png'],
     },
   };
 }

@@ -53,21 +53,12 @@ export async function generateMetadata({
       title: 'ChatGPT IP 检测 - OpenAI 与 Codex 出口风控排查 | IPQC',
       description:
         '在线 ChatGPT IP 检测与环境风控排查：实测 chatgpt.com 与 api.openai.com 分流，识别机房 ASN、邻段污染与 Turnstile 风险，核对网页与 Codex 终端出口。',
-      images: [
-        {
-          url: '/og/og-chatgpt.png',
-          width: 1200,
-          height: 630,
-          alt: 'IPQC ChatGPT IP 检测与 OpenAI / Codex 出口风控排查',
-        },
-      ],
     },
     twitter: {
       card: 'summary_large_image',
       title: 'ChatGPT IP 检测 - OpenAI 与 Codex 出口风控排查 | IPQC',
       description:
         '实测 chatgpt.com 与 api.openai.com 分流、机房 ASN 与 Turnstile 风险，核对网页与 Codex 终端出口。',
-      images: ['/og/og-chatgpt.png'],
     },
   };
 }

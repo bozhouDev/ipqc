@@ -57,21 +57,12 @@ export async function generateMetadata({
       title: 'Claude IP 检测 - Claude AI IP 纯净度与封号风险排查 | IPQC',
       description:
         '一键实测 Claude 4 域名出口与 9 维环境风控：查清 IP 纯净度、家宽/机房、原生/广播、DNS/WebRTC 泄露及网页 vs Claude Code 终端出口一致性。',
-      images: [
-        {
-          url: '/og/og-claude.png',
-          width: 1200,
-          height: 630,
-          alt: 'IPQC Claude IP 检测与 9 维环境风控专检',
-        },
-      ],
     },
     twitter: {
       card: 'summary_large_image',
       title: 'Claude IP 检测 - Claude AI IP 纯净度与封号风险排查 | IPQC',
       description:
         '一键实测 Claude 4 域名出口、9 维环境风控与网页 vs Claude Code 终端出口一致性。',
-      images: ['/og/og-claude.png'],
     },
   };
 }

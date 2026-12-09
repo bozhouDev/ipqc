@@ -48,21 +48,12 @@ export const metadata: Metadata = {
     title: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
     description:
       '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽/机房、原生/广播与传输泄露风险。',
-    images: [
-      {
-        url: '/og/og-home.png',
-        width: 1200,
-        height: 630,
-        alt: 'IPQC 中文 IP 纯净度检测与网络环境质检报告',
-      },
-    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
     description:
       '全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽/机房、原生/广播与网络泄露风险。',
-    images: ['/og/og-home.png'],
   },
   alternates: {
     canonical: '/',

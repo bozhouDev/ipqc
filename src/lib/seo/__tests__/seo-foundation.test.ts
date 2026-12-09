@@ -5,10 +5,24 @@ import { NextRequest } from 'next/server';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import ChatGptOgImage from '@/app/chatgpt/opengraph-image';
+import ChatGptTwitterImage from '@/app/chatgpt/twitter-image';
+import ClaudeOgImage from '@/app/claude/opengraph-image';
+import ClaudeTwitterImage from '@/app/claude/twitter-image';
+import CliOgImage from '@/app/cli/opengraph-image';
+import CliTwitterImage from '@/app/cli/twitter-image';
+import GeminiOgImage from '@/app/gemini/opengraph-image';
+import GeminiTwitterImage from '@/app/gemini/twitter-image';
+import HomeOgImage from '@/app/opengraph-image';
+import HomeTwitterImage from '@/app/twitter-image';
 import robots from '@/app/robots';
 import sitemap from '@/app/sitemap';
+import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
 import { JsonLd } from '@/components/seo/JsonLd';
+import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
 import { FaqAccordion } from '@/components/ui/FaqAccordion';
+import { AI_RISK_PLATFORM_WEIGHTS, AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
+import { SCORING_CONSTANTS, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 import { config as middlewareConfig, middleware } from '@/middleware';
 import nextConfig from '../../../../next.config';
 
@@ -219,6 +233,24 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).not.toContain('能用');
     expect(llms).not.toContain('保证不封');
     expect(llms).not.toContain('保活');
+    expect(llms).not.toMatch(/v1\.\d|ai-v\d/i);
+
+    // 确认旧流程位图已删除，而历史 /og/og-*.png 保留在磁盘上避免已有外链预览失效
+    expect(
+      fs.existsSync(path.join(process.cwd(), 'public', 'images', 'ipqc-scoring-pipeline.webp')),
+    ).toBe(false);
+    expect(
+      fs.existsSync(path.join(process.cwd(), 'public', 'images', 'claude-ip-check-flow.webp')),
+    ).toBe(false);
+    for (const ogFile of [
+      'og-home.png',
+      'og-claude.png',
+      'og-chatgpt.png',
+      'og-gemini.png',
+      'og-cli.png',
+    ]) {
+      expect(fs.existsSync(path.join(process.cwd(), 'public', 'og', ogFile))).toBe(true);
+    }
 
     const publicFiles = fs.readdirSync(path.join(process.cwd(), 'public'));
     const keyFiles = publicFiles.filter((name) => /^[0-9a-f]{32}\.txt$/.test(name));
@@ -228,4 +260,56 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       .trim();
     expect(keyContent).toBe(keyFiles[0].replace(/\.txt$/, ''));
   });
+
+  it('ScoringPipelineDiagram and ClaudeCheckFlowDiagram render SSR HTML without h1/h2 or version strings', () => {
+    const pipelineHtml = renderToStaticMarkup(React.createElement(ScoringPipelineDiagram));
+    expect(pipelineHtml).not.toMatch(/<h[12][\s>]/i);
+    expect(pipelineHtml).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(pipelineHtml).toContain(`${SCORING_TIERS.length} 档纯净度`);
+    expect(pipelineHtml).toContain(`0–${SCORING_CONSTANTS.baseScore} 分`);
+    expect(pipelineHtml).toContain(`&lt; ${SCORING_CONSTANTS.minEvidenceCount} 独立源`);
+    expect(pipelineHtml).toContain('运营商、骨干网、机房、移动');
+
+    const claudeFlowHtml = renderToStaticMarkup(React.createElement(ClaudeCheckFlowDiagram));
+    expect(claudeFlowHtml).not.toMatch(/<h[12][\s>]/i);
+    expect(claudeFlowHtml).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(claudeFlowHtml).toContain(`${AI_RISK_TIERS.length} 档风控标尺`);
+    for (const tier of AI_RISK_TIERS) {
+      expect(claudeFlowHtml).toContain(tier.label);
+      expect(claudeFlowHtml).toContain(tier.range);
+    }
+    expect(claudeFlowHtml).toContain(
+      `${AI_RISK_PLATFORM_WEIGHTS.claude.cliMismatch.delta} 分`,
+    );
+    expect(claudeFlowHtml).toContain(
+      `≤ ${AI_RISK_PLATFORM_WEIGHTS.claude.cliMismatch.cap}`,
+    );
+  });
+
+  it('route opengraph-image and twitter-image handlers render valid 1200x630 PNG bytes', async () => {
+    const handlers = [
+      { name: 'home-og', fn: HomeOgImage },
+      { name: 'home-twitter', fn: HomeTwitterImage },
+      { name: 'claude-og', fn: ClaudeOgImage },
+      { name: 'claude-twitter', fn: ClaudeTwitterImage },
+      { name: 'chatgpt-og', fn: ChatGptOgImage },
+      { name: 'chatgpt-twitter', fn: ChatGptTwitterImage },
+      { name: 'gemini-og', fn: GeminiOgImage },
+      { name: 'gemini-twitter', fn: GeminiTwitterImage },
+      { name: 'cli-og', fn: CliOgImage },
+      { name: 'cli-twitter', fn: CliTwitterImage },
+    ];
+
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const { name, fn } of handlers) {
+      const response = await fn();
+      expect(response.status, `${name} status`).toBe(200);
+      expect(response.headers.get('content-type'), `${name} content-type`).toContain(
+        'image/png',
+      );
+      const bytes = Buffer.from(await response.arrayBuffer());
+      expect(bytes.byteLength, `${name} byteLength`).toBeGreaterThan(5_000);
+      expect(bytes.subarray(0, 8).equals(pngMagic), `${name} PNG magic`).toBe(true);
+    }
+  }, 20_000);
 });

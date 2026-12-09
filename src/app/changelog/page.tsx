@@ -21,20 +21,11 @@ export const metadata: Metadata = {
     url: 'https://ipqc.cc/changelog',
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
-    images: [
-      {
-        url: '/og/og-home.png',
-        width: 1200,
-        height: 630,
-        alt: 'IPQC 更新日志与评分模型版本迭代',
-      },
-    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
-    images: ['/og/og-home.png'],
   },
 };
 

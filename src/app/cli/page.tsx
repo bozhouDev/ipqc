@@ -30,21 +30,12 @@ export const metadata: Metadata = {
     title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测 | IPQC',
     description:
       '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致，排查 Claude Code、Codex 与 Gemini CLI 命令行分流异常。',
-    images: [
-      {
-        url: '/og/og-cli.png',
-        width: 1200,
-        height: 630,
-        alt: 'IPQC 网页 vs 终端 CLI 出口对比与命令行 IP 检测',
-      },
-    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测 | IPQC',
     description:
       '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致。',
-    images: ['/og/og-cli.png'],
   },
 };
 

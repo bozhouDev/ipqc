@@ -21,20 +21,11 @@ export const metadata: Metadata = {
     url: 'https://ipqc.cc/about',
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
-    images: [
-      {
-        url: '/og/og-home.png',
-        width: 1200,
-        height: 630,
-        alt: '关于 IPQC 中文 IP 纯净度检测站',
-      },
-    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
-    images: ['/og/og-home.png'],
   },
 };
 
