@@ -15,6 +15,12 @@ import GeminiOgImage from '@/app/gemini/opengraph-image';
 import GeminiTwitterImage from '@/app/gemini/twitter-image';
 import HomeOgImage from '@/app/opengraph-image';
 import HomeTwitterImage from '@/app/twitter-image';
+import { metadata as aboutMetadata } from '@/app/about/page';
+import { metadata as changelogMetadata } from '@/app/changelog/page';
+import { metadata as correctionsMetadata } from '@/app/corrections/page';
+import { metadata as methodologyMetadata } from '@/app/methodology/page';
+import { metadata as privacyMetadata } from '@/app/privacy/page';
+import { metadata as termsMetadata } from '@/app/terms/page';
 import robots from '@/app/robots';
 import sitemap from '@/app/sitemap';
 import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
@@ -332,4 +338,39 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       expect(bytes.subarray(0, 8).equals(pngMagic), `${name} PNG magic`).toBe(true);
     }
   }, 20_000);
+
+  it('secondary static pages expose explicit openGraph and twitter images and src/app/favicon.ico is valid ICO', () => {
+    const faviconPath = path.join(process.cwd(), 'src', 'app', 'favicon.ico');
+    expect(fs.existsSync(faviconPath)).toBe(true);
+    const faviconBytes = fs.readFileSync(faviconPath);
+    expect(faviconBytes.byteLength).toBeGreaterThan(1_000);
+    // ICO header: reserved 0x00 0x00, type 0x01 0x00
+    expect(faviconBytes.subarray(0, 4).equals(Buffer.from([0x00, 0x00, 0x01, 0x00]))).toBe(true);
+
+    const secondaryMeta = [
+      { route: '/methodology', meta: methodologyMetadata },
+      { route: '/changelog', meta: changelogMetadata },
+      { route: '/corrections', meta: correctionsMetadata },
+      { route: '/about', meta: aboutMetadata },
+      { route: '/privacy', meta: privacyMetadata },
+      { route: '/terms', meta: termsMetadata },
+    ];
+
+    for (const { route, meta } of secondaryMeta) {
+      const ogImages = Array.isArray(meta.openGraph?.images)
+        ? meta.openGraph.images
+        : meta.openGraph?.images
+          ? [meta.openGraph.images]
+          : [];
+      const twImages = Array.isArray(meta.twitter?.images)
+        ? meta.twitter.images
+        : meta.twitter?.images
+          ? [meta.twitter.images]
+          : [];
+      expect(ogImages.length, `${route} openGraph.images`).toBeGreaterThan(0);
+      expect(twImages.length, `${route} twitter.images`).toBeGreaterThan(0);
+      expect(JSON.stringify(ogImages), `${route} og image url`).toContain('/opengraph-image');
+      expect(JSON.stringify(twImages), `${route} twitter image url`).toContain('/opengraph-image');
+    }
+  });
 });
