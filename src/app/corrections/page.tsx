@@ -13,7 +13,7 @@ const PAGE_TITLE = '公开纠错与误判提交';
 const PAGE_DESCRIPTION =
   '向 IPQC 提交 IP 归属地、网络类型或纯净度评分误判样本，并查看每一笔经核实的算法与数据集校准公开记录。';
 
-export const metadata: Metadata = {
+const BASE_METADATA: Metadata = {
   title: PAGE_TITLE,
   description: PAGE_DESCRIPTION,
   keywords: ['ip误判纠错', 'ip归属地纠错', 'ip纯净度校准', 'ip类型反馈', 'ipqc'],
@@ -50,6 +50,26 @@ export const metadata: Metadata = {
     ],
   },
 };
+
+export async function generateMetadata({
+  searchParams,
+}: CorrectionsPageProps): Promise<Metadata> {
+  const params = await searchParams;
+  if (params.ip !== undefined) {
+    return {
+      ...BASE_METADATA,
+      robots: {
+        index: false,
+        follow: true,
+      },
+      alternates: {
+        canonical: '/corrections',
+      },
+    };
+  }
+
+  return BASE_METADATA;
+}
 
 const CORRECTIONS_JSON_LD: Record<string, unknown> = {
   '@context': 'https://schema.org',

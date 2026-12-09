@@ -607,6 +607,7 @@ export default function MethodologyPage() {
                 <Link
                   key={sample.ip}
                   href={`/?ip=${encodeURIComponent(sample.ip)}`}
+                  rel="nofollow"
                   className="lift-hover flex items-center justify-between gap-2 rounded-[10px] border px-3 py-2.5 text-[12.5px]"
                   style={{
                     borderColor: 'var(--border-default)',

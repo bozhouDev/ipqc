@@ -17,7 +17,7 @@ import HomeOgImage from '@/app/opengraph-image';
 import HomeTwitterImage from '@/app/twitter-image';
 import { metadata as aboutMetadata } from '@/app/about/page';
 import { metadata as changelogMetadata } from '@/app/changelog/page';
-import { metadata as correctionsMetadata } from '@/app/corrections/page';
+import { generateMetadata as generateCorrectionsMetadata } from '@/app/corrections/page';
 import { metadata as methodologyMetadata } from '@/app/methodology/page';
 import { metadata as privacyMetadata } from '@/app/privacy/page';
 import { metadata as termsMetadata } from '@/app/terms/page';
@@ -178,10 +178,17 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     }
   });
 
-  it('middleware covers all 5 core routes, enforces X-Robots-Tag on ?ip=, and scopes CLI cache headers', () => {
-    expect(middlewareConfig.matcher).toEqual(['/', '/claude', '/chatgpt', '/gemini', '/cli']);
+  it('middleware covers core routes and /corrections, enforces X-Robots-Tag on ?ip=, and scopes CLI cache headers', () => {
+    expect(middlewareConfig.matcher).toEqual([
+      '/',
+      '/claude',
+      '/chatgpt',
+      '/gemini',
+      '/cli',
+      '/corrections',
+    ]);
 
-    const routes = ['/', '/claude', '/chatgpt', '/gemini', '/cli'];
+    const routes = ['/', '/claude', '/chatgpt', '/gemini', '/cli', '/corrections'];
     for (const route of routes) {
       const withIp = middleware(
         new NextRequest(`https://ipqc.cc${route}?ip=1.1.1.1`, {
@@ -339,7 +346,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     }
   }, 20_000);
 
-  it('secondary static pages expose explicit openGraph and twitter images and src/app/favicon.ico is valid ICO', () => {
+  it('secondary static pages expose explicit openGraph and twitter images and src/app/favicon.ico is valid ICO', async () => {
     const faviconPath = path.join(process.cwd(), 'src', 'app', 'favicon.ico');
     expect(fs.existsSync(faviconPath)).toBe(true);
     const faviconBytes = fs.readFileSync(faviconPath);
@@ -347,10 +354,21 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     // ICO header: reserved 0x00 0x00, type 0x01 0x00
     expect(faviconBytes.subarray(0, 4).equals(Buffer.from([0x00, 0x00, 0x01, 0x00]))).toBe(true);
 
+    const correctionsDefaultMeta = await generateCorrectionsMetadata({
+      searchParams: Promise.resolve({}),
+    });
+    const correctionsWithIpMeta = await generateCorrectionsMetadata({
+      searchParams: Promise.resolve({ ip: '1.1.1.1' }),
+    });
+    expect(correctionsDefaultMeta.robots).toBeUndefined();
+    expect(correctionsDefaultMeta.alternates?.canonical).toBe('/corrections');
+    expect(correctionsWithIpMeta.robots).toEqual({ index: false, follow: true });
+    expect(correctionsWithIpMeta.alternates?.canonical).toBe('/corrections');
+
     const secondaryMeta = [
       { route: '/methodology', meta: methodologyMetadata },
       { route: '/changelog', meta: changelogMetadata },
-      { route: '/corrections', meta: correctionsMetadata },
+      { route: '/corrections', meta: correctionsDefaultMeta },
       { route: '/about', meta: aboutMetadata },
       { route: '/privacy', meta: privacyMetadata },
       { route: '/terms', meta: termsMetadata },
