@@ -493,6 +493,17 @@ export function evaluateAiEnvironmentRisk(
       );
       ipCheckStatus = 'fail';
       ipIssues.push(`IPsum ${f.ipsumHits} 源`);
+      rawActions.push({
+        id: 'ai_blacklist_low',
+        severity: 'medium',
+        category: 'ip',
+        title: `出口命中轻度黑名单（IPsum ${f.ipsumHits} 源）`,
+        action: '核实当前出口地址近期是否存在同段复用或异常记录，必要时切换至未命中公开名单的独立出口。',
+        detail: `该 IP 出现在 ${f.ipsumHits} 个公开情报名单中，可能增加登录或对话过程中的额外校验频率。`,
+        observed: `IPsum 命中 ${f.ipsumHits} 个公开风险情报源。`,
+        whenToCare: '偶发人机验证、登录二次确认或风控提示时。',
+        howToVerify: '更换网络出口后复测，确认黑名单项无命中记录。',
+      });
     }
 
     if ((f.isVpn || f.isBotProxy || f.isProxy || f.isBot) && !f.isRelay) {
@@ -542,6 +553,17 @@ export function evaluateAiEnvironmentRisk(
       );
       if (ipCheckStatus !== 'fail') ipCheckStatus = 'fail';
       ipIssues.push(`高频 VPS（${provider}）`);
+      rawActions.push({
+        id: 'ai_dirty_vps',
+        severity: 'high',
+        category: 'ip',
+        title: `出口属于高频公共 VPS 机房段（${provider}）`,
+        action: '该类公共 VPS 网段长期存在大量多用户复用与自动化流量，建议评估更换低复用原生住宅/ISP 或信誉更清白的独立出口，并保持单一出口长期稳定。',
+        detail: `${provider} 属于高频公共 VPS 机房段，在 ${platformName} 侧触发人机验证、限流或账号风控审核的概率显著高于住宅家宽。`,
+        observed: `出口 ASN / 机房识别为高频公共 VPS 段（${provider}），综合分已触发硬上限（≤ ${w.dirtyVps.cap}）。`,
+        whenToCare: '准备注册、付费订阅或长期稳定使用高敏 AI 账号时。',
+        howToVerify: '更换网络出口后重新检测，确认 IP 属性不再落入高频公共 VPS 机房段。',
+      });
     } else if (
       (effectiveIpReport.ipType === 'datacenter' || f.isDatacenter) &&
       !f.isRelay
@@ -560,6 +582,17 @@ export function evaluateAiEnvironmentRisk(
       );
       if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
       ipIssues.push(`机房段（${provider}）`);
+      rawActions.push({
+        id: 'ai_datacenter_clean',
+        severity: 'medium',
+        category: 'ip',
+        title: `出口归属于数据中心机房段（${provider}）`,
+        action: '机房段虽未命中恶意黑名单，但建议保持出口 IP 长期固定不频繁切换；若反复遇到人机验证，可评估更接近自然用户的住宅/ISP 出口。',
+        detail: `数据中心网段在 ${platformName} 侧本身带有基础风控权重，且对高频切换出口更为敏感。`,
+        observed: `当前出口识别为数据中心机房段（${provider}），综合分上限 ≤ ${w.datacenterClean.cap}。`,
+        whenToCare: '日常使用遇到频繁验证码或高价值账号长期驻留场景。',
+        howToVerify: '观察近期出口稳定性记录，确认无频繁跳变，或更换住宅/ISP 出口后复测。',
+      });
     } else if (f.isRelay) {
       pushFactor(
         {
@@ -602,6 +635,17 @@ export function evaluateAiEnvironmentRisk(
       );
       ipCheckStatus = 'fail';
       ipIssues.push(`/24 重度污染(${nb.flaggedCount})`);
+      rawActions.push({
+        id: 'ai_neighbor_high',
+        severity: 'high',
+        category: 'ip',
+        title: `同 /24 网段存在重度邻居污染（${nb.flaggedCount} 个异常地址）`,
+        action: '即使当前单个 IP 暂无直接违规记录，整段 /24 仍容易被平台按网段连坐限流，建议更换网段信誉更清白的出口。',
+        detail: `同 /24 网段内检测到 ${nb.flaggedCount} 个风险邻居（高置信 ${nb.highConfidenceCount} 个），连带风控风险较高。`,
+        observed: `${nb.cidr24 ?? '同 /24 网段'} 异常邻居 ${nb.flaggedCount} 个，高置信 ${nb.highConfidenceCount} 个。`,
+        whenToCare: '明明单 IP 未中黑名单却仍频繁触发风控或验证时。',
+        howToVerify: '切换至不同网段出口后复测，确认同 /24 异常邻居降至较低水平。',
+      });
     } else if (
       nb.level === 'elevated' ||
       nb.flaggedCount >= 5 ||
@@ -674,8 +718,10 @@ export function evaluateAiEnvironmentRisk(
           ? `跨区广播 IP 影响 GeoIP 判定，上限 ≤ ${w.broadcastIp.cap}`
           : undefined,
       );
-      if (platform === 'gemini' && (ipCheckStatus === 'pass' || ipCheckStatus === 'notice')) {
-        ipCheckStatus = 'warn';
+      if (platform === 'gemini') {
+        if (ipCheckStatus === 'pass' || ipCheckStatus === 'notice') {
+          ipCheckStatus = 'warn';
+        }
         rawActions.push({
           id: 'ai_gemini_broadcast',
           severity: 'high',
@@ -908,6 +954,15 @@ export function evaluateAiEnvironmentRisk(
         currentValue: cliMatched ? '多域名及终端出口一致' : '已测核心域名出口一致',
         recommendedValue: '同平台网页、API 与终端保持同一出口',
         detail: diag?.summary || '网页与终端出口一致，未发现跨域名分流。',
+      });
+    } else if (platform === 'gemini' && verdict) {
+      checks.push({
+        key: 'routing_parity',
+        title: '多域名与终端出口一致性',
+        status: 'notice',
+        currentValue: '单 API 端点已测 · 终端尚未联动比对',
+        recommendedValue: '运行下方终端联动，确认网页与 CLI 同出口',
+        detail: '浏览器侧仅 1 个可直接探测的 Gemini API 端点；若使用 Gemini CLI 或脚本调用，建议通过下方终端对比核实出口一致。',
       });
     } else {
       checks.push({

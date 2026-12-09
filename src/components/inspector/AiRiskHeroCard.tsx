@@ -948,13 +948,25 @@ export function AiRiskHeroCard({
                 <div className="skeleton-shimmer mt-1 h-4 w-20 rounded" />
               ) : (
                 <div
-                  className="mt-0.5 truncate text-[12px] font-semibold"
+                  className="mt-0.5 text-[12px] leading-snug font-semibold"
                   style={{ color: 'var(--ink-primary)' }}
                   title={
                     report ? `${report.ipTypeLabel} · ${report.nativeCheck.label}` : '—'
                   }
                 >
-                  {report ? `${report.ipTypeLabel} · ${report.nativeCheck.label}` : '—'}
+                  {report ? (
+                    <>
+                      <span className="block truncate">{report.ipTypeLabel}</span>
+                      <span
+                        className="block truncate text-[10.5px] font-normal"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        {report.nativeCheck.label}
+                      </span>
+                    </>
+                  ) : (
+                    '—'
+                  )}
                 </div>
               )}
             </div>
@@ -998,7 +1010,7 @@ export function AiRiskHeroCard({
                 <div className="skeleton-shimmer mt-1 h-4 w-20 rounded" />
               ) : (
                 <div
-                  className="font-mono-qc mt-0.5 truncate text-[11.5px] font-semibold"
+                  className="font-mono-qc mt-0.5 text-[11.5px] leading-snug font-semibold"
                   style={{ color: 'var(--ink-primary)' }}
                   title={
                     report
@@ -1006,13 +1018,23 @@ export function AiRiskHeroCard({
                       : '—'
                   }
                 >
-                  {report
-                    ? `${report.asn.asn ? `AS${report.asn.asn}` : 'ASN —'} · ${
-                        report.neighbor.cidr24
-                          ? `/24 ${report.neighbor.flaggedCount} 异`
-                          : 'v6 无/24'
-                      }`
-                    : '—'}
+                  {report ? (
+                    <>
+                      <span className="block truncate">
+                        {report.asn.asn ? `AS${report.asn.asn}` : 'ASN —'}
+                      </span>
+                      <span
+                        className="block truncate text-[10.5px] font-normal"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        {report.neighbor.cidr24
+                          ? `/24 异常 ${report.neighbor.flaggedCount} 个`
+                          : 'IPv6 无 /24'}
+                      </span>
+                    </>
+                  ) : (
+                    '—'
+                  )}
                 </div>
               )}
             </div>

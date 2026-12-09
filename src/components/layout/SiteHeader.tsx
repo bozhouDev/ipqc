@@ -132,7 +132,7 @@ export function SiteHeader() {
             />
           </svg>
           <span className="font-mono-qc text-[15px] font-semibold tracking-[-0.03em] sm:text-[16px]">
-            ipqc<span className="max-[370px]:hidden" style={{ color: 'var(--ink-muted)' }}>.cc</span>
+            ipqc<span className="max-[420px]:hidden" style={{ color: 'var(--ink-muted)' }}>.cc</span>
           </span>
         </Link>
 
@@ -160,11 +160,11 @@ export function SiteHeader() {
         </nav>
 
         {/* Compact Single-Row Mobile Nav: 纯净度 / AI 专检(下拉) / 终端 */}
-        <nav aria-label="移动端主导航" className="flex items-center gap-0.5 md:hidden">
+        <nav aria-label="移动端主导航" className="flex min-w-0 items-center gap-0.5 md:hidden">
           <Link
             href="/"
             aria-current={pathname === '/' ? 'page' : undefined}
-            className="whitespace-nowrap rounded-full px-2 py-1 text-[12px] transition-colors"
+            className="whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
             style={{
               background: pathname === '/' ? 'var(--bg-subtle)' : 'transparent',
               color: pathname === '/' ? 'var(--ink-primary)' : 'var(--ink-secondary)',
@@ -180,7 +180,7 @@ export function SiteHeader() {
               onClick={() => setAiMenuOpen((o) => !o)}
               aria-expanded={aiMenuOpen}
               aria-haspopup="menu"
-              className="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full px-2 py-1 text-[12px] transition-colors"
+              className="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
               style={{
                 background: isAiRoute || aiMenuOpen ? 'var(--bg-subtle)' : 'transparent',
                 color: isAiRoute || aiMenuOpen ? 'var(--ink-primary)' : 'var(--ink-secondary)',
@@ -236,7 +236,7 @@ export function SiteHeader() {
           <Link
             href="/cli"
             aria-current={pathname.startsWith('/cli') ? 'page' : undefined}
-            className="whitespace-nowrap rounded-full px-2 py-1 text-[12px] transition-colors"
+            className="whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
             style={{
               background: pathname.startsWith('/cli') ? 'var(--bg-subtle)' : 'transparent',
               color: pathname.startsWith('/cli') ? 'var(--ink-primary)' : 'var(--ink-secondary)',

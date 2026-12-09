@@ -932,4 +932,55 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     expect(joined).not.toMatch(FORBIDDEN_COPY_RE);
     expect(joined).not.toMatch(FORBIDDEN_PROXY_TOOL_RE);
   });
+
+  it('QA 回归：高频 VPS / 广播段必须产出可操作 priorityActions，Gemini 单端点完成态不误报未测', () => {
+    const vpsReport = makeIpReport({
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      asn: {
+        ...makeIpReport().asn,
+        asn: 20473,
+        org: 'The Constant Company, LLC',
+        handle: 'AS-CHOOPA',
+        domain: 'vultr.com',
+        category: 'hosting',
+        country: 'US',
+      },
+      flags: {
+        ...makeIpReport().flags,
+        isDatacenter: true,
+        cloudProvider: 'Vultr',
+      },
+      nativeCheck: {
+        status: 'broadcast',
+        label: '广播 IP',
+        registeredCountry: 'CA',
+        locatedCountry: 'US',
+        note: '',
+        source: 'RIR',
+      },
+    });
+
+    const claudeRes = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', { ipReport: vpsReport }),
+    );
+    expect(claudeRes.score).toBeLessThanOrEqual(44);
+    expect(claudeRes.priorityActions.some((a) => a.id === 'ai_dirty_vps')).toBe(true);
+
+    const geminiVerdict = makeCleanVerdict('gemini', {
+      diagnostics: undefined,
+    });
+    const geminiRes = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('gemini', {
+        ipReport: vpsReport,
+        verdict: geminiVerdict,
+        cliLinkage: null,
+      }),
+    );
+    expect(geminiRes.priorityActions.some((a) => a.id === 'ai_dirty_vps')).toBe(true);
+    expect(geminiRes.priorityActions.some((a) => a.id === 'ai_gemini_broadcast')).toBe(true);
+    const routingCheck = geminiRes.checks.find((c) => c.key === 'routing_parity');
+    expect(routingCheck?.status).toBe('notice');
+    expect(routingCheck?.currentValue).toContain('单 API 端点已测');
+  });
 });
