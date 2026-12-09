@@ -574,6 +574,141 @@ kbd.kbd-qc {
 }
 
 /* ==========================================================================
+   Editorial Guide & FAQ UI Polish (pure visual refinement; preserves SSR SEO HTML)
+   ========================================================================== */
+#guide {
+  margin-top: 3.5rem;
+  padding-top: 2.5rem;
+}
+
+#guide > h2,
+#guide > div > h2 {
+  font-size: 20px;
+  line-height: 1.38;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+@media (min-width: 640px) {
+  #guide > h2,
+  #guide > div > h2 {
+    font-size: 22px;
+  }
+}
+
+#guide > p {
+  margin-top: 0.85rem;
+  max-width: 78ch;
+  font-size: 14.5px;
+  line-height: 1.85;
+  color: var(--ink-secondary);
+}
+
+#guide > img {
+  margin-top: 1.5rem;
+  border-radius: 16px;
+  background: var(--bg-paper);
+  padding: 10px;
+  box-shadow: var(--shadow-card);
+}
+
+#guide > .grid {
+  margin-top: 1.5rem;
+  gap: 1.25rem;
+  counter-reset: guide-card;
+}
+
+#guide article.panel-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  padding: 24px 26px;
+  font-size: 14px;
+  line-height: 1.82;
+  counter-increment: guide-card;
+  transition: border-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+}
+
+#guide article.panel-surface:hover {
+  border-color: var(--border-strong);
+}
+
+#guide article.panel-surface::before {
+  content: "0" counter(guide-card);
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  margin-bottom: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+#guide article.panel-surface > h3 {
+  margin: 0 0 0.75rem 0;
+  font-size: 16.5px;
+  line-height: 1.45;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
+#guide article.panel-surface p,
+#guide article.panel-surface li {
+  font-size: 14px;
+  line-height: 1.82;
+}
+
+#guide article.panel-surface ol,
+#guide article.panel-surface ul {
+  padding-left: 1.25rem;
+}
+
+#guide article.panel-surface ol > li + li,
+#guide article.panel-surface ul > li + li {
+  margin-top: 0.5rem;
+}
+
+#guide p code.font-mono-qc,
+#guide li code.font-mono-qc {
+  display: inline-block;
+  padding: 0 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-size: 0.9em;
+  line-height: 1.55;
+  vertical-align: baseline;
+}
+
+#guide > div:has([data-faq-accordion]) {
+  margin-top: 2.75rem;
+}
+
+#guide > div:has([data-faq-accordion]) > h2,
+#guide > div:has([data-faq-accordion]) > h3 {
+  margin-bottom: 1rem;
+  font-size: 19px;
+  line-height: 1.38;
+  letter-spacing: -0.018em;
+  color: var(--ink-primary);
+}
+
+#guide > div:has([data-faq-accordion]) > p {
+  margin-top: 1rem;
+  font-size: 13.5px;
+  line-height: 1.75;
+}
+
+/* ==========================================================================
    Clean Certificate PNG Export Mode (html-to-image framed poster)
    ========================================================================== */
 .cert-export-frame {

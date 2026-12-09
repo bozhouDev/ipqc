@@ -427,13 +427,13 @@ export function SiblingPlatformLinks({
 
   return (
     <div
-      className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-[12px]"
+      className="mt-7 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-3.5 text-[13.5px]"
       style={{
         borderColor: 'var(--border-default)',
         background: 'var(--bg-elevated)',
       }}
     >
-      <span style={{ color: 'var(--ink-muted)' }}>
+      <span style={{ color: 'var(--ink-secondary)' }}>
         顺便核对同一{isLookup ? '目标 IP' : '网络'}在其他平台的状态：
       </span>
       <div className="flex flex-wrap items-center gap-2">
@@ -441,7 +441,7 @@ export function SiblingPlatformLinks({
           <Link
             key={item.id}
             href={`${item.href}${suffix}`}
-            className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+            className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
             style={{
               borderColor: 'var(--border-default)',
               background: 'var(--bg-paper)',
@@ -449,12 +449,12 @@ export function SiblingPlatformLinks({
             }}
           >
             <span>{item.label}</span>
-            <ArrowUpRight className="h-3 w-3" />
+            <ArrowUpRight className="h-3.5 w-3.5" />
           </Link>
         ))}
         <Link
           href={suffix ? `/${suffix}` : '/'}
-          className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+          className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
           style={{
             borderColor: 'var(--border-default)',
             background: 'var(--bg-paper)',
@@ -462,7 +462,7 @@ export function SiblingPlatformLinks({
           }}
         >
           <span>IP 纯净度总览</span>
-          <ArrowUpRight className="h-3 w-3" />
+          <ArrowUpRight className="h-3.5 w-3.5" />
         </Link>
       </div>
     </div>

@@ -25,40 +25,71 @@ export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionPr
   };
 
   return (
-    <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+    <div
+      data-faq-accordion="true"
+      className="divide-y overflow-hidden rounded-2xl border"
+      style={{
+        background: 'var(--bg-paper)',
+        borderColor: 'var(--border-default)',
+        boxShadow: 'var(--shadow-card)',
+      }}
+    >
       {items.map((item, idx) => {
         const isOpen = Boolean(openSet[idx]);
+        const indexLabel = String(idx + 1).padStart(2, '0');
         return (
           <div
             key={idx}
-            className="overflow-hidden rounded-[10px] border"
             style={{
-              background: 'var(--bg-paper)',
-              borderColor: 'var(--border-default)',
+              borderColor: 'var(--border-hairline)',
+              background: isOpen ? 'var(--bg-elevated)' : 'var(--bg-paper)',
             }}
+            className="transition-colors duration-150"
           >
             <h3 className="m-0 font-inherit">
               <button
                 type="button"
                 onClick={() => toggle(idx)}
                 aria-expanded={isOpen}
-                className="flex w-full cursor-pointer items-center justify-between gap-2.5 px-4 py-3.5 text-left text-[13.5px] font-semibold transition-colors hover:bg-[var(--bg-elevated)]"
+                className="group flex w-full cursor-pointer items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-[var(--bg-elevated)] sm:px-6 sm:py-4.5"
                 style={{ color: 'var(--ink-primary)' }}
               >
-                <span>{item.q}</span>
-                <ChevronDown
-                  className="h-4 w-4 shrink-0 transition-transform duration-220"
+                <span className="flex min-w-0 items-baseline gap-3.5">
+                  <span
+                    aria-hidden="true"
+                    className="font-mono-qc tabular-nums-qc hidden shrink-0 rounded-md px-1.5 py-[1px] text-[12px] font-semibold sm:inline-block"
+                    style={{
+                      background: isOpen ? 'var(--active-tone-bg)' : 'var(--bg-subtle)',
+                      color: isOpen ? 'var(--active-tone)' : 'var(--ink-muted)',
+                    }}
+                  >
+                    {indexLabel}
+                  </span>
+                  <span className="text-[15px] leading-[1.55] font-semibold">
+                    {item.q}
+                  </span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors"
                   style={{
-                    color: 'var(--ink-muted)',
-                    transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                    background: isOpen ? 'var(--active-tone-bg)' : 'var(--bg-subtle)',
+                    color: isOpen ? 'var(--active-tone)' : 'var(--ink-muted)',
                   }}
-                />
+                >
+                  <ChevronDown
+                    className="h-4 w-4 transition-transform duration-220"
+                    style={{
+                      transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                    }}
+                  />
+                </span>
               </button>
             </h3>
             <div className="accordion-grid" data-open={isOpen ? 'true' : 'false'}>
               <div className="accordion-inner">
                 <p
-                  className="m-0 px-4 pb-3.5 text-[12.5px] leading-[1.68]"
+                  className="m-0 px-5 pb-5 text-[14px] leading-[1.82] sm:pr-14 sm:pl-[62px]"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
                   {item.a}
