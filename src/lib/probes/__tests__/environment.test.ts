@@ -147,10 +147,7 @@ describe('environment', () => {
     expect(report.suggestions).toHaveLength(0);
   });
 
-  it('produces 1 structured 3-part suggestion with real Chrome guide for domestic-STUN-only observation (and 0 for clean datacenter)', () => {
-    // 干净机房本身不应产生浏览器整改命令
-    expect(buildPrioritySuggestions({ ipReport: makeDatacenterReport() })).toHaveLength(0);
-
+  it('drops the domestic-STUN item when global STUN proves the main exit is used (expected split routing)', () => {
     const suggestions = buildPrioritySuggestions({
       ipReport: makeDatacenterReport(),
       browserFamily: 'chrome',
@@ -158,6 +155,31 @@ describe('environment', () => {
         status: 'notice',
         leakedIps: ['198.51.100.240'],
         globalStunIps: ['203.0.113.16'],
+        chinaStunIps: ['198.51.100.240'],
+        hasDomesticLeak: true,
+        hasMdnsOnly: false,
+        candidates: [],
+        conclusion: '',
+        evidence: '',
+        latencyMs: 200,
+      },
+    });
+    // 国外 STUN 看到的就是主出口，国内 STUN 的额外地址属于预期分流，不进优先核对
+    expect(suggestions).toHaveLength(0);
+  });
+
+  it('produces 1 structured 3-part suggestion with real Chrome guide for domestic-STUN-only observation without global proof (and 0 for clean datacenter)', () => {
+    // 干净机房本身不应产生浏览器整改命令
+    expect(buildPrioritySuggestions({ ipReport: makeDatacenterReport() })).toHaveLength(0);
+
+    // 国外 STUN 没拿到结果：缺少"国外站走主出口"的正证据，保留温和提示
+    const suggestions = buildPrioritySuggestions({
+      ipReport: makeDatacenterReport(),
+      browserFamily: 'chrome',
+      webrtc: {
+        status: 'notice',
+        leakedIps: ['198.51.100.240'],
+        globalStunIps: [],
         chinaStunIps: ['198.51.100.240'],
         hasDomesticLeak: true,
         hasMdnsOnly: false,
@@ -229,7 +251,28 @@ describe('environment', () => {
       },
     });
     expect(selfHeadline).not.toContain('；但');
-    expect(selfHeadline).toContain('同时本机另有发现');
+    // 国外 STUN 已证明走主出口：预期分流不再写进总评
+    expect(selfHeadline).not.toContain('本机另有发现');
+
+    const unprovenHeadline = buildOverallHeadline({
+      mode: 'self',
+      ipReport: dcReport,
+      webrtc: {
+        status: 'notice',
+        leakedIps: ['198.51.100.240'],
+        globalStunIps: [],
+        chinaStunIps: ['198.51.100.240'],
+        hasDomesticLeak: true,
+        hasMdnsOnly: false,
+        candidates: [],
+        conclusion: '',
+        evidence: '',
+        latencyMs: 100,
+      },
+    });
+    // 缺少国外 STUN 证据时照旧提示
+    expect(unprovenHeadline).toContain('同时本机另有发现');
+    expect(unprovenHeadline).not.toContain('；但');
     expect(selfHeadline).not.toContain('真实出口');
     expect(selfHeadline).not.toContain('露馅');
   });

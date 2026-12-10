@@ -13,6 +13,7 @@
  *   并按当前浏览器/OS 提供真实存在的纯环境设置指引（严守不教代理配置红线）。
  */
 
+import { assessSplitRouting } from './split-routing';
 import type {
   DnsLeakReport,
   EgressReport,
@@ -1209,6 +1210,14 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
     normalizeCountryCode(input.ipCountry) ??
     normalizeCountryCode(input.ipReport?.geo.primary.countryCode);
 
+  // 分流正证据判定：国外通道确实走主出口时，国内额外地址属于预期分流，不进清单
+  const split = assessSplitRouting({
+    mainIp: input.ipReport?.ip ?? null,
+    mainCountry: ipCountry,
+    webrtc: input.webrtc,
+    egress: input.egress,
+  });
+
   const pushCandidate = (item: CandidateSuggestion) => {
     if (seenIds.has(item.id)) return;
     seenIds.add(item.id);
@@ -1356,13 +1365,14 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
   if (
     input.webrtc &&
     input.webrtc.hasDomesticLeak &&
-    input.webrtc.status !== 'critical'
+    input.webrtc.status !== 'critical' &&
+    split.webrtc !== 'expected_split'
   ) {
     const chinaObservers = input.webrtc.candidates
       .filter((c) => c.region === 'china' && c.ips.length > 0)
       .map((c) => formatStunServerLabel(c.stunServer));
     const observerLabel = [...new Set(chinaObservers)].join(' / ') || '国内 STUN';
-    const observed = `${observerLabel} 返回了与网页主出口不同的公网地址（国外 STUN 与主出口一致）。`;
+    const observed = `${observerLabel} 返回了与网页主出口不同的公网地址（本次没拿到国外 STUN 的对照结果，无法确认只是国内分流）。`;
     const whenToCare =
       '若这属于你预期的国内直连分流，可以保留现状；仅当你不希望网页通过国内 STUN 读到第二个公网地址时才需要处理。';
     const howToVerify = buildWebRtcBrowserGuide(browserFamily);
@@ -1412,7 +1422,7 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
   // 8. IPv6 跨地区冲突（仅当确有跨区双栈差异时提示，如海外 IPv4 + 国内直连 2408: IPv6）
   if (input.egress) {
     const v6Detail = getObservedIpv6Detail(input.egress, ipCountry);
-    if (v6Detail.hasCrossRegionConflict && v6Detail.ip) {
+    if (v6Detail.hasCrossRegionConflict && v6Detail.ip && split.ipv6 !== 'expected_split') {
       const observed = v6Detail.summary;
       const whenToCare =
         '现代浏览器访问同时支持 IPv4 与 IPv6 的网站时常会优先走 IPv6，跨区双栈可能导致目标站看到的地区与 IPv4 不一致。';
@@ -1533,7 +1543,15 @@ export function buildOverallHeadline(input: {
   if (wr?.status === 'critical') {
     localFindings.push('国外 WebRTC 测试观察到额外公网地址');
   } else if (wr?.hasDomesticLeak) {
-    localFindings.push('国内 WebRTC 测试观察到额外公网地址');
+    const split = assessSplitRouting({
+      mainIp: report.ip,
+      mainCountry: report.geo.primary.countryCode ?? null,
+      webrtc: wr,
+      egress: input.egress,
+    });
+    if (split.webrtc !== 'expected_split') {
+      localFindings.push('国内 WebRTC 测试观察到额外公网地址');
+    }
   }
 
   if (input.dns && (input.dns.status === 'critical' || input.dns.status === 'risk')) {

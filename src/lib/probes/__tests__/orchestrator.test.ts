@@ -734,8 +734,8 @@ describe('orchestrator', () => {
     expect(finalState.platforms.claude?.endpoints?.length).toBeGreaterThanOrEqual(2);
     expect(finalState.platforms.claude?.diagnostics?.summary).toBeTruthy();
     expect(JSON.stringify(finalState.platforms)).not.toContain('能用');
-    expect(finalState.suggestions).toHaveLength(1);
-    expect(finalState.suggestions[0].id).toBe('fix-webrtc-domestic');
+    // 国外 STUN 看到的就是主出口：国内 STUN 的额外地址属于预期分流，不再进入优先核对
+    expect(finalState.suggestions).toHaveLength(0);
 
     const saved = loadHistory(storage);
     expect(saved).toHaveLength(1);
