@@ -118,6 +118,28 @@ const HOME_FAQS: FaqEntry[] = [
     a: '因为我们将「IP 自身历史是否清白」与「网络类型是否为机房 ASN」分开评估。一台没有滥用记录的云服务器 IP 纯净度可以拿到 80 至 86 分（纯净 · 低风险），但它本质仍是数据中心机房出口，相比已确认家庭接入的住宅宽带更容易被外部网站要求完成人机验证，因此页面会同时清晰标出数据中心属性。',
   },
   {
+    q: '为什么同一个 IP 在不同检测网站分数不一样？',
+    a: '各站口径不同：Scamalytics 的欺诈分越低越好，主要看历史欺诈反馈；IPQC 则把机房属性、黑名单、代理标注逐项扣分。例如同一个搬瓦工洛杉矶出口，Scamalytics 欺诈分为 0，IPQC 为 72（机房属性单独扣分，但没进黑名单）。建议多站交叉查看。分档和 7 类 IP 实测见 /guides/ip-purity-score-levels。',
+    sources: [
+      {
+        label: 'IP 纯净度多少分算干净？分档说明与 7 类 IP 实测',
+        url: 'https://ipqc.cc/guides/ip-purity-score-levels',
+      },
+    ],
+  },
+  {
+    q: 'IPQC 的分数准不准，怎么验证？',
+    a: '你可以自己核对：评分规则全部公开，结果页每一分扣在哪、依据哪份数据都有出处；误判可在公开纠错记录（/corrections）里查看和提交；分档含义与 7 类 IP 的实测扣分账单见 /guides/ip-purity-score-levels。分数是网络层参考，建议和其他检测站交叉比对。',
+    sources: [
+      {
+        label: '分档说明与 7 类 IP 实测',
+        url: 'https://ipqc.cc/guides/ip-purity-score-levels',
+      },
+      { label: '公开纠错记录', url: 'https://ipqc.cc/corrections' },
+      { label: '公开评分方法', url: 'https://ipqc.cc/methodology' },
+    ],
+  },
+  {
     q: '原生 IP 和广播 IP 是怎么判定的？登记国一致就一定是原生吗？',
     a: '我们离线读取全球五大区域互联网注册机构（RIR）每日发布的 delegated 登记文件，比对 IP 段的初始登记国家与 DB-IP 等多地理库定位国家。两者不同时大概率属于跨区广播或租赁段；但登记国与定位国一致并不绝对等于原生住宅 IP，跨国云厂商或托管商同样可能在目标国本地注册并广播机房段。',
   },
