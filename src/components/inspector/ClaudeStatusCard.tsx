@@ -115,11 +115,29 @@ function resolveComponentTone(status: string, knownStatus: boolean): ClaudeStatu
   return 'neutral';
 }
 
+function resolveStatusPageUrl(rawUrl: string | null | undefined): string {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return DEFAULT_STATUS_PAGE_URL;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return DEFAULT_STATUS_PAGE_URL;
+    }
+    // 后端 sourceUrl 返回 API 端点（如 /api/v2/summary.json）时，外链按钮统一指向面向用户的官方状态网页
+    if (parsed.pathname.startsWith('/api/') || parsed.pathname.endsWith('.json')) {
+      return parsed.origin;
+    }
+    return parsed.toString().replace(/\/$/, '');
+  } catch {
+    return DEFAULT_STATUS_PAGE_URL;
+  }
+}
+
 export function deriveClaudeStatusView(
   payload: ClaudeServiceStatusPayload | null,
   isLoading: boolean,
 ): DerivedClaudeStatusView {
-  const sourceUrl = payload?.sourceUrl?.trim() || DEFAULT_STATUS_PAGE_URL;
+  const sourceUrl = resolveStatusPageUrl(payload?.sourceUrl);
 
   if (isLoading && !payload) {
     return {

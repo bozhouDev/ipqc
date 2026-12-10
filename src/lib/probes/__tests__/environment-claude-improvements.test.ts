@@ -221,8 +221,10 @@ describe('Claude page four improvements: UI, SSR, status card, browser signals, 
   });
 
   it('2.4 ClaudeStatusCard: handles operational, API-only partial_outage, incident-without-title, maintenance, unknown component/status, and fetch failure without misreporting outage', () => {
-    // 1. 全部已知且正常
-    const normalPayload = makeClaudeStatusPayload();
+    // 1. 全部已知且正常（验证服务端返回 API 路径时自动规范化为官方状态网页外链）
+    const normalPayload = makeClaudeStatusPayload({
+      sourceUrl: 'https://status.claude.com/api/v2/summary.json',
+    });
     expect(isValidClaudeStatusPayload(normalPayload)).toBe(true);
     expect(isValidClaudeStatusPayload({ ok: true })).toBe(false);
     expect(isValidClaudeStatusPayload(null)).toBe(false);
@@ -231,6 +233,7 @@ describe('Claude page four improvements: UI, SSR, status card, browser signals, 
     expect(normalView.tone).toBe('ok');
     expect(normalView.headline).toBe('Claude 官方状态：正常');
     expect(normalView.autoExpand).toBe(false);
+    expect(normalView.sourceUrl).toBe('https://status.claude.com');
 
     const normalHtml = renderToStaticMarkup(
       React.createElement(ClaudeStatusCard, {
@@ -243,7 +246,8 @@ describe('Claude page four improvements: UI, SSR, status card, browser signals, 
     expect(normalHtml).toContain(CLAUDE_STATUS_BOUNDARY_NOTE);
     expect(normalHtml).toContain('本站获取时间：');
     expect(normalHtml).toContain('官方更新时间：');
-    expect(normalHtml).toContain('status.claude.com');
+    expect(normalHtml).toContain('href="https://status.claude.com"');
+    expect(normalHtml).not.toContain('/api/v2/summary.json');
 
     // 时间格式化含日期与时区
     const ts = formatStatusTimestamp('2026-12-10T12:00:00.000Z', 'Asia/Shanghai');
