@@ -13,6 +13,7 @@ import {
   resolveAiRiskTier,
   type AiRiskEvaluationInput,
 } from '@/lib/scoring';
+import { subleasedHostingRule } from '@/lib/scoring/ai-risk-rules';
 import {
   PLATFORM_DISCLAIMER,
   type BrowserAuthenticitySignals,
@@ -1341,6 +1342,15 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
       });
       expect(res.score).toBeLessThanOrEqual(75);
       expect(res.hardCapApplied?.cap).toBeLessThanOrEqual(75);
+      // 引擎实际用的扣分 / 上限，必须和方法论页规则表里那一行一模一样（同源）
+      const rule = subleasedHostingRule(AI_RISK_PLATFORM_WEIGHTS[platform]);
+      expect(res.factors.find((f) => f.id === 'datacenter_clean')?.impact).toBe(rule.delta);
+      expect(res.hardCapApplied?.cap).toBe(rule.cap);
+      const row = AI_RISK_RULE_GROUPS.find((g) => g.platform === platform)?.rules.find(
+        (r) => r.id === 'subleased_hosting',
+      );
+      expect(row?.numericDelta).toBe(rule.delta);
+      expect(row?.numericCap).toBe(rule.cap);
     }
 
     const subleasedOrgReport = makeIpReport({

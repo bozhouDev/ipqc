@@ -24,6 +24,7 @@ import {
   AI_RISK_DISCLAIMER,
   AI_RISK_PLATFORM_WEIGHTS,
   resolveAiRiskTier,
+  subleasedHostingRule,
   type PenaltyRule,
   type PlatformRiskWeights,
 } from '@/lib/scoring/ai-risk-rules';
@@ -185,10 +186,8 @@ function classifySecondaryIpRisk(
     (sf.isSubleased && sec.subleaseInfo?.status !== 'subleased_org');
   if (isSubleasedHosting) {
     candidates.push({
-      rule: {
-        delta: Math.min(w.datacenterClean.delta, -14),
-        cap: Math.min(w.datacenterClean.cap ?? 75, 75),
-      },
+      // 外租托管规则与方法论页同源（见 ai-risk-rules.ts）
+      rule: subleasedHostingRule(w),
       label: `API/子域名独立出口（${sec.ip}）属于运营商外租托管段`,
       detail: `同平台子域名独立出口（${sec.ip}）被识别为运营商子段外租托管。`,
     });
@@ -746,12 +745,8 @@ export function evaluateAiEnvironmentRisk(
       const dcLabel = isSubleasedHosting
         ? `运营商子段外租托管（${provider}）`
         : `云厂商 / 数据中心机房段（${provider}）`;
-      const dcRule: PenaltyRule = isSubleasedHosting
-        ? {
-            delta: Math.min(w.datacenterClean.delta, -14),
-            cap: Math.min(w.datacenterClean.cap ?? 75, 75),
-          }
-        : w.datacenterClean;
+      // 外租托管规则与方法论页同源（见 ai-risk-rules.ts）
+      const dcRule: PenaltyRule = isSubleasedHosting ? subleasedHostingRule(w) : w.datacenterClean;
       pushFactor(
         {
           id: 'datacenter_clean',

@@ -294,6 +294,18 @@ function fmtCap(rule: PenaltyRule): string {
   return typeof rule.cap === 'number' ? `≤ ${rule.cap}` : '无硬上限';
 }
 
+/**
+ * 运营商子段外租托管（伪双 ISP）的扣分规则：
+ * 在该平台"干净机房段"规则基础上收紧——至少扣 14 分、上限不高于 75。
+ * 评分引擎（ai-risk.ts）和方法论页规则表都从这里取值，保证两边同源。
+ */
+export function subleasedHostingRule(w: PlatformRiskWeights): PenaltyRule {
+  return {
+    delta: Math.min(w.datacenterClean.delta, -14),
+    cap: Math.min(w.datacenterClean.cap ?? 75, 75),
+  };
+}
+
 function buildRulesForPlatform(w: PlatformRiskWeights): AiRiskRuleMeta[] {
   const rules: AiRiskRuleMeta[] = [
     {
@@ -364,6 +376,17 @@ function buildRulesForPlatform(w: PlatformRiskWeights): AiRiskRuleMeta[] {
       numericDelta: w.datacenterClean.delta,
       numericCap: w.datacenterClean.cap ?? null,
       reason: '无黑名单的机房或纯骨干转接网络 IP 不属于住宅宽带接入段，较住宅宽带更易触发额外校验。',
+    },
+    {
+      id: 'subleased_hosting',
+      category: 'ip',
+      signal: '运营商子段外租托管（伪双 ISP，替代上一条）',
+      delta: `${subleasedHostingRule(w).delta}`,
+      cap: fmtCap(subleasedHostingRule(w)),
+      numericDelta: subleasedHostingRule(w).delta,
+      numericCap: subleasedHostingRule(w).cap ?? null,
+      reason:
+        'ASN 属于宽带运营商，但这段地址经 RDAP 直接登记、FCrDNS 回验的 PTR 或外部多源情报证实外租给了托管机房；查询库里像运营商，实际是机房出口，按机房计且比普通机房段收得更紧。',
     },
     {
       id: 'neighbor_asn_pollution',

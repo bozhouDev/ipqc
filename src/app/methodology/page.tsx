@@ -712,6 +712,11 @@ export default function MethodologyPage() {
                 <strong>「登记国与定位国一致不等于一定原生」</strong>。
               </li>
               <li>
+                <strong style={{ color: 'var(--ink-primary)' }}>「双 ISP」读数口径</strong>：
+                AI 专页身份卡上的「双 ISP 已核实 / 伪双 ISP」只是读数，本身不加分。「已核实」需同时满足：ASN 属于宽带运营商、该网段 RDAP 直接登记机构就是这家运营商、没有机房反证（登记名或备注指向托管机构、FCrDNS 回验的 PTR 指向机房、外部情报确认机房），且类型为家宽 / 移动 / 运营商网段。「伪双 ISP」指 ASN 是运营商但子段已外租给托管机房，按「运营商子段外租托管」规则计分（IP 纯净度见第三节，AI 平台见第四节）。登记信息缺失或证据不足时不下结论；双 ISP
+                <strong>不等于家宽</strong>，也不是任何 AI 平台公布的标准。
+              </li>
+              <li>
                 <strong style={{ color: 'var(--ink-primary)' }}>平台网络层四档标签</strong>：
                 严格限定为「地区可访问 / IP 有风险 / 地区不支持 / 测不到」，并在旁提示“只代表网络和 IP 层面，账号、支付、使用行为另算”。
               </li>
