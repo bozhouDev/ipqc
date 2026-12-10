@@ -11,7 +11,7 @@ import { evaluatePtrResidentialEvidence } from '@/lib/datasets/ptr-ownership';
 import type { OfflineLookupResult } from '@/lib/datasets/store';
 import {
   areSameIspOrg,
-  extractRegistryKeywordTags,
+  extractRdapKeywordBreakdown,
   matchCuratedCloudHostingOrg,
   matchCuratedHostingPtrSuffix,
   mergeRegistryKeywordTags,
@@ -24,6 +24,24 @@ import {
   SCORING_RULES_TABLE,
   SCORING_TIERS,
 } from '@/lib/scoring/rules-metadata';
+
+const FIXED_BROADBAND_ACCESS_TAGS = new Set([
+  'CPE',
+  'BROADBAND',
+  'DSL',
+  'ADSL',
+  'VDSL',
+  'FTTH',
+  'FTTP',
+  'FIBER',
+  'FIBRE',
+  'RESIDENTIAL',
+  'CABLE',
+  'GPON',
+  'PPPOE',
+  'XDSL',
+  'HSD',
+]);
 import type {
   AsnInfo,
   AsnScaleInfo,
@@ -882,19 +900,39 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         ? registry.curatedMatch
         : matchCuratedCloudHostingOrg(regDirectName)
       : null;
-  const mergedRegistryTags =
+  const netnameBreakdown =
     registry?.status === 'ok'
-      ? mergeRegistryKeywordTags(
-          registry.keywordTags,
-          extractRegistryKeywordTags(registry.name),
-        )
+      ? extractRdapKeywordBreakdown(registry.name, [])
       : null;
-  // 含 STATIC 静态宽带词时不单凭网段关键词做机房一票否决（防误杀静态固定宽带）
-  const hasRegistryHostingKeywords = Boolean(
+  const mergedRegistryTags =
+    registry?.status === 'ok' && netnameBreakdown
+      ? mergeRegistryKeywordTags(registry.keywordTags, netnameBreakdown.keywordTags)
+      : null;
+  const nameHostingKeywords = Array.from(
+    new Set([
+      ...(registry?.status === 'ok'
+        ? (registry.nameHostingKeywords ?? [])
+        : []),
+      ...(netnameBreakdown?.nameHostingKeywords ?? []),
+    ]),
+  );
+  const hasFixedBroadbandAccessTag = Boolean(
+    mergedRegistryTags?.access.some((tag) =>
+      FIXED_BROADBAND_ACCESS_TAGS.has(tag),
+    ),
+  );
+  // 网段名(netname)本身含机房词时可直接认定机房；
+  // 仅备注(remarks)含机房词时，若命中 STATIC 或已通过宽带 PTR FCrDNS 归属验证则不单独反翻为机房
+  const hasNameHostingKeywords = nameHostingKeywords.length > 0;
+  const hasRemarkOnlyHostingKeywords = Boolean(
     mergedRegistryTags &&
       mergedRegistryTags.hosting.length > 0 &&
-      mergedRegistryTags.static.length === 0,
+      !hasNameHostingKeywords &&
+      mergedRegistryTags.static.length === 0 &&
+      !ptrInfo.ownershipVerified,
   );
+  const hasRegistryHostingKeywords =
+    hasNameHostingKeywords || hasRemarkOnlyHostingKeywords;
   // 仅允许目标自身 FCrDNS 已正向回验的 PTR 触发机房后缀一票否决（严禁用邻居或未回验 PTR 否决目标）
   const hostingPtrMatch =
     ptrInfo.status === 'found' && ptrInfo.forwardConfirmed && ptrInfo.hostname
@@ -1121,9 +1159,20 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipTypeReasonCode = 'backbone_transit';
     ipTypeSource = `骨干转接网络 ASN 库 (${backboneTransit.source})`;
   } else if (knownAsn?.kind === 'residential') {
-    ipType = 'residential';
-    ipTypeReasonCode = 'known_residential_whitelist';
-    ipTypeSource = '已知宽带运营商 ASN';
+    if (
+      (subleaseInfo?.status === 'subleased_org' ||
+        registry?.curatedMatch?.list === 'ip_leasing') &&
+      !ptrInfo.ownershipVerified &&
+      !hasFixedBroadbandAccessTag
+    ) {
+      ipType = 'isp_unverified';
+      ipTypeReasonCode = 'isp_unverified';
+      ipTypeSource = `${knownAsn.provider} · 疑似转租/未验证子段`;
+    } else {
+      ipType = 'residential';
+      ipTypeReasonCode = 'known_residential_whitelist';
+      ipTypeSource = '已知宽带运营商 ASN';
+    }
   } else if (ipverseType === 'education' || onlineCompanyType === 'education') {
     ipType = 'education';
     ipTypeReasonCode = 'ipverse_category';
@@ -1136,7 +1185,13 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipType = 'mobile';
     ipTypeReasonCode = 'ipverse_category';
     ipTypeSource = ipverseType === 'mobile' ? 'ipverse/as-metadata' : online?.source || '在线源';
-  } else if (kw.isMobile && ipverseType !== 'datacenter' && !offlineCloud.isDatacenter) {
+  } else if (
+    kw.isMobile &&
+    ipverseType !== 'datacenter' &&
+    !offlineCloud.isDatacenter &&
+    !ptrInfo.ownershipVerified &&
+    !hasFixedBroadbandAccessTag
+  ) {
     ipType = 'mobile';
     ipTypeReasonCode = 'asn_keyword';
     ipTypeSource = 'ASN 机构特征';

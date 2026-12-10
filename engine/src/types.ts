@@ -33,6 +33,8 @@ export interface RegistryKeywordTags {
   hosting: string[];
   access: string[];
   static: string[];
+  /** RDAP 关键词清洗版本（用于平滑淘汰旧脏缓存，如 TWNIC remarks 误命中 SERVER） */
+  sanitizerVersion?: number;
 }
 
 export interface RegistryLookupResult {
@@ -46,6 +48,10 @@ export interface RegistryLookupResult {
   directRegistrant: RegistryDirectRegistrant | null;
   curatedMatch: RegistryCuratedMatch | null;
   keywordTags: RegistryKeywordTags;
+  /** 仅从结构化网段名（payload.name）命中的受控机房词 */
+  nameHostingKeywords?: string[];
+  /** 解析器清洗版本号（2 = 分离 netname 与 remarks 并过滤 RIR/WHOIS 转介套话） */
+  sanitizerVersion?: number;
   rwhoisHint: boolean;
   officialUrl: string;
   reason?: string;

@@ -9,6 +9,7 @@ import { GET as getIpByParam } from '@/app/api/ip/[ip]/route';
 import { GET as getIp } from '@/app/api/ip/route';
 import { GET as getVersion } from '@/app/api/version/route';
 import { GET as getWhoami } from '@/app/api/whoami/route';
+import { ANTHROPIC_DIRECT_CHECK_CMD } from '@/lib/probes/anthropic-probe-cmd';
 import { middleware } from '@/middleware';
 import nextConfig from '../../../../next.config';
 import type { CliSession, IpReport, VersionInfo, WhoamiResponse } from '@/types/ipqc';
@@ -114,6 +115,9 @@ describe('API route handlers & middleware integration', () => {
     expect(created.token).toMatch(/^[a-z0-9]{8}$/);
     expect(created.command).toContain(`/cli?t=${created.token}`);
     expect(created.anthropicCommand).toContain('api.anthropic.com/v1/models');
+    expect(created.anthropicCommand).toContain('cdn-cgi/trace');
+    expect(created.anthropicCommand).toContain('--max-time 6');
+    expect(ANTHROPIC_DIRECT_CHECK_CMD).toContain('cdn-cgi/trace');
     expect(created.command).not.toMatch(/\|\s*(ba)?sh/);
 
     // 模拟终端 curl 走不同代理出口 (45.76.1.1)
@@ -132,6 +136,8 @@ describe('API route handlers & middleware integration', () => {
     expect(txt).toContain('45.76.1.1');
     expect(txt).toContain('访问本站');
     expect(txt).toContain('访问海外网站或不同服务时的实际出口可能与此处不同');
+    expect(txt).toContain('黑名单     :');
+    expect(txt).toContain('匿名网络   :');
     expect(txt).toContain('不一致');
     expect(txt).toContain('完整报告与环境检测: https://ipqc.cc/');
     expect(txt).not.toContain('完整报告与环境检测: https://ipqc.cc/?ip=');
@@ -159,6 +165,8 @@ describe('API route handlers & middleware integration', () => {
     const mdText = await mdRes.text();
     expect(mdText).toContain('### IPQC 质检报告');
     expect(mdText).toContain('45.76.1.1');
+    expect(mdText).toContain('| 黑名单 |');
+    expect(mdText).toContain('| 匿名网络 |');
     expect(mdText).toContain('| 判定依据 |');
     expect(mdText).toContain('[IPQC 中文 IP 纯净度质检](https://ipqc.cc/)');
     expect(mdText).not.toContain('/?ip=');
@@ -338,7 +346,103 @@ describe('API route handlers & middleware integration', () => {
       },
     });
     const claudeMetaRes = middleware(claudeMetaReq);
+    expect(claudeMetaRes.status).toBe(200);
     expect(claudeMetaRes.headers.get('x-robots-tag')).toBe('noindex, follow');
     expect(claudeMetaRes.headers.get('vary')).toBe('User-Agent');
+
+    // 浏览器携带 vless:// 凭据或无效 ?ip= 访问任意 HTML 路由，必须在 SSR 前 302 清洗
+    const homeVlessReq = new NextRequest(
+      'https://ipqc.cc/?ip=' + encodeURIComponent('vless://secret_token@example.com:443#my-node'),
+      {
+        headers: {
+          'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0',
+          accept: 'text/html',
+        },
+      },
+    );
+    const homeVlessRes = middleware(homeVlessReq);
+    expect(homeVlessRes.status).toBe(302);
+    const homeVlessLoc = homeVlessRes.headers.get('location') ?? '';
+    expect(homeVlessLoc).toBe('https://ipqc.cc/');
+    expect(homeVlessLoc).not.toContain('secret_token');
+    expect(homeVlessLoc).not.toContain('vless');
+    expect(homeVlessRes.headers.get('cache-control')).toBe('private, no-store');
+    expect(homeVlessRes.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(homeVlessRes.headers.get('x-robots-tag')).toBe('noindex, follow');
+
+    const claudeVlessReq = new NextRequest(
+      'https://ipqc.cc/claude?ip=' + encodeURIComponent('vless://secret_token@45.76.1.1:443'),
+      {
+        headers: {
+          'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0',
+        },
+      },
+    );
+    const claudeVlessRes = middleware(claudeVlessReq);
+    expect(claudeVlessRes.status).toBe(302);
+    expect(claudeVlessRes.headers.get('location')).toBe('https://ipqc.cc/claude?rejected=1');
+
+    // host:port 格式 302 归一为纯 IP；重复 ?ip= 或 /corrections?ip=vless:// 一并剥离
+    const hostPortRes = middleware(
+      new NextRequest('https://ipqc.cc/?ip=45.76.1.1:443', {
+        headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+      }),
+    );
+    expect(hostPortRes.status).toBe(302);
+    expect(hostPortRes.headers.get('location')).toBe('https://ipqc.cc/?ip=45.76.1.1');
+
+    const dupIpRes = middleware(
+      new NextRequest('https://ipqc.cc/?ip=1.1.1.1&ip=8.8.8.8', {
+        headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+      }),
+    );
+    expect(dupIpRes.status).toBe(302);
+    expect(dupIpRes.headers.get('location')).toBe('https://ipqc.cc/');
+
+    const corrVlessRes = middleware(
+      new NextRequest(
+        'https://ipqc.cc/corrections?ip=' + encodeURIComponent('vless://secret@1.1.1.1:443'),
+        { headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' } },
+      ),
+    );
+    expect(corrVlessRes.status).toBe(302);
+    expect(corrVlessRes.headers.get('location')).toBe('https://ipqc.cc/corrections');
+
+    // curl 访问 /?ip=vless://... 走 beforeFiles /api/cli-text 返回 400（middleware 放行），而访问 /claude 仍 302 剥离
+    const curlVlessHome = middleware(
+      new NextRequest(
+        'https://ipqc.cc/?ip=' + encodeURIComponent('vless://secret@example.com:443'),
+        { headers: { 'user-agent': 'curl/8.7.1' } },
+      ),
+    );
+    expect(curlVlessHome.status).toBe(200);
+    expect(curlVlessHome.headers.get('x-middleware-next')).toBe('1');
+
+    const curlVlessClaude = middleware(
+      new NextRequest(
+        'https://ipqc.cc/claude?ip=' + encodeURIComponent('vless://secret@45.76.1.1:443'),
+        { headers: { 'user-agent': 'curl/8.7.1' } },
+      ),
+    );
+    expect(curlVlessClaude.status).toBe(302);
+    expect(curlVlessClaude.headers.get('location')).toBe('https://ipqc.cc/claude?rejected=1');
+
+    // loopback / 私网来源调用 POST /api/cli-session 不得回落写入 127.0.0.1，egressRelation 保持 unknown
+    const privateSessionRes = await postCliSession(
+      new Request('http://localhost:3000/api/cli-session', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-for': '127.0.0.1',
+          host: 'ipqc.cc',
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(privateSessionRes.status).toBe(201);
+    const privateSession = (await privateSessionRes.json()) as CliSession;
+    expect(privateSession.browserIp).toBeNull();
+    expect(privateSession.isSameEgress).toBeNull();
+    expect(privateSession.egressRelation).toBe('unknown');
   });
 });

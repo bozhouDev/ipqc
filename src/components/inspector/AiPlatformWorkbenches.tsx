@@ -52,6 +52,7 @@ import {
   compareLanguageAlignment,
   compareTimezoneAlignment,
 } from '@/lib/probes/locale-alignment';
+import { resolveEffectivePlatformIpReport } from '@/lib/probes/orchestrator';
 import {
   readPlatformStability,
   recordPlatformExit,
@@ -1078,6 +1079,8 @@ function AiPlatformDedicatedBody({
     onInspectScore,
     onOpenCliModal,
     onRetest,
+    onUpdateCliLinkage,
+    onClearPlatformStability,
   } = ctx;
 
   const [mounted, setMounted] = useState(false);
@@ -1098,16 +1101,22 @@ function AiPlatformDedicatedBody({
   const recordedCompletedAtRef = useRef<string | null>(null);
 
   const verdict = hasRealIpReport ? state.platforms[platform] : null;
+  const platformReport = useMemo(
+    () =>
+      isLookup
+        ? report
+        : resolveEffectivePlatformIpReport(verdict, report, state.extraEgressReports),
+    [isLookup, report, state.extraEgressReports, verdict],
+  );
   const isDatacenter = Boolean(
-    report && (report.ipType === 'datacenter' || report.flags.isDatacenter),
+    platformReport &&
+      (platformReport.ipType === 'datacenter' || platformReport.flags.isDatacenter),
   );
 
   // Reset CLI linkage & historyCleared when scan target/mode restarts
   useEffect(() => {
-    if (isLookup) {
-      setCliLinkage(null);
-      setHistoryCleared(false);
-    }
+    setCliLinkage(null);
+    setHistoryCleared(false);
   }, [isLookup, targetIp]);
 
   // Client-only locale & browser authenticity signals fallback (hydration-safe)
@@ -1152,7 +1161,7 @@ function AiPlatformDedicatedBody({
       return;
     }
 
-    const exitIp = verdict?.seenIp ?? verdict?.targetIp ?? report?.ip ?? null;
+    const exitIp = verdict?.seenIp ?? verdict?.targetIp ?? platformReport?.ip ?? null;
     if (
       state.phase === 'complete' &&
       state.completedAt &&
@@ -1162,10 +1171,10 @@ function AiPlatformDedicatedBody({
       recordedCompletedAtRef.current = `${platform}:${state.completedAt}:${exitIp}`;
       recordPlatformExit(platform, {
         ip: exitIp,
-        countryCode: verdict?.seenCountry ?? report?.geo.primary.countryCode ?? null,
-        countryName: report?.geo.primary.countryName ?? null,
-        ipType: report?.ipType ?? null,
-        asn: report?.asn.asn ?? null,
+        countryCode: verdict?.seenCountry ?? platformReport?.geo.primary.countryCode ?? null,
+        countryName: platformReport?.geo.primary.countryName ?? null,
+        ipType: platformReport?.ipType ?? null,
+        asn: platformReport?.asn.asn ?? null,
       });
       setHistoryCleared(false);
     }
@@ -1175,11 +1184,11 @@ function AiPlatformDedicatedBody({
     isLookup,
     isDatacenter,
     platform,
-    report?.asn.asn,
-    report?.geo.primary.countryCode,
-    report?.geo.primary.countryName,
-    report?.ip,
-    report?.ipType,
+    platformReport?.asn.asn,
+    platformReport?.geo.primary.countryCode,
+    platformReport?.geo.primary.countryName,
+    platformReport?.ip,
+    platformReport?.ipType,
     state.completedAt,
     state.phase,
     state.platformStability,
@@ -1207,20 +1216,38 @@ function AiPlatformDedicatedBody({
     return state.platformStability?.[platform] ?? fallbackStability;
   }, [isLookup, historyCleared, platform, state.platformStability, fallbackStability]);
 
-  // Compute holistic assessment (re-evaluates live when cliLinkage / historyCleared changes,
-  // or seamlessly bridges when orchestrator hasn't attached state.aiAssessments yet)
+  // Consume orchestrator-owned assessment directly when complete (or seamlessly fallback in lookup/interim state)
   const effectiveAssessment: AiEnvironmentAssessment | null = useMemo(() => {
     if (!hasRealIpReport || !report) return null;
     if (!isLookup && state.phase !== 'complete') return null;
 
     const existing = state.aiAssessments?.[platform];
-    if (existing && !cliLinkage && !historyCleared) {
+    if (existing && (!cliLinkage || !onUpdateCliLinkage) && (!historyCleared || !onClearPlatformStability)) {
+      return existing;
+    }
+    if (!isLookup && state.phase === 'complete' && existing && onUpdateCliLinkage && onClearPlatformStability) {
       return existing;
     }
 
+    const secondaryIpReports: IpReport[] = [];
+    const seenSec = new Set<string>();
+    const primaryKey = platformReport?.ip ?? verdict?.targetIp ?? verdict?.seenIp ?? null;
+    if (!isLookup && verdict?.endpoints?.length && state.extraEgressReports) {
+      for (const ep of verdict.endpoints) {
+        if (!ep.ip || ep.ip === primaryKey || seenSec.has(ep.ip)) continue;
+        const secRep = state.extraEgressReports[ep.ip];
+        if (secRep && !secRep.isPrivate) {
+          seenSec.add(ep.ip);
+          secondaryIpReports.push(secRep);
+        }
+      }
+    }
+
     const exitCountry =
-      verdict?.seenCountry ?? report.geo.primary.countryCode ?? null;
-    const exitTimezone = report.geo.primary.timezone ?? null;
+      verdict?.seenCountry ??
+      platformReport?.geo.primary.countryCode ??
+      (!isLookup && verdict?.usesDifferentEgress ? null : (report.geo.primary.countryCode ?? null));
+    const exitTimezone = platformReport?.geo.primary.timezone ?? null;
 
     const tzAlignment =
       state.environment?.data?.timezoneAlignment ??
@@ -1237,7 +1264,8 @@ function AiPlatformDedicatedBody({
     return evaluateAiEnvironmentRisk({
       platform,
       mode: state.mode,
-      ipReport: report,
+      ipReport: platformReport,
+      secondaryIpReports,
       verdict,
       egress: state.egress,
       webrtc: state.webrtc,
@@ -1257,12 +1285,16 @@ function AiPlatformDedicatedBody({
     hasRealIpReport,
     historyCleared,
     isLookup,
+    onClearPlatformStability,
+    onUpdateCliLinkage,
     platform,
+    platformReport,
     report,
     state.aiAssessments,
     state.dns,
     state.egress,
     state.environment,
+    state.extraEgressReports,
     state.mode,
     state.phase,
     state.webrtc,
@@ -1284,13 +1316,18 @@ function AiPlatformDedicatedBody({
     };
   }, [effectiveAssessment, effectiveBrowserSignals, effectiveStability, platform, state]);
 
-  const handleLinkageResult = useCallback((feedback: CliLinkageFeedback) => {
-    setCliLinkage(feedback);
-  }, []);
+  const handleLinkageResult = useCallback(
+    (feedback: CliLinkageFeedback) => {
+      setCliLinkage(feedback);
+      onUpdateCliLinkage?.(platform, feedback);
+    },
+    [onUpdateCliLinkage, platform],
+  );
 
   const handleHistoryCleared = useCallback(() => {
     setHistoryCleared(true);
-  }, []);
+    onClearPlatformStability?.(platform);
+  }, [onClearPlatformStability, platform]);
 
   const isAssessmentLoading =
     !isErrorNoReport && (!hasRealIpReport || !effectiveAssessment || (!isLookup && isScanning));
@@ -1315,7 +1352,7 @@ function AiPlatformDedicatedBody({
             platformName={platformName}
             assessment={effectiveAssessment}
             verdict={verdict}
-            report={report}
+            report={platformReport}
             egress={state.egress?.data ?? null}
             hasRealIpReport={hasRealIpReport}
             isLookup={isLookup}
@@ -1694,7 +1731,7 @@ function AiPlatformDedicatedBody({
             <PlatformEndpointDiagnosticSection
               platform={platform}
               verdict={verdict}
-              report={report}
+              report={platformReport}
               hasRealIpReport={hasRealIpReport}
               isLookup={isLookup}
               isErrorNoReport={isErrorNoReport}
@@ -1705,7 +1742,7 @@ function AiPlatformDedicatedBody({
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               <div className="lg:col-span-7">
                 {isLookup ? (
-                  <LookupTargetFactsCard report={report} maskIp={maskIp} />
+                  <LookupTargetFactsCard report={platformReport} maskIp={maskIp} />
                 ) : (
                   <div
                     className="flex h-full flex-col rounded-xl border p-4"
@@ -1840,8 +1877,16 @@ function AiLookupRejectedBanner({
 
   useEffect(() => {
     if (!rejectedLookupIp || typeof window === 'undefined') return;
-    if (window.location.search) {
-      window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('ip') || url.searchParams.has('rejected')) {
+      url.searchParams.delete('ip');
+      url.searchParams.delete('rejected');
+      const nextSearch = url.searchParams.toString();
+      window.history.replaceState(
+        null,
+        '',
+        url.pathname + (nextSearch ? `?${nextSearch}` : '') + url.hash,
+      );
     }
   }, [rejectedLookupIp]);
 

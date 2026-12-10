@@ -1,4 +1,4 @@
-import type { IpVersion } from '@/types/ipqc';
+import type { CliEgressRelation, IpVersion } from '@/types/ipqc';
 
 export interface ParsedIp {
   normalized: string;
@@ -269,6 +269,45 @@ export function parseIp(raw: string): ParsedIp | null {
   return null;
 }
 
+/**
+ * 判断被查 IP 是否落在 [startAddr, endAddr] 地址范围内。
+ */
+export function isIpInRange(
+  parsed: ParsedIp,
+  startAddr: string | null | undefined,
+  endAddr: string | null | undefined,
+): boolean {
+  if (!startAddr || !endAddr) return false;
+  const start = parseIp(startAddr);
+  const end = parseIp(endAddr);
+  if (!start || !end || start.version !== parsed.version || end.version !== parsed.version) {
+    return false;
+  }
+  if (parsed.version === 4) {
+    return (
+      parsed.ipv4Int !== null &&
+      start.ipv4Int !== null &&
+      end.ipv4Int !== null &&
+      parsed.ipv4Int >= start.ipv4Int &&
+      parsed.ipv4Int <= end.ipv4Int
+    );
+  }
+  if (
+    parsed.ipv6Hi === null ||
+    parsed.ipv6Lo === null ||
+    start.ipv6Hi === null ||
+    start.ipv6Lo === null ||
+    end.ipv6Hi === null ||
+    end.ipv6Lo === null
+  ) {
+    return false;
+  }
+  const target = (parsed.ipv6Hi << 64n) | parsed.ipv6Lo;
+  const loBound = (start.ipv6Hi << 64n) | start.ipv6Lo;
+  const hiBound = (end.ipv6Hi << 64n) | end.ipv6Lo;
+  return target >= loBound && target <= hiBound;
+}
+
 export function getNetworkCacheKey(parsed: ParsedIp): string {
   if (parsed.version === 4 && parsed.cidr24) return `net4:${parsed.cidr24}`;
   if (parsed.version === 6 && parsed.cidr48) return `net6:${parsed.cidr48}`;
@@ -408,4 +447,52 @@ export function countryCodeToZh(code: string | null | undefined): string | null 
   const upper = code.trim().toUpperCase();
   if (!upper || upper === 'NONE' || upper === 'ZZ') return null;
   return COUNTRY_NAMES_ZH[upper] ?? upper;
+}
+
+function normalizeIso2Country(code: string | null | undefined): string | null {
+  if (!code) return null;
+  const upper = code.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(upper) || upper === 'ZZ') return null;
+  return upper;
+}
+
+/**
+ * 对比网页端与终端（CLI）的公网出口关系：
+ * - 任一端缺失或为私网/回环地址 -> 'unknown'
+ * - 规范 IP 完全一致 -> 'exact'
+ * - IPv4 vs IPv6 跨协议族，且两端的非空 ASN 与 ISO-2 国家码完全一致 -> 'dual_stack_same_asn'
+ * - 其余差异 -> 'different'
+ */
+export function resolveCliEgressRelation(input: {
+  browserIp: string | null | undefined;
+  cliIp: string | null | undefined;
+  browserAsn?: number | null;
+  cliAsn?: number | null;
+  browserCountryCode?: string | null;
+  cliCountryCode?: string | null;
+}): CliEgressRelation {
+  const b = input.browserIp ? parseIp(input.browserIp) : null;
+  const c = input.cliIp ? parseIp(input.cliIp) : null;
+  if (!b || !c || b.isPrivate || c.isPrivate) {
+    return 'unknown';
+  }
+  if (b.normalized === c.normalized) {
+    return 'exact';
+  }
+  if (b.version !== c.version) {
+    const bCc = normalizeIso2Country(input.browserCountryCode);
+    const cCc = normalizeIso2Country(input.cliCountryCode);
+    if (
+      typeof input.browserAsn === 'number' &&
+      typeof input.cliAsn === 'number' &&
+      input.browserAsn > 0 &&
+      input.browserAsn === input.cliAsn &&
+      bCc &&
+      cCc &&
+      bCc === cCc
+    ) {
+      return 'dual_stack_same_asn';
+    }
+  }
+  return 'different';
 }

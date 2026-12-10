@@ -205,13 +205,18 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
 
   it('middleware covers core routes and /corrections, enforces X-Robots-Tag on ?ip=, and scopes CLI cache headers', () => {
     expect(middlewareConfig.matcher).toEqual([
-      '/',
-      '/claude',
-      '/chatgpt',
-      '/gemini',
-      '/cli',
-      '/corrections',
+      '/((?!api|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|manifest.webmanifest).*)',
     ]);
+    const matcherPattern = String(middlewareConfig.matcher[0]).replace(/^\//, '');
+    const matcherRe = new RegExp(`^/${matcherPattern}$`);
+    expect(matcherRe.test('/')).toBe(true);
+    expect(matcherRe.test('/claude')).toBe(true);
+    expect(matcherRe.test('/corrections')).toBe(true);
+    expect(matcherRe.test('/guides/fake-residential-backbone-ip')).toBe(true);
+    expect(matcherRe.test('/api/ip')).toBe(false);
+    expect(matcherRe.test('/_next/static/chunk.js')).toBe(false);
+    expect(matcherRe.test('/robots.txt')).toBe(false);
+    expect(matcherRe.test('/sitemap.xml')).toBe(false);
 
     const routes = ['/', '/claude', '/chatgpt', '/gemini', '/cli', '/corrections'];
     for (const route of routes) {

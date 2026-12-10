@@ -7,34 +7,9 @@
  * - 正确放行正常组合（如 Apple Silicon 的 MacIntel + macOS UA、Windows 64 位的 Win32 + Windows UA、Android 的 Linux armv8l）。
  */
 
-export interface WebGpuBasicInfo {
-  supported: boolean;
-  vendor: string | null;
-  architecture: string | null;
-  isFallbackAdapter: boolean | null;
-}
+import type { BrowserAuthenticitySignals, WebGpuBasicInfo } from '@/types/ipqc';
 
-export interface BrowserAuthenticitySignals {
-  geolocationPermission: 'denied' | 'prompt' | 'granted' | 'unsupported';
-  webdriver: boolean;
-  headlessHints: string[];
-  platformConsistency: 'consistent' | 'mismatch' | 'unknown';
-  platformMismatchDetail: string | null;
-  osLabel: string;
-  browserLabel: string;
-  cookieEnabled: boolean;
-  hardwareConcurrency: number | null;
-  deviceMemory: number | null;
-  webglRenderer: string | null;
-  canvasHash: string | null;
-  webglHash: string | null;
-  /** 同参数连续两次 Canvas 2D 渲染哈希是否一致（null 表示无法采集或被拦截） */
-  canvasConsistent: boolean | null;
-  /** 同参数连续两次 OfflineAudioContext 渲染哈希是否一致（null 表示不支持或超时） */
-  audioConsistent: boolean | null;
-  /** WebGPU 适配器基本非敏感信息（300ms 超时安全降级） */
-  webgpuInfo: WebGpuBasicInfo | null;
-}
+export type { BrowserAuthenticitySignals, WebGpuBasicInfo };
 
 type OsCategory = 'windows' | 'macos' | 'ios' | 'android' | 'cros' | 'linux' | 'unknown';
 

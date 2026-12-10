@@ -2,7 +2,8 @@ import {
   extractUmamiClientIp,
   sendUmamiServerEvent,
 } from '@/lib/analytics/umami-server';
-import { parseIp } from '@/lib/datasets/ip-utils';
+import { parseIp, resolveCliEgressRelation } from '@/lib/datasets/ip-utils';
+import type { CliEgressRelation } from '@/types/ipqc';
 import { checkHeavyHttpAccess } from '@/lib/server/heavy-guard';
 import {
   formatCliMarkdownCard,
@@ -57,19 +58,45 @@ export async function GET(request: Request) {
     token: string;
     browserIp: string | null;
     same: boolean | null;
+    egressRelation?: CliEgressRelation;
   } | null = null;
 
   if (token && /^[a-z0-9]{6,16}$/.test(token)) {
     const storage = getStorage();
     const session = await storage.getCliSession(token);
     if (session && Date.now() <= session.expiresAt) {
-      const cliIp = extracted.parsed.normalized;
+      const cliParsed = extracted.parsed;
+      const cliIp = cliParsed.normalized;
       const cliReport =
         cliIp === report.ip
           ? report
-          : (await queryIpReport(extracted.parsed, {
+          : (await queryIpReport(cliParsed, {
               offlineOnly: true,
             })) ?? report;
+
+      const cliAsnNumber = !cliParsed.isPrivate
+        ? (cliReport.asn.asn ?? null)
+        : null;
+      const cliCountryCode = !cliParsed.isPrivate
+        ? (cliReport.geo.primary.countryCode ?? extracted.cfCountry ?? null)
+        : null;
+
+      // 若创建会话时尚未写入 browserAsn / browserCountryCode，在此用离线表安全补齐
+      if (session.browserIp && session.browserAsn == null) {
+        const parsedBrowser = parseIp(session.browserIp);
+        if (parsedBrowser && !parsedBrowser.isPrivate) {
+          const browserOffline = await queryIpReport(parsedBrowser, {
+            offlineOnly: true,
+          });
+          if (browserOffline) {
+            session.browserAsn = browserOffline.asn.asn ?? null;
+            session.browserCountryCode =
+              session.browserCountryCode ??
+              browserOffline.geo.primary.countryCode ??
+              null;
+          }
+        }
+      }
 
       session.cliIp = cliIp;
       session.cliCountry =
@@ -80,16 +107,33 @@ export async function GET(request: Request) {
       session.cliAsn = cliReport.asn.asn
         ? `AS${cliReport.asn.asn}${cliReport.asn.org ? ` ${cliReport.asn.org}` : ''}`
         : null;
+      session.cliAsnNumber = cliAsnNumber;
+      session.cliCountryCode = cliCountryCode;
       session.cliScore = cliReport.score.value;
       session.cliIpType = cliReport.ipTypeLabel;
       session.cliUserAgent = request.headers.get('user-agent')?.slice(0, 120) ?? null;
       session.cliHitAt = new Date().toISOString();
       await storage.saveCliSession(session);
 
+      const egressRelation = resolveCliEgressRelation({
+        browserIp: session.browserIp,
+        cliIp,
+        browserAsn: session.browserAsn,
+        cliAsn: cliAsnNumber,
+        browserCountryCode: session.browserCountryCode,
+        cliCountryCode,
+      });
+
       cliSessionLinked = {
         token: session.token,
         browserIp: session.browserIp,
-        same: session.browserIp ? session.browserIp === cliIp : null,
+        same:
+          egressRelation === 'exact'
+            ? true
+            : egressRelation === 'unknown'
+              ? null
+              : false,
+        egressRelation,
       };
     }
   }

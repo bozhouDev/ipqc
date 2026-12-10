@@ -380,6 +380,18 @@ export const CURATED_IP_LEASING_ORGS: readonly CuratedOrgEntry[] = [
     patterns: ['LOGICWEB', 'LOGICWEB INC'],
     source: 'LogicWeb / ARIN & RIPE RDAP',
   },
+  {
+    id: 'ipnetzone',
+    canonicalName: 'IPNetZone',
+    patterns: ['IPNETZONE'],
+    source: 'ARIN RDAP (IPNetZone Leasing)',
+  },
+  {
+    id: 'veloxmedia',
+    canonicalName: 'VeloxMedia',
+    patterns: ['VELOXMEDIA'],
+    source: 'APNIC & ARIN RDAP (VeloxMedia)',
+  },
 ];
 
 // ============================================================================
@@ -480,6 +492,32 @@ export const CURATED_ISP_ORG_ALIASES: readonly CuratedIspAliasGroup[] = [
     source: 'RIPE RDAP / PeeringDB (AS3215)',
   },
   {
+    id: 'vodafone_de',
+    canonicalName: 'Vodafone Germany',
+    aliases: [
+      'Vodafone',
+      'Vodafone GmbH',
+      'Vodafone Deutschland',
+      'Vodafone Kabel Deutschland',
+      'Arcor',
+      'Arcor AG',
+      'Unitymedia',
+    ],
+    source: 'RIPE RDAP / PeeringDB (AS3209)',
+  },
+  {
+    id: 'astound_rcn',
+    canonicalName: 'Astound Broadband / RCN',
+    aliases: [
+      'RCN',
+      'RCN Corporation',
+      'Astound Broadband',
+      'Wave Division Holdings',
+      'Grande Communications',
+    ],
+    source: 'ARIN RDAP / PeeringDB (AS6079)',
+  },
+  {
     id: 'free_sas',
     canonicalName: 'Free SAS / Proxad',
     aliases: ['Free SAS', 'Proxad', 'Iliad'],
@@ -559,10 +597,11 @@ export const CURATED_ISP_ORG_ALIASES: readonly CuratedIspAliasGroup[] = [
     canonicalName: 'Chunghwa Telecom (HiNet)',
     aliases: [
       'Chunghwa Telecom',
+      'Chunghwa Telecom Co., Ltd.',
       'HiNet',
-      'Data Communication Business Group',
+      'HINET-NET',
     ],
-    source: 'APNIC RDAP / PeeringDB (AS3462)',
+    source: 'APNIC & TWNIC RDAP / PeeringDB (AS3462)',
   },
   {
     id: 'ntt_ocn',
@@ -899,35 +938,166 @@ export function areSameIspOrg(
   return { matched: false, via: null };
 }
 
+export const RDAP_SANITIZER_VERSION = 2;
+
+/** 仅允许在结构化网段名中匹配、禁止在自由文本 remarks 中匹配的高歧义单词 */
+const REMARKS_DISALLOWED_HOSTING_KEYWORDS = new Set(['SERVER', 'SERVERS', 'RELAY']);
+
+/** 移除 remarks 行中的注册局转介/查询服务器固定套话片段（保留同一行中的有效用途文本） */
+const REMARK_BOILERPLATE_PHRASE_RE =
+  /\b(?:https?:\/\/\S+|whois\.[a-z0-9.-]+|rdap\.[a-z0-9.-]+|(?:whois|rwhois|rdap|nameserver|name|dns|mail|smtp|time|ntp|ldap)[-\s]+servers?)\b/gi;
+
+/** 否定修饰前缀/后缀：防止 "no hosting" / "not a datacenter" / "proxy prohibited" 类文本误命中机房词 */
+const CLAUSE_NEGATION_PREFIX_RE =
+  /(?:^|\b)(?:no|not|never|neither|nor|prohibit(?:ed)?|forbid(?:den)?|without)\s+(?:[a-z0-9-]+\s+){0,5}$/i;
+const CLAUSE_NEGATION_SUFFIX_RE =
+  /^\s+(?:is\s+|are\s+)?(?:prohibited|forbidden|not\s+allowed|not\s+permitted)(?:\b|$)/i;
+
+function sanitizeRemarkLineForKeywords(line: string): string {
+  return line.replace(REMARK_BOILERPLATE_PHRASE_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function isPhraseNegatedInClause(clause: string, phrase: string): boolean {
+  const haystack = normalizeUpperText(clause);
+  const needle = normalizeUpperText(phrase);
+  if (!haystack || !needle) return false;
+  const re = new RegExp(`(?:^|[^A-Z0-9])(${escapeRegex(needle)})(?:$|[^A-Z0-9])`, 'g');
+  let m: RegExpExecArray | null;
+  let foundAny = false;
+  let hasPositive = false;
+  while ((m = re.exec(haystack)) !== null) {
+    foundAny = true;
+    const innerOffset = m[0].indexOf(m[1]);
+    const idx = m.index + (innerOffset >= 0 ? innerOffset : 0);
+    const prefix = haystack.slice(Math.max(0, idx - 48), idx);
+    const suffix = haystack.slice(idx + m[1].length, idx + m[1].length + 32);
+    if (!CLAUSE_NEGATION_PREFIX_RE.test(prefix) && !CLAUSE_NEGATION_SUFFIX_RE.test(suffix)) {
+      hasPositive = true;
+      break;
+    }
+  }
+  return foundAny && !hasPositive;
+}
+
 function collectKeywordHits(
   text: string,
   specs: readonly CuratedKeywordSpec[],
+  options: { excludeKeywords?: ReadonlySet<string>; skipNegated?: boolean } = {},
 ): string[] {
   const hits: string[] = [];
+  const clauses = options.skipNegated
+    ? text.split(/[.;,!?\n/]+/).map((c) => c.trim()).filter(Boolean)
+    : [text];
   for (const spec of specs) {
-    if (matchesWholeBoundaryPhrase(text, spec.keyword) && !hits.includes(spec.keyword)) {
+    if (options.excludeKeywords?.has(spec.keyword)) continue;
+    let matched = false;
+    for (const clause of clauses) {
+      if (!matchesWholeBoundaryPhrase(clause, spec.keyword)) continue;
+      if (options.skipNegated && isPhraseNegatedInClause(clause, spec.keyword)) continue;
+      matched = true;
+      break;
+    }
+    if (matched && !hits.includes(spec.keyword)) {
       hits.push(spec.keyword);
     }
   }
   return hits;
 }
 
+export interface RdapKeywordBreakdown {
+  keywordTags: RegistryKeywordTags;
+  nameHostingKeywords: string[];
+  remarkHostingKeywords: string[];
+  sanitizerVersion: number;
+}
+
 /**
- * 按完整词边界从网段名或备注派生关键词标签（只返回脱敏标签，不保留原文）。
+ * 分层提取 RDAP 关键词：
+ * - 结构化 netname 保留完整受控词表（过滤 WHOIS/DNS SERVER 套话组合）；
+ * - 自由文本 remarks 逐行提取，跳过查询服务器套话片段并禁用 SERVER/SERVERS/RELAY 与否定句误命中。
+ */
+export function extractRdapKeywordBreakdown(
+  netname: string | null | undefined,
+  remarkLines: readonly (string | null | undefined)[] = [],
+): RdapKeywordBreakdown {
+  const hosting = new Set<string>();
+  const access = new Set<string>();
+  const staticSet = new Set<string>();
+  const nameHostingSet = new Set<string>();
+  const remarkHostingSet = new Set<string>();
+
+  if (typeof netname === 'string' && netname.trim()) {
+    const cleanedNetname = sanitizeRemarkLineForKeywords(netname);
+    for (const k of collectKeywordHits(cleanedNetname, CURATED_HOSTING_KEYWORDS)) {
+      hosting.add(k);
+      nameHostingSet.add(k);
+    }
+    for (const k of collectKeywordHits(netname, CURATED_ACCESS_KEYWORDS)) {
+      access.add(k);
+    }
+    for (const k of collectKeywordHits(netname, CURATED_STATIC_KEYWORDS)) {
+      staticSet.add(k);
+    }
+  }
+
+  for (const rawLine of remarkLines) {
+    if (typeof rawLine !== 'string' || !rawLine.trim()) continue;
+    const cleanedLine = sanitizeRemarkLineForKeywords(rawLine);
+    if (!cleanedLine) continue;
+    for (const k of collectKeywordHits(cleanedLine, CURATED_HOSTING_KEYWORDS, {
+      excludeKeywords: REMARKS_DISALLOWED_HOSTING_KEYWORDS,
+      skipNegated: true,
+    })) {
+      hosting.add(k);
+      remarkHostingSet.add(k);
+    }
+    for (const k of collectKeywordHits(cleanedLine, CURATED_ACCESS_KEYWORDS)) {
+      access.add(k);
+    }
+    for (const k of collectKeywordHits(cleanedLine, CURATED_STATIC_KEYWORDS)) {
+      staticSet.add(k);
+    }
+  }
+
+  return {
+    keywordTags: {
+      hosting: [...hosting],
+      access: [...access],
+      static: [...staticSet],
+      sanitizerVersion: RDAP_SANITIZER_VERSION,
+    },
+    nameHostingKeywords: [...nameHostingSet],
+    remarkHostingKeywords: [...remarkHostingSet],
+    sanitizerVersion: RDAP_SANITIZER_VERSION,
+  };
+}
+
+/**
+ * 按完整词边界从单行或文本数组逐条派生关键词标签（不跨条目拼接成伪短语）。
  */
 export function extractRegistryKeywordTags(
   ...texts: Array<string | null | undefined>
 ): RegistryKeywordTags {
-  const combined = texts
-    .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-    .join(' ');
-  if (!combined) {
-    return { hosting: [], access: [], static: [] };
+  const hosting = new Set<string>();
+  const access = new Set<string>();
+  const staticSet = new Set<string>();
+  for (const text of texts) {
+    if (typeof text !== 'string' || !text.trim()) continue;
+    const cleaned = sanitizeRemarkLineForKeywords(text);
+    for (const k of collectKeywordHits(cleaned, CURATED_HOSTING_KEYWORDS, { skipNegated: true })) {
+      hosting.add(k);
+    }
+    for (const k of collectKeywordHits(text, CURATED_ACCESS_KEYWORDS)) {
+      access.add(k);
+    }
+    for (const k of collectKeywordHits(text, CURATED_STATIC_KEYWORDS)) {
+      staticSet.add(k);
+    }
   }
   return {
-    hosting: collectKeywordHits(combined, CURATED_HOSTING_KEYWORDS),
-    access: collectKeywordHits(combined, CURATED_ACCESS_KEYWORDS),
-    static: collectKeywordHits(combined, CURATED_STATIC_KEYWORDS),
+    hosting: [...hosting],
+    access: [...access],
+    static: [...staticSet],
   };
 }
 

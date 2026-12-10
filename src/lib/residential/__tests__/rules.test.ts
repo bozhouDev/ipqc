@@ -538,5 +538,46 @@ describe('Four-gate residential evaluation pure rule engine', () => {
     expect(nttBackbone.verdict).toBe('不是住宅');
     expect(nttBackbone.gates.prefixAttribution.status).toBe('unknown');
     expect(nttBackbone.failedGates).toEqual(['network_attribution']);
+
+    // 6. subleased_org（如 66.166.32.5 Cox -> IPNetZone）不应在 Gate 1 误报“外租给云厂商”，整体验证应停在“无法确认”
+    const coxIpNetZone = evaluateFourGates({
+      ipType: 'isp_unverified',
+      ipTypeReasonCode: 'isp_unverified',
+      asn: { asn: 22773, org: 'Cox Communications Inc.' },
+      flags: { isSubleased: true },
+      subleaseStatus: 'subleased_org',
+      ptr: { status: 'nxdomain', hostname: null, forwardConfirmed: false, ownershipVerified: false },
+      registry: makeRegistry({
+        name: 'GTT-CUSTOMER',
+        directRegistrant: { name: 'IPNetZone', handle: 'IPNETZONE', source: 'ARIN RDAP' },
+        curatedMatch: { list: 'ip_leasing', entry: 'IPNetZone', source: 'Curated IP Leasing' },
+        keywordTags: { hosting: [], access: [], static: [] },
+      }),
+    });
+    expect(coxIpNetZone.verdict).toBe('无法确认');
+    expect(coxIpNetZone.gates.networkAttribution.status).toBe('pass');
+    expect(coxIpNetZone.gates.prefixAttribution.status).toBe('unknown');
+    expect(coxIpNetZone.gates.prefixAttribution.reasonCode).toBe('curated_ip_leasing_registrant');
+
+    // 7. Gate 3 当含 STATIC 且 netname 无机房词时，抑制仅来自 remark 的 hosting 词；若 netname 含 VPS 仍判 fail
+    const staticRemarkSuppressed = evaluateGate3RegistryContent({
+      registry: makeRegistry({
+        name: 'CORBINA-BROADBAND-STATIC',
+        keywordTags: { hosting: ['SERVER'], access: ['BROADBAND'], static: ['STATIC'] },
+        nameHostingKeywords: [],
+      }),
+    });
+    expect(staticRemarkSuppressed.status).toBe('unknown');
+    expect(staticRemarkSuppressed.reasonCode).toBe('registry_static_broadband');
+
+    const vpsStaticName = evaluateGate3RegistryContent({
+      registry: makeRegistry({
+        name: 'ACME-VPS-STATIC',
+        keywordTags: { hosting: ['VPS'], access: [], static: ['STATIC'] },
+        nameHostingKeywords: ['VPS'],
+      }),
+    });
+    expect(vpsStaticName.status).toBe('fail');
+    expect(vpsStaticName.reasonCode).toBe('registry_hosting_keywords');
   });
 });

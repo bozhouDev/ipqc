@@ -408,4 +408,149 @@ describe('gateway engine integration, cache separation, pg recovery, offline gua
     await storage.deletePtrCache(getPtrCacheKey(parsed));
     await storage.deleteNeighborPtrCache(`nbptr4:${parsed.cidr24}`);
   });
+
+  it('refreshes stale v1 RDAP registry cache once on engine-configured gateway while preserving valid DNSBL records', async () => {
+    const storage = getStorage();
+    const targetIp = '114.32.20.55';
+    const parsed = parseIp(targetIp)!;
+    const netKey = getNetworkCacheKey(parsed);
+    const riskKey = getIpRiskCacheKey(parsed);
+    const ptrKey = getPtrCacheKey(parsed);
+
+    await storage.setNetworkCache(netKey, {
+      countryCode: 'TW',
+      countryName: '中国台湾',
+      region: 'Taipei',
+      city: 'Taipei',
+      latitude: null,
+      longitude: null,
+      timezone: 'Asia/Taipei',
+      isp: 'Chunghwa Telecom',
+      asn: 3462,
+      org: 'Chunghwa Telecom Co., Ltd.',
+      companyType: null,
+      datacenterName: null,
+      source: 'ipquery.io',
+      fetchedAt: '2026-12-10T10:00:00Z',
+    });
+    await storage.setPtrCache(ptrKey, {
+      status: 'found',
+      hostname: '114-32-20-55.hinet-ip.hinet.net',
+      forwardConfirmed: true,
+      forwardStatus: 'confirmed',
+      queriedAt: '2026-12-10T10:00:00Z',
+      ttlSec: 3600,
+    });
+    // 写入一条缺少 sanitizerVersion=2 的旧版缓存（曾含 SERVER 误命中），带有完整已校验 DNSBL
+    await storage.setIpRiskCache(riskKey, {
+      isDatacenter: false,
+      isVpn: false,
+      isProxy: false,
+      isTor: false,
+      isMobile: false,
+      isAbuser: false,
+      isBot: false,
+      isBogon: false,
+      isWarp: false,
+      abuserScore: null,
+      abuserLevel: null,
+      riskScore: null,
+      vpnService: null,
+      dnsblHits: [],
+      dnsblChecked: 11,
+      dnsblParserVersion: 2,
+      dnsblResults: [{ zoneId: 'spamhaus_zen', name: 'Spamhaus ZEN', category: 'policy_info', status: 'listed', codes: ['127.0.0.11'] }],
+      dnsblStats: { applicable: 11, succeeded: 11, listed: 1, failed: 0 },
+      danTorexitFetchedAt: new Date().toISOString(),
+      registry: {
+        registry: 'apnic',
+        status: 'ok',
+        handle: '114.32.0.0 - 114.32.255.255',
+        name: 'HINET-NET',
+        rawType: 'ASSIGNED NON-PORTABLE',
+        rdapStatus: ['active'],
+        range: { start: '114.32.0.0', end: '114.32.255.255' },
+        directRegistrant: null,
+        curatedMatch: null,
+        keywordTags: { hosting: ['SERVER'], access: ['ADSL'], static: [] },
+        rwhoisHint: false,
+        officialUrl: `https://wq.apnic.net/static/search.html?query=${targetIp}`,
+      },
+      engineEnriched: true,
+      source: 'Unbound DNSBL + Server RDAP',
+      fetchedAt: new Date().toISOString(),
+    });
+
+    process.env.IPQC_ENGINE_URL = 'https://engine.internal.example';
+    process.env.IPQC_ENGINE_SECRET = 'refresh-secret';
+
+    let engineCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input) => {
+        if (String(input) === 'https://engine.internal.example/v1/inspect') {
+          engineCalls += 1;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              source: 'Server RDAP',
+              fetchedAt: new Date().toISOString(),
+              geo: null,
+              asn: 3462,
+              org: 'Chunghwa Telecom Co., Ltd.',
+              dnsblHits: [],
+              dnsblChecked: 0,
+              dnsblResults: [],
+              dnsblStats: { applicable: 0, succeeded: 0, listed: 0, failed: 0 },
+              dnsblParserVersion: 2,
+              registry: {
+                registry: 'apnic',
+                status: 'ok',
+                handle: '114.32.0.0 - 114.32.255.255',
+                name: 'HINET-NET',
+                rawType: 'ASSIGNED NON-PORTABLE',
+                rdapStatus: ['active'],
+                range: { start: '114.32.0.0', end: '114.32.255.255' },
+                directRegistrant: null,
+                curatedMatch: null,
+                keywordTags: { hosting: [], access: ['ADSL', 'RESIDENTIAL'], static: [], sanitizerVersion: 2 },
+                nameHostingKeywords: [],
+                sanitizerVersion: 2,
+                rwhoisHint: false,
+                officialUrl: `https://wq.apnic.net/static/search.html?query=${targetIp}`,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ Status: 3 }), { status: 200 });
+      }),
+    );
+
+    const refreshed = await queryIpReport(targetIp);
+    expect(engineCalls).toBe(1);
+    expect(refreshed?.registry?.keywordTags.hosting).toEqual([]);
+    expect(refreshed?.dnsblStats?.succeeded).toBe(11);
+    expect(refreshed?.dnsblResults?.some((z) => z.zoneId === 'spamhaus_zen')).toBe(true);
+
+    // 第二次立即命中缓存，不再打引擎
+    const second = await queryIpReport(targetIp);
+    expect(engineCalls).toBe(1);
+    expect(second?.cacheStatus).toBe('hit');
+
+    // 即使 danTorexitFetchedAt 过期触发 requestRiskFromEngine=true，若引擎本次返回 0 条 DNSBL 仍保留旧 11 条
+    const existingRisk = await storage.getIpRiskCache(riskKey);
+    expect(existingRisk).not.toBeNull();
+    await storage.setIpRiskCache(riskKey, {
+      ...existingRisk!,
+      danTorexitFetchedAt: '2026-01-01T00:00:00Z',
+    });
+    const afterTorRefresh = await queryIpReport(targetIp);
+    expect(engineCalls).toBe(2);
+    expect(afterTorRefresh?.dnsblStats?.succeeded).toBe(11);
+    expect(afterTorRefresh?.dnsblResults?.some((z) => z.zoneId === 'spamhaus_zen')).toBe(true);
+
+    await storage.deleteIpRiskCache(riskKey);
+    await storage.deletePtrCache(ptrKey);
+  });
 });

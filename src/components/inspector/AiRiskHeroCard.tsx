@@ -264,10 +264,14 @@ export function AiRiskHeroCard({
   const chinaIp = egress?.chinaIp ?? chinaEndpoint?.ip ?? null;
   const chinaCountry = chinaEndpoint?.country ?? (chinaIp ? 'CN' : null);
 
-  const siteIp = report?.ip ?? egress?.ipv4 ?? null;
-  const siteCountry = report?.geo.primary.countryCode ?? null;
   const selfEndpoint = egress?.endpoints.find((e) => e.category === 'self') ?? null;
   const siteColo = selfEndpoint?.colo ?? null;
+  const siteIp = selfEndpoint?.ip ?? egress?.ipv4 ?? report?.ip ?? null;
+  const siteCountry =
+    selfEndpoint?.country ??
+    (!isLookup && safeVerdict?.usesDifferentEgress
+      ? null
+      : (report?.geo.primary.countryCode ?? null));
 
   const platformIp = safeVerdict?.seenIp ?? safeVerdict?.targetIp ?? null;
   const platformCountry =

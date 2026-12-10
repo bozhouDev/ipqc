@@ -1655,4 +1655,172 @@ describe('scoring engine unit rules', () => {
     expect(sparseV6.score.insufficientEvidence).toBe(true);
     expect(sparseV6.score.value).toBeNull();
   });
+
+  it('prevents HiNet TWNIC false datacenter and Vodafone DSL false mobile, while tightening subleased_org (IPNetZone) and preserving mobile/pseudo-ISP detection', () => {
+    // 1. HiNet (114.32.20.5) 无 netname 机房词且备注已清洗 SERVER，保持 residential 且高分
+    const hinet = evaluateIpReport({
+      parsed: parseIp('114.32.20.5')!,
+      offline: makeOffline({
+        asn: {
+          asn: 3462,
+          org: 'Chunghwa Telecom Co., Ltd.',
+          country: 'TW',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 5_000_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'TW', region: null, city: 'Taipei', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'TW',
+        registeredCountry: 'TW',
+      }),
+      online: {
+        source: 'Server RDAP',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        registry: {
+          registry: 'apnic',
+          status: 'ok',
+          handle: '114.32.0.0 - 114.32.255.255',
+          name: 'HINET-NET',
+          rawType: 'ASSIGNED NON-PORTABLE',
+          rdapStatus: ['active'],
+          range: { start: '114.32.0.0', end: '114.32.255.255' },
+          directRegistrant: null,
+          curatedMatch: null,
+          keywordTags: { hosting: [], access: ['ADSL', 'RESIDENTIAL'], static: [], sanitizerVersion: 2 },
+          nameHostingKeywords: [],
+          sanitizerVersion: 2,
+          rwhoisHint: false,
+          officialUrl: 'https://wq.apnic.net/static/search.html?query=114.32.20.5',
+        },
+      },
+    });
+    expect(hinet.ipType).toBe('residential');
+    expect(hinet.flags.isDatacenter).toBe(false);
+    expect(hinet.flags.isSubleased).toBe(false);
+    expect(hinet.score.value).toBeGreaterThanOrEqual(96);
+
+    // 2. Vodafone DE 固定宽带 (94.216.10.5) 含 FCrDNS DSL PTR 与 DSL 网段标签 -> 不得误判为 mobile
+    const vodafoneDsl = evaluateIpReport({
+      parsed: parseIp('94.216.10.5')!,
+      offline: makeOffline({
+        asn: {
+          asn: 3209,
+          org: 'Vodafone GmbH',
+          country: 'DE',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 4_000_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'DE', region: null, city: 'Berlin', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'DE',
+        registeredCountry: 'DE',
+      }),
+      ptr: {
+        status: 'found',
+        hostname: 'dslb-094-216-010-005.094.216.pools.vodafone-ip.de',
+        forwardConfirmed: true,
+        ownershipVerified: true,
+        template: 'vodafone_de',
+      },
+      online: {
+        source: 'Server RDAP + Cloudflare DoH PTR',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        registry: {
+          registry: 'ripe',
+          status: 'ok',
+          handle: '94.216.0.0 - 94.216.63.255',
+          name: 'ARCOR-DSL-NET17',
+          rawType: 'ASSIGNED PA',
+          rdapStatus: ['active'],
+          range: { start: '94.216.0.0', end: '94.216.63.255' },
+          directRegistrant: { name: 'Vodafone Deutschland GmbH', handle: 'VD-RIPE', source: 'RIPE RDAP' },
+          curatedMatch: null,
+          keywordTags: { hosting: [], access: ['DSL'], static: [], sanitizerVersion: 2 },
+          nameHostingKeywords: [],
+          sanitizerVersion: 2,
+          rwhoisHint: false,
+          officialUrl: 'https://apps.db.ripe.net/db-web-ui/query?searchtext=94.216.10.5',
+        },
+      },
+    });
+    expect(vodafoneDsl.ipType).toBe('residential');
+    expect(vodafoneDsl.flags.isMobile).toBe(false);
+
+    // 3. Cox + IPNetZone (66.166.32.5) 无宽带 PTR/接入标签 -> 从白名单家宽收紧为 isp_unverified
+    const coxSubleased = evaluateIpReport({
+      parsed: parseIp('66.166.32.5')!,
+      offline: makeOffline({
+        asn: {
+          asn: 22773,
+          org: 'Cox Communications Inc.',
+          country: 'US',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 3_000_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'US', region: null, city: 'Las Vegas', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'US',
+        registeredCountry: 'US',
+      }),
+      online: {
+        source: 'Server RDAP',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        registry: {
+          registry: 'arin',
+          status: 'ok',
+          handle: 'NET-66-166-32-0-1',
+          name: 'GTT-CUSTOMER',
+          rawType: 'REASSIGNED',
+          rdapStatus: ['active'],
+          range: { start: '66.166.32.0', end: '66.166.32.255' },
+          directRegistrant: { name: 'IPNetZone', handle: 'IPNETZONE', source: 'ARIN RDAP' },
+          curatedMatch: { list: 'ip_leasing', entry: 'IPNetZone', source: 'ARIN RDAP' },
+          keywordTags: { hosting: [], access: [], static: [], sanitizerVersion: 2 },
+          nameHostingKeywords: [],
+          sanitizerVersion: 2,
+          rwhoisHint: false,
+          officialUrl: 'https://search.arin.net/rdap/?query=66.166.32.5',
+        },
+      },
+    });
+    expect(coxSubleased.subleaseInfo?.status).toBe('subleased_org');
+    expect(coxSubleased.ipType).toBe('isp_unverified');
+    expect(coxSubleased.ipTypeReasonCode).toBe('isp_unverified');
+
+    // 4. T-Mobile (172.56.110.5) 无固定宽带 PTR/接入词，保持 mobile
+    const tmobile = evaluateIpReport({
+      parsed: parseIp('172.56.110.5')!,
+      offline: makeOffline({
+        asn: {
+          asn: 21928,
+          org: 'T-Mobile USA, Inc.',
+          country: 'US',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 2_000_000,
+          inAsnDrop: false,
+        },
+      }),
+    });
+    expect(tmobile.ipType).toBe('mobile');
+  });
 });

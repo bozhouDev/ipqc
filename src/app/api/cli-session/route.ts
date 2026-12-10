@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { parseIp } from '@/lib/datasets/ip-utils';
-import { ANTHROPIC_DIRECT_CHECK_CMD } from '@/lib/server/ip-service';
+import { parseIp, resolveCliEgressRelation } from '@/lib/datasets/ip-utils';
+import { ANTHROPIC_DIRECT_CHECK_CMD, queryIpReport } from '@/lib/server/ip-service';
 import {
   checkRateLimit,
   extractClientIp,
@@ -34,8 +34,20 @@ function toPublicSession(s: StoredCliSession, siteOrigin: string): CliSession {
     : expired
       ? 'expired'
       : 'waiting';
+  const egressRelation = resolveCliEgressRelation({
+    browserIp: s.browserIp,
+    cliIp: s.cliIp,
+    browserAsn: s.browserAsn,
+    cliAsn: s.cliAsnNumber,
+    browserCountryCode: s.browserCountryCode,
+    cliCountryCode: s.cliCountryCode,
+  });
   const isSameEgress =
-    s.browserIp && s.cliIp ? s.browserIp === s.cliIp : null;
+    egressRelation === 'exact'
+      ? true
+      : egressRelation === 'unknown'
+        ? null
+        : false;
 
   return {
     token: s.token,
@@ -44,14 +56,19 @@ function toPublicSession(s: StoredCliSession, siteOrigin: string): CliSession {
     status,
     browserIp: s.browserIp,
     browserCountry: s.browserCountry,
+    browserAsn: s.browserAsn ?? null,
+    browserCountryCode: s.browserCountryCode ?? null,
     cliIp: s.cliIp,
     cliCountry: s.cliCountry,
     cliAsn: s.cliAsn,
+    cliAsnNumber: s.cliAsnNumber ?? null,
+    cliCountryCode: s.cliCountryCode ?? null,
     cliScore: s.cliScore,
     cliIpType: s.cliIpType,
     cliUserAgent: s.cliUserAgent,
     cliHitAt: s.cliHitAt,
     isSameEgress,
+    egressRelation,
     command: `curl -s "${siteOrigin}/cli?t=${s.token}"`,
     anthropicCommand: ANTHROPIC_DIRECT_CHECK_CMD,
   };
@@ -86,9 +103,16 @@ export async function POST(request: Request) {
   const browserIpParsed = parsedBody?.browserIp
     ? parseIp(parsedBody.browserIp)
     : null;
-  const finalBrowserIp =
-    browserIpParsed?.normalized ??
-    (!extracted.parsed.isPrivate ? extracted.parsed.normalized : extracted.parsed.normalized);
+  const finalBrowserParsed =
+    (browserIpParsed && !browserIpParsed.isPrivate ? browserIpParsed : null) ??
+    (!extracted.parsed.isPrivate ? extracted.parsed : null);
+  const finalBrowserIp = finalBrowserParsed?.normalized ?? null;
+  const offlineBrowserReport = finalBrowserParsed
+    ? await queryIpReport(finalBrowserParsed, { offlineOnly: true })
+    : null;
+  const browserCountryCode =
+    offlineBrowserReport?.geo.primary.countryCode ??
+    (!extracted.parsed.isPrivate ? (extracted.cfCountry ?? null) : null);
 
   const now = Date.now();
   const session: StoredCliSession = {
@@ -96,10 +120,18 @@ export async function POST(request: Request) {
     createdAt: new Date(now).toISOString(),
     expiresAt: now + SESSION_TTL_MS,
     browserIp: finalBrowserIp,
-    browserCountry: parsedBody?.browserCountry ?? extracted.cfCountry ?? null,
+    browserCountry:
+      parsedBody?.browserCountry ??
+      offlineBrowserReport?.geo.primary.countryName ??
+      browserCountryCode ??
+      null,
+    browserAsn: offlineBrowserReport?.asn.asn ?? null,
+    browserCountryCode,
     cliIp: null,
     cliCountry: null,
     cliAsn: null,
+    cliAsnNumber: null,
+    cliCountryCode: null,
     cliScore: null,
     cliIpType: null,
     cliUserAgent: null,

@@ -16,6 +16,7 @@
  *    - 地区规则采用受限排除表取反，诚实标注「不在已知受限地区列表内（参考官方地区快照 YYYY-MM-DD）」，绝不误写「已在官方支持名单中查到」。
  */
 
+import { resolveDnsblZoneRules } from '@/lib/scoring/rules-metadata';
 import {
   PLATFORM_DISCLAIMER,
   PLATFORM_STATUS_LABELS,
@@ -174,11 +175,35 @@ export function classifyNetworkAndEnvRiskReasons(
     if (f.inSpamhausDrop || f.inAsnDrop) {
       elevated.push('出口命中 Spamhaus 高危网段名单');
     }
+    const dnsblResultMap = new Map(
+      (report.dnsblResults ?? [])
+        .filter((r) => r.status === 'listed')
+        .flatMap((r) => [
+          [r.name.toLowerCase(), r] as const,
+          [r.zoneId.toLowerCase(), r] as const,
+        ]),
+    );
+    const hasAiActiveDnsbl = (f.effectiveDnsblHits ?? []).some((hitName) => {
+      const matchedResult = dnsblResultMap.get(hitName.trim().toLowerCase());
+      const codes =
+        matchedResult &&
+        Array.isArray(matchedResult.codes) &&
+        matchedResult.codes.length > 0
+          ? matchedResult.codes
+          : matchedResult?.code
+            ? [matchedResult.code]
+            : undefined;
+      return resolveDnsblZoneRules(
+        matchedResult?.zoneId || hitName,
+        codes,
+      ).includeInAiActiveBlacklist;
+    });
     if (
-      f.ipsumHits >= 3 ||
+      f.ipsumHits >= 1 ||
       f.inBitwire ||
       f.isBotProxy ||
-      (f.effectiveDnsblHits?.length ?? 0) > 0
+      hasAiActiveDnsbl ||
+      (f.isAbuser && !f.inSpamhausDrop && !f.inAsnDrop)
     ) {
       elevated.push(
         f.blacklistSummary
@@ -186,11 +211,15 @@ export function classifyNetworkAndEnvRiskReasons(
           : '出口命中公开恶意黑名单',
       );
     }
-    if (f.isVpn) {
+    if (f.isWarp && !f.isRelay) {
+      elevated.push('识别为 Cloudflare WARP 共享隧道出口');
+    } else if (f.isVpn && !f.isRelay) {
       elevated.push(
         f.vpnProvider ? `识别为商业 VPN 出口（${f.vpnProvider}）` : '识别为商业 VPN 出口',
       );
-    } else if (f.isProxy) {
+    } else if (f.isResidentialProxy && !f.isRelay) {
+      elevated.push('识别为商业住宅代理池出口');
+    } else if ((f.isProxy || f.isBot) && !f.isRelay) {
       elevated.push('识别为代理/中继节点');
     }
     if (

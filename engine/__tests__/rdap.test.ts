@@ -212,4 +212,176 @@ describe('engine RDAP penetrator & sanitizer', () => {
     expect(res?.curatedMatch?.list).toBe('cloud_hosting');
     expect(res?.curatedMatch?.entry).toBe('Oxylabs');
   });
+
+  it('filters TWNIC whois server boilerplate & negations in remarks while preserving structured netname keywords and sanitizerVersion=2', () => {
+    const hinet = sanitizeRdapPayloadForEngine(
+      {
+        handle: '114.32.0.0 - 114.32.255.255',
+        name: 'HINET-NET',
+        objectClassName: 'ip network',
+        startAddress: '114.32.0.0',
+        endAddress: '114.32.255.255',
+        remarks: [
+          {
+            description: [
+              'Residential ADSL/FTTB',
+              'This information has been partially mirrored by APNIC from',
+              'TWNIC. To obtain more specific information, please use the',
+              'TWNIC whois server at whois.twnic.net.',
+              'Policy: not for hosting or commercial proxy',
+            ],
+          },
+        ],
+      },
+      { ip: '114.32.20.5', initialRegistry: 'apnic' },
+    );
+    expect(hinet?.sanitizerVersion).toBe(2);
+    expect(hinet?.keywordTags.hosting).toEqual([]);
+    expect(hinet?.nameHostingKeywords).toEqual([]);
+    expect(hinet?.keywordTags.access).toEqual(expect.arrayContaining(['ADSL', 'RESIDENTIAL']));
+
+    const dc = sanitizeRdapPayloadForEngine(
+      {
+        handle: 'NET-5-9-0-0',
+        name: 'HETZNER-DEDICATED-SERVERS',
+        startAddress: '5.9.0.0',
+        endAddress: '5.9.255.255',
+      },
+      { ip: '5.9.1.1', initialRegistry: 'ripe' },
+    );
+    expect(dc?.nameHostingKeywords).toEqual(expect.arrayContaining(['DEDICATED']));
+    expect(dc?.keywordTags.hosting).toEqual(expect.arrayContaining(['DEDICATED', 'SERVERS']));
+  });
+
+  it('falls back to ARIN on fast 404 from AFRINIC (154.17.18.5), splits mismatched concurrent /24 sub-allocations, and invalidates v1 caches', async () => {
+    const storage = new EngineStorage('');
+    const requestedUrls: string[] = [];
+
+    const fallbackFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('rdap.afrinic.net')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url.includes('rdap.arin.net/registry/ip/154.17.18.5')) {
+        return new Response(
+          JSON.stringify({
+            handle: 'NET-154-17-18-0-1',
+            name: 'DMIT-CUSTOMER-US-CA-90012',
+            objectClassName: 'ip network',
+            type: 'ASSIGNMENT',
+            startAddress: '154.17.18.0',
+            endAddress: '154.17.18.255',
+            entities: [
+              {
+                roles: ['registrant'],
+                vcardArray: [
+                  'vcard',
+                  [
+                    ['kind', {}, 'text', 'org'],
+                    ['fn', {}, 'text', 'Private Customer'],
+                  ],
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const dmit = await lookupServerRdap(parseIp('154.17.18.5')!, storage, {
+      fetchImpl: fallbackFetch,
+      timeoutMs: 2200,
+    });
+    expect(dmit.status).toBe('ok');
+    expect(dmit.registry).toBe('arin');
+    expect(dmit.name).toBe('DMIT-CUSTOMER-US-CA-90012');
+    expect(dmit.officialUrl).toBe('https://search.arin.net/rdap/?query=154.17.18.5');
+    expect(requestedUrls.some((u) => u.includes('rdap.afrinic.net'))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes('rdap.arin.net'))).toBe(true);
+
+    // 验证同 /24 内两个并发查询落入不同子前缀时绝不串用同一对象
+    let splitFetchCalls = 0;
+    const splitFetch = vi.fn<typeof fetch>(async (input) => {
+      splitFetchCalls += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      const url = String(input);
+      if (url.endsWith('/ip/66.166.33.5')) {
+        return new Response(
+          JSON.stringify({
+            handle: 'NET-LOWER-HALF',
+            name: 'LOWER-HALF',
+            startAddress: '66.166.33.0',
+            endAddress: '66.166.33.127',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          handle: 'NET-UPPER-HALF',
+          name: 'UPPER-HALF',
+          startAddress: '66.166.33.128',
+          endAddress: '66.166.33.255',
+        }),
+        { status: 200 },
+      );
+    });
+
+    const [lowRes, highRes] = await Promise.all([
+      lookupServerRdap(parseIp('66.166.33.5')!, storage, { fetchImpl: splitFetch }),
+      lookupServerRdap(parseIp('66.166.33.200')!, storage, { fetchImpl: splitFetch }),
+    ]);
+    expect(lowRes.status).toBe('ok');
+    expect(highRes.status).toBe('ok');
+    expect(lowRes.handle).toBe('NET-LOWER-HALF');
+    expect(highRes.handle).toBe('NET-UPPER-HALF');
+    expect(splitFetchCalls).toBe(2);
+
+    // 验证旧 sanitizerVersion=1 缓存会被自动淘汰刷新
+    await storage.setRdapObject({
+      handle: 'OLD-HINET-V1',
+      registry: 'apnic',
+      start_addr: '114.33.0.0',
+      end_addr: '114.33.255.255',
+      name: 'HINET-NET',
+      raw_type: 'ASSIGNED NON-PORTABLE',
+      rdap_status: ['active'],
+      direct_registrant: null,
+      curated_match: null,
+      keyword_tags: { hosting: ['SERVER'], access: ['ADSL'], static: [] },
+      rwhois_hint: false,
+      fetched_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    await storage.setRdapSubnetLookup({
+      subnet_key: 'v4:114.33.20.0/24',
+      handle: 'OLD-HINET-V1',
+      status: 'ok',
+      reason: null,
+      registry: 'apnic',
+      queried_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    const refreshFetch = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({
+          handle: 'FRESH-HINET-V2',
+          name: 'HINET-NET',
+          startAddress: '114.33.0.0',
+          endAddress: '114.33.255.255',
+          remarks: [{ description: ['TWNIC whois server at whois.twnic.net. Residential ADSL'] }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const refreshed = await lookupServerRdap(parseIp('114.33.20.5')!, storage, {
+      fetchImpl: refreshFetch,
+    });
+    expect(refreshFetch).toHaveBeenCalledTimes(1);
+    expect(refreshed.handle).toBe('FRESH-HINET-V2');
+    expect(refreshed.keywordTags.hosting).toEqual([]);
+  });
 });

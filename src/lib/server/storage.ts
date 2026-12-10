@@ -83,6 +83,7 @@ export interface IpRiskCacheRecord {
   dnsblStats?: DnsblSummaryStats;
   danTorexitFetchedAt?: string;
   registry?: RegistryLookupResult | null;
+  registryRefreshedVersion?: number;
   externalConsensus?: CachedExternalConsensusInfo | null;
   asnTraffic?: CachedAsnTrafficInfo | null;
   exposedServices?: CachedExposedServicesInfo | null;
@@ -123,9 +124,13 @@ export interface StoredCliSession {
   expiresAt: number;
   browserIp: string | null;
   browserCountry: string | null;
+  browserAsn?: number | null;
+  browserCountryCode?: string | null;
   cliIp: string | null;
   cliCountry: string | null;
   cliAsn: string | null;
+  cliAsnNumber?: number | null;
+  cliCountryCode?: string | null;
   cliScore: number | null;
   cliIpType: string | null;
   cliUserAgent: string | null;

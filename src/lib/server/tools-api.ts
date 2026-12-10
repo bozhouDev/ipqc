@@ -373,6 +373,7 @@ export async function handleToolRequest(
       isPrivate: report.isPrivate,
       asn: { asn: report.asn.asn, org: report.asn.org },
       flags: report.flags,
+      subleaseStatus: report.subleaseInfo?.status ?? null,
       ptr: report.ptr,
       neighborPtr,
       ...(reportRegistry ? { registry: reportRegistry } : {}),

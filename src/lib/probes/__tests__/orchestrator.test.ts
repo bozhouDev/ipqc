@@ -7,7 +7,7 @@ import type {
 } from '@/types/ipqc';
 import type { BrowserEnvironmentSnapshot } from '../environment';
 import { loadHistory, type StorageLike } from '../history';
-import { createScanOrchestrator } from '../orchestrator';
+import { createScanOrchestrator, resolveEffectivePlatformIpReport } from '../orchestrator';
 import { readPlatformStability } from '../platform-history';
 import { wrapDnsProbeResult } from '../dns';
 import { wrapWebRtcProbeResult } from '../webrtc';
@@ -1814,5 +1814,200 @@ describe('orchestrator', () => {
     const history = loadHistory(storage);
     expect(history).toHaveLength(1);
     expect(history[0].ip).toBe('73.158.20.5');
+  });
+
+  it('exposes extraEgressReports with ?offline=1, feeds secondary dirty API exit to aiAssessments.claude, and updates dual-stack CLI linkage live', async () => {
+    const storage = createMemoryStorage();
+    const fetchedUrls: string[] = [];
+
+    const mainRep = makeIpReport({
+      ip: '73.158.20.5',
+      ipType: 'residential',
+      ipTypeLabel: '住宅家宽',
+      score: {
+        value: 100,
+        grade: 'extremely_clean',
+        label: '极度纯净',
+        verdict: '干净',
+        insufficientEvidence: false,
+        evidenceCount: 5,
+        baseScore: 100,
+        appliedCap: null,
+        breakdown: [],
+        modelVersion: 'v1.6',
+      },
+      flags: {
+        ...makeIpReport().flags,
+        isDatacenter: false,
+        cloudProvider: null,
+      },
+    });
+
+    const claudeWebRep = makeIpReport({
+      ip: '8.8.8.8',
+      ipType: 'residential',
+      ipTypeLabel: '住宅家宽',
+      score: { ...mainRep.score, value: 98 },
+      flags: { ...mainRep.flags },
+    });
+
+    const claudeApiDirtyRep = makeIpReport({
+      ip: '45.76.9.9',
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      score: { ...mainRep.score, value: 30, grade: 'high_risk', label: '高风险' },
+      flags: {
+        ...mainRep.flags,
+        isDatacenter: true,
+        isProxy: true,
+        isAbuser: true,
+        blacklistSummary: '命中代理黑名单',
+      },
+    });
+
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      fetchedUrls.push(url);
+      if (url.includes('/api/whoami')) {
+        const w: WhoamiResponse = {
+          ip: '73.158.20.5',
+          version: 4,
+          isPrivate: false,
+          cfCountry: 'US',
+          cfColo: 'SJC',
+          detectedVia: 'cf-connecting-ip',
+          timestamp: '2026-12-10T01:00:00Z',
+        };
+        return new Response(JSON.stringify(w), { status: 200 });
+      }
+      if (url.includes('/api/ip/73.158.20.5')) {
+        return new Response(JSON.stringify(mainRep), { status: 200 });
+      }
+      if (url.includes('/api/ip/8.8.8.8')) {
+        return new Response(JSON.stringify(claudeWebRep), { status: 200 });
+      }
+      if (url.includes('/api/ip/45.76.9.9')) {
+        return new Response(JSON.stringify(claudeApiDirtyRep), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const orch = createScanOrchestrator({
+      storage,
+      fetchImpl,
+      collectEnvironmentSnapshot: async () => cnBrowserSnapshot,
+      collectBrowserSignals: async () => normalBrowserSignals,
+      probeRunners: {
+        fastPublicIpv4: async () => null,
+        egress: async () => ({
+          probe: evaluateEgressEndpoints([
+            {
+              id: 'ipv4',
+              label: '国际 IPv4 出口',
+              category: 'ipv4',
+              ip: '73.158.20.5',
+              country: 'US',
+              reachable: true,
+              echoesIp: true,
+              status: 'ok',
+              latencyMs: 10,
+              source: 'site',
+            },
+          ]),
+          traces: { claude: null, chatgpt: null, cloudflare: null },
+          domesticDirectIpv6: null,
+        }),
+        webrtc: async () =>
+          wrapWebRtcProbeResult({
+            status: 'ok',
+            leakedIps: [],
+            globalStunIps: ['73.158.20.5'],
+            chinaStunIps: [],
+            hasDomesticLeak: false,
+            hasMdnsOnly: false,
+            candidates: [],
+            conclusion: '正常',
+            evidence: '一致',
+            latencyMs: 10,
+          }),
+        dns: async () =>
+          wrapDnsProbeResult({
+            status: 'ok',
+            beta: false,
+            resolvers: [{ ip: '1.1.1.1', country: 'US', isp: 'Cloudflare', source: 'fastly' }],
+            hasLeak: false,
+            conclusion: '正常',
+            evidence: '正常',
+            latencyMs: 10,
+            source: 'fastly',
+          }),
+        claude: async () => ({
+          traceIp: '8.8.8.8',
+          traceCountry: 'US',
+          traceReachable: true,
+          apiHttpStatus: 401,
+          apiBodySnippet: '{}',
+          apiError: null,
+          latencyMs: 10,
+          apiTrace: {
+            reachable: true,
+            ip: '45.76.9.9',
+            country: 'US',
+            colo: 'SJC',
+            httpStatus: 200,
+            latencyMs: 15,
+            error: null,
+          },
+        }),
+        chatgpt: async () => ({
+          traceIp: '73.158.20.5',
+          traceCountry: 'US',
+          traceReachable: true,
+          apiHttpStatus: 200,
+          cookieConsentRequired: false,
+          unsupportedCountryFlag: false,
+          apiBodySnippet: '{}',
+          apiError: null,
+          latencyMs: 10,
+        }),
+        gemini: async () => ({
+          seenIp: '73.158.20.5',
+          seenCountry: 'US',
+          apiHttpStatus: 400,
+          apiKeyInvalidSeen: true,
+          locationUnsupportedSeen: false,
+          apiBodySnippet: 'API_KEY_INVALID',
+          apiError: null,
+          latencyMs: 10,
+        }),
+      },
+    });
+
+    const finalState = await orch.startSelfScan({ skipAi: false, egressProfile: 'ai' });
+    // 跨出口与次级 api.anthropic.com 均使用轻量 ?offline=1 请求，避免放大外部免费源配额
+    expect(fetchedUrls.some((u) => u.includes('/api/ip/8.8.8.8?offline=1'))).toBe(true);
+    expect(fetchedUrls.some((u) => u.includes('/api/ip/45.76.9.9?offline=1'))).toBe(true);
+    expect(finalState.extraEgressReports?.['8.8.8.8']?.ip).toBe('8.8.8.8');
+    expect(finalState.extraEgressReports?.['45.76.9.9']?.ip).toBe('45.76.9.9');
+
+    const resolvedClaude = resolveEffectivePlatformIpReport(
+      finalState.platforms.claude,
+      finalState.ipReport,
+      finalState.extraEgressReports,
+    );
+    expect(resolvedClaude?.ip).toBe('8.8.8.8');
+    expect(
+      finalState.aiAssessments?.claude?.factors.some((f) => f.id === 'secondary_api_ip_risk'),
+    ).toBe(true);
+
+    const updated = orch.updateCliLinkage('claude', {
+      status: 'mismatch',
+      browserIp: '8.8.8.8',
+      cliIp: '2606:4700::1',
+      egressRelation: 'dual_stack_same_asn',
+    });
+    expect(
+      updated.aiAssessments?.claude?.factors.some((f) => f.id === 'cli_dual_stack_same_asn'),
+    ).toBe(true);
   });
 });

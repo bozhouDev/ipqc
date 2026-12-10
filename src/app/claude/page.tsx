@@ -11,7 +11,7 @@ import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput, isValidIpInput } from '@/components/ui/theme-tokens';
 
 interface ClaudePageProps {
-  searchParams: Promise<{ ip?: string | string[] }>;
+  searchParams: Promise<{ ip?: string | string[]; rejected?: string | string[] }>;
 }
 
 export async function generateMetadata({
@@ -20,12 +20,13 @@ export async function generateMetadata({
   const params = await searchParams;
   const rawIp = Array.isArray(params.ip) ? params.ip[0] : params.ip;
   const trimmedRawIp = rawIp?.trim() ?? '';
+  const hasRejectedFlag = Boolean(params.rejected);
   const verifiedPureIp =
     trimmedRawIp && isValidIpInput(trimmedRawIp)
       ? (extractIpFromUserInput(trimmedRawIp)?.ip ?? null)
       : null;
 
-  if (verifiedPureIp || trimmedRawIp) {
+  if (verifiedPureIp || trimmedRawIp || hasRejectedFlag) {
     return {
       title: {
         absolute: 'Claude IP 检测 - Claude AI IP 纯净度与封号风险排查 | IPQC',
@@ -170,12 +171,14 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
   const params = await searchParams;
   const rawIp = Array.isArray(params.ip) ? params.ip[0] : params.ip;
   const trimmedRawIp = rawIp?.trim() ?? '';
+  const hasRejectedFlag = Boolean(params.rejected);
   const verifiedRejectedIp =
     trimmedRawIp && isValidIpInput(trimmedRawIp)
       ? (extractIpFromUserInput(trimmedRawIp)?.ip ?? null)
       : null;
   // 绝不把非纯 IP 参数（含节点 URI 凭据/备注）写入 SSR HTML 属性
-  const rejectedLookupIp = verifiedRejectedIp ?? (trimmedRawIp ? 'unsupported' : null);
+  const rejectedLookupIp =
+    verifiedRejectedIp ?? (trimmedRawIp || hasRejectedFlag ? 'unsupported' : null);
 
   return (
     <PageShell>

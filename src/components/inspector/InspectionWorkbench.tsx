@@ -63,7 +63,14 @@ import type { ExtendedFullScanState, ExtendedIpReport } from '@/lib/probes/orche
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { extractConciseScoreTags } from '@/lib/scoring/engine';
 import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
-import type { FeedbackPlatform, FullScanState, IpReport, PlatformId } from '@/types/ipqc';
+import type {
+  AiPlatformKey,
+  CliLinkageFeedback,
+  FeedbackPlatform,
+  FullScanState,
+  IpReport,
+  PlatformId,
+} from '@/types/ipqc';
 
 export interface DedicatedRenderContext {
   state: FullScanState;
@@ -83,6 +90,8 @@ export interface DedicatedRenderContext {
   onInspectScore: () => void;
   onOpenCliModal: () => void;
   onRetest: () => void;
+  onUpdateCliLinkage?: (platform: AiPlatformKey, feedback: CliLinkageFeedback) => void;
+  onClearPlatformStability?: (platform?: AiPlatformKey) => void;
 }
 
 interface InspectionWorkbenchProps {
@@ -146,7 +155,16 @@ export function InspectionWorkbench({
     [focusPlatform],
   );
 
-  const { state, history, revisitMetrics, startSelfScan, lookupIp, rescan } = useIpqcScan({
+  const {
+    state,
+    history,
+    revisitMetrics,
+    startSelfScan,
+    lookupIp,
+    rescan,
+    updateCliLinkage,
+    clearPlatformStability,
+  } = useIpqcScan({
     initialLookupIp,
     autoStart: true,
     scanOptions,
@@ -1583,6 +1601,8 @@ export function InspectionWorkbench({
                   onInspectScore: scrollToScoreLedger,
                   onOpenCliModal: openCliModal,
                   onRetest: handleRetest,
+                  onUpdateCliLinkage: updateCliLinkage,
+                  onClearPlatformStability: clearPlatformStability,
                 })}
                 {!dedicatedRendersExport ? (
                   <div className="mt-4">
@@ -2351,6 +2371,13 @@ export function InspectionWorkbench({
                   maskIp={maskIp}
                   variant="modal"
                   autoStart
+                  onLinkageResult={
+                    focusPlatform
+                      ? (feedback) => {
+                          updateCliLinkage(focusPlatform, feedback);
+                        }
+                      : undefined
+                  }
                 />
               </div>
             </motion.div>

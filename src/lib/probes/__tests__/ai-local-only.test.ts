@@ -92,5 +92,16 @@ describe('AI platform detection local-only enforcement', () => {
       expect(meta.description).not.toContain('129.250.35.250');
       expect(meta.description).toContain('仅支持本机出口实测');
     }
+
+    // 带 ?rejected=1 参数的 AI 页面同样必须返回 noindex, follow 且渲染拒绝提示
+    const [claudeRejMeta, chatgptRejMeta, geminiRejMeta] = await Promise.all([
+      generateClaudeMetadata({ searchParams: Promise.resolve({ rejected: '1' }) }),
+      generateChatGptMetadata({ searchParams: Promise.resolve({ rejected: '1' }) }),
+      generateGeminiMetadata({ searchParams: Promise.resolve({ rejected: '1' }) }),
+    ]);
+    for (const meta of [claudeRejMeta, chatgptRejMeta, geminiRejMeta]) {
+      expect(meta.robots).toEqual({ index: false, follow: true });
+      expect(meta.description).toContain('仅支持本机出口实测');
+    }
   });
 });

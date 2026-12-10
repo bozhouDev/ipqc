@@ -774,6 +774,13 @@ export interface LanguageAlignmentResult {
   recommendation: string | null;
 }
 
+export interface WebGpuBasicInfo {
+  supported: boolean;
+  vendor: string | null;
+  architecture: string | null;
+  isFallbackAdapter: boolean | null;
+}
+
 export interface BrowserAuthenticitySignals {
   geolocationPermission: 'denied' | 'prompt' | 'granted' | 'unsupported';
   webdriver: boolean;
@@ -788,6 +795,9 @@ export interface BrowserAuthenticitySignals {
   webglRenderer: string | null;
   canvasHash: string | null;
   webglHash: string | null;
+  canvasConsistent?: boolean | null;
+  audioConsistent?: boolean | null;
+  webgpuInfo?: WebGpuBasicInfo | null;
 }
 
 export interface PlatformExitRecord {
@@ -810,10 +820,17 @@ export interface PlatformStabilitySummary {
   summary: string;
 }
 
+export type CliEgressRelation =
+  | 'exact'
+  | 'dual_stack_same_asn'
+  | 'different'
+  | 'unknown';
+
 export interface CliLinkageFeedback {
   status: 'idle' | 'matched' | 'mismatch';
   browserIp: string | null;
   cliIp: string | null;
+  egressRelation?: CliEgressRelation;
   checkedAt?: number;
 }
 
@@ -923,14 +940,19 @@ export interface CliSession {
   status: CliSessionStatus;
   browserIp: string | null;
   browserCountry?: string | null;
+  browserAsn?: number | null;
+  browserCountryCode?: string | null;
   cliIp: string | null;
   cliCountry?: string | null;
   cliAsn?: string | null;
+  cliAsnNumber?: number | null;
+  cliCountryCode?: string | null;
   cliScore?: number | null;
   cliIpType?: string | null;
   cliUserAgent?: string | null;
   cliHitAt?: string | null;
   isSameEgress: boolean | null;
+  egressRelation?: CliEgressRelation;
   /** 访问本站终端对比的 curl 命令 */
   command: string;
   /** 在本机直接透明探测 api.anthropic.com 状态码的命令（绝不使用 curl | bash） */
@@ -1042,6 +1064,8 @@ export interface FullScanState {
   aiAssessments?: Partial<Record<AiPlatformKey, AiEnvironmentAssessment>>;
   /** 分平台 7 日本地出口 IP 稳定性摘要 */
   platformStability?: Partial<Record<AiPlatformKey, PlatformStabilitySummary>>;
+  /** 跨平台独立出口 IP 轻量核验缓存（以规范化 IP 为键，供 UI 与评估复用） */
+  extraEgressReports?: Record<string, IpReport | null>;
   startedAt: string | null;
   completedAt: string | null;
   error?: string | null;
@@ -1082,6 +1106,8 @@ export interface RegistryKeywordTags {
   hosting: string[];
   access: string[];
   static: string[];
+  /** RDAP 关键词清洗版本（用于平滑淘汰旧脏缓存） */
+  sanitizerVersion?: number;
 }
 
 export interface RegistryLookupResult {
@@ -1097,6 +1123,10 @@ export interface RegistryLookupResult {
   directRegistrant: RegistryDirectRegistrant | null;
   curatedMatch: RegistryCuratedMatch | null;
   keywordTags: RegistryKeywordTags;
+  /** 仅从结构化网段名（payload.name）命中的受控机房词 */
+  nameHostingKeywords?: string[];
+  /** 解析器清洗版本号 */
+  sanitizerVersion?: number;
   rwhoisHint: boolean;
   officialUrl: string;
   reason?: string;

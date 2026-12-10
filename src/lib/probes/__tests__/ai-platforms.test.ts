@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getPlatformDisplayLabel } from '@/components/ui/theme-tokens';
 import { PLATFORM_DISCLAIMER, PLATFORM_STATUS_LABELS, type IpReport } from '@/types/ipqc';
 import {
+  classifyNetworkAndEnvRiskReasons,
   evaluateChatGptVerdict,
   evaluateClaudeVerdict,
   evaluateGeminiVerdict,
@@ -658,5 +659,51 @@ describe('ai-platforms', () => {
     );
     expect(liveClaude.displayLabel).toBe('接口已连通 · 骨干出口');
     expect(liveClaude.displayLabel).not.toContain('机房');
+  });
+
+  it('syncs classifyNetworkAndEnvRiskReasons with resolveDnsblZoneRules and WARP/residential proxy/abuser flags', () => {
+    const pblOnly = classifyNetworkAndEnvRiskReasons({
+      ipReport: makeReport({
+        flags: {
+          ...makeReport().flags,
+          isAbuser: false,
+          effectiveDnsblHits: ['Spamhaus ZEN'],
+        },
+        dnsblResults: [
+          {
+            zoneId: 'spamhaus_zen',
+            name: 'Spamhaus ZEN',
+            category: 'policy_info',
+            status: 'listed',
+            code: '127.0.0.10',
+            codes: ['127.0.0.10'],
+          },
+        ],
+      }),
+    });
+    expect(pblOnly.elevated).toEqual([]);
+
+    const warpReport = classifyNetworkAndEnvRiskReasons({
+      ipReport: makeReport({
+        flags: {
+          ...makeReport().flags,
+          isWarp: true,
+          isAbuser: true,
+          ipsumHits: 1,
+        },
+      }),
+    });
+    expect(warpReport.elevated.some((msg) => msg.includes('WARP'))).toBe(true);
+    expect(warpReport.elevated.some((msg) => msg.includes('黑名单'))).toBe(true);
+
+    const resProxyReport = classifyNetworkAndEnvRiskReasons({
+      ipReport: makeReport({
+        flags: {
+          ...makeReport().flags,
+          isResidentialProxy: true,
+        },
+      }),
+    });
+    expect(resProxyReport.elevated.some((msg) => msg.includes('住宅代理'))).toBe(true);
   });
 });

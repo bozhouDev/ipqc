@@ -15,7 +15,7 @@
  */
 
 import { KNOWN_ASNS } from '@/lib/datasets/asn-classify';
-import { countryCodeToZh } from '@/lib/datasets/ip-utils';
+import { countryCodeToZh, parseIp } from '@/lib/datasets/ip-utils';
 import {
   getGeminiListSupport,
   isCountrySupportedForPlatform,
@@ -25,6 +25,7 @@ import {
   AI_RISK_PLATFORM_WEIGHTS,
   resolveAiRiskTier,
   type PenaltyRule,
+  type PlatformRiskWeights,
 } from '@/lib/scoring/ai-risk-rules';
 import { resolveDnsblZoneRules } from '@/lib/scoring/rules-metadata';
 import type {
@@ -51,6 +52,7 @@ export interface AiRiskEvaluationInput {
   platform: AiPlatformKey;
   mode: 'self' | 'lookup';
   ipReport?: IpReport | null;
+  secondaryIpReports?: IpReport[];
   verdict?: PlatformVerdict | null;
   egress?: EgressReport | ProbeResult<EgressReport> | null;
   webrtc?: WebRtcReport | ProbeResult<WebRtcReport> | null;
@@ -99,6 +101,118 @@ function detectDirtyVps(report: IpReport): boolean {
   return false;
 }
 
+function canonicalAiIp(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return parseIp(trimmed)?.normalized ?? trimmed.toLowerCase();
+}
+
+function hasAiActiveDnsblForReport(report: IpReport): boolean {
+  const hits = report.flags.effectiveDnsblHits ?? [];
+  if (hits.length === 0) return false;
+  const dnsblResultMap = new Map(
+    (report.dnsblResults ?? [])
+      .filter((r) => r.status === 'listed')
+      .flatMap((r) => [
+        [r.name.toLowerCase(), r] as const,
+        [r.zoneId.toLowerCase(), r] as const,
+      ]),
+  );
+  return hits.some((hitName) => {
+    const matchedResult = dnsblResultMap.get(hitName.trim().toLowerCase());
+    const codes =
+      matchedResult && Array.isArray(matchedResult.codes) && matchedResult.codes.length > 0
+        ? matchedResult.codes
+        : matchedResult?.code
+          ? [matchedResult.code]
+          : undefined;
+    return resolveDnsblZoneRules(
+      matchedResult?.zoneId || hitName,
+      codes,
+    ).includeInAiActiveBlacklist;
+  });
+}
+
+function classifySecondaryIpRisk(
+  sec: IpReport,
+  w: PlatformRiskWeights,
+): {
+  ip: string;
+  rule: PenaltyRule;
+  label: string;
+  detail: string;
+} | null {
+  const sf = sec.flags;
+  const candidates: Array<{ rule: PenaltyRule; label: string; detail: string }> = [];
+  if (sf.isTor) {
+    candidates.push({
+      rule: w.torExit,
+      label: `API/子域名独立出口（${sec.ip}）命中 Tor 出口节点`,
+      detail: '同平台子域名经由公开 Tor 出口发出请求，极易触发拦截与最高强度风控。',
+    });
+  }
+  if (sf.inSpamhausDrop || sf.inAsnDrop) {
+    candidates.push({
+      rule: w.spamhausDrop,
+      label: `API/子域名独立出口（${sec.ip}）命中 Spamhaus DROP`,
+      detail: '同平台子域名独立出口所属地址或 ASN 命中 Spamhaus DROP 高危名单。',
+    });
+  }
+  if (
+    sf.ipsumHits >= 3 ||
+    sf.inBitwire ||
+    hasAiActiveDnsblForReport(sec) ||
+    (sf.isAbuser && !sf.inSpamhausDrop && !sf.inAsnDrop)
+  ) {
+    candidates.push({
+      rule: w.blacklistActive,
+      label: `API/子域名独立出口（${sec.ip}）命中活跃黑名单`,
+      detail: `同平台子域名独立出口（${sec.ip}）命中高置信黑名单（${sf.blacklistSummary || '公开滥用名单'}）。`,
+    });
+  }
+  if ((sf.isVpn || sf.isBotProxy || sf.isProxy || sf.isBot || sf.isWarp || sf.isResidentialProxy) && !sf.isRelay) {
+    candidates.push({
+      rule: w.vpnOrBotProxy,
+      label: `API/子域名独立出口（${sec.ip}）属于代理/VPN 共享出口`,
+      detail: `同平台子域名独立出口（${sec.ip}）属于商业 VPN/代理共享网段，会话风险将连带上升。`,
+    });
+  }
+  const isSubleasedHosting =
+    sec.subleaseInfo?.status === 'subleased_hosting' ||
+    (sf.isSubleased && sec.subleaseInfo?.status !== 'subleased_org');
+  if (isSubleasedHosting) {
+    candidates.push({
+      rule: {
+        delta: Math.min(w.datacenterClean.delta, -14),
+        cap: Math.min(w.datacenterClean.cap ?? 75, 75),
+      },
+      label: `API/子域名独立出口（${sec.ip}）属于运营商外租托管段`,
+      detail: `同平台子域名独立出口（${sec.ip}）被识别为运营商子段外租托管。`,
+    });
+  } else if (detectDirtyVps(sec)) {
+    candidates.push({
+      rule: w.dirtyVps,
+      label: `API/子域名独立出口（${sec.ip}）属于公共 VPS 机房段`,
+      detail: `同平台子域名独立出口（${sec.ip}）属于公共 VPS 机房托管段。`,
+    });
+  } else if ((sec.ipType === 'datacenter' || sf.isDatacenter) && !sf.isRelay) {
+    candidates.push({
+      rule: w.datacenterClean,
+      label: `API/子域名独立出口（${sec.ip}）属于数据中心机房段`,
+      detail: `同平台子域名独立出口（${sec.ip}）归属于数据中心机房段。`,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    const capDiff = (a.rule.cap ?? 100) - (b.rule.cap ?? 100);
+    if (capDiff !== 0) return capDiff;
+    return Math.abs(b.rule.delta) - Math.abs(a.rule.delta);
+  });
+  return { ip: sec.ip, ...candidates[0] };
+}
+
 function severityRank(severity: PrioritySuggestion['severity']): number {
   if (severity === 'critical') return 0;
   if (severity === 'high') return 1;
@@ -128,21 +242,31 @@ export function evaluateAiEnvironmentRisk(
   const envData = unwrapProbeData(input.environment);
   const browserSignals: BrowserAuthenticitySignals | null = input.browserSignals ?? null;
 
-  // 跨出口归因隔离：平台走了独立出口且尚未核实其信誉时，绝不套用主站 ipReport
+  // 跨出口归因隔离：平台走了独立出口且尚未核实其信誉或报告 IP 不匹配时，绝不套用主站 ipReport
   const verdictTargetIp = verdict?.targetIp ?? verdict?.seenIp ?? null;
+  const targetCanonical = canonicalAiIp(verdictTargetIp);
+  const inputReportCanonical = canonicalAiIp(input.ipReport?.ip);
+  const isMismatchedReport = Boolean(
+    targetCanonical && inputReportCanonical && targetCanonical !== inputReportCanonical,
+  );
   const usesDifferentUnverified = Boolean(
-    verdict?.usesDifferentEgress &&
+    (verdict?.usesDifferentEgress &&
       !verdict.egressReputationVerified &&
-      (!input.ipReport || (verdictTargetIp && input.ipReport.ip !== verdictTargetIp)),
+      (!input.ipReport || isMismatchedReport)) ||
+      (verdict?.usesDifferentEgress && isMismatchedReport),
   );
   const effectiveIpReport = usesDifferentUnverified ? null : (input.ipReport ?? null);
   const evaluatedIp =
-    verdictTargetIp ?? effectiveIpReport?.ip ?? input.ipReport?.ip ?? null;
+    verdictTargetIp ??
+    effectiveIpReport?.ip ??
+    (verdict?.usesDifferentEgress ? null : (input.ipReport?.ip ?? null));
 
   const exitCountry =
     normalizeCountry(verdict?.seenCountry) ??
     normalizeCountry(effectiveIpReport?.geo.primary.countryCode) ??
-    normalizeCountry(input.ipReport?.geo.primary.countryCode);
+    (verdict?.usesDifferentEgress
+      ? null
+      : normalizeCountry(input.ipReport?.geo.primary.countryCode));
 
   const factors: AiRiskFactor[] = [];
   const caps: Array<{ cap: number; reason: string }> = [];
@@ -447,27 +571,7 @@ export function evaluateAiEnvironmentRisk(
       ipIssues.push('Spamhaus DROP');
     }
 
-    const dnsblResultMap = new Map(
-      (effectiveIpReport.dnsblResults ?? [])
-        .filter((r) => r.status === 'listed')
-        .flatMap((r) => [
-          [r.name.toLowerCase(), r] as const,
-          [r.zoneId.toLowerCase(), r] as const,
-        ]),
-    );
-    const hasAiActiveDnsbl = (f.effectiveDnsblHits ?? []).some((hitName) => {
-      const matchedResult = dnsblResultMap.get(hitName.trim().toLowerCase());
-      const codes =
-        matchedResult && Array.isArray(matchedResult.codes) && matchedResult.codes.length > 0
-          ? matchedResult.codes
-          : matchedResult?.code
-            ? [matchedResult.code]
-            : undefined;
-      return resolveDnsblZoneRules(
-        matchedResult?.zoneId || hitName,
-        codes,
-      ).includeInAiActiveBlacklist;
-    });
+    const hasAiActiveDnsbl = hasAiActiveDnsblForReport(effectiveIpReport);
 
     const hasActiveBlacklist =
       f.ipsumHits >= 3 ||
@@ -596,32 +700,48 @@ export function evaluateAiEnvironmentRisk(
       !f.isRelay
     ) {
       const provider = f.cloudProvider ?? effectiveIpReport.asn.org ?? '数据中心';
-      const dcLabel = f.isSubleased
+      const isSubleasedHosting = Boolean(
+        effectiveIpReport.subleaseInfo?.status === 'subleased_hosting' ||
+          (f.isSubleased && effectiveIpReport.subleaseInfo?.status !== 'subleased_org'),
+      );
+      const dcLabel = isSubleasedHosting
         ? `运营商子段外租托管（${provider}）`
         : `云厂商 / 数据中心机房段（${provider}）`;
+      const dcRule: PenaltyRule = isSubleasedHosting
+        ? {
+            delta: Math.min(w.datacenterClean.delta, -14),
+            cap: Math.min(w.datacenterClean.cap ?? 75, 75),
+          }
+        : w.datacenterClean;
       pushFactor(
         {
           id: 'datacenter_clean',
           category: 'ip',
           label: dcLabel,
           severity: 'medium',
-          detail: f.isSubleased
-            ? `原宽带运营商子段已外租托管给 ${provider}，在 ${platformName} 上按机房网段评估风控权重。`
+          detail: isSubleasedHosting
+            ? `原宽带运营商子段已外租托管给 ${provider}，在 ${platformName} 上按外租托管网段收紧封顶（≤ ${dcRule.cap}）。`
             : `当前出口未命中黑名单，但归属于数据中心机房段（${provider}），在 ${platformName} 上较住宅家宽更易触发额外人机校验。`,
         },
-        w.datacenterClean,
-        `数据中心机房属性，上限 ≤ ${w.datacenterClean.cap}`,
+        dcRule,
+        isSubleasedHosting
+          ? `运营商子段外租托管，上限 ≤ ${dcRule.cap}`
+          : `数据中心机房属性，上限 ≤ ${dcRule.cap}`,
       );
       if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
-      ipIssues.push(`机房段（${provider}）`);
+      ipIssues.push(isSubleasedHosting ? `外租托管（${provider}）` : `机房段（${provider}）`);
       rawActions.push({
         id: 'ai_datacenter_clean',
         severity: 'medium',
         category: 'ip',
-        title: `出口归属于数据中心机房段（${provider}）`,
+        title: isSubleasedHosting
+          ? `出口属于运营商外租托管子段（${provider}）`
+          : `出口归属于数据中心机房段（${provider}）`,
         action: '机房段虽未命中恶意黑名单，但建议保持出口 IP 长期固定不频繁切换；若反复遇到人机验证，可评估更接近自然用户的住宅/ISP 出口。',
         detail: `数据中心网段在 ${platformName} 侧本身带有基础风控权重，且对高频切换出口更为敏感。`,
-        observed: `当前出口识别为数据中心机房段（${provider}），综合分上限 ≤ ${w.datacenterClean.cap}。`,
+        observed: isSubleasedHosting
+          ? `当前出口识别为运营商外租托管（${provider}），综合分上限 ≤ ${dcRule.cap}。`
+          : `当前出口识别为数据中心机房段（${provider}），综合分上限 ≤ ${dcRule.cap}。`,
         whenToCare: '日常使用遇到频繁验证码或高价值账号长期驻留场景。',
         howToVerify: '观察近期出口稳定性记录，确认无频繁跳变，或更换住宅/ISP 出口后复测。',
       });
@@ -818,6 +938,64 @@ export function evaluateAiEnvironmentRisk(
       ipIssues.push('多库国家分歧');
     }
 
+    // 同平台次级 API/子域名独立出口信誉评估（如 api.anthropic.com / api.openai.com 分流到更脏出口）
+    const evaluatedCanonical = canonicalAiIp(evaluatedIp);
+    const secondaryRisks = (input.secondaryIpReports ?? [])
+      .filter((sec) => {
+        const secCanonical = canonicalAiIp(sec.ip);
+        return Boolean(secCanonical && secCanonical !== evaluatedCanonical);
+      })
+      .map((sec) => classifySecondaryIpRisk(sec, w))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+    if (secondaryRisks.length > 0) {
+      secondaryRisks.sort((a, b) => {
+        const capDiff = (a.rule.cap ?? 100) - (b.rule.cap ?? 100);
+        if (capDiff !== 0) return capDiff;
+        return Math.abs(b.rule.delta) - Math.abs(a.rule.delta);
+      });
+      const worstSecondary = secondaryRisks[0];
+      const existingIpCaps = factors
+        .filter((item) => item.category === 'ip' && typeof item.hardCap === 'number')
+        .map((item) => item.hardCap as number);
+      const lowestExistingIpCap =
+        existingIpCaps.length > 0 ? Math.min(...existingIpCaps) : null;
+      const hasPrimaryHighOrMedIpPenalty = factors.some(
+        (item) =>
+          item.category === 'ip' &&
+          (item.severity === 'critical' ||
+            item.severity === 'high' ||
+            item.severity === 'medium'),
+      );
+      const secCap = worstSecondary.rule.cap;
+      const shouldPushSecondary =
+        (typeof secCap === 'number' &&
+          (lowestExistingIpCap === null || secCap < lowestExistingIpCap)) ||
+        !hasPrimaryHighOrMedIpPenalty;
+      if (shouldPushSecondary) {
+        const isSevereSecondary = typeof secCap === 'number' && secCap <= 50;
+        pushFactor(
+          {
+            id: 'secondary_api_ip_risk',
+            category: 'ip',
+            label: worstSecondary.label,
+            severity: isSevereSecondary ? 'high' : 'medium',
+            detail: worstSecondary.detail,
+          },
+          worstSecondary.rule,
+          typeof secCap === 'number'
+            ? `独立 API 子域名出口风险（${worstSecondary.ip}），上限 ≤ ${secCap}`
+            : undefined,
+        );
+        if (isSevereSecondary) {
+          ipCheckStatus = 'fail';
+        } else if (ipCheckStatus === 'pass' || ipCheckStatus === 'notice') {
+          ipCheckStatus = 'warn';
+        }
+        ipIssues.push(`子域名出口风险(${worstSecondary.ip})`);
+      }
+    }
+
     const scoreNote =
       effectiveIpReport.score.value !== null
         ? `纯净度 ${effectiveIpReport.score.value} 分`
@@ -913,7 +1091,17 @@ export function evaluateAiEnvironmentRisk(
     const sameCountryMultiIp = Boolean(
       diag && !crossCountrySplit && diag.uniqueIps.length > 1,
     );
-    const cliMismatch = cliLinkage?.status === 'mismatch';
+    const relation = cliLinkage?.egressRelation;
+    const hasKnownCliIps = Boolean(cliLinkage?.browserIp && cliLinkage?.cliIp);
+    const cliDualStackSameAsn =
+      cliLinkage?.status === 'mismatch' && relation === 'dual_stack_same_asn';
+    const cliUnknownRelation =
+      cliLinkage?.status === 'mismatch' &&
+      (relation === 'unknown' || (!relation && !hasKnownCliIps));
+    const cliMismatch =
+      cliLinkage?.status === 'mismatch' &&
+      !cliDualStackSameAsn &&
+      !cliUnknownRelation;
     const cliMatched = cliLinkage?.status === 'matched';
 
     if (crossCountrySplit) {
@@ -981,6 +1169,18 @@ export function evaluateAiEnvironmentRisk(
         whenToCare: '在终端运行 CLI 工具或调用 API 同时打开网页端时。',
         howToVerify: '调整终端网络环境后重新执行本页联动比对，确认两端出口一致。',
       });
+    } else if (cliDualStackSameAsn) {
+      pushFactor(
+        {
+          id: 'cli_dual_stack_same_asn',
+          category: 'routing',
+          label: '网页与终端为同运营商同国双栈（IPv4/IPv6 分流）',
+          severity: 'low',
+          detail:
+            '浏览器与终端分别经由同一运营商、同一国家的 IPv4 与 IPv6 出口访问，属正常双栈波动；统一出栈协议可进一步消除 IP 切换。',
+        },
+        { delta: -4 },
+      );
     }
 
     if (crossCountrySplit || cliMismatch) {
@@ -997,14 +1197,21 @@ export function evaluateAiEnvironmentRisk(
         recommendedValue: '同平台网页、API 与终端保持同一出口地区与 IP',
         detail: '检测到多入口出口不一致，可能引发会话异常或风控审核。',
       });
-    } else if (sameCountryMultiIp) {
+    } else if (sameCountryMultiIp || cliDualStackSameAsn) {
       checks.push({
         key: 'routing_parity',
         title: '多域名与终端出口一致性',
         status: 'warn',
-        currentValue: `同区不同 IP（${diag!.uniqueIps.length} 个出口）`,
+        currentValue: [
+          sameCountryMultiIp ? `同区不同 IP（${diag!.uniqueIps.length} 个出口）` : null,
+          cliDualStackSameAsn ? '同 ASN 双栈（IPv4/IPv6 分流）' : null,
+        ]
+          .filter(Boolean)
+          .join(' · '),
         recommendedValue: '同平台子域名与终端统一走同一出口 IP',
-        detail: '虽属同一国家，但子域名落在多个出口 IP 上，建议保持统一。',
+        detail: cliDualStackSameAsn
+          ? '网页与终端同属相同 ASN 与国家但分别走了 IPv4/IPv6，建议按需统一出栈地址。'
+          : '虽属同一国家，但子域名落在多个出口 IP 上，建议保持统一。',
       });
     } else if (diag?.routingConsistent === true || cliMatched) {
       checks.push({
@@ -1562,6 +1769,17 @@ export function evaluateAiEnvironmentRisk(
         browserIssues.push('定位权限已授予');
       }
 
+      const hasCanvasNoise = browserSignals?.canvasConsistent === false;
+      const hasAudioNoise = browserSignals?.audioConsistent === false;
+      const softNoiseNotices = [
+        hasCanvasNoise ? 'Canvas 读数防指纹波动（不扣分）' : null,
+        hasAudioNoise ? 'Audio 读数防指纹波动（不扣分）' : null,
+      ].filter((x): x is string => Boolean(x));
+
+      if (browserStatus === 'pass' && softNoiseNotices.length > 0) {
+        browserStatus = 'notice';
+      }
+
       checks.push({
         key: 'browser_integrity',
         title: '浏览器环境一致性',
@@ -1569,14 +1787,18 @@ export function evaluateAiEnvironmentRisk(
         currentValue:
           browserIssues.length > 0
             ? browserIssues.join(' · ')
-            : browserSignals
-              ? `${browserSignals.osLabel} · ${browserSignals.browserLabel} · 自洽正常`
-              : '未发现内部环境矛盾',
+            : softNoiseNotices.length > 0
+              ? softNoiseNotices.join(' · ')
+              : browserSignals
+                ? `${browserSignals.osLabel} · ${browserSignals.browserLabel} · 自洽正常`
+                : '未发现内部环境矛盾',
         recommendedValue: '无内部时钟矛盾、无自动化标记、未常开地理定位',
         detail:
           browserIssues.length > 0
             ? `观察到以下浏览器环境异常：${browserIssues.join('、')}。`
-            : '浏览器时钟、平台声明与自动化特征检查均正常自洽。',
+            : softNoiseNotices.length > 0
+              ? `未发现伪装矛盾；检测到浏览器开启了轻度渲染随机化或隐私扩展（${softNoiseNotices.join('、')}），不计入扣分。`
+              : '浏览器时钟、平台声明与自动化特征检查均正常自洽。',
       });
     }
 

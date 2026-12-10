@@ -424,6 +424,59 @@ export function PlatformStabilityCard({
                   {browserSignals.canvasHash ?? '—'} / {browserSignals.webglHash ?? '—'}
                 </dd>
               </div>
+
+              <div className="flex items-baseline justify-between gap-2 py-1.5">
+                <dt className="shrink-0" style={{ color: 'var(--ink-muted)' }}>
+                  Canvas / Audio 一致性
+                </dt>
+                <dd
+                  className="m-0 text-right text-[11px] font-medium"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  {browserSignals.canvasConsistent === null &&
+                  browserSignals.audioConsistent === null
+                    ? '—'
+                    : [
+                        `Canvas ${
+                          browserSignals.canvasConsistent === true
+                            ? '一致'
+                            : browserSignals.canvasConsistent === false
+                              ? '防指纹波动(不扣分)'
+                              : '—'
+                        }`,
+                        `Audio ${
+                          browserSignals.audioConsistent === true
+                            ? '一致'
+                            : browserSignals.audioConsistent === false
+                              ? '防指纹波动(不扣分)'
+                              : '—'
+                        }`,
+                      ].join(' · ')}
+                </dd>
+              </div>
+
+              <div className="flex items-baseline justify-between gap-2 py-1.5">
+                <dt className="shrink-0" style={{ color: 'var(--ink-muted)' }}>
+                  WebGPU 适配器
+                </dt>
+                <dd
+                  className="font-mono-qc m-0 max-w-[68%] truncate text-right text-[11px]"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  {!browserSignals.webgpuInfo
+                    ? '—'
+                    : !browserSignals.webgpuInfo.supported
+                      ? '不可用 / 未启用'
+                      : browserSignals.webgpuInfo.isFallbackAdapter
+                        ? '软件回退适配器'
+                        : [
+                            browserSignals.webgpuInfo.vendor,
+                            browserSignals.webgpuInfo.architecture,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || '硬件适配器可用'}
+                </dd>
+              </div>
             </dl>
           </div>
         )}

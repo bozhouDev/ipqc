@@ -1,3 +1,4 @@
+import { ANTHROPIC_DIRECT_CHECK_CMD } from '@/lib/probes/anthropic-probe-cmd';
 import {
   countryCodeToZh,
   getIpRiskCacheKey,
@@ -9,6 +10,7 @@ import {
 import { evaluatePtrResidentialEvidence } from '@/lib/datasets/ptr-ownership';
 import { buildOfficialRegistryUrl } from '@/lib/datasets/rdap-bootstrap';
 import { getDatasetStore } from '@/lib/datasets/store';
+import { RDAP_SANITIZER_VERSION } from '@/lib/residential/curated-lists';
 import { evaluateIpReport, type OnlineEnrichment } from '@/lib/scoring';
 import { resolveDnsblZoneRules } from '@/lib/scoring/rules-metadata';
 import { coalesceInFlight, runWithHeavyGuard } from '@/lib/server/heavy-guard';
@@ -31,6 +33,7 @@ import {
   type NetworkCacheRecord,
 } from '@/lib/server/storage';
 import type {
+  CliEgressRelation,
   DnsblSummaryStats,
   DnsblZoneResult,
   IpReport,
@@ -419,10 +422,18 @@ export async function queryIpReport(
   const usableRisk: IpRiskCacheRecord | null = hasValidRiskCache ? cachedRisk : null;
 
   const engineConfigured = isEngineConfigured();
+  const hasStaleRegistryCache =
+    Boolean(usableRisk?.registry) &&
+    usableRisk!.registry!.status === 'ok' &&
+    usableRisk!.registry!.sanitizerVersion !== RDAP_SANITIZER_VERSION &&
+    usableRisk!.registryRefreshedVersion !== RDAP_SANITIZER_VERSION;
   const needGeo = !cachedNet;
   const needRisk = !usableRisk;
+  const needRegistryRefreshOnly =
+    engineConfigured && !needRisk && hasStaleRegistryCache;
   const needEngineEnrich =
-    engineConfigured && (!usableRisk || usableRisk.engineEnriched !== true);
+    engineConfigured &&
+    (!usableRisk || usableRisk.engineEnriched !== true || needRegistryRefreshOnly);
   const torFetchedAtMs = usableRisk?.danTorexitFetchedAt
     ? Date.parse(usableRisk.danTorexitFetchedAt)
     : 0;
@@ -462,12 +473,13 @@ export async function queryIpReport(
       baseOnlineTimeoutMs >= 500
         ? Math.max(baseOnlineTimeoutMs * 2, 2400)
         : baseOnlineTimeoutMs;
+    // 引擎内部 RDAP 端到端截止时间为 2200ms：给网关预留 3000ms (> 2200ms + RTT)，总 guardTimeoutMs 维持 4200ms 不拉长尾延迟
     const engineTimeoutMs =
-      baseOnlineTimeoutMs >= 500 ? 2800 : baseOnlineTimeoutMs;
+      baseOnlineTimeoutMs >= 500 ? 3000 : baseOnlineTimeoutMs;
     const guardTimeoutMs =
       baseOnlineTimeoutMs >= 500
         ? engineConfigured
-          ? Math.max(engineTimeoutMs + 1400, ptrTimeoutMs + 400)
+          ? Math.max(engineTimeoutMs + 1200, ptrTimeoutMs + 400)
           : Math.max(baseOnlineTimeoutMs + 500, ptrTimeoutMs + 400)
         : Math.max(baseOnlineTimeoutMs + 350, 400);
 
@@ -507,12 +519,14 @@ export async function queryIpReport(
           engineConfigured &&
           (needGeo || needRisk || needTorRefresh || needEngineEnrich)
         ) {
+          const requestRiskFromEngine =
+            needRisk || needTorRefresh || !usableRisk || usableRisk.engineEnriched !== true;
           const enginePromise = fetchEngineInspect(
             {
               ip: parsed.normalized,
               asn: offline.asn.asn,
-              needGeo: needGeo || needEngineEnrich,
-              needRisk: needRisk || needTorRefresh || needEngineEnrich,
+              needGeo: needGeo || requestRiskFromEngine,
+              needRisk: requestRiskFromEngine,
               needRegistry: true,
             },
             {
@@ -563,44 +577,87 @@ export async function queryIpReport(
               danZone?.status === 'clean' ||
               danZone?.status === 'listed';
 
-            const nextRisk: IpRiskCacheRecord = {
-              isDatacenter: engineOut.isDatacenter ?? null,
-              isVpn: engineOut.isVpn ?? null,
-              isProxy: engineOut.isProxy ?? null,
-              isTor: engineOut.isTor ?? null,
-              isMobile: engineOut.isMobile ?? null,
-              isAbuser: engineOut.isAbuser ?? null,
-              isBot: engineOut.isBot ?? null,
-              isBogon: engineOut.isBogon ?? null,
-              isWarp: engineOut.isWarp ?? null,
-              abuserScore: engineOut.abuserScore ?? null,
-              abuserLevel: engineOut.abuserLevel ?? null,
-              riskScore: engineOut.riskScore ?? null,
-              vpnService: engineOut.vpnService ?? null,
-              dnsblHits: engineOut.dnsblHits ?? [],
-              dnsblChecked: engineOut.dnsblChecked ?? 0,
-              dnsblParserVersion:
-                engineOut.dnsblParserVersion ?? DNSBL_PARSER_VERSION,
-              dnsblResults: engineOut.dnsblResults ?? [],
-              dnsblStats: engineOut.dnsblStats,
-              ...(danSucceeded ? { danTorexitFetchedAt: nowIso } : {}),
-              registry: engineOut.registry ?? null,
-              externalConsensus: engineOut.externalConsensus ?? null,
-              asnTraffic: engineOut.asnTraffic ?? null,
-              exposedServices: engineOut.exposedServices ?? null,
-              engineEnriched: true,
-              source: engineOut.source,
-              fetchedAt: engineOut.fetchedAt,
-            };
+            const refreshedRegistry =
+              engineOut.registry?.status === 'ok'
+                ? engineOut.registry
+                : !needRegistryRefreshOnly
+                  ? (engineOut.registry ?? null)
+                  : (usableRisk?.registry ?? engineOut.registry ?? null);
+
+            const preserveCachedDnsbl =
+              (engineOut.dnsblChecked ?? 0) === 0 &&
+              (usableRisk?.dnsblChecked ?? 0) > 0;
+
+            const nextRisk: IpRiskCacheRecord =
+              requestRiskFromEngine || !usableRisk
+                ? {
+                    isDatacenter: engineOut.isDatacenter ?? null,
+                    isVpn: engineOut.isVpn ?? null,
+                    isProxy: engineOut.isProxy ?? null,
+                    isTor: engineOut.isTor ?? null,
+                    isMobile: engineOut.isMobile ?? null,
+                    isAbuser: engineOut.isAbuser ?? null,
+                    isBot: engineOut.isBot ?? null,
+                    isBogon: engineOut.isBogon ?? null,
+                    isWarp: engineOut.isWarp ?? null,
+                    abuserScore: engineOut.abuserScore ?? null,
+                    abuserLevel: engineOut.abuserLevel ?? null,
+                    riskScore: engineOut.riskScore ?? null,
+                    vpnService: engineOut.vpnService ?? null,
+                    dnsblHits: preserveCachedDnsbl
+                      ? usableRisk!.dnsblHits
+                      : (engineOut.dnsblHits ?? []),
+                    dnsblChecked: preserveCachedDnsbl
+                      ? usableRisk!.dnsblChecked
+                      : (engineOut.dnsblChecked ?? 0),
+                    dnsblParserVersion: preserveCachedDnsbl
+                      ? usableRisk!.dnsblParserVersion
+                      : (engineOut.dnsblParserVersion ?? DNSBL_PARSER_VERSION),
+                    dnsblResults: preserveCachedDnsbl
+                      ? usableRisk!.dnsblResults
+                      : (engineOut.dnsblResults ?? []),
+                    dnsblStats: preserveCachedDnsbl
+                      ? usableRisk!.dnsblStats
+                      : engineOut.dnsblStats,
+                    ...(danSucceeded
+                      ? { danTorexitFetchedAt: nowIso }
+                      : usableRisk?.danTorexitFetchedAt
+                        ? {
+                            danTorexitFetchedAt:
+                              usableRisk.danTorexitFetchedAt,
+                          }
+                        : {}),
+                    registry: refreshedRegistry,
+                    registryRefreshedVersion: RDAP_SANITIZER_VERSION,
+                    externalConsensus: engineOut.externalConsensus ?? null,
+                    asnTraffic: engineOut.asnTraffic ?? null,
+                    exposedServices: engineOut.exposedServices ?? null,
+                    engineEnriched: true,
+                    source: engineOut.source,
+                    fetchedAt: engineOut.fetchedAt,
+                  }
+                : {
+                    // 仅刷新过期 RDAP 时完整保留既有已核验的 DNSBL / 风控布尔缓存
+                    ...usableRisk,
+                    registry: refreshedRegistry,
+                    registryRefreshedVersion: RDAP_SANITIZER_VERSION,
+                    ...(engineOut.asnTraffic ? { asnTraffic: engineOut.asnTraffic } : {}),
+                    engineEnriched: true,
+                  };
 
             if (
-              (engineOut.dnsblChecked ?? 0) > 0 ||
+              (nextRisk.dnsblChecked ?? 0) > 0 ||
               parsed.version === 6 ||
-              Boolean(engineOut.registry) ||
-              Boolean(engineOut.externalConsensus)
+              Boolean(nextRisk.registry) ||
+              Boolean(nextRisk.externalConsensus)
             ) {
-              const riskCacheTtlMs =
-                (engineOut.dnsblChecked ?? 0) > 0 || parsed.version === 6
+              const hasHealthyDnsbl =
+                (nextRisk.dnsblChecked ?? 0) > 0 || parsed.version === 6;
+              const onlyUnavailableRegistry =
+                !hasHealthyDnsbl && nextRisk.registry?.status === 'unavailable';
+              const riskCacheTtlMs = onlyUnavailableRegistry
+                ? 2 * 60 * 1000
+                : hasHealthyDnsbl
                   ? RISK_TTL_MS
                   : 5 * 60 * 1000;
               writes.push(storage.setIpRiskCache(riskKey, nextRisk, riskCacheTtlMs));
@@ -611,6 +668,27 @@ export async function queryIpReport(
 
             const mergedEngineOnline: ExtendedOnlineEnrichment = {
               ...engineOut,
+              isDatacenter: nextRisk.isDatacenter,
+              isVpn: nextRisk.isVpn,
+              isProxy: nextRisk.isProxy,
+              isTor: nextRisk.isTor,
+              isMobile: nextRisk.isMobile,
+              isAbuser: nextRisk.isAbuser,
+              isBot: nextRisk.isBot,
+              isBogon: nextRisk.isBogon,
+              isWarp: nextRisk.isWarp ?? null,
+              abuserScore: nextRisk.abuserScore,
+              abuserLevel: nextRisk.abuserLevel,
+              riskScore: nextRisk.riskScore,
+              vpnService: nextRisk.vpnService,
+              dnsblHits: nextRisk.dnsblHits ?? [],
+              dnsblChecked: nextRisk.dnsblChecked ?? 0,
+              dnsblResults: nextRisk.dnsblResults,
+              dnsblStats: nextRisk.dnsblStats,
+              dnsblParserVersion: nextRisk.dnsblParserVersion,
+              externalConsensus: nextRisk.externalConsensus ?? null,
+              asnTraffic: nextRisk.asnTraffic ?? null,
+              exposedServices: nextRisk.exposedServices ?? null,
               geo: engineOut.geo ?? (cachedNet?.countryCode
                 ? {
                     source: cachedNet.source,
@@ -633,7 +711,7 @@ export async function queryIpReport(
               datacenterName:
                 engineOut.datacenterName ?? cachedNet?.datacenterName ?? null,
               registry: rebuildRegistryOfficialUrl(
-                engineOut.registry,
+                nextRisk.registry,
                 parsed.normalized,
               ),
             };
@@ -1176,8 +1254,45 @@ export async function queryIpReport(
   return report;
 }
 
-export const ANTHROPIC_DIRECT_CHECK_CMD =
-  'curl -s -o /dev/null -w "Anthropic API HTTP %{http_code} (401=本次请求到达鉴权层, 403=本次请求被拒)\\n" https://api.anthropic.com/v1/models';
+export { ANTHROPIC_DIRECT_CHECK_CMD };
+
+function formatCliSecuritySummary(report: IpReport): {
+  blacklist: string;
+  anon: string;
+  sublease: string | null;
+} {
+  const f = report.flags;
+  const blacklist =
+    f.blacklistSummary ??
+    (f.effectiveDnsblHits && f.effectiveDnsblHits.length > 0
+      ? `命中 ${f.effectiveDnsblHits.join(', ')}`
+      : f.ipsumHits > 0
+        ? `IPsum ${f.ipsumHits} 源`
+        : '本次查询名单未见命中');
+
+  const anonTags: string[] = [];
+  if (f.isTor) anonTags.push('Tor 出口节点');
+  if (f.isWarp) anonTags.push('Cloudflare WARP');
+  if (f.isVpn) {
+    anonTags.push(f.vpnProvider ? `商业 VPN (${f.vpnProvider})` : '商业 VPN');
+  }
+  if (f.isResidentialProxy) anonTags.push('商业住宅代理');
+  if (f.isProxy || f.isBotProxy) anonTags.push('代理/中继节点');
+  if (f.isRelay) anonTags.push('Apple iCloud Private Relay');
+  const anon = anonTags.length > 0 ? anonTags.join(' / ') : '未发现 Tor / VPN / 代理';
+
+  const sublease =
+    report.subleaseInfo?.status === 'subleased_hosting' ||
+    report.subleaseInfo?.status === 'subleased_org'
+      ? `${report.subleaseInfo.label}${
+          report.subleaseInfo.registrantOrg
+            ? `（登记 ${report.subleaseInfo.registrantOrg}）`
+            : ''
+        }`
+      : null;
+
+  return { blacklist, anon, sublease };
+}
 
 export function formatCliReport(
   report: IpReport,
@@ -1189,6 +1304,7 @@ export function formatCliReport(
       token: string;
       browserIp: string | null;
       same: boolean | null;
+      egressRelation?: CliEgressRelation;
     } | null;
   }
 ): string {
@@ -1205,6 +1321,7 @@ export function formatCliReport(
   const asnLine = report.asn.asn
     ? `AS${report.asn.asn}${report.asn.org ? ` (${report.asn.org})` : ''}`
     : '未知 ASN';
+  const secSummary = formatCliSecuritySummary(report);
 
   const barFilled =
     report.score.value !== null ? Math.round(report.score.value / 5) : 0;
@@ -1234,6 +1351,9 @@ export function formatCliReport(
     `  纯净度评分 : ${scoreVal}  ${bar}  【${report.score.label}】`,
     `  网络类型   : ${report.ipTypeLabel}${report.flags.cloudProvider ? ` (${report.flags.cloudProvider})` : ''}`,
     ...(report.ipTypeEvidence ? [`  判定依据   : ${report.ipTypeEvidence}`] : []),
+    ...(secSummary.sublease ? [`  子段归属   : ${secSummary.sublease}`] : []),
+    `  黑名单     : ${secSummary.blacklist}`,
+    `  匿名网络   : ${secSummary.anon}`,
     `  归属地     : ${loc}`,
     `  所属网络   : ${asnLine}`,
     `  原生/广播  : ${report.nativeCheck.label} (登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'})`,
@@ -1259,10 +1379,15 @@ export function formatCliReport(
     lines.push('  ── 网页 ↔ 终端出口联动已亮灯 ──────────────────────────────');
     lines.push(`  会话令牌   : ${opts.cliSessionLinked.token}`);
     if (opts.cliSessionLinked.browserIp) {
+      const relation = opts.cliSessionLinked.egressRelation;
       const verdict =
-        opts.cliSessionLinked.same === true
-          ? '✓ 一致（终端与浏览器走同一出口）'
-          : '✗ 不一致（终端与浏览器出口不同，请检查终端代理环境变量）';
+        relation === 'dual_stack_same_asn'
+          ? '≈ 同运营商同国双栈（IPv4/IPv6 分流，属同一 ASN 与国家）'
+          : relation === 'unknown'
+            ? '? 存在私网或回环地址，暂无法对比公网出口'
+            : opts.cliSessionLinked.same === true
+              ? '✓ 一致（终端与浏览器走同一出口）'
+              : '✗ 不一致（终端与浏览器出口不同，请检查终端代理环境变量）';
       lines.push(`  浏览器出口 : ${opts.cliSessionLinked.browserIp}`);
       lines.push(`  对比结论   : ${verdict}`);
     } else {
@@ -1297,6 +1422,7 @@ export function formatCliMarkdownCard(report: IpReport, siteOrigin: string): str
   const asnLine = report.asn.asn
     ? `AS${report.asn.asn}${report.asn.org ? ` ${report.asn.org}` : ''}`
     : '未知';
+  const secSummary = formatCliSecuritySummary(report);
 
   const canonicalHome = `${siteOrigin.replace(/\/+$/, '')}/`;
   const lines = [
@@ -1307,6 +1433,9 @@ export function formatCliMarkdownCard(report: IpReport, siteOrigin: string): str
     `| 纯净度评分 | ${scoreVal} |`,
     `| 网络类型 | ${report.ipTypeLabel}${report.flags.cloudProvider ? ` (${report.flags.cloudProvider})` : ''} |`,
     ...(report.ipTypeEvidence ? [`| 判定依据 | ${report.ipTypeEvidence} |`] : []),
+    ...(secSummary.sublease ? [`| 子段归属 | ${secSummary.sublease} |`] : []),
+    `| 黑名单 | ${secSummary.blacklist} |`,
+    `| 匿名网络 | ${secSummary.anon} |`,
     `| 归属地 | ${loc} |`,
     `| ASN | ${asnLine} |`,
     `| 原生 / 广播 | ${report.nativeCheck.label}（登记 ${report.nativeCheck.registeredCountry ?? '?'} / 定位 ${report.nativeCheck.locatedCountry ?? '?'}） |`,

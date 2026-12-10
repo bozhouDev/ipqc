@@ -277,4 +277,52 @@ describe('browser on-demand RIR RDAP client', () => {
     });
     expect(badJson.status).toBe('unavailable');
   });
+
+  it('excludes TWNIC whois server remarks from hosting tags and falls back on 404 to ARIN', async () => {
+    const twnic = sanitizeRdapPayload(
+      {
+        handle: '114.32.0.0 - 114.32.255.255',
+        name: 'HINET-NET',
+        startAddress: '114.32.0.0',
+        endAddress: '114.32.255.255',
+        remarks: [
+          {
+            description: [
+              'Residential ADSL/FTTB',
+              'TWNIC. To obtain more specific information, please use the',
+              'TWNIC whois server at whois.twnic.net.',
+            ],
+          },
+        ],
+      },
+      { ip: '114.32.20.5', initialRegistry: 'apnic' },
+    );
+    expect(twnic.keywordTags.hosting).toEqual([]);
+    expect(twnic.keywordTags.access).toEqual(expect.arrayContaining(['ADSL', 'RESIDENTIAL']));
+
+    const res = await queryBrowserRdap('154.17.18.5', {
+      timeoutMs: 2500,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes('rdap.afrinic.net')) {
+          return new Response('Not Found', { status: 404 });
+        }
+        if (url.includes('rdap.arin.net/registry/ip/154.17.18.5')) {
+          return new Response(
+            JSON.stringify({
+              handle: 'NET-154-17-18-0-1',
+              name: 'DMIT-CUSTOMER-US-CA-90012',
+              startAddress: '154.17.18.0',
+              endAddress: '154.17.18.255',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    });
+    expect(res.status).toBe('ok');
+    expect(res.registry).toBe('arin');
+    expect(res.name).toBe('DMIT-CUSTOMER-US-CA-90012');
+  });
 });

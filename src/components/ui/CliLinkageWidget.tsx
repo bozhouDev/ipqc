@@ -15,7 +15,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { formatDisplayIp, isPrivateOrLoopbackIp } from '@/components/ui/theme-tokens';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
-import type { CliLinkageFeedback, CliSession } from '@/types/ipqc';
+import { resolveCliEgressRelation } from '@/lib/datasets/ip-utils';
+import { ANTHROPIC_DIRECT_CHECK_CMD } from '@/lib/probes/anthropic-probe-cmd';
+import type { CliEgressRelation, CliLinkageFeedback, CliSession } from '@/types/ipqc';
 
 type CliLinkagePlatform = 'claude' | 'chatgpt' | 'gemini';
 
@@ -42,9 +44,9 @@ const PLATFORM_DIRECT_PROBE: Record<
 > = {
   claude: {
     name: 'Anthropic',
-    command: 'curl -sS -o /dev/null -w "%{http_code}\\n" https://api.anthropic.com/v1/models',
+    command: ANTHROPIC_DIRECT_CHECK_CMD,
     description:
-      '补充核对（仅核对 Anthropic 本次响应）：按域名分流时，可直接测本机终端访问 Anthropic 接口的状态码（401 仅说明本次无 Key 请求已到达鉴权层，403 仅说明本次请求被拒绝，不代表整个 ASN 受限）',
+      '补充核对（仅核对 Anthropic 本次响应）：按域名分流时，先核对访问 api.anthropic.com 的实时出口 trace，再测鉴权接口状态码（401 仅说明本次无 Key 请求已到达鉴权层，403 仅说明本次请求被拒绝）',
     toastLabel: '已复制 Anthropic 接口核对命令',
   },
   chatgpt: {
@@ -194,11 +196,34 @@ export function CliLinkageWidget({
         if (next.status === 'matched') {
           stopPolling();
           setStepsExpanded(false);
-          const currentBrowserIp = browserIpRef.current ?? next.browserIp;
+          const rawCurrentBrowserIp = browserIpRef.current ?? next.browserIp;
+          const safeCurrentBrowserIp =
+            rawCurrentBrowserIp && !isPrivateOrLoopbackIp(rawCurrentBrowserIp)
+              ? rawCurrentBrowserIp
+              : null;
+          const safeCliIp =
+            next.cliIp && !isPrivateOrLoopbackIp(next.cliIp) ? next.cliIp : null;
+
+          const egressRelation: CliEgressRelation =
+            !safeCurrentBrowserIp || !safeCliIp
+              ? 'unknown'
+              : next.egressRelation && next.browserIp === safeCurrentBrowserIp
+                ? next.egressRelation
+                : resolveCliEgressRelation({
+                    browserIp: safeCurrentBrowserIp,
+                    cliIp: safeCliIp,
+                    browserAsn: next.browserAsn,
+                    cliAsn: next.cliAsnNumber,
+                    browserCountryCode: next.browserCountryCode,
+                    cliCountryCode: next.cliCountryCode,
+                  });
+
           const computedSame =
-            currentBrowserIp && next.cliIp
-              ? currentBrowserIp === next.cliIp
-              : next.isSameEgress;
+            egressRelation === 'exact'
+              ? true
+              : egressRelation === 'unknown'
+                ? null
+                : false;
           if (linkageTrackedTokenRef.current !== next.token) {
             linkageTrackedTokenRef.current = next.token;
             trackEvent('cli_linkage_result', {
@@ -207,17 +232,29 @@ export function CliLinkageWidget({
             });
           }
           onLinkageResultRef.current?.({
-            status: computedSame ? 'matched' : 'mismatch',
-            browserIp: currentBrowserIp ?? null,
+            status:
+              egressRelation === 'unknown'
+                ? 'idle'
+                : computedSame
+                  ? 'matched'
+                  : 'mismatch',
+            browserIp: safeCurrentBrowserIp,
             cliIp: next.cliIp ?? null,
+            egressRelation,
             checkedAt: Date.now(),
           });
-          showToast(
-            computedSame
-              ? '终端已回传：网页和终端使用了同一个出口 IP'
-              : '终端已回传：两边访问 ipqc.cc 的出口 IP 不同',
-            computedSame ? 'success' : 'warn',
-          );
+          if (egressRelation === 'unknown') {
+            showToast('终端已回传：暂缺完整双端公网出口信息，暂不判定是否一致', 'info');
+          } else if (egressRelation === 'dual_stack_same_asn') {
+            showToast('终端已回传：与网页同属相同 ASN/国家双栈（IPv4/IPv6 分流）', 'warn');
+          } else {
+            showToast(
+              computedSame
+                ? '终端已回传：网页和终端使用了同一个出口 IP'
+                : '终端已回传：两边访问 ipqc.cc 的出口 IP 不同',
+              computedSame ? 'success' : 'warn',
+            );
+          }
         } else if (next.status === 'expired') {
           stopPolling();
         }
@@ -257,10 +294,28 @@ export function CliLinkageWidget({
   const effectiveBrowserIp = safePropBrowserIp ?? safeSessionBrowserIp;
   const isMatched = session?.status === 'matched';
   const isExpired = session?.status === 'expired';
+  const safeSessionCliIp =
+    session?.cliIp && !isPrivateOrLoopbackIp(session.cliIp) ? session.cliIp : null;
+  const egressRelation: CliEgressRelation = !isMatched
+    ? 'unknown'
+    : !effectiveBrowserIp || !safeSessionCliIp
+      ? 'unknown'
+      : session?.egressRelation && session.browserIp === effectiveBrowserIp
+        ? session.egressRelation
+        : resolveCliEgressRelation({
+            browserIp: effectiveBrowserIp,
+            cliIp: safeSessionCliIp,
+            browserAsn: session?.browserAsn,
+            cliAsn: session?.cliAsnNumber,
+            browserCountryCode: session?.browserCountryCode,
+            cliCountryCode: session?.cliCountryCode,
+          });
   const sameEgress =
-    effectiveBrowserIp && session?.cliIp
-      ? effectiveBrowserIp === session.cliIp
-      : (session?.isSameEgress ?? null);
+    egressRelation === 'exact'
+      ? true
+      : egressRelation === 'unknown'
+        ? null
+        : false;
 
   const commandText = session?.command || `curl -s "${siteOrigin}/cli?t=..."`;
   const directProbe = platform ? PLATFORM_DIRECT_PROBE[platform] : null;
@@ -328,20 +383,34 @@ export function CliLinkageWidget({
         <div
           className="rounded-xl border px-3.5 py-3 text-[13px] leading-[1.6]"
           style={
-            sameEgress
+            egressRelation === 'unknown'
               ? {
-                  background: 'var(--tone-ok-bg)',
-                  borderColor: 'color-mix(in srgb, var(--tone-ok) 35%, transparent)',
+                  background: 'var(--tone-neutral-bg)',
+                  borderColor: 'var(--border-default)',
                   color: 'var(--ink-primary)',
                 }
-              : {
-                  background: 'var(--tone-warn-bg)',
-                  borderColor: 'color-mix(in srgb, var(--tone-warn) 40%, transparent)',
-                  color: 'var(--ink-primary)',
-                }
+              : sameEgress
+                ? {
+                    background: 'var(--tone-ok-bg)',
+                    borderColor: 'color-mix(in srgb, var(--tone-ok) 35%, transparent)',
+                    color: 'var(--ink-primary)',
+                  }
+                : {
+                    background: 'var(--tone-warn-bg)',
+                    borderColor: 'color-mix(in srgb, var(--tone-warn) 40%, transparent)',
+                    color: 'var(--ink-primary)',
+                  }
           }
         >
-          {sameEgress ? (
+          {egressRelation === 'unknown' ? (
+            <>
+              <strong style={{ color: 'var(--ink-primary)' }}>已收到终端回传：</strong>
+              {session?.cliIp
+                ? `终端记录为 ${formatDisplayIp(session.cliIp, maskIp)}，`
+                : ''}
+              但暂缺完整的双端公网 IP 信息，暂无法判定两边是否一致。
+            </>
+          ) : sameEgress ? (
             <>
               <strong style={{ color: 'var(--tone-ok)' }}>两边出口相同：</strong>
               网页与终端访问 ipqc.cc 时均通过{' '}
@@ -349,6 +418,15 @@ export function CliLinkageWidget({
               {directProbe
                 ? `。若仍怀疑访问目标站点不同，可用下方命令直接核对 ${directProbe.name} 响应。`
                 : '。当前网页与本机终端出口一致，无额外终端代理偏差。'}
+            </>
+          ) : egressRelation === 'dual_stack_same_asn' ? (
+            <>
+              <strong style={{ color: 'var(--tone-warn)' }}>同运营商双栈（IPv4/IPv6 分流）：</strong>
+              网页出口{' '}
+              <code className="font-mono-qc">{formatDisplayIp(effectiveBrowserIp, maskIp)}</code>
+              {' 与终端出口 '}
+              <code className="font-mono-qc">{formatDisplayIp(session?.cliIp, maskIp)}</code>
+              {' 分属 IPv4/IPv6，但归属同一 ASN 与同一国家；如需完全消除地址切换，可统一终端与浏览器出栈协议族。'}
             </>
           ) : (
             <>
@@ -446,10 +524,17 @@ export function CliLinkageWidget({
             }
           >
             {isMatched ? (
-              sameEgress ? (
+              egressRelation === 'unknown' ? (
+                <span>暂缺公网信息</span>
+              ) : sameEgress ? (
                 <>
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   <span>出口相同</span>
+                </>
+              ) : egressRelation === 'dual_stack_same_asn' ? (
+                <>
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>同 ASN 双栈</span>
                 </>
               ) : (
                 <>

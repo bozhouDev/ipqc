@@ -15,11 +15,13 @@
 import {
   buildOfficialRegistryUrl,
   buildRdapIpQueryUrl,
+  RDAP_REGISTRY_BASE_URLS,
   resolveRdapRegistry,
   type RdapRegistry,
 } from '@/lib/datasets/rdap-bootstrap';
+import { isIpInRange, parseIp } from '@/lib/datasets/ip-utils';
 import {
-  extractRegistryKeywordTags,
+  extractRdapKeywordBreakdown,
   matchCuratedRegistryOrg,
 } from '@/lib/residential/curated-lists';
 import type {
@@ -305,7 +307,7 @@ export function sanitizeRdapPayload(
 
   // remarks 原文仅在函数作用域内瞬时提取关键词与 rwhois 线索，绝不保留或返回原文
   const remarkTexts = collectRemarkTextsTransiently(payload);
-  const keywordTags = extractRegistryKeywordTags(name, ...remarkTexts);
+  const keywordBreakdown = extractRdapKeywordBreakdown(name, remarkTexts);
   const rwhoisHint = detectRwhoisHint(payload, remarkTexts);
 
   return {
@@ -318,9 +320,59 @@ export function sanitizeRdapPayload(
     range,
     directRegistrant,
     curatedMatch,
-    keywordTags,
+    keywordTags: keywordBreakdown.keywordTags,
+    nameHostingKeywords: keywordBreakdown.nameHostingKeywords,
+    sanitizerVersion: keywordBreakdown.sanitizerVersion,
     rwhoisHint,
     officialUrl,
+  };
+}
+
+const FALLBACK_RIR_ORDER: readonly RdapRegistry[] = ['arin', 'ripe', 'apnic', 'lacnic'];
+
+async function fetchSingleBrowserRdap(
+  registry: RdapRegistry,
+  ip: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<
+  | { kind: 'ok'; result: RegistryLookupResult }
+  | { kind: 'http_404' }
+  | { kind: 'http_429' }
+  | { kind: 'http_err'; status: number }
+> {
+  const baseUrls = RDAP_REGISTRY_BASE_URLS[registry];
+  const queryUrl = buildRdapIpQueryUrl(baseUrls[0], ip);
+  const { response } = await fetchWithTimeout(
+    queryUrl,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/rdap+json, application/json',
+      },
+      cache: 'no-store',
+      redirect: 'follow',
+      timeoutMs,
+      signal,
+    },
+    fetchImpl,
+  );
+
+  if (response.status === 404) return { kind: 'http_404' };
+  if (response.status === 429) return { kind: 'http_429' };
+  if (!response.ok) return { kind: 'http_err', status: response.status };
+
+  // 不做 64KB 等小容量截断（LACNIC 大段 JSON 可达 ~93KB）
+  const text = await response.text();
+  const parsed: unknown = JSON.parse(text);
+  return {
+    kind: 'ok',
+    result: sanitizeRdapPayload(parsed, {
+      ip,
+      initialRegistry: registry,
+      responseUrl: response.url || queryUrl,
+    }),
   };
 }
 
@@ -347,6 +399,7 @@ export async function queryBrowserRdap(
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_RDAP_TIMEOUT_MS;
+  const deadlineMs = Date.now() + Math.max(100, timeoutMs);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const signal = options.signal;
 
@@ -358,25 +411,17 @@ export async function queryBrowserRdap(
     );
   }
 
-  const queryUrl = buildRdapIpQueryUrl(resolution.rdapBaseUrls[0], ip);
-
   try {
-    const { response } = await fetchWithTimeout(
-      queryUrl,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/rdap+json, application/json',
-        },
-        cache: 'no-store',
-        redirect: 'follow',
-        timeoutMs,
-        signal,
-      },
+    const primary = await fetchSingleBrowserRdap(
+      resolution.registry,
+      ip,
+      Math.max(100, deadlineMs - Date.now()),
       fetchImpl,
+      signal,
     );
 
-    if (response.status === 429) {
+    if (primary.kind === 'ok') return primary.result;
+    if (primary.kind === 'http_429') {
       return makeUnavailableResult(
         resolution.registry,
         resolution.officialUrl,
@@ -384,23 +429,37 @@ export async function queryBrowserRdap(
       );
     }
 
-    if (!response.ok) {
-      return makeUnavailableResult(
-        resolution.registry,
-        resolution.officialUrl,
-        `注册局暂时查不到（HTTP ${response.status}）`,
-      );
+    if (primary.kind === 'http_404' && deadlineMs - Date.now() > 750) {
+      const parsedIpObj = parseIp(ip);
+      const candidates = FALLBACK_RIR_ORDER.filter((r) => r !== resolution.registry);
+      for (const candidate of candidates) {
+        const rem = deadlineMs - Date.now();
+        if (rem <= 500 || signal?.aborted) break;
+        try {
+          const fb = await fetchSingleBrowserRdap(candidate, ip, rem, fetchImpl, signal);
+          if (
+            fb.kind === 'ok' &&
+            fb.result.status === 'ok' &&
+            fb.result.range?.start &&
+            fb.result.range?.end &&
+            parsedIpObj &&
+            isIpInRange(parsedIpObj, fb.result.range.start, fb.result.range.end)
+          ) {
+            return fb.result;
+          }
+        } catch {
+          // try next candidate RIR if budget allows
+        }
+      }
     }
 
-    // 不做 64KB 等小容量截断（LACNIC 大段 JSON 可达 ~93KB）
-    const text = await response.text();
-    const parsed: unknown = JSON.parse(text);
-
-    return sanitizeRdapPayload(parsed, {
-      ip,
-      initialRegistry: resolution.registry,
-      responseUrl: response.url || queryUrl,
-    });
+    return makeUnavailableResult(
+      resolution.registry,
+      resolution.officialUrl,
+      primary.kind === 'http_404'
+        ? '注册局暂时查不到（HTTP 404）'
+        : `注册局暂时查不到（HTTP ${primary.status}）`,
+    );
   } catch (err) {
     if (signal?.aborted) {
       return makeUnavailableResult(

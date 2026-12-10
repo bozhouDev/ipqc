@@ -12,7 +12,7 @@
 
 import {
   areSameIspOrg,
-  extractRegistryKeywordTags,
+  extractRdapKeywordBreakdown,
   matchCuratedCloudHostingOrg,
   matchCuratedHostingPtrSuffix,
   matchCuratedIpLeasingOrg,
@@ -29,6 +29,7 @@ import type {
   ResidentialGateKey,
   ResidentialGateResult,
   ResidentialVerdict,
+  SubleaseStatus,
 } from '@/types/ipqc';
 
 export { RULE_BUNDLE_VERSION };
@@ -54,6 +55,7 @@ export interface FourGatesInput {
     isSubleased?: boolean;
     isResidentialProxy?: boolean;
   } | null;
+  subleaseStatus?: SubleaseStatus | null;
   ptr?: PtrInfo | null;
   neighborPtr?: NeighborPtrSummary | null;
   registry?: RegistryLookupResult | null;
@@ -73,7 +75,10 @@ const GATE_NAMES: Record<ResidentialGateKey, string> = {
  * - unknown：unknown
  */
 export function evaluateGate1NetworkAttribution(
-  input: Pick<FourGatesInput, 'ipType' | 'ipTypeReasonCode' | 'isPrivate' | 'asn' | 'flags'>,
+  input: Pick<
+    FourGatesInput,
+    'ipType' | 'ipTypeReasonCode' | 'isPrivate' | 'asn' | 'flags' | 'subleaseStatus'
+  >,
 ): ResidentialGateResult {
   const gate: ResidentialGateKey = 'network_attribution';
   const name = GATE_NAMES[gate];
@@ -173,14 +178,20 @@ export function evaluateGate1NetworkAttribution(
     };
   }
 
-  if (input.ipType === 'datacenter' || f?.isDatacenter || f?.isSubleased) {
+  const isSubleasedHosting =
+    input.subleaseStatus === 'subleased_hosting' ||
+    (input.subleaseStatus === undefined && Boolean(f?.isSubleased));
+
+  if (input.ipType === 'datacenter' || f?.isDatacenter || isSubleasedHosting) {
     return {
       gate,
       gateNumber: 1,
       name,
       status: 'fail',
-      reasonCode: f?.isSubleased ? 'subleased_hosting_network' : 'datacenter_network',
-      summary: f?.isSubleased
+      reasonCode: isSubleasedHosting
+        ? 'subleased_hosting_network'
+        : 'datacenter_network',
+      summary: isSubleasedHosting
         ? '运营商子段外租给云厂商/托管机构，不是真实个人住宅宽带'
         : '归属于数据中心/云厂商/CDN 机房网络，不是住宅宽带',
       evidence: [asnLabel, f?.isSubleased ? '运营商子段外租托管' : '数据中心/机房网络'],
@@ -479,20 +490,31 @@ export function evaluateGate3RegistryContent(
     };
   }
 
-  const netnameTags = extractRegistryKeywordTags(reg.name);
-  const merged = mergeRegistryKeywordTags(reg.keywordTags, netnameTags);
+  const nameBreakdown = extractRdapKeywordBreakdown(reg.name, []);
+  const merged = mergeRegistryKeywordTags(reg.keywordTags, nameBreakdown.keywordTags);
+  const effectiveNameHosting = Array.from(
+    new Set([
+      ...(reg.nameHostingKeywords ?? []),
+      ...nameBreakdown.nameHostingKeywords,
+    ]),
+  );
+  // 若网段含 STATIC 标记且网段名(netname)本身未含机房词，则抑制仅来自 remarks 的机房关键词
+  const effectiveHosting =
+    merged.static.length > 0 && effectiveNameHosting.length === 0
+      ? []
+      : merged.hosting;
 
-  if (merged.hosting.length > 0) {
+  if (effectiveHosting.length > 0) {
     return {
       gate,
       gateNumber: 3,
       name,
       status: 'fail',
       reasonCode: 'registry_hosting_keywords',
-      summary: `登记网段名或备注命中受控机房关键词（${merged.hosting.join(', ')}）`,
+      summary: `登记网段名或备注命中受控机房关键词（${effectiveHosting.join(', ')}）`,
       evidence: [
         ...(reg.name ? [`网段名：${reg.name}`] : []),
-        `机房词标签：${merged.hosting.join(', ')}`,
+        `机房词标签：${effectiveHosting.join(', ')}`,
       ],
     };
   }

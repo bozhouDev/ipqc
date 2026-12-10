@@ -159,8 +159,13 @@ export class RegistrySemaphore {
 
   constructor(private readonly maxPerKey = 3) {}
 
-  public async withSlot<T>(key: string, task: () => Promise<T>): Promise<T> {
+  public async withSlot<T>(key: string, task: () => Promise<T>, deadlineMs?: number): Promise<T> {
     while ((this.activeCounts.get(key) ?? 0) >= this.maxPerKey) {
+      if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+        const err = new Error('RDAP semaphore wait timeout');
+        err.name = 'AbortError';
+        throw err;
+      }
       await new Promise((r) => setTimeout(r, 15));
     }
     this.activeCounts.set(key, (this.activeCounts.get(key) ?? 0) + 1);

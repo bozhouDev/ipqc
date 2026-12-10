@@ -27,10 +27,11 @@ import type {
 
 export type RdapRegistry = 'arin' | 'ripe' | 'apnic' | 'lacnic' | 'afrinic';
 
-export const RDAP_TOTAL_TIMEOUT_MS = 4000;
+export const RDAP_TOTAL_TIMEOUT_MS = 2200;
 export const RDAP_MAX_BYTES = 512 * 1024;
 export const RDAP_SUBNET_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const RDAP_OBJECT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const RDAP_SANITIZER_VERSION = 2;
 const RDAP_MAX_REDIRECTS = 5;
 
 const RDAP_REGISTRY_BASE_URLS: Readonly<Record<RdapRegistry, string>> = {
@@ -272,6 +273,8 @@ const CURATED_LEASING_ORGS: readonly CuratedEntry[] = [
   { canonicalName: 'IPv4.Global (Hilco Streambank)', patterns: ['IPV4.GLOBAL', 'IPV4 GLOBAL', 'HILCO STREAMBANK'], source: 'ARIN & RIPE RDAP' },
   { canonicalName: 'InterLIR', patterns: ['INTERLIR', 'INTERLIR GMBH'], source: 'RIPE RDAP' },
   { canonicalName: 'LogicWeb', patterns: ['LOGICWEB', 'LOGICWEB INC'], source: 'ARIN & RIPE RDAP' },
+  { canonicalName: 'IPNetZone', patterns: ['IPNETZONE'], source: 'ARIN RDAP (IPNetZone Leasing)' },
+  { canonicalName: 'VeloxMedia', patterns: ['VELOXMEDIA'], source: 'APNIC & ARIN RDAP (VeloxMedia)' },
 ];
 
 const HOSTING_KEYWORDS = [
@@ -279,6 +282,16 @@ const HOSTING_KEYWORDS = [
   'DEDICATED', 'COLOCATION', 'COLO', 'SERVER', 'SERVERS', 'PROXY', 'VPN', 'TOR',
   'RELAY', 'IDC', 'KVM', 'BAREMETAL', 'BARE-METAL', 'EC2', 'DROPLET',
 ];
+
+const REMARKS_DISALLOWED_HOSTING_KEYWORDS = new Set(['SERVER', 'SERVERS', 'RELAY']);
+
+const REMARK_BOILERPLATE_PHRASE_RE =
+  /\b(?:https?:\/\/\S+|whois\.[a-z0-9.-]+|rdap\.[a-z0-9.-]+|(?:whois|rwhois|rdap|nameserver|name|dns|mail|smtp|time|ntp|ldap)[-\s]+servers?)\b/gi;
+
+const CLAUSE_NEGATION_PREFIX_RE =
+  /(?:^|\b)(?:no|not|never|neither|nor|prohibit(?:ed)?|forbid(?:den)?|without)\s+(?:[a-z0-9-]+\s+){0,5}$/i;
+const CLAUSE_NEGATION_SUFFIX_RE =
+  /^\s+(?:is\s+|are\s+)?(?:prohibited|forbidden|not\s+allowed|not\s+permitted)(?:\b|$)/i;
 
 const ACCESS_KEYWORDS = [
   'CPE', 'BROADBAND', 'DYNAMIC', 'POOL', 'DSL', 'ADSL', 'VDSL', 'FTTH', 'FTTP',
@@ -292,12 +305,42 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function normalizeUpper(text: string): string {
+  return text.toUpperCase().replace(/\s+/g, ' ').trim();
+}
+
 function matchesWholeBoundaryPhrase(text: string, phrase: string): boolean {
-  const haystack = text.toUpperCase().replace(/\s+/g, ' ').trim();
-  const needle = phrase.toUpperCase().replace(/\s+/g, ' ').trim();
+  const haystack = normalizeUpper(text);
+  const needle = normalizeUpper(phrase);
   if (!haystack || !needle) return false;
   const re = new RegExp(`(?:^|[^A-Z0-9])${escapeRegex(needle)}(?:$|[^A-Z0-9])`);
   return re.test(haystack);
+}
+
+function sanitizeRemarkLineForKeywords(line: string): string {
+  return line.replace(REMARK_BOILERPLATE_PHRASE_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function isPhraseNegatedInClause(clause: string, phrase: string): boolean {
+  const haystack = normalizeUpper(clause);
+  const needle = normalizeUpper(phrase);
+  if (!haystack || !needle) return false;
+  const re = new RegExp(`(?:^|[^A-Z0-9])(${escapeRegex(needle)})(?:$|[^A-Z0-9])`, 'g');
+  let m: RegExpExecArray | null;
+  let foundAny = false;
+  let hasPositive = false;
+  while ((m = re.exec(haystack)) !== null) {
+    foundAny = true;
+    const innerOffset = m[0].indexOf(m[1]);
+    const idx = m.index + (innerOffset >= 0 ? innerOffset : 0);
+    const prefix = haystack.slice(Math.max(0, idx - 48), idx);
+    const suffix = haystack.slice(idx + m[1].length, idx + m[1].length + 32);
+    if (!CLAUSE_NEGATION_PREFIX_RE.test(prefix) && !CLAUSE_NEGATION_SUFFIX_RE.test(suffix)) {
+      hasPositive = true;
+      break;
+    }
+  }
+  return foundAny && !hasPositive;
 }
 
 function matchCuratedOrg(orgName: string | null | undefined): RegistryCuratedMatch | null {
@@ -317,23 +360,70 @@ function matchCuratedOrg(orgName: string | null | undefined): RegistryCuratedMat
   return null;
 }
 
-function extractKeywordTags(...texts: Array<string | null | undefined>): RegistryKeywordTags {
-  const hosting: string[] = [];
-  const access: string[] = [];
-  const staticTags: string[] = [];
-  const valid = texts.filter((t): t is string => Boolean(t && t.trim()));
-  for (const text of valid) {
-    for (const kw of HOSTING_KEYWORDS) {
-      if (matchesWholeBoundaryPhrase(text, kw) && !hosting.includes(kw)) hosting.push(kw);
+function collectHitsFromLine(
+  text: string,
+  keywords: readonly string[],
+  options: { exclude?: ReadonlySet<string>; skipNegated?: boolean } = {},
+): string[] {
+  const out: string[] = [];
+  const clauses = options.skipNegated
+    ? text.split(/[.;,!?\n/]+/).map((c) => c.trim()).filter(Boolean)
+    : [text];
+  for (const kw of keywords) {
+    if (options.exclude?.has(kw)) continue;
+    let matched = false;
+    for (const clause of clauses) {
+      if (!matchesWholeBoundaryPhrase(clause, kw)) continue;
+      if (options.skipNegated && isPhraseNegatedInClause(clause, kw)) continue;
+      matched = true;
+      break;
     }
-    for (const kw of ACCESS_KEYWORDS) {
-      if (matchesWholeBoundaryPhrase(text, kw) && !access.includes(kw)) access.push(kw);
-    }
-    for (const kw of STATIC_KEYWORDS) {
-      if (matchesWholeBoundaryPhrase(text, kw) && !staticTags.includes(kw)) staticTags.push(kw);
-    }
+    if (matched && !out.includes(kw)) out.push(kw);
   }
-  return { hosting, access, static: staticTags };
+  return out;
+}
+
+function extractKeywordBreakdown(
+  netname: string | null | undefined,
+  remarkLines: readonly string[],
+): { keywordTags: RegistryKeywordTags; nameHostingKeywords: string[] } {
+  const hosting = new Set<string>();
+  const access = new Set<string>();
+  const staticSet = new Set<string>();
+  const nameHostingSet = new Set<string>();
+
+  if (netname && netname.trim()) {
+    const cleanedNet = sanitizeRemarkLineForKeywords(netname);
+    for (const kw of collectHitsFromLine(cleanedNet, HOSTING_KEYWORDS)) {
+      hosting.add(kw);
+      nameHostingSet.add(kw);
+    }
+    for (const kw of collectHitsFromLine(netname, ACCESS_KEYWORDS)) access.add(kw);
+    for (const kw of collectHitsFromLine(netname, STATIC_KEYWORDS)) staticSet.add(kw);
+  }
+
+  for (const line of remarkLines) {
+    const cleaned = sanitizeRemarkLineForKeywords(line);
+    if (!cleaned) continue;
+    for (const kw of collectHitsFromLine(cleaned, HOSTING_KEYWORDS, {
+      exclude: REMARKS_DISALLOWED_HOSTING_KEYWORDS,
+      skipNegated: true,
+    })) {
+      hosting.add(kw);
+    }
+    for (const kw of collectHitsFromLine(cleaned, ACCESS_KEYWORDS)) access.add(kw);
+    for (const kw of collectHitsFromLine(cleaned, STATIC_KEYWORDS)) staticSet.add(kw);
+  }
+
+  return {
+    keywordTags: {
+      hosting: [...hosting],
+      access: [...access],
+      static: [...staticSet],
+      sanitizerVersion: RDAP_SANITIZER_VERSION,
+    },
+    nameHostingKeywords: [...nameHostingSet],
+  };
 }
 
 const REGISTRY_SOURCE_LABEL: Record<KnownRegistryId, string> = {
@@ -488,6 +578,8 @@ export interface SanitizedRdapObject {
   directRegistrant: RegistryDirectRegistrant | null;
   curatedMatch: RegistryCuratedMatch | null;
   keywordTags: RegistryKeywordTags;
+  nameHostingKeywords: string[];
+  sanitizerVersion: number;
   rwhoisHint: boolean;
 }
 
@@ -500,6 +592,10 @@ export function sanitizeRdapPayloadForEngine(
   },
 ): SanitizedRdapObject | null {
   if (!isRecord(payload)) return null;
+  const objClass = normStr(payload.objectClassName)?.toLowerCase() ?? null;
+  if (objClass && objClass !== 'ip network') {
+    return null;
+  }
   const registry = detectEffectiveRegistry(context.initialRegistry, context.responseUrl, payload);
   const startAddr = normStr(payload.startAddress);
   const endAddr = normStr(payload.endAddress);
@@ -514,7 +610,7 @@ export function sanitizeRdapPayloadForEngine(
   const directRegistrant = extractDirectRegistrant(payload, registry);
   const curatedMatch = directRegistrant ? matchCuratedOrg(directRegistrant.name) : null;
   const remarkTexts = collectRemarksTransiently(payload);
-  const keywordTags = extractKeywordTags(name, ...remarkTexts);
+  const { keywordTags, nameHostingKeywords } = extractKeywordBreakdown(name, remarkTexts);
   const rwhoisHint = detectRwhoisHint(payload, remarkTexts);
 
   return {
@@ -528,15 +624,22 @@ export function sanitizeRdapPayloadForEngine(
     directRegistrant,
     curatedMatch,
     keywordTags,
+    nameHostingKeywords,
+    sanitizerVersion: RDAP_SANITIZER_VERSION,
     rwhoisHint,
   };
 }
 
 function toLookupResult(obj: SanitizedRdapObject | RdapObjectRow, targetIp: string): RegistryLookupResult {
   const isRow = 'start_addr' in obj;
-  const registry = (isRow ? obj.registry : obj.registry) as KnownRegistryId;
+  const registry = obj.registry as KnownRegistryId;
   const start = isRow ? obj.start_addr : obj.startAddr;
   const end = isRow ? obj.end_addr : obj.endAddr;
+  const rawKeywordTags = isRow ? obj.keyword_tags : obj.keywordTags;
+  const nameHostingKeywords = isRow
+    ? extractKeywordBreakdown(obj.name, []).nameHostingKeywords
+    : obj.nameHostingKeywords;
+  const sanitizerVersion = rawKeywordTags?.sanitizerVersion ?? (isRow ? 1 : obj.sanitizerVersion);
   return {
     registry,
     status: 'ok',
@@ -547,7 +650,14 @@ function toLookupResult(obj: SanitizedRdapObject | RdapObjectRow, targetIp: stri
     range: start && end ? { start, end } : null,
     directRegistrant: isRow ? obj.direct_registrant : obj.directRegistrant,
     curatedMatch: isRow ? obj.curated_match : obj.curatedMatch,
-    keywordTags: isRow ? obj.keyword_tags : obj.keywordTags,
+    keywordTags: {
+      hosting: rawKeywordTags?.hosting ?? [],
+      access: rawKeywordTags?.access ?? [],
+      static: rawKeywordTags?.static ?? [],
+      ...(typeof sanitizerVersion === 'number' ? { sanitizerVersion } : {}),
+    },
+    nameHostingKeywords,
+    sanitizerVersion,
     rwhoisHint: isRow ? obj.rwhois_hint : obj.rwhoisHint,
     // 按当前被查 IP 动态重建官方链接，绝不串号
     officialUrl: buildOfficialRegistryUrl(registry, targetIp),
@@ -586,57 +696,35 @@ export interface ServerRdapOptions {
   maxBytes?: number;
 }
 
-export async function lookupServerRdap(
+const FALLBACK_RIR_ORDER: readonly RdapRegistry[] = ['arin', 'ripe', 'apnic', 'lacnic'];
+
+type SingleRegistryOutcome =
+  | { ok: true; obj: SanitizedRdapObject }
+  | { ok: false; kind: 'http_404' | 'http_429' | 'http_err' | 'error'; registry: RdapRegistry; reason: string; retrySec?: number };
+
+async function querySingleRegistry(
+  targetRegistry: RdapRegistry,
   parsed: ParsedIp,
-  storage: EngineStorage,
-  options: ServerRdapOptions = {},
-): Promise<RegistryLookupResult> {
-  if (parsed.isPrivate || parsed.isBogon) {
-    return makeUnavailable('unknown', parsed.normalized, '内网或保留地址不支持 RDAP 查询', 'unsupported');
-  }
-
-  const initialRegistry = resolveRdapBootstrapRegistry(parsed);
-  if (!initialRegistry) {
-    return makeUnavailable('unknown', parsed.normalized, '无法定位所属 RIR 注册局', 'unsupported');
-  }
-
-  const subnetKey =
-    parsed.version === 4 && parsed.cidr24
-      ? `v4:${parsed.cidr24}`
-      : parsed.version === 6 && parsed.cidr48
-        ? `v6:${parsed.cidr48}`
-        : `ip:${parsed.normalized}`;
-
-  // 1. 读 rdap_subnet_lookup + rdap_objects 缓存（按当前 IP 验证区间并动态重建 officialUrl）
-  const cachedSubnet = await storage.getRdapSubnetLookup(subnetKey);
-  if (cachedSubnet) {
-    if (cachedSubnet.status === 'ok' && cachedSubnet.handle) {
-      const cachedObj = await storage.getRdapObject(cachedSubnet.handle);
-      if (cachedObj && isIpInRange(parsed, cachedObj.start_addr, cachedObj.end_addr)) {
-        return toLookupResult(cachedObj, parsed.normalized);
+  deadlineMs: number,
+  fetchImpl: typeof fetch,
+  maxBytes: number,
+): Promise<SingleRegistryOutcome> {
+  return registrySemaphore.withSlot(
+    targetRegistry,
+    async () => {
+      const remMs = deadlineMs - Date.now();
+      if (remMs <= 50) {
+        return {
+          ok: false,
+          kind: 'error',
+          registry: targetRegistry,
+          reason: '注册局查询超时',
+        };
       }
-    } else if (cachedSubnet.status !== 'ok') {
-      return makeUnavailable(
-        cachedSubnet.registry,
-        parsed.normalized,
-        cachedSubnet.reason || '注册局近期限速或暂不可用',
-        cachedSubnet.status === 'unsupported' ? 'unsupported' : 'unavailable',
-      );
-    }
-  }
-
-  // 2. 同 /24 (或 /48) 在途并发合并 + 每注册局最多 3 并发
-  const liveObj = await rdapCoalescer.run(subnetKey, async () => {
-    return registrySemaphore.withSlot(initialRegistry, async () => {
-      const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-      const totalTimeoutMs = options.timeoutMs ?? RDAP_TOTAL_TIMEOUT_MS;
-      const maxBytes = options.maxBytes ?? RDAP_MAX_BYTES;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), totalTimeoutMs);
+      const timer = setTimeout(() => controller.abort(), remMs);
       if (typeof timer === 'object' && 'unref' in timer) timer.unref();
-
-      let currentUrl = `${RDAP_REGISTRY_BASE_URLS[initialRegistry]}ip/${encodeURIComponent(parsed.normalized)}`;
-      const nowIso = new Date().toISOString();
+      let currentUrl = `${RDAP_REGISTRY_BASE_URLS[targetRegistry]}ip/${encodeURIComponent(parsed.normalized)}`;
 
       try {
         let response: Response | null = null;
@@ -677,95 +765,259 @@ export async function lookupServerRdap(
 
         if (response.status === 429) {
           const retrySec = parseRetryAfterSeconds(response.headers.get('retry-after'), 60, 300, 120);
-          const row: RdapSubnetLookupRow = {
-            subnet_key: subnetKey,
-            handle: null,
-            status: 'unavailable',
+          return {
+            ok: false,
+            kind: 'http_429',
+            registry: targetRegistry,
+            retrySec,
             reason: `注册局限速（HTTP 429，退避 ${retrySec} 秒）`,
-            registry: initialRegistry,
-            queried_at: nowIso,
-            expires_at: new Date(Date.now() + retrySec * 1000).toISOString(),
           };
-          await storage.setRdapSubnetLookup(row);
-          return { ok: false as const, registry: initialRegistry, reason: row.reason! };
+        }
+
+        if (response.status === 404) {
+          return {
+            ok: false,
+            kind: 'http_404',
+            registry: targetRegistry,
+            reason: '注册局返回 HTTP 404',
+          };
         }
 
         if (!response.ok) {
-          const row: RdapSubnetLookupRow = {
-            subnet_key: subnetKey,
-            handle: null,
-            status: 'unavailable',
+          return {
+            ok: false,
+            kind: 'http_err',
+            registry: targetRegistry,
             reason: `注册局返回 HTTP ${response.status}`,
-            registry: initialRegistry,
-            queried_at: nowIso,
-            expires_at: new Date(Date.now() + 60_000).toISOString(),
           };
-          await storage.setRdapSubnetLookup(row);
-          return { ok: false as const, registry: initialRegistry, reason: row.reason! };
         }
 
         const { text } = await readResponseTextBounded(response, maxBytes, controller);
         const parsedJson: unknown = JSON.parse(text);
         const sanitized = sanitizeRdapPayloadForEngine(parsedJson, {
           ip: parsed.normalized,
-          initialRegistry,
+          initialRegistry: targetRegistry,
           responseUrl: response.url || currentUrl,
         });
 
         if (!sanitized) {
-          return { ok: false as const, registry: initialRegistry, reason: '注册局返回格式异常' };
+          return {
+            ok: false,
+            kind: 'error',
+            registry: targetRegistry,
+            reason: '注册局返回格式异常',
+          };
         }
 
-        const objRow: RdapObjectRow = {
-          handle: sanitized.handle,
-          registry: sanitized.registry,
-          start_addr: sanitized.startAddr,
-          end_addr: sanitized.endAddr,
-          name: sanitized.name,
-          raw_type: sanitized.rawType,
-          rdap_status: sanitized.rdapStatus,
-          direct_registrant: sanitized.directRegistrant,
-          curated_match: sanitized.curatedMatch,
-          keyword_tags: sanitized.keywordTags,
-          rwhois_hint: sanitized.rwhoisHint,
-          fetched_at: nowIso,
-          expires_at: new Date(Date.now() + RDAP_OBJECT_TTL_MS).toISOString(),
-        };
-        const subnetRow: RdapSubnetLookupRow = {
-          subnet_key: subnetKey,
-          handle: sanitized.handle,
-          status: 'ok',
-          reason: null,
-          registry: sanitized.registry,
-          queried_at: nowIso,
-          expires_at: new Date(Date.now() + RDAP_SUBNET_TTL_MS).toISOString(),
-        };
-
-        await Promise.all([
-          storage.setRdapObject(objRow),
-          storage.setRdapSubnetLookup(subnetRow),
-        ]);
-
-        return { ok: true as const, obj: sanitized };
+        return { ok: true, obj: sanitized };
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'RDAP 查询失败';
         const reason =
           err instanceof Error && err.name === 'AbortError'
-            ? '注册局查询超时（4000ms）'
+            ? '注册局查询超时（2200ms）'
             : msg.includes('SSRF')
               ? '注册局跳转地址校验未通过'
               : msg.includes('exceeds')
                 ? '注册局响应体超过 512KB 安全上限'
                 : '注册局暂时不可达';
-        return { ok: false as const, registry: initialRegistry, reason };
+        return { ok: false, kind: 'error', registry: targetRegistry, reason };
       } finally {
         clearTimeout(timer);
       }
+    },
+    deadlineMs,
+  );
+}
+
+async function persistRdapSuccess(
+  storage: EngineStorage,
+  writeKey: string,
+  sanitized: SanitizedRdapObject,
+  nowIso: string,
+): Promise<void> {
+  const objRow: RdapObjectRow = {
+    handle: sanitized.handle,
+    registry: sanitized.registry,
+    start_addr: sanitized.startAddr,
+    end_addr: sanitized.endAddr,
+    name: sanitized.name,
+    raw_type: sanitized.rawType,
+    rdap_status: sanitized.rdapStatus,
+    direct_registrant: sanitized.directRegistrant,
+    curated_match: sanitized.curatedMatch,
+    keyword_tags: sanitized.keywordTags,
+    rwhois_hint: sanitized.rwhoisHint,
+    fetched_at: nowIso,
+    expires_at: new Date(Date.now() + RDAP_OBJECT_TTL_MS).toISOString(),
+  };
+  const subnetRow: RdapSubnetLookupRow = {
+    subnet_key: writeKey,
+    handle: sanitized.handle,
+    status: 'ok',
+    reason: null,
+    registry: sanitized.registry,
+    queried_at: nowIso,
+    expires_at: new Date(Date.now() + RDAP_SUBNET_TTL_MS).toISOString(),
+  };
+  await Promise.all([
+    storage.setRdapObject(objRow),
+    storage.setRdapSubnetLookup(subnetRow),
+  ]);
+}
+
+async function executeLiveRdapQuery(
+  parsed: ParsedIp,
+  initialRegistry: RdapRegistry,
+  writeKey: string,
+  storage: EngineStorage,
+  deadlineMs: number,
+  fetchImpl: typeof fetch,
+  maxBytes: number,
+): Promise<{ ok: true; obj: SanitizedRdapObject } | { ok: false; registry: RdapRegistry; reason: string }> {
+  const nowIso = new Date().toISOString();
+  let primary: SingleRegistryOutcome;
+  try {
+    primary = await querySingleRegistry(initialRegistry, parsed, deadlineMs, fetchImpl, maxBytes);
+  } catch (err) {
+    const reason =
+      err instanceof Error && err.name === 'AbortError' ? '注册局排队超时' : '注册局暂时不可达';
+    return { ok: false, registry: initialRegistry, reason };
+  }
+
+  if (primary.ok) {
+    await persistRdapSuccess(storage, writeKey, primary.obj, nowIso);
+    return { ok: true, obj: primary.obj };
+  }
+
+  // 仅当首选 RIR 快速返回 HTTP 404 且剩余时间 > 750ms 时按候选 RIR 顺序回退（如 154/8 从 AFRINIC 转入 ARIN）
+  if (primary.kind === 'http_404' && deadlineMs - Date.now() > 750) {
+    const candidates = FALLBACK_RIR_ORDER.filter((r) => r !== initialRegistry);
+    for (const candidate of candidates) {
+      if (deadlineMs - Date.now() <= 550) break;
+      try {
+        const fb = await querySingleRegistry(candidate, parsed, deadlineMs, fetchImpl, maxBytes);
+        if (
+          fb.ok &&
+          fb.obj.startAddr &&
+          fb.obj.endAddr &&
+          isIpInRange(parsed, fb.obj.startAddr, fb.obj.endAddr)
+        ) {
+          await persistRdapSuccess(storage, writeKey, fb.obj, nowIso);
+          return { ok: true, obj: fb.obj };
+        }
+      } catch {
+        // 预算不足或单个候选排队超时，继续下一候选或停止
+      }
+    }
+  }
+
+  if (primary.kind === 'http_429' || primary.kind === 'http_404' || primary.kind === 'http_err') {
+    const ttlMs = primary.kind === 'http_429' ? (primary.retrySec ?? 120) * 1000 : 60_000;
+    await storage.setRdapSubnetLookup({
+      subnet_key: writeKey,
+      handle: null,
+      status: 'unavailable',
+      reason: primary.reason,
+      registry: initialRegistry,
+      queried_at: nowIso,
+      expires_at: new Date(Date.now() + ttlMs).toISOString(),
     });
-  });
+  }
+
+  return { ok: false, registry: primary.registry, reason: primary.reason };
+}
+
+export async function lookupServerRdap(
+  parsed: ParsedIp,
+  storage: EngineStorage,
+  options: ServerRdapOptions = {},
+): Promise<RegistryLookupResult> {
+  if (parsed.isPrivate || parsed.isBogon) {
+    return makeUnavailable('unknown', parsed.normalized, '内网或保留地址不支持 RDAP 查询', 'unsupported');
+  }
+
+  const initialRegistry = resolveRdapBootstrapRegistry(parsed);
+  if (!initialRegistry) {
+    return makeUnavailable('unknown', parsed.normalized, '无法定位所属 RIR 注册局', 'unsupported');
+  }
+
+  // 在进入并发排队前即锁定请求级绝对截止时间（确保排队等待也扣在总预算内）
+  const deadlineMs = Date.now() + Math.max(100, options.timeoutMs ?? RDAP_TOTAL_TIMEOUT_MS);
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const maxBytes = options.maxBytes ?? RDAP_MAX_BYTES;
+
+  const subnetKey =
+    parsed.version === 4 && parsed.cidr24
+      ? `v4:${parsed.cidr24}`
+      : parsed.version === 6 && parsed.cidr48
+        ? `v6:${parsed.cidr48}`
+        : `ip:${parsed.normalized}`;
+  const exactSubnetKey = `ip:${parsed.normalized}`;
+
+  let subnetRangeMismatch = false;
+  // 1. 读 rdap_subnet_lookup + rdap_objects 缓存（校验 sanitizerVersion=2 与实际 IP 覆盖范围）
+  const cachedSubnet = await storage.getRdapSubnetLookup(subnetKey);
+  if (cachedSubnet) {
+    if (cachedSubnet.status === 'ok' && cachedSubnet.handle) {
+      const cachedObj = await storage.getRdapObject(cachedSubnet.handle);
+      if (
+        cachedObj &&
+        cachedObj.registry === cachedSubnet.registry &&
+        (cachedObj.keyword_tags?.sanitizerVersion ?? 0) >= RDAP_SANITIZER_VERSION
+      ) {
+        if (isIpInRange(parsed, cachedObj.start_addr, cachedObj.end_addr)) {
+          return toLookupResult(cachedObj, parsed.normalized);
+        }
+        subnetRangeMismatch = true;
+      }
+    } else if (cachedSubnet.status !== 'ok') {
+      return makeUnavailable(
+        cachedSubnet.registry,
+        parsed.normalized,
+        cachedSubnet.reason || '注册局近期限速或暂不可用',
+        cachedSubnet.status === 'unsupported' ? 'unsupported' : 'unavailable',
+      );
+    }
+  }
+
+  if (subnetRangeMismatch && exactSubnetKey !== subnetKey) {
+    const exactCached = await storage.getRdapSubnetLookup(exactSubnetKey);
+    if (exactCached?.status === 'ok' && exactCached.handle) {
+      const exactObj = await storage.getRdapObject(exactCached.handle);
+      if (
+        exactObj &&
+        exactObj.registry === exactCached.registry &&
+        (exactObj.keyword_tags?.sanitizerVersion ?? 0) >= RDAP_SANITIZER_VERSION &&
+        isIpInRange(parsed, exactObj.start_addr, exactObj.end_addr)
+      ) {
+        return toLookupResult(exactObj, parsed.normalized);
+      }
+    }
+  }
+
+  const targetKey = subnetRangeMismatch ? exactSubnetKey : subnetKey;
+
+  // 2. 同 /24 (或 /48) 在途并发合并；若返回的网段不覆盖当前等待者 IP（如并发查同 /24 不同 /29），回退精确 IP 独立补查
+  const liveObj = await rdapCoalescer.run(targetKey, () =>
+    executeLiveRdapQuery(parsed, initialRegistry, targetKey, storage, deadlineMs, fetchImpl, maxBytes),
+  );
 
   if (liveObj.ok) {
-    return toLookupResult(liveObj.obj, parsed.normalized);
+    if (isIpInRange(parsed, liveObj.obj.startAddr, liveObj.obj.endAddr)) {
+      return toLookupResult(liveObj.obj, parsed.normalized);
+    }
+    if (exactSubnetKey !== targetKey && deadlineMs - Date.now() > 250) {
+      const exactRes = await rdapCoalescer.run(exactSubnetKey, () =>
+        executeLiveRdapQuery(parsed, initialRegistry, exactSubnetKey, storage, deadlineMs, fetchImpl, maxBytes),
+      );
+      if (exactRes.ok && isIpInRange(parsed, exactRes.obj.startAddr, exactRes.obj.endAddr)) {
+        return toLookupResult(exactRes.obj, parsed.normalized);
+      }
+      if (!exactRes.ok) {
+        return makeUnavailable(exactRes.registry, parsed.normalized, exactRes.reason, 'unavailable');
+      }
+    }
+    return makeUnavailable(liveObj.obj.registry, parsed.normalized, '注册局返回网段范围与目标 IP 不匹配', 'unavailable');
   }
   return makeUnavailable(liveObj.registry, parsed.normalized, liveObj.reason, 'unavailable');
 }

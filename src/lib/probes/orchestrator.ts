@@ -171,29 +171,43 @@ function canonicalizeTargetIp(raw: string | null | undefined): string | null {
   return parseIp(trimmed)?.normalized ?? trimmed.toLowerCase();
 }
 
-function resolveEffectivePlatformIpReport(
-  verdict: PlatformVerdict | null,
-  siteIpReport: IpReport | null,
-  extraReports: Map<string, IpReport | null>,
+export function resolveEffectivePlatformIpReport(
+  verdict: PlatformVerdict | null | undefined,
+  siteIpReport: IpReport | null | undefined,
+  extraReports:
+    | Map<string, IpReport | null>
+    | Record<string, IpReport | null>
+    | null
+    | undefined,
 ): IpReport | null {
   const validSiteReport =
     siteIpReport && !siteIpReport.isPrivate && isPublicIp(siteIpReport.ip)
       ? siteIpReport
       : null;
+  const siteCanonical = canonicalizeTargetIp(validSiteReport?.ip);
   const targetIp = verdict?.targetIp ?? verdict?.seenIp ?? null;
+  const targetCanonical = canonicalizeTargetIp(targetIp);
+
+  const readExtra = (key: string | null): IpReport | null => {
+    if (!key || !extraReports) return null;
+    if (extraReports instanceof Map) {
+      return extraReports.get(key) ?? null;
+    }
+    return extraReports[key] ?? null;
+  };
 
   if (
-    targetIp &&
-    validSiteReport &&
-    targetIp !== validSiteReport.ip &&
-    isPublicIp(targetIp)
+    targetCanonical &&
+    siteCanonical &&
+    targetCanonical !== siteCanonical &&
+    isPublicIp(targetCanonical)
   ) {
-    return extraReports.get(targetIp) ?? null;
+    return readExtra(targetCanonical) ?? (targetIp ? readExtra(targetIp) : null);
   }
 
   if (verdict?.usesDifferentEgress) {
-    if (targetIp && isPublicIp(targetIp)) {
-      return extraReports.get(targetIp) ?? null;
+    if (targetCanonical && isPublicIp(targetCanonical)) {
+      return readExtra(targetCanonical) ?? (targetIp ? readExtra(targetIp) : null);
     }
     return null;
   }
@@ -208,13 +222,16 @@ function collectSecondaryCrossEgressIps(
 ): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
+  const siteCanonical = canonicalizeTargetIp(primarySiteIp);
+  const primarySeenCanonical = canonicalizeTargetIp(primarySeenIp);
   for (const ip of ips) {
-    if (!ip || !isPublicIp(ip)) continue;
-    if (primarySiteIp && ip === primarySiteIp) continue;
-    if (primarySeenIp && ip === primarySeenIp) continue;
-    if (seen.has(ip)) continue;
-    seen.add(ip);
-    result.push(ip);
+    const canonical = canonicalizeTargetIp(ip);
+    if (!canonical || !isPublicIp(canonical)) continue;
+    if (siteCanonical && canonical === siteCanonical) continue;
+    if (primarySeenCanonical && canonical === primarySeenCanonical) continue;
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    result.push(canonical);
     if (result.length >= 2) break;
   }
   return result;
@@ -229,14 +246,21 @@ function enrichVerdictWithSecondaryReports(
     return verdict;
   }
 
-  const primaryIp = verdict.targetIp ?? verdict.seenIp ?? primarySiteIp;
+  const siteCanonical = canonicalizeTargetIp(primarySiteIp);
+  const primaryCanonical = canonicalizeTargetIp(
+    verdict.targetIp ?? verdict.seenIp ?? primarySiteIp,
+  );
   const secondaryNotes: string[] = [];
   let endpointsChanged = false;
 
   const updatedEndpoints = verdict.endpoints.map((ep) => {
-    if (!ep.ip || !isPublicIp(ep.ip)) return ep;
-    if (ep.ip === primarySiteIp || ep.ip === primaryIp) return ep;
-    const rep = extraReports.get(ep.ip);
+    const epCanonical = canonicalizeTargetIp(ep.ip);
+    if (!epCanonical || !isPublicIp(epCanonical)) return ep;
+    if (epCanonical === siteCanonical || epCanonical === primaryCanonical) return ep;
+    const rep =
+      extraReports.get(epCanonical) ??
+      (ep.ip ? extraReports.get(ep.ip) : null) ??
+      null;
     if (!rep) return ep;
 
     const scorePart =
@@ -371,6 +395,7 @@ export function createInitialScanState(
     browserSignals: null,
     aiAssessments: {},
     platformStability: {},
+    extraEgressReports: {},
     secondaryStack: null,
     startedAt: null,
     completedAt: null,
@@ -477,6 +502,32 @@ export function createScanOrchestrator(
         ? current.ipReport
         : resolveEffectivePlatformIpReport(verdict, current.ipReport, extraReports);
 
+    const effectiveCanonical = canonicalizeTargetIp(
+      effectiveIpReport?.ip ?? verdict?.targetIp ?? verdict?.seenIp,
+    );
+    const secondaryIpReports: IpReport[] = [];
+    const seenSecondaryIps = new Set<string>();
+    if (current.mode === 'self' && verdict?.endpoints?.length) {
+      for (const ep of verdict.endpoints) {
+        const epCanonical = canonicalizeTargetIp(ep.ip);
+        if (
+          !epCanonical ||
+          epCanonical === effectiveCanonical ||
+          seenSecondaryIps.has(epCanonical)
+        ) {
+          continue;
+        }
+        const secRep =
+          extraReports.get(epCanonical) ??
+          (ep.ip ? extraReports.get(ep.ip) : null) ??
+          null;
+        if (secRep && !secRep.isPrivate && isPublicIp(secRep.ip)) {
+          seenSecondaryIps.add(epCanonical);
+          secondaryIpReports.push(secRep);
+        }
+      }
+    }
+
     let timezoneAlignment = current.environment?.data?.timezoneAlignment ?? null;
     let languageAlignment = current.environment?.data?.languageAlignment ?? null;
     if (current.mode === 'self' && snapshot && verdict?.usesDifferentEgress) {
@@ -500,6 +551,7 @@ export function createScanOrchestrator(
       platform,
       mode: current.mode,
       ipReport: effectiveIpReport,
+      secondaryIpReports,
       verdict,
       egress: current.mode === 'self' ? current.egress : null,
       webrtc: current.mode === 'self' ? current.webrtc : null,
@@ -845,33 +897,39 @@ export function createScanOrchestrator(
       primarySiteIp: string | null,
       timeoutMs: number = apiTimeoutMs,
     ): Promise<void> | null => {
-      if (!seenIp || !isPublicIp(seenIp)) return null;
-      if (!primarySiteIp || seenIp === primarySiteIp) return null;
-      if (extraEgressReports.has(seenIp)) return null;
-      const inflight = extraEgressInflight.get(seenIp);
+      const canonicalSeen = canonicalizeTargetIp(seenIp);
+      const canonicalPrimary = canonicalizeTargetIp(primarySiteIp);
+      if (!canonicalSeen || !isPublicIp(canonicalSeen)) return null;
+      if (!canonicalPrimary || canonicalSeen === canonicalPrimary) return null;
+      if (extraEgressReports.has(canonicalSeen)) return null;
+      const inflight = extraEgressInflight.get(canonicalSeen);
       if (inflight) return inflight;
 
       const task = fetchJsonApi<IpReport>(
-        `/api/ip/${encodeURIComponent(seenIp)}?offline=1`,
+        `/api/ip/${encodeURIComponent(canonicalSeen)}?offline=1`,
         controller.signal,
         timeoutMs,
       )
         .then((rep) => {
           if (runId !== activeRunId) return;
-          const validRep = rep && !rep.isPrivate && isPublicIp(rep.ip) ? rep : null;
-          extraEgressReports.set(seenIp, validRep);
+          const repCanonical = canonicalizeTargetIp(rep?.ip);
+          const validRep =
+            rep && !rep.isPrivate && isPublicIp(rep.ip) && repCanonical === canonicalSeen
+              ? rep
+              : null;
+          extraEgressReports.set(canonicalSeen, validRep);
           recomputeDerivedAndEmit();
         })
         .catch(() => {
           if (runId !== activeRunId) return;
-          extraEgressReports.set(seenIp, null);
+          extraEgressReports.set(canonicalSeen, null);
           recomputeDerivedAndEmit();
         })
         .finally(() => {
-          extraEgressInflight.delete(seenIp);
+          extraEgressInflight.delete(canonicalSeen);
         });
 
-      extraEgressInflight.set(seenIp, task);
+      extraEgressInflight.set(canonicalSeen, task);
       return task;
     };
 
@@ -928,9 +986,11 @@ export function createScanOrchestrator(
         next.ipReport && !next.ipReport.isPrivate && isPublicIp(next.ipReport.ip)
           ? next.ipReport.ip
           : null;
+      const seenCanonical = canonicalizeTargetIp(seenIp);
+      const primaryCanonical = canonicalizeTargetIp(primarySiteIp);
 
-      if (seenIp && primarySiteIp && seenIp !== primarySiteIp && isPublicIp(seenIp)) {
-        const extraReport = extraEgressReports.get(seenIp) ?? null;
+      if (seenCanonical && primaryCanonical && seenCanonical !== primaryCanonical && isPublicIp(seenCanonical)) {
+        const extraReport = extraEgressReports.get(seenCanonical) ?? null;
         return {
           ipReport: extraReport,
           primarySiteIp,
@@ -975,8 +1035,12 @@ export function createScanOrchestrator(
       // 真实公网主报告未就绪前，绝不输出任何平台 verdict
       if (!primarySiteIp || !next.ipReport) return null;
 
-      const isCrossEgress = Boolean(seenIp && seenIp !== primarySiteIp && isPublicIp(seenIp));
-      if (isCrossEgress && seenIp && !extraEgressReports.has(seenIp) && !finalize) {
+      const seenCanonical = canonicalizeTargetIp(seenIp);
+      const primaryCanonical = canonicalizeTargetIp(primarySiteIp);
+      const isCrossEgress = Boolean(
+        seenCanonical && primaryCanonical && seenCanonical !== primaryCanonical && isPublicIp(seenCanonical),
+      );
+      if (isCrossEgress && seenCanonical && !extraEgressReports.has(seenCanonical) && !finalize) {
         return null;
       }
 
@@ -1135,7 +1199,7 @@ export function createScanOrchestrator(
           trace: T | null | undefined,
         ): T | null | undefined => {
           if (!trace || trace.country || !trace.ip) return trace;
-          const rep = extraEgressReports.get(trace.ip);
+          const rep = extraEgressReports.get(canonicalizeTargetIp(trace.ip) ?? trace.ip);
           const cc = rep?.geo.primary.countryCode ?? null;
           return cc ? { ...trace, country: cc } : trace;
         };
@@ -1375,6 +1439,7 @@ export function createScanOrchestrator(
         historyDiff,
         platformStability,
         aiAssessments,
+        extraEgressReports: Object.fromEntries(extraEgressReports),
         completedAt,
       };
       (next as ExtendedFullScanState).secondaryStack = secondaryStack;

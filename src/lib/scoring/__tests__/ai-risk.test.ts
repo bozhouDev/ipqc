@@ -1280,4 +1280,182 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     expect(warpAi.score).toBeLessThanOrEqual(44);
     expect(warpAi.factors.some((f) => f.label.includes('WARP'))).toBe(true);
   });
+
+  it('enforces canonical cross-egress isolation, subleased_hosting <=75 cap, secondary API risk, Canvas/Audio notice, and dual-stack/unknown CLI linkage', () => {
+    // 1. Cross-egress isolation: usesDifferentEgress=true with mismatched main report must neither reuse main reputation nor leak main country
+    const crossIso = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'self',
+      ipReport: makeIpReport({
+        ip: '73.158.20.5',
+        geo: {
+          ...makeIpReport().geo,
+          primary: { source: 'DB-IP Lite', countryCode: 'US', countryName: '美国', timezone: 'America/Los_Angeles' },
+        },
+      }),
+      verdict: makeCleanVerdict('claude', {
+        displayLabel: '独立出口待核实',
+        usesDifferentEgress: true,
+        egressReputationVerified: false,
+        seenIp: '154.17.18.5',
+        targetIp: '154.17.18.5',
+        seenCountry: null,
+        inSupportedList: null,
+        apiProbeStatus: 'unverified',
+      }),
+    });
+    expect(crossIso.checks.find((c) => c.key === 'ip_reputation')?.status).toBe('unknown');
+    const crossRegionCheck = crossIso.checks.find((c) => c.key === 'region');
+    expect(crossRegionCheck?.status).toBe('unknown');
+    expect(crossRegionCheck?.currentValue).not.toContain('美国');
+
+    // 2. subleased_hosting caps <=75 across all 3 platforms while subleased_org (isp_unverified) remains uncapped
+    const subleasedHostingReport = makeIpReport({
+      ip: '86.54.81.10',
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      flags: {
+        ...makeIpReport().flags,
+        isDatacenter: true,
+        isSubleased: true,
+        cloudProvider: 'Eleven Holdings Limited',
+      },
+      subleaseInfo: {
+        status: 'subleased_hosting',
+        label: '运营商子段外租托管（伪双 ISP）',
+        asnOrg: 'British Telecommunications PLC',
+        registrantOrg: 'Eleven Holdings Limited',
+        evidence: 'RDAP 命中 Eleven Holdings',
+      },
+    });
+    for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
+      const res = evaluateAiEnvironmentRisk({
+        platform,
+        mode: 'lookup',
+        ipReport: subleasedHostingReport,
+      });
+      expect(res.score).toBeLessThanOrEqual(75);
+      expect(res.hardCapApplied?.cap).toBeLessThanOrEqual(75);
+    }
+
+    const subleasedOrgReport = makeIpReport({
+      ip: '66.166.32.5',
+      ipType: 'isp_unverified',
+      ipTypeLabel: '运营商网络 · 未确认家宽',
+      ipTypeReasonCode: 'isp_unverified',
+      flags: {
+        ...makeIpReport().flags,
+        isDatacenter: false,
+        isSubleased: true,
+      },
+      subleaseInfo: {
+        status: 'subleased_org',
+        label: '网段登记机构与 ASN 主体不一致',
+        asnOrg: 'Cox Communications Inc.',
+        registrantOrg: 'IPNetZone',
+        evidence: 'IPNetZone',
+      },
+    });
+    expect(
+      evaluateAiEnvironmentRisk({
+        platform: 'claude',
+        mode: 'lookup',
+        ipReport: subleasedOrgReport,
+      }).score,
+    ).toBe(100);
+
+    // 3. Secondary dirty API egress report triggers secondary_api_ip_risk and lowers cap
+    const dirtyApiReport = makeIpReport({
+      ip: '45.76.9.9',
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      flags: {
+        ...makeIpReport().flags,
+        isDatacenter: true,
+        isProxy: true,
+        isAbuser: true,
+        blacklistSummary: '命中代理名单',
+      },
+    });
+    const secondaryRiskAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'self',
+      ipReport: makeIpReport({ ip: '73.158.20.5' }),
+      secondaryIpReports: [dirtyApiReport],
+    });
+    expect(secondaryRiskAi.factors.some((f) => f.id === 'secondary_api_ip_risk')).toBe(true);
+    expect(secondaryRiskAi.score).toBeLessThanOrEqual(34);
+
+    // 4. Canvas/Audio inconsistency triggers 0-penalty 'notice' on browser_integrity
+    const antiFpSignals: BrowserAuthenticitySignals = {
+      geolocationPermission: 'prompt',
+      webdriver: false,
+      headlessHints: [],
+      platformConsistency: 'consistent',
+      platformMismatchDetail: null,
+      osLabel: 'macOS',
+      browserLabel: 'Chrome 131',
+      cookieEnabled: true,
+      hardwareConcurrency: 8,
+      deviceMemory: 8,
+      webglRenderer: 'Apple M3',
+      canvasHash: 'abc',
+      webglHash: 'def',
+      canvasConsistent: false,
+      audioConsistent: false,
+      webgpuInfo: { supported: true, vendor: 'apple', architecture: 'metal-3', isFallbackAdapter: false },
+    };
+    const softNoiseAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'self',
+      ipReport: makeIpReport(),
+      browserSignals: antiFpSignals,
+    });
+    expect(softNoiseAi.score).toBe(100);
+    const browserCheck = softNoiseAi.checks.find((c) => c.key === 'browser_integrity');
+    expect(browserCheck?.status).toBe('notice');
+    expect(browserCheck?.currentValue).toContain('防指纹波动');
+
+    // 5. CLI linkage: dual_stack_same_asn (-4 warn), unknown (0 penalty), different (full cliMismatch)
+    const dualStackAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'self',
+      ipReport: makeIpReport(),
+      cliLinkage: {
+        status: 'mismatch',
+        browserIp: '73.158.20.5',
+        cliIp: '2601:188::1',
+        egressRelation: 'dual_stack_same_asn',
+      },
+    });
+    expect(dualStackAi.score).toBe(96);
+    expect(dualStackAi.checks.find((c) => c.key === 'routing_parity')?.status).toBe('warn');
+
+    const unknownCliAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'self',
+      ipReport: makeIpReport(),
+      cliLinkage: {
+        status: 'mismatch',
+        browserIp: null,
+        cliIp: '127.0.0.1',
+        egressRelation: 'unknown',
+      },
+    });
+    expect(unknownCliAi.score).toBe(100);
+
+    const diffCliAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'self',
+      ipReport: makeIpReport(),
+      cliLinkage: {
+        status: 'mismatch',
+        browserIp: '73.158.20.5',
+        cliIp: '45.76.1.1',
+        egressRelation: 'different',
+      },
+    });
+    expect(diffCliAi.score).toBeLessThanOrEqual(54);
+    expect(diffCliAi.checks.find((c) => c.key === 'routing_parity')?.status).toBe('fail');
+  });
 });
