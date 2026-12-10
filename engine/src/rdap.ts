@@ -275,6 +275,11 @@ const CURATED_LEASING_ORGS: readonly CuratedEntry[] = [
   { canonicalName: 'LogicWeb', patterns: ['LOGICWEB', 'LOGICWEB INC'], source: 'ARIN & RIPE RDAP' },
   { canonicalName: 'IPNetZone', patterns: ['IPNETZONE'], source: 'ARIN RDAP (IPNetZone Leasing)' },
   { canonicalName: 'VeloxMedia', patterns: ['VELOXMEDIA'], source: 'APNIC & ARIN RDAP (VeloxMedia)' },
+  {
+    canonicalName: 'Internet Utilities NA LLC',
+    patterns: ['INTERNET UTILITIES NA LLC', 'INTERNET UTILITIES NA'],
+    source: 'ARIN RDAP (16.221.x block verified 2026-12-10)',
+  },
 ];
 
 const HOSTING_KEYWORDS = [

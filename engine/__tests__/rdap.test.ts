@@ -211,6 +211,32 @@ describe('engine RDAP penetrator & sanitizer', () => {
     );
     expect(res?.curatedMatch?.list).toBe('cloud_hosting');
     expect(res?.curatedMatch?.entry).toBe('Oxylabs');
+
+    // 3.4 租赁主体补录：Internet Utilities NA LLC（ARIN 16.221.x block verified 2026-12-10）
+    const leasing = sanitizeRdapPayloadForEngine(
+      {
+        handle: 'NET-198-51-100-0-1',
+        name: 'LEASED-BLOCK',
+        entities: [
+          {
+            roles: ['registrant'],
+            vcardArray: [
+              'vcard',
+              [
+                ['kind', {}, 'text', 'org'],
+                ['fn', {}, 'text', 'Internet Utilities NA LLC'],
+              ],
+            ],
+          },
+        ],
+      },
+      { ip: '198.51.100.10', initialRegistry: 'arin' },
+    );
+    expect(leasing?.curatedMatch).toEqual({
+      list: 'ip_leasing',
+      entry: 'Internet Utilities NA LLC',
+      source: 'ARIN RDAP (16.221.x block verified 2026-12-10)',
+    });
   });
 
   it('filters TWNIC whois server boilerplate & negations in remarks while preserving structured netname keywords and sanitizerVersion=2', () => {

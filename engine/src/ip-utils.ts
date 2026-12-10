@@ -308,6 +308,62 @@ export function isIpInRange(
   return target >= loBound && target <= hiBound;
 }
 
+/**
+ * 判断解析后的 IP 是否命中单个 IP 或 CIDR 网段（支持 IPv4 /0..32 与 IPv6 /0..128）。
+ * 使用 BigInt 精确无符号位掩码，规避 JS 32 位移位回绕风险。
+ */
+export function isIpInCidr(parsed: ParsedIp, cidrOrIp: string): boolean {
+  const trimmed = cidrOrIp.trim();
+  if (!trimmed) return false;
+
+  const slashIdx = trimmed.indexOf('/');
+  const rawAddr = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx).trim();
+  const base = parseIp(rawAddr);
+  if (!base || base.version !== parsed.version) return false;
+
+  const maxBits = parsed.version === 4 ? 32 : 128;
+  let prefixLen = maxBits;
+  if (slashIdx !== -1) {
+    const rawPrefix = trimmed.slice(slashIdx + 1).trim();
+    if (!/^\d+$/.test(rawPrefix)) return false;
+    prefixLen = Number(rawPrefix);
+    if (!Number.isInteger(prefixLen) || prefixLen < 0 || prefixLen > maxBits) {
+      return false;
+    }
+  }
+
+  if (prefixLen === 0) return true;
+
+  if (parsed.version === 4) {
+    if (parsed.ipv4Int === null || base.ipv4Int === null) return false;
+    const shift = BigInt(32 - prefixLen);
+    return (BigInt(parsed.ipv4Int >>> 0) >> shift) === (BigInt(base.ipv4Int >>> 0) >> shift);
+  }
+
+  if (
+    parsed.ipv6Hi === null ||
+    parsed.ipv6Lo === null ||
+    base.ipv6Hi === null ||
+    base.ipv6Lo === null
+  ) {
+    return false;
+  }
+  const targetVal = (parsed.ipv6Hi << 64n) | parsed.ipv6Lo;
+  const baseVal = (base.ipv6Hi << 64n) | base.ipv6Lo;
+  const shift = BigInt(128 - prefixLen);
+  return (targetVal >> shift) === (baseVal >> shift);
+}
+
+/**
+ * 判断解析后的 IP 是否命中受信任代理列表中的任意一项 IP / CIDR。
+ */
+export function isIpInCidrList(parsed: ParsedIp, entries: readonly string[]): boolean {
+  for (const entry of entries) {
+    if (isIpInCidr(parsed, entry)) return true;
+  }
+  return false;
+}
+
 const COUNTRY_NAMES_ZH: Record<string, string> = {
   US: '美国',
   JP: '日本',
