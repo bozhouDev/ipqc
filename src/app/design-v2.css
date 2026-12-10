@@ -1043,3 +1043,207 @@ html.qc-theme-reveal body {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   AI 专页（/claude）补充：出口线路状态、扣分表、域名实测、事实链接
+   ========================================================================== */
+/* 出口线路：标签列放宽，容纳"国外 WebRTC""Claude 出口" */
+.qc-exits.is-ai .qc-exit {
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+}
+.qc-exits.is-ai .qc-exits-h {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.qc-route {
+  font-weight: 600;
+}
+/* 眉题里只在桌面显示的补充（手机上放不下） */
+.qc-kicker .qc-dk {
+  display: none;
+}
+/* 事实格里可点的值（IP 纯净度 → 首页） */
+.qc-fact dd a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-strong);
+}
+/* 书脊上的风控程度小字 */
+.qc-side .qc-risk {
+  display: block;
+  margin-top: 2px;
+  font-weight: 600;
+  color: var(--qc-tier-ink, var(--ink-secondary));
+}
+
+/* ---------- 扣分在哪：每行一个扣分项，可展开看怎么处理 ---------- */
+.qc-ded {
+  border-top: 1px solid var(--border-default);
+}
+.qc-ded:first-of-type {
+  border-top: 0;
+}
+.qc-ded > summary {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 14px;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 0;
+  list-style: none;
+  cursor: pointer;
+}
+.qc-ded > summary::-webkit-details-marker {
+  display: none;
+}
+.qc-ded-d {
+  font-family: var(--font-code);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+}
+.qc-ded.is-bad .qc-ded-d { color: var(--tone-bad); }
+.qc-ded.is-warn .qc-ded-d { color: var(--tone-warn); }
+.qc-ded-tt {
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.qc-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
+}
+.qc-tag.is-bad {
+  color: var(--tone-bad);
+  background: var(--tone-bad-bg);
+}
+.qc-tag.is-warn {
+  color: var(--tone-warn);
+  background: var(--tone-warn-bg);
+}
+.qc-ded-chev {
+  font-size: 13px;
+  color: var(--ink-muted);
+  transition: transform 0.25s;
+}
+.qc-ded[open] .qc-ded-chev {
+  transform: rotate(90deg);
+}
+.qc-ded-bx {
+  padding: 0 0 12px 50px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+.qc-ded-bx p {
+  margin: 0 0 5px;
+  line-height: 1.6;
+}
+.qc-ded-bx em {
+  margin-right: 6px;
+  font-style: normal;
+  color: var(--ink-muted);
+}
+.qc-ded-bx .is-act {
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+.qc-sumline {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-default);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+.qc-sumline b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
+}
+.qc-fine {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}
+
+/* ---------- 域名实测：每个域名一行，延迟条 ---------- */
+.qc-eps {
+  margin-top: 8px;
+}
+.qc-ep {
+  display: grid;
+  grid-template-columns: minmax(0, 150px) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 0;
+  border-top: 1px dashed var(--border-default);
+  font-size: 12.5px;
+}
+.qc-ep:first-child {
+  border-top: 0;
+}
+.qc-ep-host {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-code);
+  font-size: 12px;
+  color: var(--ink-primary);
+}
+.qc-ep-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+}
+.qc-ep-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--tone-ok);
+  transform-origin: left;
+  animation: qc-grow 0.8s var(--qc-ease) backwards;
+  animation-delay: calc(var(--i, 0) * 80ms + 300ms);
+}
+.qc-ep.is-warn .qc-ep-bar i { background: var(--tone-warn); }
+.qc-ep.is-bad .qc-ep-bar i { background: var(--tone-bad); }
+.qc-ep-ms {
+  white-space: nowrap;
+  text-align: right;
+  font-family: var(--font-code);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+.qc-ep.is-warn .qc-ep-ms { color: var(--tone-warn); }
+.qc-ep.is-bad .qc-ep-ms { color: var(--tone-bad); font-weight: 600; }
+@keyframes qc-grow { from { transform: scaleX(0); } to { transform: none; } }
+
+@media (min-width: 768px) {
+  .qc-kicker .qc-dk {
+    display: inline;
+  }
+  .qc-exits.is-ai .qc-exits-h {
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+  }
+  .qc-exits.is-ai .qc-exit {
+    display: block;
+  }
+}

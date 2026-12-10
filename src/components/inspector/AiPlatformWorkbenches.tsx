@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { AiPageHome } from '@/components/ai-page/AiPageHome';
 import { AiEnvironmentMatrix } from '@/components/inspector/AiEnvironmentMatrix';
 import { AiRiskHeroCard } from '@/components/inspector/AiRiskHeroCard';
 import { ChineseEnvSignalsCard } from '@/components/inspector/ChineseEnvSignalsCard';
@@ -1057,10 +1058,13 @@ function AiPlatformDedicatedBody({
   platform,
   platformName,
   ctx,
+  layout = 'card',
 }: {
   platform: PlatformId;
   platformName: 'Claude' | 'ChatGPT' | 'Gemini';
   ctx: DedicatedRenderContext;
+  /** 首屏布局：card = 旧卡片；identity = 设计规范 v2 身份页（需与 InspectionWorkbench 的 dedicatedLayout 一致） */
+  layout?: 'card' | 'identity';
 }) {
   const {
     state,
@@ -1345,6 +1349,267 @@ function AiPlatformDedicatedBody({
   );
   const showAdvanced = advancedOpen || hasEndpointAnomaly;
 
+  // 环境体检 3×3 + 本机信号：旧卡片布局和身份页布局共用
+  const envSection = mounted ? (
+    <>
+      <AiEnvironmentMatrix
+        checks={effectiveAssessment?.checks ?? null}
+        isLoading={isAssessmentLoading}
+        isLookup={isLookup}
+        maskIp={maskIp}
+      />
+      {!isLookup ? (
+        <ChineseEnvSignalsCard
+          signals={state.environment?.data?.chineseBrowserSignals}
+          isLoading={isScanning}
+        />
+      ) : null}
+    </>
+  ) : (
+    <section
+      className="mt-5 rounded-2xl border p-4 sm:p-5"
+      style={{
+        borderColor: 'var(--border-default)',
+        background: 'var(--bg-elevated)',
+      }}
+      aria-label="环境体检"
+    >
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Activity className="h-4.5 w-4.5" style={{ color: 'var(--active-tone)' }} />
+          <h2 className="m-0 text-[16px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+            环境体检
+          </h2>
+        </div>
+        <span
+          aria-hidden="true"
+          data-nosnippet
+          className="skeleton-shimmer h-5 w-16 rounded-full"
+        />
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {SSR_AI_ENV_KEYS.map(({ key, title, Icon }) => (
+          <div
+            key={key}
+            className="flex flex-col gap-2 rounded-xl border p-3.5"
+            style={{
+              borderColor: 'var(--border-default)',
+              background: 'var(--bg-paper)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <span
+                  className="flex h-6 w-6 items-center justify-center rounded-md"
+                  style={{ background: 'var(--bg-subtle)', color: 'var(--ink-muted)' }}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                </span>
+                <span
+                  className="text-[13px] font-semibold"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  {title}
+                </span>
+              </span>
+              <div
+                aria-hidden="true"
+                data-nosnippet
+                className="skeleton-shimmer h-4 w-10 rounded-full"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              data-nosnippet
+              className="skeleton-shimmer h-4 w-3/4 rounded"
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+
+  // 进阶工具：域名排障矩阵 + 网页 vs 终端 + 7 日出口记录（两种布局共用）
+  const advancedContent = (
+    <>
+      <PlatformEndpointDiagnosticSection
+        platform={platform}
+        verdict={verdict}
+        report={platformReport}
+        hasRealIpReport={hasRealIpReport}
+        isLookup={isLookup}
+        isErrorNoReport={isErrorNoReport}
+        maskIp={maskIp}
+        mounted={mounted}
+      />
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          {isLookup ? (
+            <LookupTargetFactsCard report={platformReport} maskIp={maskIp} />
+          ) : (
+            <div
+              className="flex h-full flex-col rounded-xl border p-4"
+              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+            >
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13.5px] font-bold">
+                  <Terminal className="h-4 w-4" style={{ color: 'var(--active-tone)' }} />
+                  <span>{cliCopy.title}</span>
+                </div>
+                <Link
+                  href="/cli"
+                  className="shrink-0 text-[11.5px] font-medium whitespace-nowrap underline underline-offset-3"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  完整页 →
+                </Link>
+              </div>
+              <p
+                className="m-0 mb-3 text-[12px] leading-[1.55]"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {cliCopy.subtitle}
+              </p>
+              <CliLinkageWidget
+                platform={platform}
+                browserIp={displayIpRaw}
+                browserGeo={geoSummary}
+                browserScore={report?.score.value ?? null}
+                browserGradeLabel={report?.score.label ?? null}
+                maskIp={maskIp}
+                variant="compact"
+                autoStart
+                onLinkageResult={handleLinkageResult}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-5">
+          <PlatformStabilityCard
+            platform={platform}
+            platformName={platformName}
+            stability={effectiveStability}
+            browserSignals={effectiveBrowserSignals}
+            isDatacenter={isDatacenter}
+            isLookup={isLookup}
+            maskIp={maskIp}
+            onHistoryCleared={handleHistoryCleared}
+          />
+        </div>
+      </div>
+    </>
+  );
+
+  // 分享 / 复制 Markdown / 网页 vs 终端（两种布局共用）
+  const exportSection = mounted ? (
+      <ExportActions
+        scanState={enrichedExportState}
+        isLookupMode={isLookup}
+        disabled={!hasRealIpReport || isScanning}
+        focusPlatform={platform}
+        onOpenCliModal={!isLookup ? onOpenCliModal : undefined}
+      />
+    ) : (
+      <div
+        data-seo-protect="ipqc-export-actions"
+        className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
+        style={{ borderColor: 'var(--border-default)' }}
+      >
+        <button
+          type="button"
+          disabled
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-4 text-[13px] font-semibold whitespace-nowrap opacity-45"
+          style={{
+            borderColor: 'var(--bg-inverse)',
+            background: 'var(--bg-inverse)',
+            color: 'var(--ink-inverse)',
+          }}
+        >
+          <Share2 className="h-3.5 w-3.5" />
+          <span>分享结果</span>
+        </button>
+        <button
+          type="button"
+          disabled
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45"
+          style={{
+            borderColor: 'var(--border-default)',
+            background: 'var(--bg-paper)',
+            color: 'var(--ink-primary)',
+          }}
+        >
+          <ClipboardCopy className="h-3.5 w-3.5" />
+          <span>复制 Markdown 卡</span>
+        </button>
+        {!isLookup ? (
+          <button
+            type="button"
+            disabled
+            className="inline-flex h-9 items-center justify-center gap-2 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45 sm:ml-auto"
+            style={{
+              borderColor: 'var(--border-default)',
+              background: 'var(--bg-paper)',
+              color: 'var(--ink-primary)',
+            }}
+          >
+            <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--ink-secondary)' }} />
+            <span>网页 vs 终端出口对比</span>
+          </button>
+        ) : null}
+      </div>
+    );
+
+  // 展开 / 收起进阶工具，并记一次交互
+  const toggleAdvanced = () =>
+    setAdvancedOpen((prev) => {
+      const next = !prev;
+      trackEvent('details_interact', {
+        page: platform,
+        action: next ? 'expand_advanced' : 'collapse_advanced',
+      });
+      return next;
+    });
+
+  // 身份页布局：自查时用设计规范 v2 的首屏；查指定 IP 仍走下面的旧卡片
+  if (layout === 'identity' && !isLookup) {
+    return (
+      <AiPageHome
+        platform={platform}
+        platformName={platformName}
+        state={state}
+        mounted={mounted}
+        isScanning={isScanning}
+        isErrorNoReport={isErrorNoReport}
+        assessment={effectiveAssessment}
+        verdict={verdict}
+        report={hasRealIpReport ? platformReport : null}
+        maskIp={maskIp}
+        statusLine={ctx.statusLine}
+        onToggleMask={onToggleMaskIp}
+        onRetest={onRetest}
+        statusSlot={mounted && platform === 'claude' ? <ClaudeStatusCard /> : null}
+        envSlot={envSection}
+        exportSlot={
+          mounted ? (
+            <ExportActions
+              scanState={enrichedExportState}
+              isLookupMode={isLookup}
+              disabled={!hasRealIpReport || isScanning}
+              focusPlatform={platform}
+              onOpenCliModal={onOpenCliModal}
+              bare
+            />
+          ) : null
+        }
+        advancedSlot={advancedContent}
+        advancedOpen={showAdvanced}
+        onToggleAdvanced={toggleAdvanced}
+      />
+    );
+  }
+
   return (
     <div data-seo-protect="ai-platform-workbench">
       {/* 0. Claude 官方服务状态（仅 /claude 客户端挂载后请求本站 /api/claude-status，不进 SSR/评分） */}
@@ -1589,84 +1854,7 @@ function AiPlatformDedicatedBody({
       </div>
 
       {/* 3. 环境体检：清爽 3x3 卡片，点击任意一项展开详情与比对依据 */}
-      {mounted ? (
-        <>
-          <AiEnvironmentMatrix
-            checks={effectiveAssessment?.checks ?? null}
-            isLoading={isAssessmentLoading}
-            isLookup={isLookup}
-            maskIp={maskIp}
-          />
-          {!isLookup ? (
-            <ChineseEnvSignalsCard
-              signals={state.environment?.data?.chineseBrowserSignals}
-              isLoading={isScanning}
-            />
-          ) : null}
-        </>
-      ) : (
-        <section
-          className="mt-5 rounded-2xl border p-4 sm:p-5"
-          style={{
-            borderColor: 'var(--border-default)',
-            background: 'var(--bg-elevated)',
-          }}
-          aria-label="环境体检"
-        >
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <Activity className="h-4.5 w-4.5" style={{ color: 'var(--active-tone)' }} />
-              <h2 className="m-0 text-[16px] font-bold" style={{ color: 'var(--ink-primary)' }}>
-                环境体检
-              </h2>
-            </div>
-            <span
-              aria-hidden="true"
-              data-nosnippet
-              className="skeleton-shimmer h-5 w-16 rounded-full"
-            />
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {SSR_AI_ENV_KEYS.map(({ key, title, Icon }) => (
-              <div
-                key={key}
-                className="flex flex-col gap-2 rounded-xl border p-3.5"
-                style={{
-                  borderColor: 'var(--border-default)',
-                  background: 'var(--bg-paper)',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2">
-                    <span
-                      className="flex h-6 w-6 items-center justify-center rounded-md"
-                      style={{ background: 'var(--bg-subtle)', color: 'var(--ink-muted)' }}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                    </span>
-                    <span
-                      className="text-[13px] font-semibold"
-                      style={{ color: 'var(--ink-primary)' }}
-                    >
-                      {title}
-                    </span>
-                  </span>
-                  <div
-                    aria-hidden="true"
-                    data-nosnippet
-                    className="skeleton-shimmer h-4 w-10 rounded-full"
-                  />
-                </div>
-                <div
-                  aria-hidden="true"
-                  data-nosnippet
-                  className="skeleton-shimmer h-4 w-3/4 rounded"
-                />
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      {envSection}
 
       {/* 4. 各网站访问速度与进阶工具（默认折叠，异常自动展开） */}
       <div
@@ -1742,136 +1930,14 @@ function AiPlatformDedicatedBody({
             className="space-y-4 border-t p-4 sm:p-5"
             style={{ borderColor: 'var(--border-default)', background: 'var(--bg-paper)' }}
           >
-            <PlatformEndpointDiagnosticSection
-              platform={platform}
-              verdict={verdict}
-              report={platformReport}
-              hasRealIpReport={hasRealIpReport}
-              isLookup={isLookup}
-              isErrorNoReport={isErrorNoReport}
-              maskIp={maskIp}
-              mounted={mounted}
-            />
-
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              <div className="lg:col-span-7">
-                {isLookup ? (
-                  <LookupTargetFactsCard report={platformReport} maskIp={maskIp} />
-                ) : (
-                  <div
-                    className="flex h-full flex-col rounded-xl border p-4"
-                    style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
-                  >
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-[13.5px] font-bold">
-                        <Terminal className="h-4 w-4" style={{ color: 'var(--active-tone)' }} />
-                        <span>{cliCopy.title}</span>
-                      </div>
-                      <Link
-                        href="/cli"
-                        className="shrink-0 text-[11.5px] font-medium whitespace-nowrap underline underline-offset-3"
-                        style={{ color: 'var(--ink-secondary)' }}
-                      >
-                        完整页 →
-                      </Link>
-                    </div>
-                    <p
-                      className="m-0 mb-3 text-[12px] leading-[1.55]"
-                      style={{ color: 'var(--ink-secondary)' }}
-                    >
-                      {cliCopy.subtitle}
-                    </p>
-                    <CliLinkageWidget
-                      platform={platform}
-                      browserIp={displayIpRaw}
-                      browserGeo={geoSummary}
-                      browserScore={report?.score.value ?? null}
-                      browserGradeLabel={report?.score.label ?? null}
-                      maskIp={maskIp}
-                      variant="compact"
-                      autoStart
-                      onLinkageResult={handleLinkageResult}
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className="lg:col-span-5">
-                <PlatformStabilityCard
-                  platform={platform}
-                  platformName={platformName}
-                  stability={effectiveStability}
-                  browserSignals={effectiveBrowserSignals}
-                  isDatacenter={isDatacenter}
-                  isLookup={isLookup}
-                  maskIp={maskIp}
-                  onHistoryCleared={handleHistoryCleared}
-                />
-              </div>
-            </div>
+            {advancedContent}
           </div>
         ) : null}
       </div>
 
       {/* 5. Export Actions */}
       <div className="mt-5">
-        {mounted ? (
-          <ExportActions
-            scanState={enrichedExportState}
-            isLookupMode={isLookup}
-            disabled={!hasRealIpReport || isScanning}
-            focusPlatform={platform}
-            onOpenCliModal={!isLookup ? onOpenCliModal : undefined}
-          />
-        ) : (
-          <div
-            data-seo-protect="ipqc-export-actions"
-            className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
-            style={{ borderColor: 'var(--border-default)' }}
-          >
-            <button
-              type="button"
-              disabled
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-4 text-[13px] font-semibold whitespace-nowrap opacity-45"
-              style={{
-                borderColor: 'var(--bg-inverse)',
-                background: 'var(--bg-inverse)',
-                color: 'var(--ink-inverse)',
-              }}
-            >
-              <Share2 className="h-3.5 w-3.5" />
-              <span>分享结果</span>
-            </button>
-            <button
-              type="button"
-              disabled
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45"
-              style={{
-                borderColor: 'var(--border-default)',
-                background: 'var(--bg-paper)',
-                color: 'var(--ink-primary)',
-              }}
-            >
-              <ClipboardCopy className="h-3.5 w-3.5" />
-              <span>复制 Markdown 卡</span>
-            </button>
-            {!isLookup ? (
-              <button
-                type="button"
-                disabled
-                className="inline-flex h-9 items-center justify-center gap-2 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45 sm:ml-auto"
-                style={{
-                  borderColor: 'var(--border-default)',
-                  background: 'var(--bg-paper)',
-                  color: 'var(--ink-primary)',
-                }}
-              >
-                <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--ink-secondary)' }} />
-                <span>网页 vs 终端出口对比</span>
-              </button>
-            ) : null}
-          </div>
-        )}
+        {exportSection}
       </div>
     </div>
   );
@@ -1960,7 +2026,7 @@ export function ClaudeWorkbench({
 }) {
   const rejectedIp = rejectedLookupIp ?? initialLookupIp ?? null;
   const renderClaudeBody = (ctx: DedicatedRenderContext) => (
-    <AiPlatformDedicatedBody platform="claude" platformName="Claude" ctx={ctx} />
+    <AiPlatformDedicatedBody platform="claude" platformName="Claude" ctx={ctx} layout="identity" />
   );
 
   return (
@@ -1974,6 +2040,7 @@ export function ClaudeWorkbench({
         showSearchBar={false}
         collapseDetailsByDefault
         dedicatedRendersExport
+        dedicatedLayout="identity"
         renderDedicatedBody={renderClaudeBody}
       />
     </>

@@ -85,6 +85,8 @@ export interface DedicatedRenderContext {
   onRetest: () => void;
   onUpdateCliLinkage?: (platform: AiPlatformKey, feedback: CliLinkageFeedback) => void;
   onClearPlatformStability?: (platform?: AiPlatformKey) => void;
+  /** 工具条状态文字（"检测完成" / "正在识别公网出口…"），身份页布局的专页自己画工具条时用 */
+  statusLine?: { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' };
 }
 
 interface InspectionWorkbenchProps {
@@ -101,6 +103,11 @@ interface InspectionWorkbenchProps {
   renderPlatformPanel?: (state: FullScanState, maskIp: boolean) => ReactNode;
   /** 是否默认折叠底部全维度明细（AI 专页默认 true，首页默认 false） */
   collapseDetailsByDefault?: boolean;
+  /**
+   * 专页首屏布局：card = 旧版"出口 IP 行 + 专页主体"卡片；identity = 设计规范 v2 的身份页，
+   * 地址行、打码都交给专页主体自己画（目前只有 /claude 用）
+   */
+  dedicatedLayout?: 'card' | 'identity';
 }
 
 type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
@@ -132,6 +139,7 @@ export function InspectionWorkbench({
   dedicatedRendersExport = false,
   renderPlatformPanel,
   collapseDetailsByDefault = false,
+  dedicatedLayout = 'card',
 }: InspectionWorkbenchProps) {
   const router = useRouter();
   const pathname = usePathname() || '/';
@@ -203,6 +211,8 @@ export function InspectionWorkbench({
   }, []);
 
   const isLookup = state.mode === 'lookup';
+  // 专页用身份页布局：只在自查时生效，查指定 IP 仍走旧卡片
+  const isIdentityDedicated = Boolean(renderDedicatedBody) && dedicatedLayout === 'identity' && !isLookup;
   const isScanning =
     state.phase === 'idle' || state.phase === 'initializing' || state.phase === 'probing';
 
@@ -982,6 +992,29 @@ export function InspectionWorkbench({
     />
   ) : null;
 
+  // 专页主体的上下文：旧卡片和身份页两种布局共用
+  const dedicatedCtx: DedicatedRenderContext = {
+    state,
+    effectiveReport: report,
+    hasRealIpReport,
+    maskIp,
+    onToggleMaskIp: handleToggleMaskIp,
+    channelSteps,
+    isLookup,
+    isScanning,
+    isErrorNoReport: isStageError,
+    targetIp: state.targetIp,
+    displayIpRaw,
+    geoSummary,
+    actualBasis,
+    onInspectScore: scrollToScoreLedger,
+    onOpenCliModal: openCliModal,
+    onRetest: handleRetest,
+    onUpdateCliLinkage: updateCliLinkage,
+    onClearPlatformStability: clearPlatformStability,
+    statusLine: mounted ? statusLine : undefined,
+  };
+
   return (
     <div style={certStyleVars} className="relative" data-seo-protect="ipqc-workbench">
       {/* Tone-reactive ambient glow */}
@@ -1059,7 +1092,7 @@ export function InspectionWorkbench({
             ) : null}
 
             {/* Prominent Global One-Click Hide IP Switch (masks all IPs on the page for safe screenshots)；首页改用身份页里的「打码」 */}
-            {!isHome ? (
+            {!isHome && !isIdentityDedicated ? (
             <button
               type="button"
               role="switch"
@@ -1179,6 +1212,8 @@ export function InspectionWorkbench({
             onToggleDetails={toggleDetails}
             onWhy={scrollToScoreLedger}
           />
+        ) : isIdentityDedicated && renderDedicatedBody ? (
+          <div className="qc-scope">{renderDedicatedBody(dedicatedCtx)}</div>
         ) : (
         <div className="animate-rise-in" style={certStyleVars}>
           <section
@@ -1531,26 +1566,7 @@ export function InspectionWorkbench({
             {/* ---- Body: Either Dedicated Platform First Screen OR Universal Purity Workbench ---- */}
             {renderDedicatedBody ? (
               <div className="p-4 sm:p-6">
-                {renderDedicatedBody({
-                  state,
-                  effectiveReport: report,
-                  hasRealIpReport,
-                  maskIp,
-                  onToggleMaskIp: handleToggleMaskIp,
-                  channelSteps,
-                  isLookup,
-                  isScanning,
-                  isErrorNoReport: isStageError,
-                  targetIp: state.targetIp,
-                  displayIpRaw,
-                  geoSummary,
-                  actualBasis,
-                  onInspectScore: scrollToScoreLedger,
-                  onOpenCliModal: openCliModal,
-                  onRetest: handleRetest,
-                  onUpdateCliLinkage: updateCliLinkage,
-                  onClearPlatformStability: clearPlatformStability,
-                })}
+                {renderDedicatedBody(dedicatedCtx)}
                 {!dedicatedRendersExport ? (
                   <div className="mt-4">
                     {mounted ? (
@@ -1629,7 +1645,7 @@ export function InspectionWorkbench({
             >
               <div>
                 <span className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                  完整 IP 扣分账单与全维网络明细
+                  {isIdentityDedicated ? 'IP 纯净度账单与全维网络明细' : '完整 IP 扣分账单与全维网络明细'}
                 </span>
                 <span
                   className="ml-2 hidden text-[12px] sm:inline"

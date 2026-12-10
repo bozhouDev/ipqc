@@ -228,6 +228,9 @@ const ACTION_ALIASES: Record<string, string> = {
   webdriver_or_headless: 'ai_webdriver_detected',
 };
 
+/** 网络类型本身带来的扣分项（结论前半句已点明类型，不再重复全名） */
+const NETWORK_TYPE_FACTORS = new Set(['dirty_vps', 'datacenter_clean', 'backbone_transit', 'mobile_cgnat', 'apple_private_relay']);
+
 /** 跨界泄露类扣分项 → 短名 */
 const LEAK_FACTOR_NAMES: Record<string, string> = {
   webrtc_global_leak: 'WebRTC',
@@ -508,11 +511,14 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
                 ? `地区支持，${reach.okCount} / ${reach.total} 个域名已连通`
                 : '地区支持';
       const top = (assessment.factors ?? []).filter((f) => f.impact < 0).sort((a, b) => a.impact - b.impact)[0];
+      // 最大扣分项就是网络类型本身（机房、外租托管等）时，前半句已经说过类型，这里只点到为止
       const tail = leakNames.length > 0
         ? `；本机有 ${leakFactors.length} 处跨界泄露（${leakNames.join('、')}），是主要扣分`
-        : top
-          ? `；主要扣分来自「${maskIpsInText(top.label, maskIp)}」`
-          : '；未见明显扣分项';
+        : top && NETWORK_TYPE_FACTORS.has(top.id)
+          ? '；主要扣分来自网络类型'
+          : top
+            ? `；主要扣分来自「${maskIpsInText(top.label, maskIp)}」`
+            : '；未见明显扣分项';
       verdictText = `${exitCountry}${network?.phrase ?? '出口'}，${reachPart}${tail}。`;
     }
   }
