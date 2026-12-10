@@ -1,6 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { LiveDatasetStatus } from '@/components/methodology/LiveDatasetStatus';
+import {
+  SUPPLEMENTAL_COMPLIANT_SOURCES,
+  TransparencySections,
+} from '@/components/methodology/TransparencySections';
 import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { SAMPLE_IP_PRESETS, getTierMeta } from '@/components/ui/theme-tokens';
@@ -42,7 +46,7 @@ const AI_COLOR_TOKEN_STYLE: Record<
 
 const PAGE_TITLE = '公开评分方法与数据源说明';
 const PAGE_DESCRIPTION =
-  '完整公开 IPQC IP 纯净度评分规则与 AI 环境风控评估模型：加权扣分细则、硬上限封顶规则、证据不足不出分原则、原生/广播判定及开源数据许可。';
+  '完整公开 IPQC IP 纯净度评分规则、AI 环境风控评估模型与数据源合规边界：扣分细则、硬上限封顶、WebRTC/时区/本机信号口径、proxycheck 映射、四态匿名网络与自有库隔离原则。';
 
 export const metadata: Metadata = {
   title: PAGE_TITLE,
@@ -170,7 +174,29 @@ const GROUP_SECTIONS: Array<{
   },
 ];
 
+const METHODOLOGY_TOC_LINKS: ReadonlyArray<{ href: string; label: string }> = [
+  { href: '#principles', label: '核心原则' },
+  { href: '#tiers', label: '六档分尺' },
+  { href: '#rules', label: '全量扣分规则' },
+  { href: '#ai-risk-model', label: 'AI 9 维风控模型' },
+  { href: '#webrtc-stun', label: 'WebRTC 国内 STUN 口径' },
+  { href: '#locale-browser-signals', label: '时区与本机信号' },
+  { href: '#claude-status-source', label: 'Claude 官方状态' },
+  { href: '#external-sources', label: '外部源合规与 proxycheck' },
+  { href: '#anonymous-network-display', label: '匿名网络四态' },
+  { href: '#avastel-type-refinement', label: 'avastel 1 天与判型微调' },
+  { href: '#own-library', label: '自有库隔离原则' },
+  { href: '#data-sources', label: '数据源与许可清单' },
+];
+
 export default function MethodologyPage() {
+  const existingSourceCorpus = SCORING_DATA_SOURCES.map(
+    (ds) => `${ds.name} ${ds.purpose}`.toLowerCase(),
+  ).join('\n');
+  const supplementalSources = SUPPLEMENTAL_COMPLIANT_SOURCES.filter(
+    (item) => !existingSourceCorpus.includes(item.dedupeNeedle.toLowerCase()),
+  );
+
   return (
     <PageShell>
       <JsonLd data={METHODOLOGY_JSON_LD} />
@@ -207,13 +233,32 @@ export default function MethodologyPage() {
             className="m-0 mt-2 text-[13.5px] leading-[1.72]"
             style={{ color: 'var(--ink-secondary)' }}
           >
-            IPQC 不做黑盒打分、不放代理广告、不给任何商家网段开白名单。本页所有分档、扣分与硬上限直接由线上评分引擎的同一份规则元数据实时渲染，保证公开文档与代码执行 100% 一致。
+            IPQC 不做黑盒打分、不放代理广告、不给任何商家网段开白名单，也不做规避教学。本页公开所有分档、扣分、硬上限、外部源映射口径与数据局限；核心规则表直接由线上评分引擎的同一份元数据实时渲染，确保公开文档与代码执行一致。
           </p>
+          <nav
+            aria-label="方法论章节导航"
+            className="mt-3.5 flex flex-wrap gap-1.5"
+          >
+            {METHODOLOGY_TOC_LINKS.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                className="rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-paper)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
         </div>
 
         <div className="space-y-6">
           {/* 1. Core Principles */}
-          <section className="panel-surface p-5 sm:p-6">
+          <section id="principles" className="panel-surface p-5 sm:p-6">
             <h2 className="font-serif-qc m-0 mb-3 text-[18px] font-bold">
               一、三条原则：结论拆开、硬上限封顶、证据不足不出分
             </h2>
@@ -258,7 +303,7 @@ export default function MethodologyPage() {
           </section>
 
           {/* 2. Six-Tier Scale (Single Source of Truth) */}
-          <section className="panel-surface p-5 sm:p-6">
+          <section id="tiers" className="panel-surface p-5 sm:p-6">
             <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="font-serif-qc m-0 text-[18px] font-bold">
                 二、六档纯净度与风控值对照
@@ -315,7 +360,7 @@ export default function MethodologyPage() {
           </section>
 
           {/* 3. Full Rules Table (Single Source of Truth, grouped) */}
-          <section className="panel-surface overflow-hidden">
+          <section id="rules" className="panel-surface overflow-hidden">
             <div
               className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
               style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
@@ -446,7 +491,7 @@ export default function MethodologyPage() {
                   四、AI 平台整体环境与风控评分模型（Claude / ChatGPT / Gemini）
                 </h2>
                 <p className="m-0 mt-1 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
-                  在基础 IP 纯净度之外，三家 AI 专页独立运行平台差异化风控评分引擎，综合地区合规、IP 信誉、多域名与终端分流、DNS/WebRTC/IPv6 泄露、时区语言、浏览器自洽性与 7 日稳定性共 9 维信号。
+                  在基础 IP 纯净度之外，三家 AI 专页独立运行平台差异化风控评分引擎，综合地区合规、IP 信誉、多域名与终端分流、DNS/WebRTC/IPv6 泄露、时区语言、浏览器自洽性与 7 日稳定性共 9 维信号。9 维矩阵下方另设默认折叠的「网页能读到的本机信号」区块（仅列探测推断、不计分），/claude 专页另展示独立拉取的官方服务状态（不计分），详见第五节。
                 </p>
               </div>
               <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
@@ -605,10 +650,13 @@ export default function MethodologyPage() {
             </div>
           </section>
 
-          {/* 5. Interactive Benchmark Sample Links */}
-          <section className="panel-surface p-5 sm:p-6">
+          {/* 5–7. Supplementary AI Boundaries, External Sources Compliance & Own-Library Isolation */}
+          <TransparencySections />
+
+          {/* 8. Interactive Benchmark Sample Links */}
+          <section id="samples" className="panel-surface p-5 sm:p-6">
             <h2 className="font-serif-qc m-0 mb-2 text-[18px] font-bold">
-              五、典型样本 IP 实测对照
+              八、典型样本 IP 实测对照
             </h2>
             <p className="m-0 mb-3 text-[12.5px]" style={{ color: 'var(--ink-secondary)' }}>
               点击下方公开样本，可直接以真实引擎结果验证不同网络类型的扣分账单与档位差异：
@@ -652,10 +700,10 @@ export default function MethodologyPage() {
             </div>
           </section>
 
-          {/* 6. Native / Broadcast & Caching */}
-          <section className="panel-surface p-5 sm:p-6 text-[13px] leading-[1.75]">
+          {/* 9. Native / Broadcast & Caching */}
+          <section id="origin-caching" className="panel-surface p-5 sm:p-6 text-[13px] leading-[1.75]">
             <h2 className="font-serif-qc m-0 mb-2.5 text-[18px] font-bold">
-              六、原生 / 广播判定、平台标签与分层缓存
+              九、原生 / 广播判定、平台标签与分层缓存
             </h2>
             <ul className="m-0 list-disc space-y-2 pl-5" style={{ color: 'var(--ink-secondary)' }}>
               <li>
@@ -668,20 +716,20 @@ export default function MethodologyPage() {
                 严格限定为「地区可访问 / IP 有风险 / 地区不支持 / 测不到」，并在旁提示“只代表网络和 IP 层面，账号、支付、使用行为另算”。
               </li>
               <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>缓存分层防连坐</strong>：
-                网段级静态属性（ASN、归属地、机房段）按 IPv4 /24（IPv6 /48）缓存 7–30 天；单 IP 风险（Tor、黑名单、实时 DNSBL）按单 IP（IPv6 精确 /128）缓存 24–72 小时，不因同段单个异常地址误伤整段正常用户。
+                <strong style={{ color: 'var(--ink-primary)' }}>缓存分层防连坐与 72 小时共用到期</strong>：
+                网段级静态属性（ASN、归属地、机房段）按 IPv4 /24（IPv6 /48）缓存 7–30 天；单 IP 风险（Tor、黑名单、实时 DNSBL 及外部代理/VPN 核验）按精确单 IP（IPv4 /32、IPv6 /128）缓存，其中外部情报在引擎缓存与主站报告缓存间共享同一绝对到期时间（自上游观测时间起最长 72 小时，绝不累加续期），不因同段单个异常地址误伤整段正常用户。
               </li>
             </ul>
           </section>
 
-          {/* 6B. 9-Zone Live DNSBL Matrix & Exemption Rules */}
-          <section className="panel-surface overflow-hidden">
+          {/* 10. 9-Zone Live DNSBL Matrix & Exemption Rules */}
+          <section id="dnsbl-matrix" className="panel-surface overflow-hidden">
             <div
               className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
               style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
             >
               <h2 className="font-serif-qc m-0 text-[18px] font-bold">
-                实时多源 DNSBL（{DNSBL_ZONES_META.length} 家）与返回码分类口径
+                十、实时多源 DNSBL（{DNSBL_ZONES_META.length} 家）与返回码分类口径
               </h2>
               <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                 {DNSBL_RULES_TABLE.length} 条返回码语义映射 · 仅邮件策略类单命中参与接入网豁免
@@ -756,14 +804,14 @@ export default function MethodologyPage() {
             </div>
           </section>
 
-          {/* 7. Open-Source Datasets & Licenses (Single Source of Truth) */}
-          <section className="panel-surface overflow-hidden">
+          {/* 11. Open-Source Datasets & Licenses (Single Source of Truth) */}
+          <section id="data-sources" className="panel-surface overflow-hidden">
             <div
               className="border-b px-5 py-3.5"
               style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
             >
               <h2 className="font-serif-qc m-0 text-[18px] font-bold">
-                七、合规数据源与开源许可清单
+                十一、合规数据源与开源许可清单
               </h2>
             </div>
             <div
@@ -889,10 +937,33 @@ export default function MethodologyPage() {
                   </span>
                 </div>
               ))}
+              {supplementalSources.map((ds) => (
+                <div
+                  key={`supplemental-${ds.id}`}
+                  className="flex flex-wrap items-baseline justify-between gap-2 px-5 py-3 text-[12.5px]"
+                >
+                  <div>
+                    <strong style={{ color: 'var(--ink-primary)' }}>{ds.name}</strong>
+                    <div className="mt-0.5 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+                      {ds.purpose}
+                    </div>
+                  </div>
+                  <span
+                    className="font-mono-qc rounded-full border px-2.5 py-0.5 text-[11px]"
+                    style={{
+                      borderColor: 'var(--border-default)',
+                      background: 'var(--bg-elevated)',
+                      color: 'var(--ink-secondary)',
+                    }}
+                  >
+                    {ds.license}
+                  </span>
+                </div>
+              ))}
             </div>
           </section>
 
-          {/* 7. Live Engine Snapshot */}
+          {/* 11B. Live Engine Snapshot */}
           <LiveDatasetStatus />
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-[12.5px]">
