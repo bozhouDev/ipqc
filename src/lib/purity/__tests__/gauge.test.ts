@@ -4,8 +4,12 @@ import {
   GAUGE_TIERS,
   SEGMENT_DEG,
   SEGMENT_PATHS,
+  PURITY_GAUGE_SCALE,
+  angleInScale,
   angleOfScore,
+  createGaugeScale,
   easeOutBack,
+  tierIndexInScale,
   tierIndexOfGrade,
   tierIndexOfScore,
 } from '../gauge';
@@ -48,5 +52,38 @@ describe('purity gauge geometry', () => {
     expect(easeOutBack(0)).toBeCloseTo(0);
     expect(easeOutBack(1)).toBeCloseTo(1);
     expect(Math.max(...[0.6, 0.7, 0.8, 0.9].map(easeOutBack))).toBeGreaterThan(1);
+  });
+});
+
+describe('generic gauge scale', () => {
+  // AI 环境分的五档边界（与 AI_RISK_TIERS 一致）
+  const five = createGaugeScale([
+    { min: 0, hi: 25 },
+    { min: 25, hi: 50 },
+    { min: 50, hi: 70 },
+    { min: 70, hi: 86 },
+    { min: 86, hi: 100 },
+  ]);
+
+  it('keeps the purity scale identical to the old six-tier constants', () => {
+    expect(PURITY_GAUGE_SCALE.segmentDeg).toBeCloseTo(SEGMENT_DEG);
+    expect(PURITY_GAUGE_SCALE.segmentPaths).toEqual(SEGMENT_PATHS);
+    expect(angleInScale(PURITY_GAUGE_SCALE, 72)).toBeCloseTo(angleOfScore(72));
+  });
+
+  it('splits the same 240° arc into five equal segments with 4° gaps', () => {
+    expect(five.segmentPaths).toHaveLength(5);
+    expect(five.segmentDeg * 5 + GAUGE.gap * 4).toBeCloseTo(GAUGE.span);
+  });
+
+  it('places scores by their position inside the five-tier band', () => {
+    expect(tierIndexInScale(five, 78)).toBe(3);
+    expect(tierIndexInScale(five, 86)).toBe(4);
+    expect(tierIndexInScale(five, 12)).toBe(0);
+    // 78 在 70–86 档里的比例是 0.5
+    const start = GAUGE.start + 3 * (five.segmentDeg + GAUGE.gap);
+    expect(angleInScale(five, 78)).toBeCloseTo(start + five.segmentDeg * 0.5);
+    expect(angleInScale(five, 0)).toBeCloseTo(GAUGE.start);
+    expect(angleInScale(five, 100)).toBeCloseTo(GAUGE.start + GAUGE.span);
   });
 });

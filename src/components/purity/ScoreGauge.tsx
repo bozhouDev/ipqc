@@ -1,23 +1,24 @@
 'use client';
 
 /**
- * 弧形仪表盘：六段档位弧 + 指针 + 中间分数
+ * 弧形仪表盘：档位弧（纯净度默认六段，AI 环境分传入五段刻度）+ 指针 + 中间分数
  *
  * 动画全部在本组件内用 ref 直接改 SVG，不经过 React 状态，避免整页每帧重渲染：
  * - 首次出现：六段弧依次描出（CSS stroke-dashoffset）；
  * - 拿到分数：指针带回弹从 0 扫到目标分，路过的档位依次点亮，数字同步滚动；
  * - 同一次检测里分数更新（在线复核覆盖离线结果）：从旧值短距离扫到新值；
  * - 扫完回调 onSettled，由外层决定书脊变色、庆祝 / 警示等效果。
- * 颜色全部走 CSS 变量（--vivid-tier1..6），切换深浅主题时不需要重画。
+ * 颜色全部走 CSS 变量（默认 --vivid-tier1..6，可由 segmentColors 指定），切换深浅主题时不需要重画。
  */
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   GAUGE,
-  SEGMENT_PATHS,
-  angleOfScore,
+  PURITY_GAUGE_SCALE,
+  angleInScale,
   easeOutBack,
   pointAt,
-  tierIndexOfScore,
+  tierIndexInScale,
+  type GaugeScale,
 } from '@/lib/purity/gauge';
 import { usePrefersReducedMotion } from './motion';
 
@@ -32,7 +33,22 @@ interface ScoreGaugeProps {
   tierName: string;
   /** 扫完落定时回调（同一次检测里分数再变也会再回调） */
   onSettled?: (runKey: string) => void;
+  /** 刻度：默认纯净度六档 */
+  scale?: GaugeScale;
+  /** 每段弧的颜色（CSS 值，下标同档位）；默认 var(--vivid-tier1..N) */
+  segmentColors?: readonly string[];
+  /** 弧两端的小字：[最低档, 最高档] */
+  ends?: readonly [string, string];
+  /** 读屏时的主语，如"纯净度""Claude 环境分" */
+  subject?: string;
 }
+
+/** 默认每段颜色：var(--vivid-tier1) … var(--vivid-tierN) */
+function defaultSegmentColors(n: number): string[] {
+  return Array.from({ length: n }, (_, i) => `var(--vivid-tier${i + 1})`);
+}
+
+const DEFAULT_ENDS: readonly [string, string] = ['极高', '极净'];
 
 /** 极净时星点飞散的方向与延迟：[x, y, 延迟 ms] */
 const SPARKS: ReadonlyArray<[number, number, number]> = [
@@ -60,7 +76,23 @@ function markGaugeRunRevealed(runKey: string): void {
   }
 }
 
-export function ScoreGauge({ value, tierIndex, runKey, tierName, onSettled }: ScoreGaugeProps) {
+export function ScoreGauge({
+  value,
+  tierIndex,
+  runKey,
+  tierName,
+  onSettled,
+  scale = PURITY_GAUGE_SCALE,
+  segmentColors,
+  ends = DEFAULT_ENDS,
+  subject = '纯净度',
+}: ScoreGaugeProps) {
+  // 颜色表：没传就按档数生成；放进 ref 供逐帧上色读取，避免它的引用变化触发重扫
+  const colors = segmentColors ?? defaultSegmentColors(scale.tiers.length);
+  const colorsRef = useRef(colors);
+  useEffect(() => {
+    colorsRef.current = colors;
+  }, [colors]);
   const reduced = usePrefersReducedMotion();
   const alreadyRevealed = hasRevealedGaugeRun(runKey);
   const segRefs = useRef<Array<SVGPathElement | null>>([]);
@@ -97,14 +129,14 @@ export function ScoreGauge({ value, tierIndex, runKey, tierName, onSettled }: Sc
      * v 为 null 时全部暗显、清空数字
      */
     const paint = (v: number | null, ti?: number | null) => {
-      const idx = v === null ? -1 : (ti ?? tierIndexOfScore(v));
+      const idx = v === null ? -1 : (ti ?? tierIndexInScale(scale, v));
       segRefs.current.forEach((p, i) => p?.classList.toggle('is-on', i === idx));
       const needle = needleRef.current;
       if (needle && v !== null && idx >= 0) {
-        const [x, y] = pointAt(angleOfScore(v, ti));
+        const [x, y] = pointAt(angleInScale(scale, v, ti));
         needle.setAttribute('cx', x.toFixed(2));
         needle.setAttribute('cy', y.toFixed(2));
-        needle.style.stroke = `var(--vivid-tier${idx + 1})`;
+        needle.style.stroke = colorsRef.current[idx] ?? '';
       }
       if (numRef.current) numRef.current.textContent = v === null ? '' : String(Math.round(v));
     };
@@ -153,7 +185,7 @@ export function ScoreGauge({ value, tierIndex, runKey, tierName, onSettled }: Sc
       window.clearTimeout(timer);
       cancelAnimationFrame(raf);
     };
-  }, [value, tierIndex, runKey, reduced]);
+  }, [value, tierIndex, runKey, reduced, scale]);
 
   const idle = value === null;
   const [nx, ny] = pointAt(GAUGE.start);
@@ -165,10 +197,10 @@ export function ScoreGauge({ value, tierIndex, runKey, tierName, onSettled }: Sc
       aria-labelledby={labelId}
     >
       <span id={labelId} className="sr-only">
-        {idle ? `纯净度：${tierName || '暂无分数'}` : `纯净度 ${value} 分，${tierName}`}
+        {idle ? `${subject}：${tierName || '暂无分数'}` : `${subject} ${value} 分，${tierName}`}
       </span>
       <svg viewBox={GAUGE.viewBox} aria-hidden="true">
-        {SEGMENT_PATHS.map((d, i) => (
+        {scale.segmentPaths.map((d, i) => (
           <path
             key={d}
             ref={(el) => {
@@ -180,7 +212,7 @@ export function ScoreGauge({ value, tierIndex, runKey, tierName, onSettled }: Sc
             style={
               {
                 '--k': i,
-                '--qc-seg-color': `var(--vivid-tier${i + 1})`,
+                '--qc-seg-color': colors[i],
                 stroke: 'var(--qc-seg-color)',
               } as CSSProperties
             }
@@ -193,8 +225,8 @@ export function ScoreGauge({ value, tierIndex, runKey, tierName, onSettled }: Sc
         <span className="qc-tname">{tierName}</span>
       </div>
       <div className="qc-gends" aria-hidden="true">
-        <span>极高</span>
-        <span>极净</span>
+        <span>{ends[0]}</span>
+        <span>{ends[1]}</span>
       </div>
       <div className="qc-ring" aria-hidden="true" />
       {SPARKS.map(([x, y, d]) => (

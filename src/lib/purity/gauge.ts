@@ -20,7 +20,58 @@ export const GAUGE = {
   viewBox: '0 0 200 170',
 } as const;
 
-/** 单段弧的角度宽度 */
+/** 仪表上的一档：最低分（含）和上界（不含；最高档为 100） */
+export interface GaugeScaleTier {
+  min: number;
+  hi: number;
+}
+
+/**
+ * 一套仪表刻度：档位数可以不同（纯净度 6 档、AI 环境分 5 档），几何规则相同——
+ * 240° 圆弧按档数等分，段间留 4° 缝，指针按"分数在本档里的比例"落位
+ */
+export interface GaugeScale {
+  /** 按分数从低到高排列 */
+  tiers: readonly GaugeScaleTier[];
+  /** 单段弧的角度宽度 */
+  segmentDeg: number;
+  /** 每段弧的 SVG 路径（下标同档位下标） */
+  segmentPaths: readonly string[];
+}
+
+/** 由档位边界生成一套刻度 */
+export function createGaugeScale(tiers: readonly GaugeScaleTier[]): GaugeScale {
+  const n = tiers.length;
+  const segmentDeg = (GAUGE.span - GAUGE.gap * (n - 1)) / n;
+  const segmentPaths = tiers.map((_, i) => {
+    const a0 = GAUGE.start + i * (segmentDeg + GAUGE.gap);
+    return arcPath(a0, a0 + segmentDeg);
+  });
+  return { tiers, segmentDeg, segmentPaths };
+}
+
+/** 在指定刻度里：分数 → 档位下标 */
+export function tierIndexInScale(scale: GaugeScale, score: number): number {
+  const s = Math.max(0, Math.min(100, score));
+  for (let i = scale.tiers.length - 1; i >= 0; i--) {
+    if (s >= scale.tiers[i].min) return i;
+  }
+  return 0;
+}
+
+/**
+ * 在指定刻度里：分数 → 指针角度
+ * @param tierIndex 可选：强制落在某一档（引擎封顶时以档位为准），分数会被夹在该档区间内
+ */
+export function angleInScale(scale: GaugeScale, score: number, tierIndex?: number | null): number {
+  const s = Math.max(0, Math.min(100, score));
+  const i = tierIndex ?? tierIndexInScale(scale, s);
+  const t = scale.tiers[i];
+  const frac = Math.max(0, Math.min(1, (s - t.min) / (t.hi - t.min)));
+  return GAUGE.start + i * (scale.segmentDeg + GAUGE.gap) + scale.segmentDeg * frac;
+}
+
+/** 单段弧的角度宽度（纯净度六档） */
 export const SEGMENT_DEG = (GAUGE.span - GAUGE.gap * 5) / 6;
 
 export interface GaugeTier {
@@ -49,13 +100,12 @@ export const GAUGE_TIERS: readonly GaugeTier[] = [...SCORING_TIERS]
     range: t.range,
   }));
 
+/** 纯净度六档刻度（首页仪表默认用它） */
+export const PURITY_GAUGE_SCALE: GaugeScale = createGaugeScale(GAUGE_TIERS);
+
 /** 分数 → 档位下标（0–5） */
 export function tierIndexOfScore(score: number): number {
-  const s = Math.max(0, Math.min(100, score));
-  for (let i = GAUGE_TIERS.length - 1; i >= 0; i--) {
-    if (s >= GAUGE_TIERS[i].min) return i;
-  }
-  return 0;
+  return tierIndexInScale(PURITY_GAUGE_SCALE, score);
 }
 
 /** 引擎档位 → 档位下标；证据不足返回 null（仪表不点亮任何一段） */
@@ -70,11 +120,7 @@ export function tierIndexOfGrade(grade: ScoreGrade | null | undefined): number |
  * @param tierIndex 可选：强制落在某一档（引擎封顶时分数和档位以档位为准），分数会被夹在该档区间内
  */
 export function angleOfScore(score: number, tierIndex?: number | null): number {
-  const s = Math.max(0, Math.min(100, score));
-  const i = tierIndex ?? tierIndexOfScore(s);
-  const t = GAUGE_TIERS[i];
-  const frac = Math.max(0, Math.min(1, (s - t.min) / (t.hi - t.min)));
-  return GAUGE.start + i * (SEGMENT_DEG + GAUGE.gap) + SEGMENT_DEG * frac;
+  return angleInScale(PURITY_GAUGE_SCALE, score, tierIndex);
 }
 
 /** 角度 → 圆上的点 */
@@ -92,10 +138,7 @@ export function arcPath(a0: number, a1: number, r: number = GAUGE.radius): strin
 }
 
 /** 六段弧的路径（下标同档位下标） */
-export const SEGMENT_PATHS: readonly string[] = GAUGE_TIERS.map((_, i) => {
-  const a0 = GAUGE.start + i * (SEGMENT_DEG + GAUGE.gap);
-  return arcPath(a0, a0 + SEGMENT_DEG);
-});
+export const SEGMENT_PATHS: readonly string[] = PURITY_GAUGE_SCALE.segmentPaths;
 
 /** 带一点回弹的缓出曲线：指针扫过头一点再落回 */
 export function easeOutBack(t: number): number {
