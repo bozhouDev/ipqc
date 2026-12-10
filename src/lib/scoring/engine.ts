@@ -7,6 +7,7 @@ import {
   resolveIpTypeLabel,
 } from '@/lib/datasets/asn-classify';
 import { countryCodeToZh, type ParsedIp } from '@/lib/datasets/ip-utils';
+import { matchCuratedLeasingEntity } from '@/lib/datasets/own-library';
 import { evaluatePtrResidentialEvidence } from '@/lib/datasets/ptr-ownership';
 import type { OfflineLookupResult } from '@/lib/datasets/store';
 import {
@@ -1076,11 +1077,19 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         ? registry.curatedMatch
         : matchCuratedCloudHostingOrg(regDirectName)
       : null;
+  const ownCuratedLeasing =
+    registry?.status === 'ok' ? matchCuratedLeasingEntity(regDirectName) : null;
   const regLeasingMatch =
     registry?.status === 'ok'
-      ? registry.curatedMatch?.list === 'ip_leasing'
-        ? registry.curatedMatch
-        : matchCuratedIpLeasingOrg(regDirectName)
+      ? ownCuratedLeasing
+        ? {
+            list: 'ip_leasing' as const,
+            entry: ownCuratedLeasing.target,
+            source: `自有库已核验租赁名单 (${ownCuratedLeasing.license})`,
+          }
+        : registry.curatedMatch?.list === 'ip_leasing'
+          ? registry.curatedMatch
+          : matchCuratedIpLeasingOrg(regDirectName)
       : null;
   const inCuratedLeasingEntity = Boolean(regLeasingMatch);
   const curatedLeasingEntityName = regLeasingMatch?.entry ?? null;
