@@ -157,7 +157,6 @@ export class IntelAdapters {
           'User-Agent': 'ipqc-engine/1.0 (+https://ipqc.cc)',
           ...options.headers,
         },
-        cache: 'no-store',
         signal: controller.signal,
       });
 

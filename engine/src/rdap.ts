@@ -651,7 +651,6 @@ export async function lookupServerRdap(
               'User-Agent': 'ipqc-engine/1.0 (+https://ipqc.cc)',
             },
             redirect: 'manual',
-            cache: 'no-store',
             signal: controller.signal,
           });
 
