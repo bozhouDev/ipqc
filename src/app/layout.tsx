@@ -5,6 +5,7 @@ import { UmamiAnalytics } from '@/components/analytics/UmamiAnalytics';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { SITE_ENTITY_GRAPH } from '@/lib/seo/site-schema';
 import './globals.css';
+import './design-v2.css';
 
 // 正文与标题：IBM Plex Sans（可变字体，不用指定字重）；中文走系统字体回退栈
 const ibmPlexSans = IBM_Plex_Sans({

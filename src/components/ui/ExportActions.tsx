@@ -142,6 +142,8 @@ interface ExportActionsProps {
   disabled?: boolean;
   focusPlatform?: PlatformId;
   onOpenCliModal?: () => void;
+  /** 去掉顶部分隔线和外边距，嵌进别的面板底部时用（首页身份页的本机环境卡） */
+  bare?: boolean;
 }
 
 function formatDateOnly(iso?: string | null): string {
@@ -185,6 +187,7 @@ export function ExportActions({
   disabled = false,
   focusPlatform,
   onOpenCliModal,
+  bare = false,
 }: ExportActionsProps) {
   const { showToast } = useUi();
   const shareCardRef = useRef<HTMLDivElement | null>(null);
@@ -513,8 +516,8 @@ export function ExportActions({
       <div
         data-export-hide="true"
         data-seo-protect="ipqc-export-actions"
-        className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
-        style={{ borderColor: 'var(--border-default)' }}
+        className={bare ? 'flex flex-wrap items-center gap-2' : 'mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5'}
+        style={bare ? undefined : { borderColor: 'var(--border-default)' }}
       >
         {/* Primary CTA: Open Unified Share Modal (PNG + Markdown + Privacy Toggle) */}
         <button

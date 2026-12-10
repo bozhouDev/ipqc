@@ -2,7 +2,6 @@
 
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -17,7 +16,6 @@ import {
   RefreshCw,
   Search,
   Share2,
-  Terminal,
   X,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -33,14 +31,12 @@ import {
   type ReactNode,
 } from 'react';
 import { DetailsSection } from '@/components/inspector/DetailsSection';
+import { PurityHome } from '@/components/purity/PurityHome';
 import { useUi } from '@/components/layout/ToastProvider';
 import { BookmarkBanner } from '@/components/ui/BookmarkBanner';
-import { ChecklistSection, type ProbeChannelStep } from '@/components/ui/ChecklistSection';
+import type { ProbeChannelStep } from '@/components/ui/ChecklistSection';
 import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
 import { ExportActions } from '@/components/ui/ExportActions';
-import { PlatformStatusRow } from '@/components/ui/PlatformStatusRow';
-import { PrecisionGauge } from '@/components/ui/PrecisionGauge';
-import { VerdictHeadline } from '@/components/ui/VerdictHeadline';
 import {
   bucketFirstPaintMs,
   bucketRevisitDays,
@@ -52,17 +48,14 @@ import {
   countryCodeToFlag,
   countryCodeToZhName,
   formatDisplayIp,
-  getIpTypeTone,
   getTierMeta,
   isPrivateOrLoopbackIp,
   isValidIpInput,
-  maskIpsInText,
   parseUserTargetInput,
 } from '@/components/ui/theme-tokens';
-import type { ExtendedFullScanState, ExtendedIpReport } from '@/lib/probes/orchestrator';
+import type { ExtendedFullScanState } from '@/lib/probes/orchestrator';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { extractConciseScoreTags } from '@/lib/scoring/engine';
-import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 import type {
   AiPlatformKey,
   CliLinkageFeedback,
@@ -117,8 +110,6 @@ const SSR_PLATFORM_LINKS: Array<{ id: PlatformId; name: string; href: string }> 
   { id: 'chatgpt', name: 'ChatGPT', href: '/chatgpt' },
   { id: 'gemini', name: 'Gemini', href: '/gemini' },
 ];
-
-const SSR_SCALE_TICKS = ['100', '90', '80', '65', '50', '30', '0'] as const;
 
 const TONE_STYLE: Record<Tone, { color: string; background: string; dot: string }> = {
   ok: { color: 'var(--tone-ok)', background: 'var(--tone-ok-bg)', dot: 'var(--vivid-tier6)' },
@@ -193,7 +184,9 @@ export function InspectionWorkbench({
   const [maskIp, setMaskIp] = useState(false);
   const [copiedIp, setCopiedIp] = useState(false);
   const [cliModalOpen, setCliModalOpen] = useState(false);
-  const [detailsExpanded, setDetailsExpanded] = useState(!collapseDetailsByDefault);
+  // 首页（非 AI 专页）走「IP 质检身份页」布局；证据明细在首页默认折叠
+  const isHome = !renderDedicatedBody;
+  const [detailsExpanded, setDetailsExpanded] = useState(isHome ? false : !collapseDetailsByDefault);
 
   useEffect(() => {
     setMounted(true);
@@ -212,7 +205,6 @@ export function InspectionWorkbench({
     !isLookup && rawReport && isPrivateOrLoopbackIp(rawReport.ip) ? null : rawReport;
   const hasRealIpReport = Boolean(report);
 
-  const isStage0 = !report && state.phase !== 'error';
   const isStageError = state.phase === 'error' && !report;
 
   // Keep input and expanded state in sync when URL query changes or when Stage 3 error hits
@@ -434,193 +426,6 @@ export function InspectionWorkbench({
     return baseSteps;
   }, [isLookup, focusPlatform, report, state.egress, state.webrtc, state.dns, state.platforms]);
 
-  // Safe transitional headline: NEVER claim "未见明显异常" before scan completes!
-  const effectiveHeadline = useMemo(() => {
-    if (!report) return '';
-    if (isScanning) {
-      const raw = (state.headline || '').trim();
-      if (raw && !/未见明显异常|无需特别处理/.test(raw)) {
-        return !focusPlatform
-          ? raw
-              .replace(/网络通道与平台连通性/g, '多站分流与本地网络通道')
-              .replace(/与平台连通性/g, '及其他网络通道')
-          : raw;
-      }
-      const tail = focusPlatform
-        ? '网络通道与平台连通性'
-        : '多站分流与本地网络通道';
-      return report.score.insufficientEvidence
-        ? `已识别公网出口，正在核验其余${focusPlatform ? tail : '网络通道'}…`
-        : `该地址属于${report.ipTypeLabel}（纯净度 ${report.score.value ?? '—'} 分 · ${report.score.label}）；正在核验${tail}…`;
-    }
-    return state.headline;
-  }, [report, isScanning, state.headline, focusPlatform]);
-
-  // Humanized, unified core facts table (left column — ONLY populated once real IP report is ready)
-  const facts = useMemo(() => {
-    if (!report) return [];
-    const list: Array<{ k: string; v: string; tone: Tone; hint?: string; subtext?: string }> = [];
-
-    const fallbackTypeSource = [report.flags.cloudProvider, report.ipTypeSource]
-      .filter(Boolean)
-      .join(' · ');
-    const visibleTypeRationale = report.ipTypeEvidence
-      ? maskIpsInText(report.ipTypeEvidence, maskIp)
-      : fallbackTypeSource;
-
-    list.push({
-      k: '网络类型',
-      v: report.ipTypeLabel,
-      tone: getIpTypeTone(report.ipType, report.ipTypeReasonCode),
-      hint: fallbackTypeSource || undefined,
-      subtext: visibleTypeRationale || undefined,
-    });
-
-    const nc = report.nativeCheck;
-    const regName = nc.registeredCountry ? countryCodeToZhName(nc.registeredCountry) : null;
-    const locName = nc.locatedCountry ? countryCodeToZhName(nc.locatedCountry) : null;
-    list.push({
-      k: '归属登记',
-      v:
-        nc.status === 'native'
-          ? locName
-            ? `登记与定位一致（${locName}）`
-            : '登记与定位一致'
-          : nc.status === 'broadcast'
-            ? regName && locName
-              ? `登记在 ${regName} · 定位在 ${locName}`
-              : '跨区广播地址'
-            : '暂无法核对登记国',
-      tone: nc.status === 'native' ? 'ok' : nc.status === 'broadcast' ? 'warn' : 'neutral',
-      hint: nc.note,
-    });
-
-    const blHitCount =
-      typeof report.flags.blacklistHitCount === 'number'
-        ? report.flags.blacklistHitCount
-        : (report.flags.ipsumHits > 0 ? 1 : 0) + (report.flags.inBitwire ? 1 : 0);
-    const blSummary =
-      blHitCount > 0
-        ? report.flags.blacklistSummary ||
-          (report.flags.ipsumHits > 0
-            ? `IPsum 命中 ${report.flags.ipsumHits} 源`
-            : '命中黑名单')
-        : '本次查询名单未见命中';
-    list.push({
-      k: '黑名单',
-      v: blSummary,
-      tone: blHitCount > 0 ? 'bad' : 'ok',
-    });
-
-    const extReport = report as ExtendedIpReport;
-    if (
-      extReport.subleaseInfo &&
-      (extReport.subleaseInfo.status === 'subleased_hosting' ||
-        extReport.subleaseInfo.status === 'subleased_org' ||
-        extReport.flags.isSubleased)
-    ) {
-      list.push({
-        k: '网段外租信号',
-        v: extReport.subleaseInfo.label || '运营商子段外租托管（伪双 ISP）',
-        tone: extReport.subleaseInfo.status === 'subleased_hosting' ? 'bad' : 'warn',
-        subtext: extReport.subleaseInfo.evidence
-          ? maskIpsInText(extReport.subleaseInfo.evidence, maskIp)
-          : undefined,
-      });
-    }
-
-    const anonSignals: string[] = [];
-    if (extReport.flags.isTor) anonSignals.push('Tor 出口');
-    if (extReport.flags.isWarp) anonSignals.push('Cloudflare WARP 出口');
-    if (extReport.flags.isResidentialProxy) anonSignals.push('商业住宅代理信号');
-    if (extReport.flags.isVpn) {
-      anonSignals.push(
-        extReport.flags.vpnProvider ? `VPN · ${extReport.flags.vpnProvider}` : '商业 VPN',
-      );
-    }
-    if (
-      extReport.flags.isProxy &&
-      !extReport.flags.isWarp &&
-      !extReport.flags.isResidentialProxy
-    ) {
-      anonSignals.push('确认代理');
-    }
-
-    list.push(
-      anonSignals.length > 0
-        ? { k: '匿名网络', v: anonSignals.join(' · '), tone: 'bad' }
-        : extReport.flags.isRelay
-          ? { k: '匿名网络', v: 'Apple 私密转发', tone: 'neutral' }
-          : { k: '匿名网络', v: '未发现 Tor / VPN', tone: 'ok' },
-    );
-
-    if (extReport.externalConsensus && extReport.externalConsensus.checkedSources > 0) {
-      const ec = extReport.externalConsensus;
-      const totalHits = ec.proxyVotes + ec.vpnVotes + ec.hostingVotes + ec.abuserVotes;
-      const parts: string[] = [];
-      if (ec.proxyVotes > 0) parts.push(`代理 ${ec.proxyVotes}`);
-      if (ec.vpnVotes > 0) parts.push(`VPN ${ec.vpnVotes}`);
-      if (ec.hostingVotes > 0) parts.push(`机房 ${ec.hostingVotes}`);
-      if (ec.abuserVotes > 0) parts.push(`滥用 ${ec.abuserVotes}`);
-      list.push({
-        k: '外部多源情报',
-        v:
-          totalHits > 0
-            ? `${parts.join(' / ')}（${ec.succeededSources}/${ec.checkedSources} 源）`
-            : `${ec.succeededSources}/${ec.checkedSources} 源未见异常标记`,
-        tone: ec.abuserVotes > 0 || ec.proxyVotes > 0 || ec.vpnVotes > 0 ? 'warn' : totalHits > 0 ? 'neutral' : 'ok',
-      });
-    }
-
-    if (extReport.exposedServices && extReport.exposedServices.ports.length > 0) {
-      const shownPorts = extReport.exposedServices.ports.slice(0, 8).join(', ');
-      const extraCount =
-        extReport.exposedServices.ports.length > 8
-          ? ` 等 ${extReport.exposedServices.ports.length} 个`
-          : '';
-      list.push({
-        k: '对外服务端口',
-        v: `近期观测到对外服务端口：${shownPorts}${extraCount}`,
-        tone: 'neutral',
-        subtext: '仅代表近期端口扫描快照（家用 NAS/路由器映射亦常见），不单独误判为机房',
-      });
-    }
-
-    const nb = report.neighbor;
-    if (nb.flaggedCount > 0) {
-      list.push({
-        k: '同网段风险邻居',
-        v: `${nb.flaggedCount} 个异常邻居`,
-        tone: nb.level === 'low' ? 'warn' : 'bad',
-        hint: nb.summary,
-      });
-    }
-
-    const srcCount = report.geo.sourceCount ?? report.geo.sources.length;
-    const discrepancyLevel =
-      report.geo.discrepancyLevel ?? (report.geo.hasDiscrepancy ? 'country' : 'none');
-    list.push({
-      k: '多库归属地',
-      v:
-        srcCount <= 1
-          ? '仅 1 个地理源'
-          : discrepancyLevel === 'country'
-            ? '国家定位有分歧'
-            : discrepancyLevel === 'city'
-              ? '国家一致 · 城市略有差异'
-              : `${srcCount} 库一致`,
-      tone:
-        discrepancyLevel === 'country'
-          ? 'warn'
-          : srcCount <= 1 || discrepancyLevel === 'city'
-            ? 'neutral'
-            : 'ok',
-      hint: report.geo.discrepancyNote ?? undefined,
-    });
-
-    return list;
-  }, [report, maskIp]);
-
   // Clean streaming status line
   const statusLine = useMemo(() => {
     if (state.phase === 'error') {
@@ -674,13 +479,18 @@ export function InspectionWorkbench({
   ]);
 
   const scrollToScoreLedger = useCallback(() => {
+    // 首页：账单默认展开在证据卡顶部，直接滚过去，不用展开整块明细
+    if (isHome) {
+      document.getElementById('qc-bill')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
     setDetailsExpanded(true);
     requestAnimationFrame(() => {
       const target =
         document.getElementById('score-ledger') || document.getElementById('details');
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-  }, []);
+  }, [isHome]);
 
   // Handlers
   const flagInputError = (msg: string) => {
@@ -887,6 +697,278 @@ export function InspectionWorkbench({
     !isLookup &&
     (history.length >= 2 || Boolean(state.historyDiff));
 
+  /** 展开搜索框并把光标放进去 */
+  const openSearch = () => {
+    setSearchOpen(true);
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  };
+
+  /** 出口一览里点「查这个」：按指定 IP 查询该地址 */
+  const handleLookupExitIp = (exitIp: string) => {
+    if (!isValidIpInput(exitIp)) return;
+    setResolvedDomainInfo(null);
+    setSearchInput(exitIp);
+    setInputError(null);
+    setSearchOpen(true);
+    if (showSearchBar) {
+      router.push(`${pathname}?ip=${encodeURIComponent(exitIp)}`, { scroll: false });
+    }
+    trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
+    void lookupIp(exitIp);
+    showToast(`正在查询出口地址：${formatDisplayIp(exitIp, maskIp)}`, 'info');
+  };
+
+  /** 首页证据明细的展开 / 收起 */
+  const toggleDetails = () => {
+    const next = !detailsExpanded;
+    setDetailsExpanded(next);
+    trackEvent('details_interact', {
+      page: analyticsPage,
+      action: next ? 'expand_details' : 'collapse_details',
+    });
+  };
+
+  // 查其他 IP 的搜索框：首页放在身份页上方的工具条里，专页仍在原位置（专页不显示搜索）
+  const searchArea = showSearchBar ? (
+                <div className="shrink-0 lg:w-[370px]">
+                  {!searchOpen && !isLookup ? (
+                    <div className="flex lg:justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchOpen(true);
+                          requestAnimationFrame(() => searchInputRef.current?.focus());
+                        }}
+                        className="lift-hover inline-flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 text-[12.5px] font-medium lg:w-auto lg:min-w-[230px]"
+                        style={{
+                          borderColor: 'var(--border-default)',
+                          background: 'var(--bg-elevated)',
+                          color: 'var(--ink-secondary)',
+                        }}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Search className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
+                          <span>查其他 IP / VPS 地址</span>
+                        </span>
+                        <kbd className="kbd-qc hidden sm:inline-flex" aria-hidden="true">
+                          /
+                        </kbd>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="min-w-0">
+                      <form
+                        key={shakeKey}
+                        onSubmit={handleSearchSubmit}
+                        data-error={inputError ? 'true' : 'false'}
+                        className={`search-field flex h-10 w-full items-center rounded-xl border pr-1 pl-3 ${
+                          shakeKey > 0 && inputError ? 'animate-shake-x' : ''
+                        }`}
+                      >
+                        <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
+                        <input
+                          ref={searchInputRef}
+                          type="text"
+                          inputMode="url"
+                          value={searchInput}
+                          onChange={(e) => {
+                            setSearchInput(e.target.value);
+                            if (inputError) setInputError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              if (searchInput) {
+                                setSearchInput('');
+                                setInputError(null);
+                              } else if (!isLookup && !isStageError) {
+                                setSearchOpen(false);
+                              } else {
+                                e.currentTarget.blur();
+                              }
+                            }
+                          }}
+                          placeholder="输入 IP / 域名 / 节点链接（本地脱敏提取）"
+                          aria-label="输入 IP 地址、域名或代理分享链接查询"
+                          aria-invalid={Boolean(inputError)}
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="font-mono-qc min-w-0 flex-1 border-0 bg-transparent px-2 text-[13.5px] font-medium outline-none placeholder:font-sans placeholder:text-[12.5px] placeholder:font-normal placeholder:text-[var(--ink-muted)]"
+                        />
+                        {searchInput ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchInput('');
+                              setInputError(null);
+                              searchInputRef.current?.focus();
+                            }}
+                            aria-label="清空输入"
+                            className="mr-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        ) : !isLookup && !isStageError ? (
+                          <button
+                            type="button"
+                            onClick={() => setSearchOpen(false)}
+                            aria-label="收起搜索框"
+                            className="mr-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        ) : null}
+                        <button
+                          type="submit"
+                          disabled={resolvingDomain}
+                          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-3 text-[12.5px] font-semibold whitespace-nowrap transition-[transform,opacity] hover:opacity-90 active:scale-[0.97] disabled:cursor-wait disabled:opacity-70"
+                          style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
+                        >
+                          {resolvingDomain ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>解析中</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>查询</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </>
+                          )}
+                        </button>
+                      </form>
+
+                      {inputError ? (
+                        <p
+                          className="m-0 mt-1.5 text-[12px] font-medium"
+                          style={{ color: 'var(--tone-bad)' }}
+                          role="alert"
+                        >
+                          {inputError}
+                        </p>
+                      ) : null}
+
+                      {resolvedDomainInfo ? (
+                        <div
+                          data-nosnippet
+                          className="mt-2 rounded-xl border px-3 py-2 text-[11.5px] leading-[1.55]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-elevated)',
+                            color: 'var(--ink-secondary)',
+                          }}
+                        >
+                          <div>
+                            已解析域名{' '}
+                            <span className="font-mono-qc font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                              {resolvedDomainInfo.hostname}
+                            </span>{' '}
+                            ➔{' '}
+                            <span className="font-mono-qc font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                              {formatDisplayIp(resolvedDomainInfo.activeIp, maskIp)}
+                            </span>
+                            （从服务端解析到的入口地址，中转/CDN 节点可能与实际出口不同）
+                          </div>
+                          {resolvedDomainInfo.ips.length > 1 ? (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                                切换入口候选：
+                              </span>
+                              {resolvedDomainInfo.ips.map((candIp) => {
+                                const isActive = candIp === resolvedDomainInfo.activeIp;
+                                const family = candIp.includes(':') ? 'IPv6' : 'IPv4';
+                                return (
+                                  <button
+                                    key={candIp}
+                                    type="button"
+                                    onClick={() => handleSelectResolvedIp(candIp)}
+                                    className="font-mono-qc inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors"
+                                    style={
+                                      isActive
+                                        ? {
+                                            borderColor: 'var(--bg-inverse)',
+                                            background: 'var(--bg-inverse)',
+                                            color: 'var(--ink-inverse)',
+                                          }
+                                        : {
+                                            borderColor: 'var(--border-default)',
+                                            background: 'var(--bg-paper)',
+                                            color: 'var(--ink-primary)',
+                                          }
+                                    }
+                                  >
+                                    <span className="opacity-75">{family}</span>
+                                    <span>{formatDisplayIp(candIp, maskIp)}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+  ) : null;
+
+  // 专项检测站内链接（SEO 内链，首页必须保留）
+  const aiLinksNav = (
+    <nav aria-label="专项检测" id="dedicated-ai-links" className="qc-panel qc-ai-links">
+      <span className="qc-ai-links-h">专项检测</span>
+      <div className="qc-acts">
+        {SSR_PLATFORM_LINKS.map((card) => (
+          <Link
+            key={card.id}
+            href={card.href}
+            onClick={() =>
+              trackEvent('ai_nav_click', {
+                from: analyticsPage,
+                to: card.id,
+                source: 'home_dedicated_bar',
+                is_lookup: isLookup,
+              })
+            }
+            className="qc-btn"
+          >
+            {card.name} IP 检测
+          </Link>
+        ))}
+      </div>
+    </nav>
+  );
+
+  // 首页分享 / 复制 / 终端对比按钮：挂载前输出同样位置的禁用占位，避免布局跳动
+  const homeExportSlot = mounted ? (
+    <ExportActions
+      scanState={state}
+      isLookupMode={isLookup}
+      disabled={!hasRealIpReport || isScanning}
+      focusPlatform={focusPlatform}
+      onOpenCliModal={!isLookup ? openCliModal : undefined}
+      bare
+    />
+  ) : (
+    <div data-seo-protect="ipqc-export-actions" className="qc-acts" aria-hidden="true">
+      <button type="button" disabled className="qc-btn is-primary" style={{ opacity: 0.45 }}>
+        <Share2 className="h-3.5 w-3.5" />
+        <span>分享结果</span>
+      </button>
+      <button type="button" disabled className="qc-btn" style={{ opacity: 0.45 }}>
+        <ClipboardCopy className="h-3.5 w-3.5" />
+        <span>复制 Markdown 卡</span>
+      </button>
+    </div>
+  );
+
+  // 首页完整证据明细（折叠在证据卡底部）
+  const homeDetailsSlot = isHome ? (
+    <DetailsSection
+      scanState={state}
+      maskIp={maskIp}
+      feedbackPlatform={feedbackPlatform}
+      onBackToSelf={isLookup ? handleBackToSelf : undefined}
+    />
+  ) : null;
+
   return (
     <div style={certStyleVars} className="relative" data-seo-protect="ipqc-workbench">
       {/* Tone-reactive ambient glow */}
@@ -963,7 +1045,8 @@ export function InspectionWorkbench({
               </button>
             ) : null}
 
-            {/* Prominent Global One-Click Hide IP Switch (masks all IPs on the page for safe screenshots) */}
+            {/* Prominent Global One-Click Hide IP Switch (masks all IPs on the page for safe screenshots)；首页改用身份页里的「打码」 */}
+            {!isHome ? (
             <button
               type="button"
               role="switch"
@@ -994,6 +1077,7 @@ export function InspectionWorkbench({
                 />
               </span>
             </button>
+            ) : null}
 
             <button
               type="button"
@@ -1054,6 +1138,35 @@ export function InspectionWorkbench({
         ) : null}
 
         {/* ==================== Primary Result Card ==================== */}
+        {isHome ? (
+          <PurityHome
+            state={state}
+            report={report}
+            mounted={mounted}
+            isLookup={isLookup}
+            isScanning={isScanning}
+            isStageError={isStageError}
+            displayIpRaw={displayIpRaw}
+            displayIpText={displayIpText}
+            geoSummary={geoSummary}
+            maskIp={maskIp}
+            copiedIp={copiedIp}
+            status={statusLine}
+            onCopyIp={handleCopyIp}
+            onToggleMask={() => handleToggleMaskIp('inline_eye')}
+            onRetest={handleRetest}
+            onBackToSelf={handleBackToSelf}
+            onLookupIp={handleLookupExitIp}
+            onOpenSearch={openSearch}
+            searchSlot={searchArea}
+            aiLinksSlot={aiLinksNav}
+            exportSlot={homeExportSlot}
+            detailsSlot={homeDetailsSlot}
+            detailsOpen={detailsExpanded}
+            onToggleDetails={toggleDetails}
+            onWhy={scrollToScoreLedger}
+          />
+        ) : (
         <div className="animate-rise-in" style={certStyleVars}>
           <section
             className="cert-card-surface"
@@ -1399,186 +1512,7 @@ export function InspectionWorkbench({
                   </Link>
                 </div>
               ) : null}
-              {showSearchBar ? (
-                <div className="shrink-0 lg:w-[370px]">
-                  {!searchOpen && !isLookup ? (
-                    <div className="flex lg:justify-end">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSearchOpen(true);
-                          requestAnimationFrame(() => searchInputRef.current?.focus());
-                        }}
-                        className="lift-hover inline-flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 text-[12.5px] font-medium lg:w-auto lg:min-w-[230px]"
-                        style={{
-                          borderColor: 'var(--border-default)',
-                          background: 'var(--bg-elevated)',
-                          color: 'var(--ink-secondary)',
-                        }}
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <Search className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
-                          <span>查其他 IP / VPS 地址</span>
-                        </span>
-                        <kbd className="kbd-qc hidden sm:inline-flex" aria-hidden="true">
-                          /
-                        </kbd>
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="min-w-0">
-                      <form
-                        key={shakeKey}
-                        onSubmit={handleSearchSubmit}
-                        data-error={inputError ? 'true' : 'false'}
-                        className={`search-field flex h-10 w-full items-center rounded-xl border pr-1 pl-3 ${
-                          shakeKey > 0 && inputError ? 'animate-shake-x' : ''
-                        }`}
-                      >
-                        <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
-                        <input
-                          ref={searchInputRef}
-                          type="text"
-                          inputMode="url"
-                          value={searchInput}
-                          onChange={(e) => {
-                            setSearchInput(e.target.value);
-                            if (inputError) setInputError(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              if (searchInput) {
-                                setSearchInput('');
-                                setInputError(null);
-                              } else if (!isLookup && !isStageError) {
-                                setSearchOpen(false);
-                              } else {
-                                e.currentTarget.blur();
-                              }
-                            }
-                          }}
-                          placeholder="输入 IP / 域名 / 节点链接（本地脱敏提取）"
-                          aria-label="输入 IP 地址、域名或代理分享链接查询"
-                          aria-invalid={Boolean(inputError)}
-                          autoComplete="off"
-                          spellCheck={false}
-                          className="font-mono-qc min-w-0 flex-1 border-0 bg-transparent px-2 text-[13.5px] font-medium outline-none placeholder:font-sans placeholder:text-[12.5px] placeholder:font-normal placeholder:text-[var(--ink-muted)]"
-                        />
-                        {searchInput ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSearchInput('');
-                              setInputError(null);
-                              searchInputRef.current?.focus();
-                            }}
-                            aria-label="清空输入"
-                            className="mr-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        ) : !isLookup && !isStageError ? (
-                          <button
-                            type="button"
-                            onClick={() => setSearchOpen(false)}
-                            aria-label="收起搜索框"
-                            className="mr-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        ) : null}
-                        <button
-                          type="submit"
-                          disabled={resolvingDomain}
-                          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-3 text-[12.5px] font-semibold whitespace-nowrap transition-[transform,opacity] hover:opacity-90 active:scale-[0.97] disabled:cursor-wait disabled:opacity-70"
-                          style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
-                        >
-                          {resolvingDomain ? (
-                            <>
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              <span>解析中</span>
-                            </>
-                          ) : (
-                            <>
-                              <span>查询</span>
-                              <ArrowRight className="h-3.5 w-3.5" />
-                            </>
-                          )}
-                        </button>
-                      </form>
-
-                      {inputError ? (
-                        <p
-                          className="m-0 mt-1.5 text-[12px] font-medium"
-                          style={{ color: 'var(--tone-bad)' }}
-                          role="alert"
-                        >
-                          {inputError}
-                        </p>
-                      ) : null}
-
-                      {resolvedDomainInfo ? (
-                        <div
-                          data-nosnippet
-                          className="mt-2 rounded-xl border px-3 py-2 text-[11.5px] leading-[1.55]"
-                          style={{
-                            borderColor: 'var(--border-default)',
-                            background: 'var(--bg-elevated)',
-                            color: 'var(--ink-secondary)',
-                          }}
-                        >
-                          <div>
-                            已解析域名{' '}
-                            <span className="font-mono-qc font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                              {resolvedDomainInfo.hostname}
-                            </span>{' '}
-                            ➔{' '}
-                            <span className="font-mono-qc font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                              {formatDisplayIp(resolvedDomainInfo.activeIp, maskIp)}
-                            </span>
-                            （从服务端解析到的入口地址，中转/CDN 节点可能与实际出口不同）
-                          </div>
-                          {resolvedDomainInfo.ips.length > 1 ? (
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                              <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                                切换入口候选：
-                              </span>
-                              {resolvedDomainInfo.ips.map((candIp) => {
-                                const isActive = candIp === resolvedDomainInfo.activeIp;
-                                const family = candIp.includes(':') ? 'IPv6' : 'IPv4';
-                                return (
-                                  <button
-                                    key={candIp}
-                                    type="button"
-                                    onClick={() => handleSelectResolvedIp(candIp)}
-                                    className="font-mono-qc inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors"
-                                    style={
-                                      isActive
-                                        ? {
-                                            borderColor: 'var(--bg-inverse)',
-                                            background: 'var(--bg-inverse)',
-                                            color: 'var(--ink-inverse)',
-                                          }
-                                        : {
-                                            borderColor: 'var(--border-default)',
-                                            background: 'var(--bg-paper)',
-                                            color: 'var(--ink-primary)',
-                                          }
-                                    }
-                                  >
-                                    <span className="opacity-75">{family}</span>
-                                    <span>{formatDisplayIp(candIp, maskIp)}</span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-              ) : null}
+              {searchArea}
             </div>
 
             {/* ---- Body: Either Dedicated Platform First Screen OR Universal Purity Workbench ---- */}
@@ -1651,581 +1585,10 @@ export function InspectionWorkbench({
                   </div>
                 ) : null}
               </div>
-            ) : (
-              <div className="relative grid grid-cols-1 lg:grid-cols-[348px_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
-                {/* Score (mobile: first) */}
-                <div
-                  className="border-b px-4 py-3.5 sm:px-5 sm:py-4.5 lg:col-start-1 lg:row-start-1 lg:border-r lg:border-b-0 lg:pb-2"
-                  style={{ borderColor: 'var(--border-default)' }}
-                >
-                  {mounted ? (
-                    <div data-nosnippet>
-                      <PrecisionGauge
-                        score={report?.score.value ?? null}
-                        grade={report?.score.grade ?? 'insufficient'}
-                        riskScore={report?.score.riskScore ?? null}
-                        riskLabel={report?.score.riskLabel}
-                        rangeLabel={report?.score.rangeLabel}
-                        loading={isStage0}
-                        error={isStageError}
-                        insufficient={Boolean(report?.score.insufficientEvidence)}
-                        loadingLabel={isLookup ? '查询中' : '识别中'}
-                        loadingHint={
-                          isLookup
-                            ? '正在查询目标 IP 的信誉库与归属记录…'
-                            : '正在识别公网出口并查询信誉库…'
-                        }
-                        basisTags={basisTags}
-                        actualBasis={actualBasis}
-                        onInspectScore={report ? scrollToScoreLedger : undefined}
-                      />
-                    </div>
-                  ) : (
-                    <div className="flex flex-col">
-                      <div className="flex items-center gap-3.5 sm:gap-4">
-                        <div
-                          aria-hidden="true"
-                          data-nosnippet
-                          className="relative h-[98px] w-[98px] shrink-0 sm:h-[108px] sm:w-[108px]"
-                        >
-                          <svg viewBox="0 0 132 132" className="h-full w-full overflow-visible">
-                            <circle
-                              cx="66"
-                              cy="66"
-                              r={54}
-                              fill="none"
-                              strokeWidth={10}
-                              strokeLinecap="round"
-                              strokeDasharray={`${54 * 2 * Math.PI * 0.75} ${54 * 2 * Math.PI}`}
-                              transform="rotate(135 66 66)"
-                              style={{ stroke: 'var(--gauge-track)' }}
-                            />
-                          </svg>
-                          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-0.5">
-                            <span className="skeleton-shimmer h-7 w-11 rounded-lg" />
-                            <span className="skeleton-shimmer mt-1.5 h-3 w-10 rounded" />
-                          </div>
-                        </div>
-
-                        <div className="min-w-0 flex-1">
-                          <span
-                            className="text-[11px] font-medium"
-                            style={{ color: 'var(--ink-muted)' }}
-                          >
-                            IP 纯净度
-                          </span>
-                          <div aria-hidden="true" data-nosnippet className="mt-1.5 space-y-2">
-                            <div className="skeleton-shimmer h-6 w-24 rounded-full" />
-                            <div className="skeleton-shimmer h-3.5 w-40 rounded" />
-                          </div>
-                        </div>
-                      </div>
-
-                      <div
-                        className="mt-3.5 border-t pt-3"
-                        style={{ borderColor: 'var(--border-hairline)' }}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                          <span style={{ color: 'var(--ink-muted)' }}>6 档纯净度区间</span>
-                          <span
-                            aria-hidden="true"
-                            data-nosnippet
-                            className="skeleton-shimmer h-3 w-14 rounded"
-                          />
-                        </div>
-                        <div className="mt-2 grid grid-cols-6 gap-[3px]">
-                          {SCORING_TIERS.map((item) => {
-                            const visual = getTierMeta(item.grade);
-                            return (
-                              <div
-                                key={item.grade}
-                                className="h-[7px] rounded-[2px] first:rounded-l-full last:rounded-r-full"
-                                style={{ background: visual.vividVar, opacity: 0.22 }}
-                              />
-                            );
-                          })}
-                        </div>
-                        <div className="mt-1.5 grid grid-cols-6 gap-[3px] text-center leading-none">
-                          {SCORING_TIERS.map((item) => (
-                            <span
-                              key={item.grade}
-                              className="text-[10px] font-medium"
-                              style={{ color: 'var(--ink-muted)' }}
-                            >
-                              {item.shortLabel}
-                            </span>
-                          ))}
-                        </div>
-                        <div
-                          className="font-mono-qc tabular-nums-qc relative mt-1.5 h-3 text-[9.5px] leading-none"
-                          style={{ color: 'var(--ink-muted)' }}
-                          aria-hidden="true"
-                        >
-                          {SSR_SCALE_TICKS.map((tick, idx) => {
-                            if (idx === 0) {
-                              return (
-                                <span key={tick} className="absolute top-0 left-0">
-                                  {tick}
-                                </span>
-                              );
-                            }
-                            if (idx === SSR_SCALE_TICKS.length - 1) {
-                              return (
-                                <span key={tick} className="absolute top-0 right-0">
-                                  {tick}
-                                </span>
-                              );
-                            }
-                            return (
-                              <span
-                                key={tick}
-                                className="absolute top-0 -translate-x-1/2"
-                                style={{ left: `${(idx / (SSR_SCALE_TICKS.length - 1)) * 100}%` }}
-                              >
-                                {tick}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Right column: Stage 3 Error Card OR Stage 0/1/2 Verdict + Progress/Findings + Platforms + Actions */}
-                <div
-                  className="flex min-w-0 flex-col border-b px-4 py-4 sm:px-6 sm:py-5 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:border-b-0"
-                  style={{ borderColor: 'var(--border-default)' }}
-                >
-                  {!mounted ? (
-                    <>
-                      <div className="mb-3.5" aria-hidden="true" data-nosnippet>
-                        <div className="space-y-2 py-0.5">
-                          <div className="skeleton-shimmer h-[22px] w-4/5 rounded-md" />
-                          <div className="skeleton-shimmer h-[18px] w-2/5 rounded-md opacity-75" />
-                        </div>
-                      </div>
-
-                      <div
-                        className="overflow-hidden rounded-xl border"
-                        style={{
-                          borderColor: 'var(--border-default)',
-                          background: 'var(--bg-elevated)',
-                        }}
-                      >
-                        <div
-                          className="flex items-center justify-between gap-3 border-b px-4 py-2.5 text-[14px] leading-normal"
-                          style={{ borderColor: 'var(--border-default)' }}
-                        >
-                          <span
-                            className="shrink-0 font-semibold whitespace-nowrap"
-                            style={{ color: 'var(--ink-primary)' }}
-                          >
-                            建议处理
-                          </span>
-                          <span
-                            aria-hidden="true"
-                            data-nosnippet
-                            className="skeleton-shimmer h-3.5 w-14 rounded"
-                          />
-                        </div>
-                        <div
-                          aria-hidden="true"
-                          data-nosnippet
-                          className="flex flex-wrap items-center gap-1.5 px-3.5 py-3"
-                          style={{ background: 'var(--bg-paper)' }}
-                        >
-                          <span className="skeleton-shimmer h-6 w-16 rounded-full" />
-                          <span className="skeleton-shimmer h-6 w-20 rounded-full" />
-                          <span className="skeleton-shimmer h-6 w-18 rounded-full" />
-                          <span className="skeleton-shimmer h-6 w-20 rounded-full" />
-                          <span className="skeleton-shimmer h-6 w-18 rounded-full" />
-                        </div>
-                      </div>
-
-                      {focusPlatform ? (
-                        <div className="my-4" id="ai-row">
-                          <div className="mb-2.5 flex items-center justify-between gap-2">
-                            <span
-                              className="inline-flex items-center gap-1.5 text-[14px] font-semibold"
-                              style={{ color: 'var(--ink-secondary)' }}
-                            >
-                              <span>AI 平台</span>
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            {SSR_PLATFORM_LINKS.map((card) => (
-                              <Link
-                                key={card.id}
-                                href={
-                                  initialLookupIp
-                                    ? `${card.href}?ip=${encodeURIComponent(initialLookupIp)}`
-                                    : card.href
-                                }
-                                className="lift-hover group relative flex flex-col gap-1.5 rounded-xl border px-3.5 py-3"
-                                style={{
-                                  borderColor: 'var(--border-default)',
-                                  background: 'var(--bg-elevated)',
-                                }}
-                              >
-                                <div className="flex items-center justify-between gap-1.5">
-                                  <span
-                                    className="text-[15px] font-semibold"
-                                    style={{ color: 'var(--ink-primary)' }}
-                                  >
-                                    {card.name}
-                                  </span>
-                                  <span
-                                    aria-hidden="true"
-                                    data-nosnippet
-                                    className="skeleton-shimmer h-[22px] w-14 rounded-full"
-                                  />
-                                </div>
-                                <div
-                                  aria-hidden="true"
-                                  data-nosnippet
-                                  className="skeleton-shimmer h-[19px] w-32 rounded"
-                                />
-                              </Link>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <nav
-                          aria-label="专项检测"
-                          id="dedicated-ai-links"
-                          className="my-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[12.5px]"
-                          style={{
-                            borderColor: 'var(--border-default)',
-                            background: 'var(--bg-elevated)',
-                          }}
-                        >
-                          <span className="font-semibold" style={{ color: 'var(--ink-secondary)' }}>
-                            专项检测
-                          </span>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {SSR_PLATFORM_LINKS.map((card) => (
-                              <Link
-                                key={card.id}
-                                href={card.href}
-                                className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-                                style={{
-                                  borderColor: 'var(--border-default)',
-                                  background: 'var(--bg-paper)',
-                                  color: 'var(--ink-primary)',
-                                }}
-                              >
-                                {card.name}
-                              </Link>
-                            ))}
-                          </div>
-                        </nav>
-                      )}
-
-                      <div
-                        data-seo-protect="ipqc-export-actions"
-                        className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3.5"
-                        style={{ borderColor: 'var(--border-default)' }}
-                      >
-                        <button
-                          type="button"
-                          disabled
-                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-4 text-[13px] font-semibold whitespace-nowrap opacity-45"
-                          style={{
-                            borderColor: 'var(--bg-inverse)',
-                            background: 'var(--bg-inverse)',
-                            color: 'var(--ink-inverse)',
-                          }}
-                        >
-                          <Share2 className="h-3.5 w-3.5" />
-                          <span>分享结果</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled
-                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45"
-                          style={{
-                            borderColor: 'var(--border-default)',
-                            background: 'var(--bg-paper)',
-                            color: 'var(--ink-primary)',
-                          }}
-                        >
-                          <ClipboardCopy className="h-3.5 w-3.5" />
-                          <span>复制 Markdown 卡</span>
-                        </button>
-                        {!isLookup ? (
-                          <button
-                            type="button"
-                            disabled
-                            className="inline-flex h-9 items-center justify-center gap-2 rounded-[10px] border px-3.5 text-[13px] font-medium whitespace-nowrap opacity-45 sm:ml-auto"
-                            style={{
-                              borderColor: 'var(--border-default)',
-                              background: 'var(--bg-paper)',
-                              color: 'var(--ink-primary)',
-                            }}
-                          >
-                            <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--ink-secondary)' }} />
-                            <span>网页 vs 终端出口对比</span>
-                          </button>
-                        ) : null}
-                      </div>
-                    </>
-                  ) : isStageError ? (
-                    <div
-                      data-nosnippet
-                      className="mb-4 flex flex-col gap-3 rounded-xl border p-4"
-                      style={{
-                        borderColor: 'color-mix(in srgb, var(--tone-warn) 32%, var(--border-default))',
-                        background: 'var(--bg-elevated)',
-                      }}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <AlertCircle
-                          className="mt-0.5 h-4 w-4 shrink-0"
-                          style={{ color: 'var(--tone-warn)' }}
-                        />
-                        <div className="min-w-0">
-                          <div
-                            className="text-[14px] font-semibold"
-                            style={{ color: 'var(--ink-primary)' }}
-                          >
-                            暂时未能识别你的公网出口 IP
-                          </div>
-                          <p
-                            className="m-0 mt-1 text-[12.5px] leading-[1.6]"
-                            style={{ color: 'var(--ink-secondary)' }}
-                          >
-                            {state.error ||
-                              (showSearchBar
-                                ? '当前网络环境或本地服务未能获取到公网出口地址。你可以检查网络连接后点击重试，或在上方输入框中直接查询任意指定公网 IP。'
-                                : '当前网络环境未能获取到本机公网出口地址。AI 平台检测仅支持本机出口实测，请检查网络连接后点击重试，或前往首页查询指定 IP 纯净度。')}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 pl-6">
-                        <button
-                          type="button"
-                          onClick={handleRetest}
-                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3.5 text-[12.5px] font-semibold transition-opacity hover:opacity-90"
-                          style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          <span>重新识别</span>
-                        </button>
-                        {showSearchBar ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSearchOpen(true);
-                              requestAnimationFrame(() => searchInputRef.current?.focus());
-                            }}
-                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
-                            style={{
-                              borderColor: 'var(--border-default)',
-                              background: 'var(--bg-paper)',
-                              color: 'var(--ink-primary)',
-                            }}
-                          >
-                            <Search className="h-3.5 w-3.5" />
-                            <span>查询指定 IP</span>
-                          </button>
-                        ) : (
-                          <Link
-                            href="/"
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
-                            style={{
-                              borderColor: 'var(--border-default)',
-                              background: 'var(--bg-paper)',
-                              color: 'var(--ink-primary)',
-                            }}
-                          >
-                            <Search className="h-3.5 w-3.5" />
-                            <span>去首页查指定 IP</span>
-                          </Link>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="mb-3.5" data-nosnippet>
-                        <VerdictHeadline
-                          headline={effectiveHeadline}
-                          loading={isStage0}
-                          maskIp={maskIp}
-                        />
-                      </div>
-
-                      <div data-nosnippet>
-                        <ChecklistSection
-                          suggestions={hasRealIpReport ? state.suggestions : []}
-                          isScanning={isScanning}
-                          phase={state.phase}
-                          isLookupMode={isLookup}
-                          maskIp={maskIp}
-                          channelSteps={channelSteps}
-                        />
-                      </div>
-
-                      {focusPlatform ? (
-                        <PlatformStatusRow
-                          platforms={state.platforms}
-                          isLoading={isScanning}
-                          hasRealIpReport={hasRealIpReport}
-                          isLookupMode={isLookup}
-                          targetIp={state.targetIp}
-                          highlightPlatform={focusPlatform}
-                          onBackToSelf={isLookup ? handleBackToSelf : undefined}
-                        />
-                      ) : (
-                        <nav
-                          aria-label="专项检测"
-                          id="dedicated-ai-links"
-                          className="my-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[12.5px]"
-                          style={{
-                            borderColor: 'var(--border-default)',
-                            background: 'var(--bg-elevated)',
-                          }}
-                        >
-                          <span className="font-semibold" style={{ color: 'var(--ink-secondary)' }}>
-                            专项检测
-                          </span>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {SSR_PLATFORM_LINKS.map((card) => (
-                              <Link
-                                key={card.id}
-                                href={card.href}
-                                onClick={() =>
-                                  trackEvent('ai_nav_click', {
-                                    from: analyticsPage,
-                                    to: card.id,
-                                    source: 'home_dedicated_bar',
-                                    is_lookup: isLookup,
-                                  })
-                                }
-                                className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-                                style={{
-                                  borderColor: 'var(--border-default)',
-                                  background: 'var(--bg-paper)',
-                                  color: 'var(--ink-primary)',
-                                }}
-                              >
-                                {card.name}
-                              </Link>
-                            ))}
-                          </div>
-                        </nav>
-                      )}
-                    </>
-                  )}
-
-                  {mounted ? (
-                    <ExportActions
-                      scanState={state}
-                      isLookupMode={isLookup}
-                      disabled={!hasRealIpReport || isScanning}
-                      focusPlatform={focusPlatform}
-                      onOpenCliModal={!isLookup ? openCliModal : undefined}
-                    />
-                  ) : null}
-                </div>
-
-                {/* Fact table (mobile: below verdict/actions; desktop: left column under score) */}
-                <div
-                  className="px-4 pt-3 pb-4 sm:px-6 sm:pb-5 lg:col-start-1 lg:row-start-2 lg:border-r lg:pt-3"
-                  style={{ borderColor: 'var(--border-default)' }}
-                >
-                  <dl className="m-0 grid gap-0">
-                    {mounted && facts.length > 0 ? (
-                      facts.map((f, idx) => {
-                        const st = TONE_STYLE[f.tone];
-                        return (
-                          <motion.div
-                            key={`${report?.ip}-${f.k}`}
-                            initial={{ opacity: 0, x: -4 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={{
-                              duration: 0.24,
-                              delay: 0.08 + idx * 0.035,
-                              ease: [0.22, 1, 0.36, 1],
-                            }}
-                            className="border-t py-[8px] first:border-t-0"
-                            style={{ borderColor: 'var(--border-hairline)' }}
-                            title={f.hint}
-                          >
-                            <div className="flex items-center justify-between gap-3">
-                              <dt
-                                className="shrink-0 text-[12px]"
-                                style={{ color: 'var(--ink-muted)' }}
-                              >
-                                {f.k}
-                              </dt>
-                              <dd className="m-0 flex min-w-0 justify-end" data-nosnippet>
-                                <span
-                                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-[2px] text-[11.5px] font-medium"
-                                  style={{ background: st.background, color: st.color }}
-                                >
-                                  <span
-                                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                    style={{ background: st.dot }}
-                                  />
-                                  <span className="min-w-0 truncate">{f.v}</span>
-                                </span>
-                              </dd>
-                            </div>
-                            {f.subtext ? (
-                              <p
-                                data-nosnippet
-                                className="m-0 mt-1 text-[11px] leading-[1.45] break-words"
-                                style={{ color: 'var(--ink-muted)' }}
-                              >
-                                {f.subtext}
-                              </p>
-                            ) : null}
-                          </motion.div>
-                        );
-                      })
-                    ) : mounted && isStageError ? (
-                      ['网络类型', '归属登记', '黑名单', '匿名网络', '多库归属地'].map((label) => (
-                        <div
-                          key={label}
-                          className="flex items-center justify-between border-t py-[8px] first:border-t-0"
-                          style={{ borderColor: 'var(--border-hairline)' }}
-                        >
-                          <dt className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                            {label}
-                          </dt>
-                          <dd
-                            data-nosnippet
-                            className="m-0 text-[11.5px]"
-                            style={{ color: 'var(--ink-muted)' }}
-                          >
-                            —
-                          </dd>
-                        </div>
-                      ))
-                    ) : (
-                      /* Stage 0 pulse skeleton rows — NEVER show fake green "黑名单未命中" before real IP arrives */
-                      ['网络类型', '归属登记', '黑名单', '匿名网络', '多库归属地'].map((label) => (
-                        <div
-                          key={label}
-                          className="flex items-center justify-between border-t py-[8px] first:border-t-0"
-                          style={{ borderColor: 'var(--border-hairline)' }}
-                        >
-                          <dt className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                            {label}
-                          </dt>
-                          <dd className="m-0" aria-hidden="true" data-nosnippet>
-                            <span className="skeleton-shimmer block h-5 w-24 rounded-full" />
-                          </dd>
-                        </div>
-                      ))
-                    )}
-                  </dl>
-                </div>
-              </div>
-            )}
+            ) : null}
           </section>
         </div>
+        )}
 
         {/* Revisit-only Bookmark Banner (NEVER shown on first visit) */}
         <BookmarkBanner visible={shouldShowBookmarkBanner} />
@@ -2236,7 +1599,7 @@ export function InspectionWorkbench({
         ) : null}
 
         {/* Full Details Section */}
-        {collapseDetailsByDefault ? (
+        {isHome ? null : collapseDetailsByDefault ? (
           <div className="mt-6">
             <button
               type="button"

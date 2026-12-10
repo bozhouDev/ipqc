@@ -1,0 +1,996 @@
+/* ==========================================================================
+   IPQC 设计规范 v2 ·「IP 质检身份页」
+   --------------------------------------------------------------------------
+   用法：给页面区块加 .qc-home（或任意内页的根容器加 .qc-scope），
+   里面用下列 qc- 前缀的类拼装。说明文档见 docs/design-spec.md。
+
+   颜色原则：
+   - 不另起一套色板：表面、文字、线条、语义色全部引用 globals.css 里的现有令牌，
+     这里只补现有令牌没有的几项（机读行、书脊高光、段落暗显透明度等）。
+   - 档位色只有一个来源：--vivid-tier1..6（图形）与 --tone-tier1..6（文字），
+     卡片根节点上的 --qc-tier / --qc-tier-ink 决定"当前档"，书脊底色、档名字色都跟它走。
+   - 语义色四种：ok 正常且证据够、warn 留意、bad 风险、neutral 中性或证据少。
+   ========================================================================== */
+
+:root,
+[data-theme="light"] {
+  /* 补充令牌：浅色 */
+  --qc-mrz: #a3b1c2;                    /* 机读行文字：装饰性灰蓝 */
+  --qc-seg-dim: 0.26;                   /* 仪表非当前档的透明度 */
+  --qc-seg-idle: 0.34;                  /* 仪表没有分数时（检测中 / 证据不足）的透明度 */
+  --qc-glowdot: none;                   /* 事实圆点的光晕（深色才有） */
+  --qc-needle-fill: #ffffff;
+  --qc-sheen: linear-gradient(160deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.75) 75%);
+  --qc-card-shadow: 0 1px 0 rgba(15, 23, 42, 0.04), 0 18px 40px -24px rgba(15, 23, 42, 0.25);
+  --qc-scan: #38bdf8;                   /* 检测中扫描光带 */
+  --qc-radius-card: 18px;
+  --qc-radius-panel: 14px;
+  --qc-radius-cell: 10px;
+  --qc-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --qc-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+[data-theme="dark"],
+.dark {
+  /* 补充令牌：深色 */
+  --qc-mrz: #4a5566;
+  --qc-seg-dim: 0.2;
+  --qc-seg-idle: 0.26;
+  --qc-glowdot: 0 0 8px currentColor;
+  --qc-needle-fill: #e8ebf0;
+  --qc-sheen: radial-gradient(240px 200px at 50% 38%, rgba(255, 255, 255, 0.05), transparent 70%);
+  --qc-card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.02) inset, 0 24px 48px -28px rgba(0, 0, 0, 0.8);
+}
+
+/* ==========================================================================
+   根容器：容器查询决定桌面 / 手机布局（宽 ≥ 720px 走桌面）
+   ========================================================================== */
+.qc-home,
+.qc-scope {
+  container-type: inline-size;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink-primary);
+}
+.qc-home button,
+.qc-scope button {
+  font: inherit;
+  color: inherit;
+}
+.qc-mono {
+  font-family: var(--font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 工具条：状态 / 回到自查 / 搜索 ---------- */
+.qc-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.qc-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+.qc-status b {
+  color: var(--ink-primary);
+}
+.qc-status-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--vivid-tier0);
+}
+.qc-status-dot.is-live::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1px solid var(--qc-scan);
+  animation: qc-radar 1.6s ease-out infinite;
+}
+.qc-status-dot.qc-ok { background: var(--tone-ok); }
+.qc-status-dot.qc-warn { background: var(--tone-warn); }
+.qc-status-dot.qc-bad { background: var(--tone-bad); }
+.qc-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.qc-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ==========================================================================
+   身份页主卡
+   ========================================================================== */
+.qc-card {
+  --qc-tier: var(--vivid-tier0);
+  --qc-tier-ink: var(--ink-secondary);
+  position: relative;
+  display: grid;
+  overflow: hidden;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-default);
+  border-radius: var(--qc-radius-card);
+  box-shadow: var(--qc-card-shadow);
+}
+
+/* 书脊：仪表 + 档位说明；底色 = 当前档色 13% 混入卡片底色，落定后才变色 */
+.qc-spine {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-default);
+  background-color: color-mix(in srgb, var(--qc-tier) 13%, var(--bg-paper));
+  transition: background-color 0.7s ease;
+}
+.qc-spine::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--qc-sheen);
+  pointer-events: none;
+}
+.qc-spine > * {
+  position: relative;
+}
+.qc-side {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+.qc-why {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: var(--qc-tier-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--qc-tier) 45%, transparent);
+}
+
+/* ---------- 仪表 ---------- */
+.qc-gauge {
+  position: relative;
+  width: 150px;
+  height: 126px;
+  flex: none;
+}
+.qc-gauge svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.qc-seg {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 9;
+  stroke-opacity: var(--qc-seg-dim);
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  transition: stroke-width 0.2s ease;
+}
+.qc-gauge.is-drawn .qc-seg {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.5s var(--qc-ease), stroke-width 0.2s ease;
+  transition-delay: calc(var(--k) * 55ms), 0s;
+}
+.qc-gauge.is-idle .qc-seg {
+  stroke-opacity: var(--qc-seg-idle);
+}
+.qc-seg.is-on {
+  stroke-opacity: 1;
+  stroke-width: 11;
+}
+[data-theme="dark"] .qc-seg.is-on,
+.dark .qc-seg.is-on {
+  filter: drop-shadow(0 0 4px var(--qc-seg-color));
+}
+.qc-needle {
+  fill: var(--qc-needle-fill);
+  stroke-width: 2.5;
+}
+.qc-gauge.is-idle .qc-needle {
+  opacity: 0;
+}
+.qc-gnum {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-top: 12px;
+  pointer-events: none;
+}
+.qc-gnum b {
+  font-size: 44px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.qc-gnum b:empty::before {
+  content: "—";
+}
+.qc-tname {
+  margin-top: 3px;
+  min-height: 1.2em;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--qc-tier-ink);
+}
+.qc-gends {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 6px;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+/* ---------- 主卡正文 ---------- */
+.qc-main {
+  min-width: 0;
+}
+.qc-body {
+  padding: 18px 20px 0;
+}
+.qc-kicker {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+.qc-kicker b {
+  font-weight: 600;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.qc-iprow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.qc-ip {
+  min-width: 0;
+  font-family: var(--font-code);
+  font-size: clamp(22px, 7.2cqw, 30px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+/* IPv6 主出口：字号降一档，允许在冒号处折行 */
+.qc-ip.is-long {
+  font-size: clamp(16px, 4.6cqw, 22px);
+  letter-spacing: -0.01em;
+}
+.qc-mini {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
+  border: 0;
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+}
+.qc-mini:hover {
+  color: var(--ink-primary);
+}
+.qc-mini.is-on {
+  background: var(--bg-inverse);
+  color: var(--ink-inverse);
+}
+.qc-loc {
+  margin-top: 4px;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.qc-verdict {
+  margin: 14px 0 0;
+  font-size: 16.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.qc-note {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+.qc-inline-warn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: var(--qc-radius-cell);
+  font-size: 12px;
+  background: var(--tone-warn-bg);
+  border: 1px solid color-mix(in srgb, var(--tone-warn) 30%, var(--border-default));
+}
+
+/* ---------- 六条固定事实：手机 2 列 / 桌面 3 列 ---------- */
+.qc-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 16px 0 0;
+  border-top: 1px solid var(--border-default);
+}
+.qc-fact {
+  padding: 11px 20px;
+  border-bottom: 1px solid var(--border-default);
+  transition: background 0.2s;
+  min-width: 0;
+}
+.qc-fact:hover {
+  background: var(--bg-elevated);
+}
+.qc-fact:nth-child(2n) {
+  border-left: 1px solid var(--border-default);
+}
+.qc-fact dt {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.qc-fact dd {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.qc-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 1px;
+  background: currentColor;
+  box-shadow: var(--qc-glowdot);
+}
+/* 语义色：文字层用 tone 令牌 */
+.qc-ok { color: var(--tone-ok); }
+.qc-warn { color: var(--tone-warn); }
+.qc-bad { color: var(--tone-bad); }
+.qc-neu { color: var(--ink-secondary); }
+.qc-neu .qc-dot { background: var(--vivid-tier0); box-shadow: none; }
+
+/* ---------- 机读行：截图"指纹" ---------- */
+.qc-mrz {
+  min-height: 1.6em;
+  padding: 10px 20px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-code);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--qc-mrz);
+  background: var(--bg-elevated);
+}
+.qc-mrz.is-typing::after {
+  content: "▌";
+  color: var(--qc-tier);
+  animation: qc-blink 0.7s steps(1) infinite;
+}
+
+/* ---------- 骨架与扫描 ---------- */
+.qc-sk {
+  display: block;
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--bg-subtle) 25%, var(--bg-elevated) 50%, var(--bg-subtle) 75%);
+  background-size: 200% 100%;
+  animation: qc-shimmer 1.2s linear infinite;
+}
+.qc-sk.is-verdict {
+  margin-top: 16px;
+  height: 15px;
+  width: 88%;
+}
+.qc-sk.is-verdict2 {
+  margin-top: 8px;
+  height: 15px;
+  width: 56%;
+}
+.qc-fact .qc-sk {
+  width: 70%;
+  margin-top: 6px;
+}
+.qc-scan {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 46%;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in srgb, var(--qc-scan) 10%, transparent) 85%,
+    color-mix(in srgb, var(--qc-scan) 55%, transparent) 99%,
+    transparent
+  );
+  animation: qc-scanline 1.9s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.qc-card.is-loading .qc-scan {
+  display: block;
+}
+.qc-card.is-loading .qc-seg {
+  animation: qc-chase 1.3s ease-in-out infinite;
+  animation-delay: calc(var(--k) * 0.13s);
+}
+.qc-card.is-done {
+  animation: qc-done 0.9s ease-out;
+}
+
+/* ---------- 极净：光环 + 星点 + 档名流光；极高：段呼吸 + 数字抖动 ---------- */
+.qc-ring {
+  position: absolute;
+  left: 50%;
+  top: 59%;
+  width: 120px;
+  height: 120px;
+  margin: -60px 0 0 -60px;
+  border-radius: 50%;
+  border: 2px solid var(--qc-tier);
+  opacity: 0;
+  pointer-events: none;
+}
+.qc-sp {
+  position: absolute;
+  left: 50%;
+  top: 55%;
+  width: 10px;
+  height: 10px;
+  margin: -5px;
+  opacity: 0;
+  pointer-events: none;
+  color: var(--qc-tier);
+}
+.qc-sp::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+}
+.qc-card.is-celebrate .qc-ring {
+  animation: qc-ring 1.3s var(--qc-ease) 2;
+}
+.qc-card.is-celebrate .qc-sp {
+  animation: qc-sparkle 1.1s var(--qc-ease) both;
+  animation-delay: var(--d);
+}
+.qc-card.is-celebrate .qc-tname {
+  background: linear-gradient(90deg, var(--qc-tier-ink) 30%, #fff 50%, var(--qc-tier-ink) 70%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: qc-shine 1.6s 0.1s 2;
+}
+.qc-card.is-danger .qc-seg.is-on {
+  animation: qc-breathe 1.7s ease-in-out infinite;
+}
+.qc-card.is-danger .qc-gnum b {
+  animation: qc-jolt 0.45s ease-out;
+}
+
+/* ==========================================================================
+   出口一览：手机紧凑单行 / 桌面横排副券
+   ========================================================================== */
+.qc-exits {
+  margin-top: 10px;
+  overflow: hidden;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-default);
+  border-radius: var(--qc-radius-panel);
+}
+.qc-exits-h {
+  padding: 9px 14px 3px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.qc-exit {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 14px;
+  border-top: 1px dashed var(--border-default);
+  font-size: 12px;
+}
+.qc-exits-h + .qc-exit {
+  border-top: 0;
+}
+.qc-exit .k {
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.qc-exit b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-code);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.qc-exit .n {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  justify-content: flex-end;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.qc-exit .n i {
+  font-style: normal;
+}
+.qc-exit.is-bad b {
+  color: var(--tone-bad);
+}
+.qc-exit.is-bad .n i {
+  padding: 0 6px;
+  border-radius: 5px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--tone-bad);
+  animation: qc-nudge 0.5s ease 1.4s 2;
+}
+.qc-exit.is-pending b {
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-weight: 500;
+}
+.qc-lookup {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-strong);
+}
+.qc-lookup:hover {
+  color: var(--ink-primary);
+}
+
+/* ==========================================================================
+   通用面板（本机环境 / 需要处理 / 查指定 IP 说明 / 证据）
+   ========================================================================== */
+.qc-panel {
+  margin-top: 12px;
+  padding: 16px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-default);
+  border-radius: var(--qc-radius-panel);
+}
+.qc-panel-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.qc-panel-h h2,
+.qc-panel-h h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+/* ---------- 本机环境四格 ---------- */
+.qc-env {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 12px;
+}
+.qc-cell {
+  min-width: 0;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid transparent;
+  border-radius: var(--qc-radius-cell);
+  overflow-wrap: anywhere;
+  transition: transform 0.2s, border-color 0.2s;
+}
+.qc-cell:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-default);
+}
+.qc-cell.is-bad {
+  border-color: color-mix(in srgb, var(--tone-bad) 35%, transparent);
+  background: color-mix(in srgb, var(--tone-bad) 7%, var(--bg-elevated));
+}
+.qc-cell-t {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.qc-ic {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--bg-paper);
+}
+.qc-ic.qc-ok { background: var(--tone-ok); color: var(--bg-paper); }
+.qc-ic.qc-warn { background: var(--tone-warn); color: var(--bg-paper); }
+.qc-ic.qc-bad { background: var(--tone-bad); color: var(--bg-paper); }
+.qc-ic.qc-neu { background: var(--vivid-tier0); color: var(--bg-paper); }
+.qc-ic.is-spin {
+  background: none;
+  border: 2px solid var(--border-default);
+  border-top-color: var(--ink-secondary);
+  animation: qc-spin 0.8s linear infinite;
+}
+.qc-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+.qc-sum {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+.qc-sum.qc-ok { color: var(--tone-ok); }
+.qc-sum.qc-bad { color: var(--tone-bad); font-weight: 600; }
+
+/* ---------- 需要处理 ---------- */
+.qc-todo-it {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-default);
+}
+.qc-todo-it:first-of-type {
+  border-top: 0;
+}
+.qc-todo-n {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--tone-bad);
+}
+.qc-todo-n.is-medium {
+  background: var(--tone-warn);
+}
+.qc-todo-tt {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.qc-todo-dd {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+/* ---------- 专项检测站内链接 ---------- */
+.qc-ai-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+}
+.qc-ai-links-h {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+.qc-ai-links .qc-btn {
+  padding: 5px 12px;
+  font-size: 12.5px;
+  text-decoration: none;
+}
+.qc-ai-links .qc-btn:hover {
+  background: var(--border-default);
+}
+
+/* ---------- 扣分账单 + 证据折叠 ---------- */
+.qc-bill h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.qc-bill-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  border-bottom: 1px dashed var(--border-default);
+}
+.qc-bill-row.is-total {
+  border-bottom: 0;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+.qc-acc-btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px 0 2px;
+  border: 0;
+  border-top: 1px solid var(--border-default);
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  font-size: 13.5px;
+}
+.qc-acc-btn span:last-child {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.qc-acc-btn .qc-chev {
+  display: inline-block;
+  transition: transform 0.25s;
+}
+.qc-acc-btn[aria-expanded="true"] .qc-chev {
+  transform: rotate(90deg);
+}
+
+/* ---------- 按钮 ---------- */
+.qc-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 9px;
+  font-size: 13px;
+  cursor: pointer;
+  background: var(--bg-subtle);
+  transition: transform 0.15s;
+}
+.qc-btn:active {
+  transform: scale(0.96);
+}
+.qc-btn.is-primary {
+  background: var(--bg-inverse);
+  color: var(--ink-inverse);
+}
+
+/* ==========================================================================
+   入场编排：卡片和面板依次上浮；事实逐条出现、圆点弹出；结论从左擦入
+   （直接挂动画，不依赖 JS 加类，脚本没跑起来时内容也能看到）
+   ========================================================================== */
+.qc-rise {
+  animation: qc-rise 0.55s var(--qc-ease) both;
+  animation-delay: var(--dl, 0ms);
+}
+.qc-fact.is-in {
+  animation: qc-rise 0.45s var(--qc-ease) both;
+  animation-delay: calc(var(--i) * 70ms + 650ms);
+}
+.qc-fact.is-in .qc-dot {
+  animation: qc-pop 0.5s var(--qc-ease-spring) both;
+  animation-delay: calc(var(--i) * 70ms + 800ms);
+}
+.qc-fact.is-in.qc-bad .qc-dot {
+  animation:
+    qc-pop 0.5s var(--qc-ease-spring) both calc(var(--i) * 70ms + 800ms),
+    qc-pulse 1.4s ease-out 1.6s 2;
+}
+.qc-verdict.is-in {
+  animation: qc-wipe 0.8s var(--qc-ease) 0.45s both;
+}
+
+@keyframes qc-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes qc-pop { 0% { transform: scale(0); } 60% { transform: scale(1.5); } 100% { transform: scale(1); } }
+@keyframes qc-wipe { from { clip-path: inset(0 100% 0 0); opacity: 0.2; } to { clip-path: inset(0 0 0 0); opacity: 1; } }
+@keyframes qc-shimmer { to { background-position: -200% 0; } }
+@keyframes qc-scanline { from { transform: translateY(-100%); } to { transform: translateY(230%); } }
+@keyframes qc-chase { 0%, 100% { stroke-opacity: 0.16; } 45% { stroke-opacity: 0.95; } }
+@keyframes qc-done {
+  0% { box-shadow: var(--qc-card-shadow), 0 0 0 0 color-mix(in srgb, var(--qc-tier) 55%, transparent); }
+  100% { box-shadow: var(--qc-card-shadow), 0 0 0 14px transparent; }
+}
+@keyframes qc-blink { 50% { opacity: 0; } }
+@keyframes qc-spin { to { transform: rotate(360deg); } }
+@keyframes qc-radar { 0% { transform: scale(0.6); opacity: 0.9; } 100% { transform: scale(2.2); opacity: 0; } }
+@keyframes qc-ring { 0% { transform: scale(0.55); opacity: 0.7; } 100% { transform: scale(1.45); opacity: 0; } }
+@keyframes qc-sparkle {
+  0% { opacity: 0; transform: translate(0, 0) scale(0) rotate(0); }
+  35% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--x), var(--y)) scale(1) rotate(120deg); }
+}
+@keyframes qc-shine { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+@keyframes qc-breathe { 0%, 100% { stroke-width: 11; } 50% { stroke-width: 14.5; } }
+@keyframes qc-jolt { 0% { transform: translateX(0); } 25% { transform: translateX(-3px); } 50% { transform: translateX(3px); } 75% { transform: translateX(-2px); } 100% { transform: none; } }
+@keyframes qc-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone-bad) 60%, transparent); } 100% { box-shadow: 0 0 0 8px transparent; } }
+@keyframes qc-nudge { 0%, 100% { transform: none; } 30% { transform: translateX(-3px); } 60% { transform: translateX(3px); } }
+
+/* ==========================================================================
+   桌面布局（容器宽 ≥ 720px）
+   ========================================================================== */
+@container (min-width: 720px) {
+  .qc-toolbar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .qc-card {
+    grid-template-columns: 230px minmax(0, 1fr);
+  }
+  .qc-spine {
+    flex-direction: column;
+    justify-content: center;
+    padding: 22px 18px;
+    border-bottom: 0;
+    border-right: 1px solid var(--border-default);
+    text-align: center;
+  }
+  .qc-gauge {
+    width: 196px;
+    height: 166px;
+  }
+  .qc-gnum b {
+    font-size: 60px;
+  }
+  .qc-ring {
+    width: 160px;
+    height: 160px;
+    margin: -80px 0 0 -80px;
+  }
+  .qc-body {
+    padding: 24px 28px 0;
+  }
+  .qc-ip {
+    font-size: 38px;
+  }
+  .qc-ip.is-long {
+    font-size: 26px;
+  }
+  .qc-verdict {
+    font-size: 19px;
+  }
+  .qc-facts {
+    grid-template-columns: repeat(3, 1fr);
+    margin: 18px 0 0;
+  }
+  .qc-fact {
+    padding: 12px 28px;
+    border-left: 1px solid var(--border-default);
+  }
+  .qc-fact:nth-child(3n + 1) {
+    border-left: 0;
+  }
+  .qc-fact:nth-child(n + 4) {
+    border-bottom: 0;
+  }
+  .qc-mrz {
+    grid-column: 1 / -1;
+    padding: 10px 28px;
+  }
+  .qc-exits {
+    display: grid;
+    grid-template-columns: auto repeat(var(--n, 3), minmax(0, 1fr));
+    align-items: stretch;
+  }
+  .qc-exits-h {
+    display: flex;
+    align-items: center;
+    padding: 14px 20px;
+  }
+  .qc-exit {
+    display: block;
+    padding: 11px 20px;
+    border-top: 0;
+    border-left: 1px dashed var(--border-default);
+    font-size: 12.5px;
+  }
+  .qc-exits-h + .qc-exit {
+    border-left: 1px dashed var(--border-default);
+  }
+  .qc-exit .k {
+    display: block;
+  }
+  .qc-exit b {
+    display: block;
+    margin: 1px 0;
+    font-size: 13.5px;
+  }
+  .qc-exit .n {
+    justify-content: flex-start;
+  }
+  .qc-env {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .qc-panel {
+    padding: 18px 20px;
+  }
+  .qc-foot {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+  }
+}
+
+/* ==========================================================================
+   减少动态效果：所有动画和过渡关掉，内容直接以终态出现
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .qc-home *,
+  .qc-home,
+  .qc-scope *,
+  .qc-scope {
+    animation: none !important;
+    transition: none !important;
+  }
+  .qc-seg {
+    stroke-dashoffset: 0 !important;
+  }
+}
