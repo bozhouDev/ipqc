@@ -50,7 +50,7 @@ export function SiteFooter() {
           style={{ borderColor: 'var(--border-hairline)' }}
         >
           <span>完整数据源与开源许可详见页脚「评分方法」页</span>
-          <span className="shrink-0">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <a
               href="https://db-ip.com"
               target="_blank"
@@ -60,7 +60,28 @@ export function SiteFooter() {
             >
               IP Geolocation by DB-IP
             </a>{' '}
-            (CC BY 4.0)
+            <span>(CC BY 4.0)</span>
+            <span aria-hidden="true">·</span>
+            <a
+              href="https://www.routeviews.org/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-3 transition-colors hover:text-[var(--ink-primary)]"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              BGP data by University of Oregon RouteViews
+            </a>{' '}
+            <span>(CC BY 4.0)</span>
+            <span aria-hidden="true">·</span>
+            <a
+              href="https://ris.ripe.net/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-3 transition-colors hover:text-[var(--ink-primary)]"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              RIPE NCC RIS
+            </a>
           </span>
         </div>
       </div>

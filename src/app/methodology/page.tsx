@@ -11,6 +11,8 @@ import {
   type AiRiskColorToken,
 } from '@/lib/scoring/ai-risk-rules';
 import {
+  DNSBL_RULES_TABLE,
+  DNSBL_ZONES_META,
   SCORING_CONSTANTS,
   SCORING_DATA_SOURCES,
   SCORING_RULES_TABLE,
@@ -118,7 +120,7 @@ const METHODOLOGY_JSON_LD: Record<string, unknown> = {
       },
       inLanguage: 'zh-CN',
       datePublished: '2026-12-09',
-      dateModified: '2026-12-09',
+      dateModified: '2026-12-10',
       author: {
         '@id': 'https://ipqc.cc/#organization',
       },
@@ -663,6 +665,94 @@ export default function MethodologyPage() {
             </ul>
           </section>
 
+          {/* 6B. 9-Zone Live DNSBL Matrix & Exemption Rules */}
+          <section className="panel-surface overflow-hidden">
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
+              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+            >
+              <h2 className="font-serif-qc m-0 text-[18px] font-bold">
+                实时多源 DNSBL（{DNSBL_ZONES_META.length} 家）与返回码分类口径
+              </h2>
+              <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {DNSBL_RULES_TABLE.length} 条返回码语义映射 · 仅邮件策略类单命中参与接入网豁免
+              </span>
+            </div>
+            <div className="divide-y p-5 text-[12.5px]" style={{ borderColor: 'var(--border-hairline)' }}>
+              <div className="grid grid-cols-1 gap-2 pb-4 sm:grid-cols-3">
+                {DNSBL_ZONES_META.map((zone) => {
+                  const categoryLabel =
+                    zone.defaultCategory === 'mail_policy'
+                      ? '邮件策略'
+                      : zone.defaultCategory === 'attack'
+                        ? '攻击扫描'
+                        : zone.defaultCategory === 'proxy_abuse'
+                          ? '代理滥用'
+                          : 'Tor 出口';
+                  const zoneRules = DNSBL_RULES_TABLE.filter((r) => r.zoneId === zone.id);
+                  return (
+                    <div
+                      key={zone.id}
+                      className="rounded-lg border px-3 py-2.5"
+                      style={{
+                        borderColor: 'var(--border-default)',
+                        background: 'var(--bg-elevated)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong style={{ color: 'var(--ink-primary)' }}>{zone.name}</strong>
+                        <span
+                          className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
+                          style={{
+                            background: 'var(--bg-paper)',
+                            color: 'var(--ink-secondary)',
+                          }}
+                        >
+                          {categoryLabel}
+                        </span>
+                      </div>
+                      <div className="font-mono-qc mt-1 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {zone.zone} · 映射 {zoneRules.length} 条返回码规则
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="pt-4">
+                <p className="m-0 mb-2 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+                  细分返回码说明（例如 DroneBL 区分开放代理 / 肉鸡 / 扫描攻击；0spam / Blocklist.de / dan.me.uk Tor Exit 按独立返回码入账）：
+                </p>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {DNSBL_RULES_TABLE.filter(
+                    (rule) =>
+                      rule.zoneId === 'dronebl' ||
+                      rule.zoneId === 'zerospam' ||
+                      rule.zoneId === 'dan_torexit' ||
+                      rule.zoneId === 'justspam',
+                  )
+                    .slice(0, 12)
+                    .map((rule) => (
+                      <div
+                        key={`${rule.zoneId}-${rule.code}`}
+                        className="flex items-baseline justify-between gap-2 rounded border px-2.5 py-1.5 text-[11.5px]"
+                        style={{
+                          borderColor: 'var(--border-hairline)',
+                          background: 'var(--bg-paper)',
+                        }}
+                      >
+                        <span className="font-mono-qc shrink-0 font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                          {rule.name} ({rule.code})
+                        </span>
+                        <span className="text-right" style={{ color: 'var(--ink-secondary)' }}>
+                          {rule.meaning}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
           {/* 7. Open-Source Datasets & Licenses (Single Source of Truth) */}
           <section className="panel-surface overflow-hidden">
             <div
@@ -672,6 +762,105 @@ export default function MethodologyPage() {
               <h2 className="font-serif-qc m-0 text-[18px] font-bold">
                 七、合规数据源与开源许可清单
               </h2>
+            </div>
+            <div
+              className="grid grid-cols-1 gap-3 border-b p-5 text-[12.5px] sm:grid-cols-2"
+              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-subtle)' }}
+            >
+              <div
+                className="flex items-start gap-3 rounded-xl border p-3.5"
+                style={{ borderColor: 'var(--border-default)', background: 'var(--bg-paper)' }}
+              >
+                <svg
+                  width="36"
+                  height="36"
+                  viewBox="0 0 36 36"
+                  fill="none"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <rect width="36" height="36" rx="8" fill="currentColor" fillOpacity="0.08" />
+                  <path
+                    d="M8 24L14 14L20 20L28 11"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="14" cy="14" r="2" fill="currentColor" />
+                  <circle cx="20" cy="20" r="2" fill="currentColor" />
+                  <circle cx="28" cy="11" r="2" fill="currentColor" />
+                </svg>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="https://www.routeviews.org/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold underline underline-offset-3 hover:text-[var(--ink-primary)]"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      University of Oregon RouteViews
+                    </a>
+                    <span
+                      className="font-mono-qc rounded px-1.5 py-[1px] text-[10.5px]"
+                      style={{ background: 'var(--bg-elevated)', color: 'var(--ink-secondary)' }}
+                    >
+                      CC BY 4.0
+                    </span>
+                  </div>
+                  <p className="m-0 mt-1 text-[12px] leading-[1.6]" style={{ color: 'var(--ink-secondary)' }}>
+                    BGP routing data by University of Oregon RouteViews：提供全球多个多归属 BGP 采集点的公开 RIB 路由快照，用于离线统计自治系统宣告 IPv4 规模与公开可见的一跳/两跳路由传播邻接路径数，不用于推断商业接入合同或流量占比。
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className="flex items-start gap-3 rounded-xl border p-3.5"
+                style={{ borderColor: 'var(--border-default)', background: 'var(--bg-paper)' }}
+              >
+                <svg
+                  width="36"
+                  height="36"
+                  viewBox="0 0 36 36"
+                  fill="none"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <rect width="36" height="36" rx="8" fill="currentColor" fillOpacity="0.08" />
+                  <circle cx="12" cy="18" r="3" stroke="currentColor" strokeWidth="2" />
+                  <circle cx="24" cy="12" r="2.5" stroke="currentColor" strokeWidth="2" />
+                  <circle cx="24" cy="24" r="2.5" stroke="currentColor" strokeWidth="2" />
+                  <path
+                    d="M14.8 16.6L21.5 13.2M14.8 19.4L21.5 22.8"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="https://ris.ripe.net/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold underline underline-offset-3 hover:text-[var(--ink-primary)]"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      RIPE NCC Routing Information Service (RIS)
+                    </a>
+                    <span
+                      className="font-mono-qc rounded px-1.5 py-[1px] text-[10.5px]"
+                      style={{ background: 'var(--bg-elevated)', color: 'var(--ink-secondary)' }}
+                    >
+                      公开 BGP 采集数据集
+                    </span>
+                  </div>
+                  <p className="m-0 mt-1 text-[12px] leading-[1.6]" style={{ color: 'var(--ink-secondary)' }}>
+                    RIPE NCC RIS 全球分布式路由信息收集器（rrc 系列节点）与 RouteViews 共同构成本站离线 BGP 邻接与前缀可见性对照基础，每份展示均标注采集点名称与快照日期。
+                  </p>
+                </div>
+              </div>
             </div>
             <div className="divide-y" style={{ borderColor: 'var(--border-default)' }}>
               {SCORING_DATA_SOURCES.map((ds) => (

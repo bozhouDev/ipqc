@@ -28,7 +28,7 @@ export const metadata: Metadata = {
     template: '%s | IPQC',
   },
   description:
-    '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与 AI 平台风险。',
+    '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与多站分流风险。',
   keywords: [
     'ip纯净度',
     'ip纯净度检测',

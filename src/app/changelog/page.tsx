@@ -73,7 +73,7 @@ const CHANGELOG_JSON_LD: Record<string, unknown> = {
       description: PAGE_DESCRIPTION,
       url: 'https://ipqc.cc/changelog',
       inLanguage: 'zh-CN',
-      dateModified: '2026-12-09',
+      dateModified: '2026-12-10',
       breadcrumb: {
         '@id': 'https://ipqc.cc/changelog#breadcrumb',
       },
@@ -88,6 +88,19 @@ const CHANGELOG_JSON_LD: Record<string, unknown> = {
 };
 
 const RELEASES = [
+  {
+    id: '2026-12-10-purity-egress-bgp-rdap',
+    date: '2026-12-10',
+    tag: '首页回归通用质检 · 9 家 DNSBL · BGP 邻接与按需 RDAP',
+    summary:
+      '首页聚焦通用 IP 纯净度与全品类多站分流（零 AI 域名请求），新增第一关 AS 规模与 BGP 观测邻接、9 家实时分类 DNSBL 明细、第四关 PTR 模板一致性采样及浏览器按需直连五大注册局 RDAP。',
+    changes: [
+      '首页（/）彻底回归通用 IP 纯净度与全品类多站分流检测：初始扫描、指定 IP、返回自检与重测均不再发出 AI 平台域名的客户端请求；分流探测采用 22 个跨社交、电商、自由职业、金融、办公与开发云品类的 /cdn-cgi/trace 节点及 11 个大平台静态资源可达节点（6 路限流并发，单站流式刷新），导出与分享同步使用通用纯净度口径；/claude、/chatgpt、/gemini 专页保留完整对应环境排查与规范入口。',
+      '黑名单体系扩展为 9 家商用合规实时 DNSBL（新增 DroneBL、0spam、dan.me.uk Tor Exit、JustSpam），按「邮件策略 / 攻击扫描 / 代理滥用 / Tor 出口」四类呈现适用、成功、列入与失败统计，并逐项解释 DroneBL 等细分返回码语义。',
+      '「所属网络」区块新增 AS 宣告 IPv4 规模（千分位）、RIR 登记分配日期、Tier-1 标记以及基于 Oregon RouteViews 与 RIPE NCC RIS 公开路由快照的一跳/两跳 BGP 观测邻接路径数（明确标注观测口径，不臆测商业上游或流量份额），并在 /methodology 与页脚补充官方数据源署名。',
+      'PTR 反向解析新增模式模板识别与关键属性词标签，对隐藏 IP 模式同步实施模板前段严格脱敏；同 /24 邻段上线默认折叠的按需 PTR 模板一致性采样（仅返回聚合计数，绝不露出邻居主机名），并上线默认折叠的浏览器端按需直连五大 RIR RDAP 查询（支持 LACNIC 307 跳转 Registro.br，无本地存储、不缓存、不进埋点、不进导出）。',
+    ],
+  },
   {
     id: '2026-12-09-evidence-gate',
     date: '2026-12-09',

@@ -20,7 +20,7 @@ import type { CliLinkageFeedback, CliSession } from '@/types/ipqc';
 type CliLinkagePlatform = 'claude' | 'chatgpt' | 'gemini';
 
 interface CliLinkageWidgetProps {
-  platform?: CliLinkagePlatform;
+  platform?: CliLinkagePlatform | null;
   browserIp?: string | null;
   browserGeo?: string | null;
   browserScore?: number | null;
@@ -74,7 +74,7 @@ export function buildClaudeCodePrompt(commandText: string): string {
 }
 
 export function CliLinkageWidget({
-  platform = 'claude',
+  platform,
   browserIp,
   browserGeo,
   browserScore,
@@ -263,8 +263,8 @@ export function CliLinkageWidget({
       : (session?.isSameEgress ?? null);
 
   const commandText = session?.command || `curl -s "${siteOrigin}/cli?t=..."`;
-  const directProbe = PLATFORM_DIRECT_PROBE[platform];
-  const directProbeCmd = directProbe.command;
+  const directProbe = platform ? PLATFORM_DIRECT_PROBE[platform] : null;
+  const directProbeCmd = directProbe?.command ?? '';
 
   const handleManualRefreshSession = () => {
     trackEvent('cli_session_refresh', { page: analyticsPage });
@@ -284,7 +284,7 @@ export function CliLinkageWidget({
         setCopiedClaudeCode(true);
         showToast('已复制给 Claude Code 的对比指令（2 分钟内有效）');
         setTimeout(() => setCopiedClaudeCode(false), 1800);
-      } else {
+      } else if (directProbe) {
         trackEvent('cli_cmd_copy', { page: analyticsPage, kind: 'anthropic_direct' });
         setCopiedAnthropic(true);
         showToast(directProbe.toastLabel);
@@ -346,7 +346,9 @@ export function CliLinkageWidget({
               <strong style={{ color: 'var(--tone-ok)' }}>两边出口相同：</strong>
               网页与终端访问 ipqc.cc 时均通过{' '}
               <code className="font-mono-qc">{formatDisplayIp(session?.cliIp, maskIp)}</code>
-              。若仍怀疑访问目标站点不同，可用下方命令直接核对 {directProbe.name} 响应。
+              {directProbe
+                ? `。若仍怀疑访问目标站点不同，可用下方命令直接核对 ${directProbe.name} 响应。`
+                : '。当前网页与本机终端出口一致，无额外终端代理偏差。'}
             </>
           ) : (
             <>
@@ -631,8 +633,8 @@ export function CliLinkageWidget({
         </div>
       ) : null}
 
-      {/* Command 2: Platform-Specific Read-Only Direct Response Check */}
-      {variant !== 'compact' || isMatched ? (
+      {/* Command 2: Platform-Specific Read-Only Direct Response Check (shown on dedicated AI pages) */}
+      {directProbe && (variant !== 'compact' || isMatched) ? (
         <div
           className="rounded-xl border p-3"
           style={{

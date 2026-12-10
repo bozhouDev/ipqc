@@ -1,4 +1,4 @@
-import { formatDisplayPtr, maskPtrHostname } from '@/lib/probes/utils';
+import { formatDisplayPtr, maskPtrHostname, maskPtrTemplate } from '@/lib/probes/utils';
 import type {
   IpType,
   IpTypeReasonCode,
@@ -9,7 +9,7 @@ import type {
   ScoreGradeLabel,
 } from '@/types/ipqc';
 
-export { formatDisplayPtr, maskPtrHostname };
+export { formatDisplayPtr, maskPtrHostname, maskPtrTemplate };
 
 export interface TierVisualMeta {
   tier: 0 | 1 | 2 | 3 | 4 | 5 | 6;

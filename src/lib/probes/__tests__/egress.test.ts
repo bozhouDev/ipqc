@@ -6,6 +6,9 @@ import {
   formatEgressHeaderStats,
 } from '@/components/inspector/DetailsSection';
 import {
+  AI_EGRESS_PROBES,
+  HOME_EGRESS_PROBES,
+  HOME_MAJOR_CONNECTIVITY_PROBES,
   evaluateEgressEndpoints,
   getObservedIpv6Detail,
   resolveFastPublicIpv4,
@@ -542,5 +545,114 @@ describe('egress', () => {
     expect(html).toContain('仅测连通');
     expect(html).toContain('可连通');
     expect(html).toContain('203.0.113.16');
+  });
+
+  it('enforces 22 verified non-AI trace URLs + 11 static probes on home profile with progressive callbacks', async () => {
+    const aiDomains = [
+      'claude.ai',
+      'claude.com',
+      'anthropic.com',
+      'chatgpt.com',
+      'openai.com',
+      'perplexity.ai',
+      'gemini.google.com',
+      'generativelanguage.googleapis.com',
+    ];
+    expect(HOME_EGRESS_PROBES).toHaveLength(22);
+    expect(new Set(HOME_EGRESS_PROBES.map((p) => p.url)).size).toBe(22);
+    for (const p of HOME_EGRESS_PROBES) {
+      expect(p.category).toBe('global');
+      expect(aiDomains.some((d) => p.url.includes(d))).toBe(false);
+    }
+    expect(HOME_EGRESS_PROBES.some((p) => p.url === 'https://www.shein.com/cdn-cgi/trace')).toBe(
+      true,
+    );
+    expect(HOME_EGRESS_PROBES.some((p) => p.url === 'https://gitbook.com/cdn-cgi/trace')).toBe(true);
+    expect(AI_EGRESS_PROBES.some((p) => p.category === 'ai')).toBe(true);
+
+    expect(HOME_MAJOR_CONNECTIVITY_PROBES).toHaveLength(11);
+    const forbiddenUrls = [
+      'https://shein.com/cdn-cgi/trace',
+      'https://discord.com/favicon.ico',
+      'https://discord.com/cdn-cgi/trace',
+      'https://ir.ebaystatic.com/favicon.ico',
+      'https://www.instagram.com/favicon.ico',
+      'https://www.facebook.com/robots.txt',
+      'https://www.facebook.com/favicon.ico',
+      'https://www.paypal.com/favicon.ico',
+      'https://www.paypalobjects.com/favicon.ico',
+    ];
+    for (const bad of forbiddenUrls) {
+      expect(HOME_EGRESS_PROBES.some((p) => p.url === bad)).toBe(false);
+      expect(HOME_MAJOR_CONNECTIVITY_PROBES.some((p) => p.url === bad)).toBe(false);
+    }
+
+    const requestedUrls: string[] = [];
+    const progressSnapshots: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.includes('ipv4.icanhazip.com')) return makeResponse('203.0.113.16\n');
+      if (url.includes('ipv6.icanhazip.com') || url.includes('api6.ipify.org')) {
+        throw new Error('no ipv6');
+      }
+      if (url.includes('api64.ipify.org') || url.includes('get.geojs.io')) {
+        return makeResponse(JSON.stringify({ ip: '203.0.113.16', country: 'US' }));
+      }
+      if (url.includes('/cdn-cgi/trace')) {
+        return makeResponse('ip=203.0.113.16\nloc=US\ncolo=LAX\nwarp=off\n');
+      }
+      if (url.includes('myip.ipip.net/json')) {
+        return makeResponse(
+          JSON.stringify({ ret: 'ok', data: { ip: '198.51.100.240', location: ['中国', '浙江'] } }),
+        );
+      }
+      if (url.includes('discord.com') || url.includes('discordapp.com')) {
+        return makeResponse('', { status: 403 });
+      }
+      return makeResponse('');
+    };
+
+    const bundle = await runEgressProbe({
+      egressProfile: 'home',
+      concurrency: 6,
+      timeoutMs: 1500,
+      fetchImpl: mockFetch,
+      onProgress: (partial) => {
+        progressSnapshots.push(partial.status);
+      },
+    });
+
+    expect(progressSnapshots.length).toBeGreaterThan(0);
+    expect(progressSnapshots.every((s) => s === 'running')).toBe(true);
+    expect(bundle.traces.claude).toBeNull();
+    expect(bundle.traces.chatgpt).toBeNull();
+    expect(bundle.traces.cloudflare?.ip).toBe('203.0.113.16');
+    for (const url of requestedUrls) {
+      expect(aiDomains.some((d) => url.includes(d))).toBe(false);
+    }
+    expect(bundle.probe.data?.summary).not.toContain('AI 站');
+    expect(bundle.probe.suggestion ?? '').not.toContain('AI 站');
+
+    const discordEp = bundle.probe.data?.endpoints.find((e) => e.id === 'discord');
+    expect(discordEp?.reachable).toBe(false);
+    expect(discordEp?.echoesIp).toBe(false);
+
+    const html = renderToStaticMarkup(
+      React.createElement(EgressComparisonPanel, {
+        egress: bundle.probe.data,
+        reportIp: '203.0.113.16',
+        reportVersion: 4,
+        maskIp: false,
+        filter: 'all',
+        mounted: true,
+      }),
+    );
+    expect(html).toContain('社媒与内容');
+    expect(html).toContain('跨境电商');
+    expect(html).toContain('开发与云服务');
+    expect(html).toContain('资源请求完成');
+    expect(html).not.toContain('可用');
+    expect(html).not.toContain('能用');
   });
 });

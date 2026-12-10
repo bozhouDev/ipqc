@@ -13,6 +13,7 @@
  */
 
 import type {
+  EgressEndpointGroup,
   EgressEndpointResult,
   EgressReport,
   ProbeResult,
@@ -224,6 +225,12 @@ export interface EgressProbeOptions {
   /** 后端 /api/whoami 观测到的访问本站出口 IP（可选，用于汇总对比） */
   selfIp?: string | null;
   selfCountry?: string | null;
+  /** 探测配置档位：'home' 为全品类多站分流（零 AI 域名），'ai' 为 AI 专页（默认兼容） */
+  egressProfile?: 'home' | 'ai';
+  /** 并发池上限（默认 6） */
+  concurrency?: number;
+  /** 单站完成时的局部快照回调（status 为 'running'） */
+  onProgress?: (partial: ProbeResult<EgressReport>) => void;
   /** 可注入 fetch 实现便于单元测试 */
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
@@ -489,6 +496,7 @@ async function fetchCfTraceEndpoint(
     id: string;
     label: string;
     category: EgressEndpointResult['category'];
+    group?: EgressEndpointGroup;
     url: string;
     source: string;
   },
@@ -512,6 +520,7 @@ async function fetchCfTraceEndpoint(
           id: config.id,
           label: config.label,
           category: config.category,
+          ...(config.group ? { group: config.group } : {}),
           ip: null,
           reachable: false,
           echoesIp: true,
@@ -530,6 +539,7 @@ async function fetchCfTraceEndpoint(
         id: config.id,
         label: config.label,
         category: config.category,
+        ...(config.group ? { group: config.group } : {}),
         ip: parsed.ip,
         country: parsed.loc,
         colo: parsed.colo,
@@ -548,6 +558,7 @@ async function fetchCfTraceEndpoint(
         id: config.id,
         label: config.label,
         category: config.category,
+        ...(config.group ? { group: config.group } : {}),
         ip: null,
         reachable: false,
         echoesIp: true,
@@ -561,10 +572,11 @@ async function fetchCfTraceEndpoint(
   }
 }
 
-interface VerifiedCfTraceProbeConfig {
+export interface VerifiedCfTraceProbeConfig {
   id: string;
   label: string;
   category: EgressEndpointResult['category'];
+  group?: EgressEndpointGroup;
   url: string;
   source: string;
 }
@@ -573,12 +585,309 @@ interface VerifiedJsonIpProbeConfig {
   id: string;
   label: string;
   category: EgressEndpointResult['category'];
+  group?: EgressEndpointGroup;
   url: string;
   source: string;
   note?: string;
 }
 
-const VERIFIED_CF_TRACE_PROBES: VerifiedCfTraceProbeConfig[] = [
+export interface MajorConnectivityProbeConfig {
+  id: string;
+  label: string;
+  url: string;
+  source: string;
+  mode: 'cors' | 'no-cors';
+  group: 'major_connectivity';
+}
+
+/**
+ * 首页全品类多站分流（22 个经 Chrome CORS 实测通过的去重 `/cdn-cgi/trace` 站点，零 AI 域名）
+ */
+export const HOME_EGRESS_PROBES: readonly VerifiedCfTraceProbeConfig[] = [
+  // 社媒 / 内容
+  {
+    id: 'x',
+    label: 'X (Twitter)',
+    category: 'global',
+    group: 'social',
+    url: 'https://x.com/cdn-cgi/trace',
+    source: 'x.com/cdn-cgi/trace',
+  },
+  {
+    id: 'quora',
+    label: 'Quora',
+    category: 'global',
+    group: 'social',
+    url: 'https://www.quora.com/cdn-cgi/trace',
+    source: 'www.quora.com/cdn-cgi/trace',
+  },
+  {
+    id: 'medium',
+    label: 'Medium',
+    category: 'global',
+    group: 'social',
+    url: 'https://medium.com/cdn-cgi/trace',
+    source: 'medium.com/cdn-cgi/trace',
+  },
+  {
+    id: 'patreon',
+    label: 'Patreon',
+    category: 'global',
+    group: 'social',
+    url: 'https://www.patreon.com/cdn-cgi/trace',
+    source: 'www.patreon.com/cdn-cgi/trace',
+  },
+  {
+    id: 'producthunt',
+    label: 'Product Hunt',
+    category: 'global',
+    group: 'social',
+    url: 'https://www.producthunt.com/cdn-cgi/trace',
+    source: 'www.producthunt.com/cdn-cgi/trace',
+  },
+  // 跨境电商
+  {
+    id: 'shopify',
+    label: 'Shopify',
+    category: 'global',
+    group: 'ecommerce',
+    url: 'https://www.shopify.com/cdn-cgi/trace',
+    source: 'www.shopify.com/cdn-cgi/trace',
+  },
+  {
+    id: 'shein',
+    label: 'SHEIN',
+    category: 'global',
+    group: 'ecommerce',
+    url: 'https://www.shein.com/cdn-cgi/trace',
+    source: 'www.shein.com/cdn-cgi/trace',
+  },
+  // 自由职业 / 求职
+  {
+    id: 'upwork',
+    label: 'Upwork',
+    category: 'global',
+    group: 'freelance',
+    url: 'https://www.upwork.com/cdn-cgi/trace',
+    source: 'www.upwork.com/cdn-cgi/trace',
+  },
+  {
+    id: 'fiverr',
+    label: 'Fiverr',
+    category: 'global',
+    group: 'freelance',
+    url: 'https://www.fiverr.com/cdn-cgi/trace',
+    source: 'www.fiverr.com/cdn-cgi/trace',
+  },
+  {
+    id: 'indeed',
+    label: 'Indeed',
+    category: 'global',
+    group: 'freelance',
+    url: 'https://www.indeed.com/cdn-cgi/trace',
+    source: 'www.indeed.com/cdn-cgi/trace',
+  },
+  // 加密 / 金融
+  {
+    id: 'coinbase',
+    label: 'Coinbase',
+    category: 'global',
+    group: 'crypto',
+    url: 'https://www.coinbase.com/cdn-cgi/trace',
+    source: 'www.coinbase.com/cdn-cgi/trace',
+  },
+  // 办公 / 设计 / 教育
+  {
+    id: 'notion',
+    label: 'Notion',
+    category: 'global',
+    group: 'productivity',
+    url: 'https://www.notion.so/cdn-cgi/trace',
+    source: 'www.notion.so/cdn-cgi/trace',
+  },
+  {
+    id: 'canva',
+    label: 'Canva',
+    category: 'global',
+    group: 'productivity',
+    url: 'https://www.canva.com/cdn-cgi/trace',
+    source: 'www.canva.com/cdn-cgi/trace',
+  },
+  {
+    id: 'zoom',
+    label: 'Zoom',
+    category: 'global',
+    group: 'productivity',
+    url: 'https://zoom.us/cdn-cgi/trace',
+    source: 'zoom.us/cdn-cgi/trace',
+  },
+  {
+    id: 'udemy',
+    label: 'Udemy',
+    category: 'global',
+    group: 'productivity',
+    url: 'https://www.udemy.com/cdn-cgi/trace',
+    source: 'www.udemy.com/cdn-cgi/trace',
+  },
+  // 开发 / 云
+  {
+    id: 'gitlab',
+    label: 'GitLab',
+    category: 'global',
+    group: 'dev_cloud',
+    url: 'https://gitlab.com/cdn-cgi/trace',
+    source: 'gitlab.com/cdn-cgi/trace',
+  },
+  {
+    id: 'npm',
+    label: 'npm Registry',
+    category: 'global',
+    group: 'dev_cloud',
+    url: 'https://registry.npmjs.org/cdn-cgi/trace',
+    source: 'registry.npmjs.org/cdn-cgi/trace',
+  },
+  {
+    id: 'stackoverflow',
+    label: 'Stack Overflow',
+    category: 'global',
+    group: 'dev_cloud',
+    url: 'https://stackoverflow.com/cdn-cgi/trace',
+    source: 'stackoverflow.com/cdn-cgi/trace',
+  },
+  {
+    id: 'cloudflare',
+    label: 'Cloudflare',
+    category: 'global',
+    group: 'dev_cloud',
+    url: 'https://www.cloudflare.com/cdn-cgi/trace',
+    source: 'www.cloudflare.com/cdn-cgi/trace',
+  },
+  {
+    id: 'digitalocean',
+    label: 'DigitalOcean',
+    category: 'global',
+    group: 'dev_cloud',
+    url: 'https://www.digitalocean.com/cdn-cgi/trace',
+    source: 'www.digitalocean.com/cdn-cgi/trace',
+  },
+  {
+    id: 'namecheap',
+    label: 'Namecheap',
+    category: 'global',
+    group: 'dev_cloud',
+    url: 'https://www.namecheap.com/cdn-cgi/trace',
+    source: 'www.namecheap.com/cdn-cgi/trace',
+  },
+  {
+    id: 'gitbook',
+    label: 'GitBook',
+    category: 'global',
+    group: 'dev_cloud',
+    url: 'https://gitbook.com/cdn-cgi/trace',
+    source: 'gitbook.com/cdn-cgi/trace',
+  },
+];
+
+/**
+ * 首页大平台连通性静态资源探测（方案 A：仅测静态资源请求完成与耗时，不回显 IP，不计入同族分流分母）
+ */
+export const HOME_MAJOR_CONNECTIVITY_PROBES: readonly MajorConnectivityProbeConfig[] = [
+  // CORS 200 实测组（消除 no-cors 假阳性）
+  {
+    id: 'github',
+    label: 'GitHub',
+    url: 'https://github.githubassets.com/favicons/favicon.svg',
+    source: 'github.githubassets.com/favicons/favicon.svg',
+    mode: 'cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'reddit',
+    label: 'Reddit',
+    url: 'https://www.redditstatic.com/desktop2x/img/favicon/favicon-32x32.png',
+    source: 'www.redditstatic.com/.../favicon-32x32.png',
+    mode: 'cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'discord',
+    label: 'Discord',
+    url: 'https://cdn.discordapp.com/embed/avatars/0.png',
+    source: 'cdn.discordapp.com/embed/avatars/0.png',
+    mode: 'cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'amazon',
+    label: 'Amazon',
+    url: 'https://images-na.ssl-images-amazon.com/images/G/01/x-locale/common/transparent-pixel._CB485935036_.gif',
+    source: 'images-na.ssl-images-amazon.com/.../transparent-pixel.gif',
+    mode: 'cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'facebook',
+    label: 'Facebook',
+    url: 'https://www.facebook.com/images/fb_icon_325x325.png',
+    source: 'www.facebook.com/images/fb_icon_325x325.png',
+    mode: 'cors',
+    group: 'major_connectivity',
+  },
+  // 真实 browser+curl 核验 HTTP 200/204 的 no-cors 静态资源组
+  {
+    id: 'youtube',
+    label: 'YouTube',
+    url: 'https://www.youtube.com/generate_204',
+    source: 'www.youtube.com/generate_204 (no-cors)',
+    mode: 'no-cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'tiktok',
+    label: 'TikTok',
+    url: 'https://www.tiktok.com/robots.txt',
+    source: 'www.tiktok.com/robots.txt (no-cors)',
+    mode: 'no-cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'netflix',
+    label: 'Netflix',
+    url: 'https://www.netflix.com/favicon.ico',
+    source: 'www.netflix.com/favicon.ico (no-cors)',
+    mode: 'no-cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'instagram',
+    label: 'Instagram',
+    url: 'https://static.cdninstagram.com/favicon.ico',
+    source: 'static.cdninstagram.com/favicon.ico (no-cors)',
+    mode: 'no-cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'ebay',
+    label: 'eBay',
+    url: 'https://www.ebay.com/favicon.ico',
+    source: 'www.ebay.com/favicon.ico (no-cors)',
+    mode: 'no-cors',
+    group: 'major_connectivity',
+  },
+  {
+    id: 'paypal',
+    label: 'PayPal',
+    url: 'https://www.paypal.com/robots.txt',
+    source: 'www.paypal.com/robots.txt (no-cors)',
+    mode: 'no-cors',
+    group: 'major_connectivity',
+  },
+];
+
+/**
+ * AI 专页探测档位（供 /claude /chatgpt /gemini 使用）
+ */
+export const AI_EGRESS_PROBES: readonly VerifiedCfTraceProbeConfig[] = [
   {
     id: 'claude',
     label: 'Claude',
@@ -625,6 +934,7 @@ const VERIFIED_CF_TRACE_PROBES: VerifiedCfTraceProbeConfig[] = [
     id: 'cloudflare',
     label: 'Cloudflare',
     category: 'global',
+    group: 'dev_cloud',
     url: 'https://www.cloudflare.com/cdn-cgi/trace',
     source: 'www.cloudflare.com/cdn-cgi/trace',
   },
@@ -632,6 +942,7 @@ const VERIFIED_CF_TRACE_PROBES: VerifiedCfTraceProbeConfig[] = [
     id: 'gitlab',
     label: 'GitLab',
     category: 'global',
+    group: 'dev_cloud',
     url: 'https://gitlab.com/cdn-cgi/trace',
     source: 'gitlab.com/cdn-cgi/trace',
   },
@@ -639,6 +950,7 @@ const VERIFIED_CF_TRACE_PROBES: VerifiedCfTraceProbeConfig[] = [
     id: 'npm',
     label: 'npm Registry',
     category: 'global',
+    group: 'dev_cloud',
     url: 'https://registry.npmjs.org/cdn-cgi/trace',
     source: 'registry.npmjs.org/cdn-cgi/trace',
   },
@@ -646,6 +958,7 @@ const VERIFIED_CF_TRACE_PROBES: VerifiedCfTraceProbeConfig[] = [
     id: 'x',
     label: 'X (Twitter)',
     category: 'global',
+    group: 'social',
     url: 'https://x.com/cdn-cgi/trace',
     source: 'x.com/cdn-cgi/trace',
   },
@@ -653,6 +966,7 @@ const VERIFIED_CF_TRACE_PROBES: VerifiedCfTraceProbeConfig[] = [
     id: 'stackoverflow',
     label: 'Stack Overflow',
     category: 'global',
+    group: 'dev_cloud',
     url: 'https://stackoverflow.com/cdn-cgi/trace',
     source: 'stackoverflow.com/cdn-cgi/trace',
   },
@@ -660,6 +974,7 @@ const VERIFIED_CF_TRACE_PROBES: VerifiedCfTraceProbeConfig[] = [
     id: 'notion',
     label: 'Notion',
     category: 'global',
+    group: 'productivity',
     url: 'https://www.notion.so/cdn-cgi/trace',
     source: 'www.notion.so/cdn-cgi/trace',
   },
@@ -670,6 +985,7 @@ const VERIFIED_JSON_IP_PROBES: VerifiedJsonIpProbeConfig[] = [
     id: 'ipify_dual',
     label: 'ipify 双栈',
     category: 'global',
+    group: 'core',
     url: 'https://api64.ipify.org?format=json',
     source: 'api64.ipify.org',
     note: 'A/AAAA 双栈回显',
@@ -678,6 +994,7 @@ const VERIFIED_JSON_IP_PROBES: VerifiedJsonIpProbeConfig[] = [
     id: 'geojs',
     label: 'GeoJS',
     category: 'global',
+    group: 'core',
     url: 'https://get.geojs.io/v1/ip.json',
     source: 'get.geojs.io/v1/ip.json',
     note: '独立 JSON 回显',
@@ -736,6 +1053,7 @@ async function fetchJsonIpEndpoint(
         id: config.id,
         label: config.label,
         category: config.category,
+        ...(config.group ? { group: config.group } : {}),
         ip: null,
         reachable: false,
         echoesIp: true,
@@ -751,6 +1069,7 @@ async function fetchJsonIpEndpoint(
       id: config.id,
       label: config.label,
       category: config.category,
+      ...(config.group ? { group: config.group } : {}),
       ip: candidateIp,
       country: parsedCountry ?? v6Hint?.countryCode ?? null,
       reachable: true,
@@ -765,6 +1084,7 @@ async function fetchJsonIpEndpoint(
       id: config.id,
       label: config.label,
       category: config.category,
+      ...(config.group ? { group: config.group } : {}),
       ip: null,
       reachable: false,
       echoesIp: true,
@@ -962,7 +1282,7 @@ async function fetchChinaExit(
 }
 
 /**
- * GitHub 连通性辅助探测（GitHub 无公开 CORS IP 回显，仅测连通与响应耗时）
+ * GitHub 连通性辅助探测（AI 专页兼容）
  */
 async function fetchGithubReachability(
   timeoutMs: number,
@@ -987,6 +1307,7 @@ async function fetchGithubReachability(
       id: 'github',
       label: 'GitHub（连通性）',
       category: 'global',
+      group: 'major_connectivity',
       ip: null,
       reachable: true,
       echoesIp: false,
@@ -1000,12 +1321,99 @@ async function fetchGithubReachability(
       id: 'github',
       label: 'GitHub（连通性）',
       category: 'global',
+      group: 'major_connectivity',
       ip: null,
       reachable: false,
       echoesIp: false,
       status: 'unknown',
       latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
       source: 'github.com/favicon.ico (no-cors)',
+      note: '连接超时或未响应',
+    };
+  }
+}
+
+/**
+ * 大平台静态资源连通性探测（方案 A：仅测资源请求完成与耗时，不回显出口 IP）
+ */
+async function fetchMajorConnectivityEndpoint(
+  config: MajorConnectivityProbeConfig,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<EgressEndpointResult> {
+  const startedAt = perfNow();
+  try {
+    const { response, latencyMs } = await fetchWithTimeout(
+      config.url,
+      {
+        method: 'GET',
+        mode: config.mode,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        timeoutMs,
+        signal,
+      },
+      fetchImpl,
+    );
+
+    if (config.mode === 'cors') {
+      if (!response.ok) {
+        return {
+          id: config.id,
+          label: config.label,
+          category: 'global',
+          group: config.group,
+          ip: null,
+          reachable: false,
+          echoesIp: false,
+          status: 'unknown',
+          latencyMs,
+          source: config.source,
+          note: `HTTP ${response.status}`,
+        };
+      }
+    } else if (response.type !== 'opaque' && response.status >= 400) {
+      return {
+        id: config.id,
+        label: config.label,
+        category: 'global',
+        group: config.group,
+        ip: null,
+        reachable: false,
+        echoesIp: false,
+        status: 'unknown',
+        latencyMs,
+        source: config.source,
+        note: `HTTP ${response.status}`,
+      };
+    }
+
+    return {
+      id: config.id,
+      label: config.label,
+      category: 'global',
+      group: config.group,
+      ip: null,
+      reachable: true,
+      echoesIp: false,
+      status: 'ok',
+      latencyMs,
+      source: config.source,
+      note: '静态资源请求完成（仅测连通，不回显出口 IP）',
+    };
+  } catch {
+    return {
+      id: config.id,
+      label: config.label,
+      category: 'global',
+      group: config.group,
+      ip: null,
+      reachable: false,
+      echoesIp: false,
+      status: 'unknown',
+      latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
+      source: config.source,
       note: '连接超时或未响应',
     };
   }
@@ -1106,21 +1514,33 @@ export function evaluateEgressEndpoints(
   } else if (hasDomesticIpv6Only) {
     status = 'notice';
     const v6Label = domesticV6Hint ? `（${domesticV6Hint.provider}）` : '';
+    const hasAiEndpoints = comparableAiEndpoints.length > 0;
     conclusion = hasCnIntlSplit
       ? `检测到国内外分流，且国内双栈站点测得 IPv6${v6Label}`
       : `国内双栈站点测得 IPv6${v6Label}（国际 IPv6 本次未测得）`;
-    summary = `国际/AI 站看到 ${intlIpv4 ?? '未知'}，国内站看到 ${chinaIp ?? '未知'}；同时通过 www.cloudflare-cn.com 测得国内 IPv6${v6Label}（${domesticDirectIpv6}）。若海外目标站开启双栈，需留意浏览器是否意外使用该 IPv6 通道。`;
+    summary = `${hasAiEndpoints ? '国际/AI 站' : '国际站点'}看到 ${intlIpv4 ?? '未知'}，国内站看到 ${chinaIp ?? '未知'}；同时通过 www.cloudflare-cn.com 测得国内 IPv6${v6Label}（${domesticDirectIpv6}）。若海外目标站开启双栈，需留意浏览器是否意外使用该 IPv6 通道。`;
     suggestion = '如在意双栈归属一致性，可核对本机 IPv6 出口地区与 IPv4 是否一致。';
   } else if (hasCnIntlSplit) {
     status = 'ok';
     conclusion = '国内外站点按预期分流（国内与海外各自独立出口）';
-    summary = `国内站看到 ${chinaIp}，海外与 AI 站（${comparableAiEndpoints.map((e) => e.label).join(' / ') || 'Cloudflare'}）统一看到 ${intlIpv4}。`;
+    const hasAiEndpoints = comparableAiEndpoints.length > 0;
+    const intlLabelList = (
+      hasAiEndpoints
+        ? comparableAiEndpoints
+        : comparableIpv4Endpoints.filter((e) => e.category === 'global').slice(0, 3)
+    )
+      .map((e) => e.label)
+      .join(' / ');
+    summary = `国内站看到 ${chinaIp}，${hasAiEndpoints ? '海外与 AI 站' : '海外站点'}（${intlLabelList || 'Cloudflare'}）统一看到 ${intlIpv4}。`;
     suggestion = null;
   } else if (splitRoutingDetected) {
     status = 'notice';
+    const hasAiEndpoints = comparableAiEndpoints.length > 0;
     conclusion = `不同站点观察到 ${uniqueIps.length} 个不同出口 IP`;
     summary = `部分目标站看到了不同出口 IP（${uniqueIps.join('、')}），可在多站出口对照表中查看各自归属。`;
-    suggestion = '核对多站出口表中的海外与 AI 站回显，确认是否符合预期。';
+    suggestion = hasAiEndpoints
+      ? '核对多站出口表中的海外与 AI 站回显，确认是否符合预期。'
+      : '核对多站出口表中的各分类站点回显，确认是否符合预期。';
   } else {
     status = 'ok';
     const sameFamilyLabel =
@@ -1166,7 +1586,8 @@ export function evaluateEgressEndpoints(
 }
 
 /**
- * 并发执行双栈域名出口、18 站 CORS 实测与国内分流探测
+ * 并发执行双栈域名出口、全品类（或 AI 专页）分流与国内出口探测；
+ * 限制并发数并在每个站点完成后流式回调 `onProgress`，避免最慢站点拖垮首屏。
  */
 export async function runEgressProbe(
   options: EgressProbeOptions = {},
@@ -1175,93 +1596,170 @@ export async function runEgressProbe(
   const timeoutMs = options.timeoutMs ?? 4500;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const signal = options.signal;
+  const profile = options.egressProfile ?? 'ai';
+  const concurrency = Math.max(1, options.concurrency ?? 6);
+  const traceConfigs = profile === 'home' ? HOME_EGRESS_PROBES : AI_EGRESS_PROBES;
 
-  const [
-    ipv4Res,
-    ipv6Res,
-    cfTraceResults,
-    jsonIpResults,
-    githubRes,
-    chinaRes,
-    chinaCfV6Res,
-  ] = await Promise.all([
-    fetchIpv4Domain(timeoutMs, fetchImpl, signal),
-    fetchIpv6Domain(timeoutMs, fetchImpl, signal),
-    Promise.all(
-      VERIFIED_CF_TRACE_PROBES.map((cfg) =>
-        fetchCfTraceEndpoint(cfg, timeoutMs, fetchImpl, signal),
-      ),
-    ),
-    Promise.all(
-      VERIFIED_JSON_IP_PROBES.map((cfg) =>
-        fetchJsonIpEndpoint(cfg, timeoutMs, fetchImpl, signal),
-      ),
-    ),
-    fetchGithubReachability(timeoutMs, fetchImpl, signal),
-    fetchChinaExit(timeoutMs, fetchImpl, signal),
-    fetchCfTraceEndpoint(
-      {
-        id: 'china_cf',
-        label: '国内双栈站点',
-        category: 'china',
-        url: 'https://www.cloudflare-cn.com/cdn-cgi/trace',
-        source: 'www.cloudflare-cn.com/cdn-cgi/trace',
-      },
-      timeoutMs,
-      fetchImpl,
-      signal,
-    ),
-  ]);
+  let ipv4Res: EgressEndpointResult | null = null;
+  let ipv6Res: EgressEndpointResult | null = null;
+  let chinaRes: EgressEndpointResult | null = null;
+  let chinaCfV6Res: {
+    endpoint: EgressEndpointResult;
+    trace: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null;
+  } | null = null;
+  const cfTraceResults = new Array<{
+    endpoint: EgressEndpointResult;
+    trace: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null;
+  } | null>(traceConfigs.length).fill(null);
+  const jsonIpResults = new Array<EgressEndpointResult | null>(VERIFIED_JSON_IP_PROBES.length).fill(
+    null,
+  );
+  const connectivityResults = new Array<EgressEndpointResult | null>(
+    profile === 'home' ? HOME_MAJOR_CONNECTIVITY_PROBES.length : 1,
+  ).fill(null);
 
-  const traceById = new Map(cfTraceResults.map((res) => [res.endpoint.id, res]));
+  const buildOrderedSnapshot = (): {
+    endpoints: EgressEndpointResult[];
+    domesticDirectIpv6: string | null;
+  } => {
+    const endpoints: EgressEndpointResult[] = [];
+    if (options.selfIp) {
+      endpoints.push({
+        id: 'self',
+        label: '本站 (ipqc.cc)',
+        category: 'self',
+        group: 'core',
+        ip: options.selfIp,
+        country: normalizeCountryCode(options.selfCountry),
+        reachable: true,
+        echoesIp: true,
+        status: 'ok',
+        latencyMs: 0,
+        source: '/api/whoami',
+        note: '本站服务器看到的出口 IP',
+      });
+    }
+    if (ipv4Res) endpoints.push({ ...ipv4Res, group: ipv4Res.group ?? 'core' });
+    if (ipv6Res) endpoints.push({ ...ipv6Res, group: ipv6Res.group ?? 'core' });
+    for (const res of cfTraceResults) {
+      if (res) endpoints.push(res.endpoint);
+    }
+    for (const res of jsonIpResults) {
+      if (res) endpoints.push(res);
+    }
+    for (const res of connectivityResults) {
+      if (res) endpoints.push(res);
+    }
+    if (chinaRes) endpoints.push({ ...chinaRes, group: chinaRes.group ?? 'china' });
 
-  const endpoints: EgressEndpointResult[] = [];
-  if (options.selfIp) {
-    endpoints.push({
-      id: 'self',
-      label: '本站 (ipqc.cc)',
-      category: 'self',
-      ip: options.selfIp,
-      country: normalizeCountryCode(options.selfCountry),
-      reachable: true,
-      echoesIp: true,
-      status: 'ok',
-      latencyMs: 0,
-      source: '/api/whoami',
-      note: '本站服务器看到的出口 IP',
-    });
-  }
+    const domesticDirectIpv6 =
+      chinaCfV6Res?.endpoint.ip && isValidIpv6(chinaCfV6Res.endpoint.ip)
+        ? chinaCfV6Res.endpoint.ip
+        : null;
+    if (chinaCfV6Res && domesticDirectIpv6) {
+      const hint = identifyIpv6ProviderHint(domesticDirectIpv6);
+      endpoints.push({
+        ...chinaCfV6Res.endpoint,
+        group: 'china',
+        label: '国内直连 IPv6',
+        country: chinaCfV6Res.endpoint.country ?? hint?.countryCode ?? 'CN',
+        status: 'ok',
+        echoesIp: true,
+        note: hint
+          ? `由 cloudflare-cn.com 测得（${hint.provider}）`
+          : '由 cloudflare-cn.com 测得的国内 IPv6',
+      });
+    }
 
-  endpoints.push(
-    ipv4Res,
-    ipv6Res,
-    ...cfTraceResults.map((res) => res.endpoint),
-    ...jsonIpResults,
-    githubRes,
-    chinaRes,
+    return { endpoints, domesticDirectIpv6 };
+  };
+
+  const tasks: Array<() => Promise<void>> = [
+    async () => {
+      ipv4Res = { ...(await fetchIpv4Domain(timeoutMs, fetchImpl, signal)), group: 'core' };
+    },
+    async () => {
+      ipv6Res = { ...(await fetchIpv6Domain(timeoutMs, fetchImpl, signal)), group: 'core' };
+    },
+    async () => {
+      chinaRes = { ...(await fetchChinaExit(timeoutMs, fetchImpl, signal)), group: 'china' };
+    },
+    async () => {
+      chinaCfV6Res = await fetchCfTraceEndpoint(
+        {
+          id: 'china_cf',
+          label: '国内双栈站点',
+          category: 'china',
+          group: 'china',
+          url: 'https://www.cloudflare-cn.com/cdn-cgi/trace',
+          source: 'www.cloudflare-cn.com/cdn-cgi/trace',
+        },
+        timeoutMs,
+        fetchImpl,
+        signal,
+      );
+    },
+    ...VERIFIED_JSON_IP_PROBES.map((cfg, idx) => async () => {
+      jsonIpResults[idx] = await fetchJsonIpEndpoint(cfg, timeoutMs, fetchImpl, signal);
+    }),
+    ...traceConfigs.map((cfg, idx) => async () => {
+      cfTraceResults[idx] = await fetchCfTraceEndpoint(cfg, timeoutMs, fetchImpl, signal);
+    }),
+    ...(profile === 'home'
+      ? HOME_MAJOR_CONNECTIVITY_PROBES.map((cfg, idx) => async () => {
+          connectivityResults[idx] = await fetchMajorConnectivityEndpoint(
+            cfg,
+            timeoutMs,
+            fetchImpl,
+            signal,
+          );
+        })
+      : [
+          async () => {
+            connectivityResults[0] = await fetchGithubReachability(timeoutMs, fetchImpl, signal);
+          },
+        ]),
+  ];
+
+  let nextIdx = 0;
+  let completedCount = 0;
+  const totalTasks = tasks.length;
+
+  const runWorker = async () => {
+    while (nextIdx < totalTasks && !signal?.aborted) {
+      const idx = nextIdx++;
+      try {
+        await tasks[idx]();
+      } finally {
+        completedCount += 1;
+        if (options.onProgress && !signal?.aborted && completedCount < totalTasks) {
+          const snap = buildOrderedSnapshot();
+          const partialProbe = evaluateEgressEndpoints(snap.endpoints, {
+            domesticDirectIpv6: snap.domesticDirectIpv6,
+            latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
+          });
+          options.onProgress({
+            ...partialProbe,
+            status: 'running',
+          });
+        }
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, totalTasks) }, () => runWorker()),
   );
 
-  // 若 cloudflare-cn.com 探测到了 IPv6，明确保留其真实 source（www.cloudflare-cn.com/cdn-cgi/trace）与运营商提示
-  const domesticDirectIpv6 =
-    chinaCfV6Res.endpoint.ip && isValidIpv6(chinaCfV6Res.endpoint.ip)
-      ? chinaCfV6Res.endpoint.ip
-      : null;
-  if (domesticDirectIpv6) {
-    const hint = identifyIpv6ProviderHint(domesticDirectIpv6);
-    endpoints.push({
-      ...chinaCfV6Res.endpoint,
-      label: '国内直连 IPv6',
-      country: chinaCfV6Res.endpoint.country ?? hint?.countryCode ?? 'CN',
-      status: 'ok',
-      echoesIp: true,
-      note: hint
-        ? `由 cloudflare-cn.com 测得（${hint.provider}）`
-        : '由 cloudflare-cn.com 测得的国内 IPv6',
-    });
-  }
+  const traceById = new Map(
+    cfTraceResults
+      .filter((res): res is NonNullable<typeof res> => res !== null)
+      .map((res) => [res.endpoint.id, res]),
+  );
 
-  const probe = evaluateEgressEndpoints(endpoints, {
-    domesticDirectIpv6,
+  const finalSnap = buildOrderedSnapshot();
+  const probe = evaluateEgressEndpoints(finalSnap.endpoints, {
+    domesticDirectIpv6: finalSnap.domesticDirectIpv6,
     latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
   });
 
@@ -1272,6 +1770,6 @@ export async function runEgressProbe(
       chatgpt: traceById.get('chatgpt')?.trace ?? null,
       cloudflare: traceById.get('cloudflare')?.trace ?? null,
     },
-    domesticDirectIpv6,
+    domesticDirectIpv6: finalSnap.domesticDirectIpv6,
   };
 }

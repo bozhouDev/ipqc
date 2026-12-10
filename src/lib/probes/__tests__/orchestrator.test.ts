@@ -1261,4 +1261,282 @@ describe('orchestrator', () => {
     expect(finalState.ipReport?.ip).toBe('73.158.20.5');
     expect(finalState.ipReport?.score.value).toBe(100);
   });
+
+  it('keeps home self, lookup, back-to-self, and rescan strictly free of AI probes while supporting AI pages and progressive egress updates', async () => {
+    const storage = createMemoryStorage();
+    const seenEgressProfiles: Array<string | undefined> = [];
+    const intermediateProgress: number[] = [];
+    const intermediateEgressIps: Array<string[]> = [];
+    let aiRunnerCalls = 0;
+
+    const cleanHomeReport = makeIpReport({
+      ip: '73.158.20.5',
+      ipType: 'residential',
+      ipTypeLabel: '住宅家宽',
+      score: {
+        value: 96,
+        grade: 'extremely_clean',
+        label: '极度纯净',
+        verdict: '极净',
+        insufficientEvidence: false,
+        evidenceCount: 5,
+        baseScore: 100,
+        appliedCap: null,
+        breakdown: [],
+      },
+    });
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/whoami')) {
+        return new Response(
+          JSON.stringify({
+            ip: '73.158.20.5',
+            version: 4,
+            isPrivate: false,
+            detectedVia: 'cf-connecting-ip',
+            cfCountry: 'US',
+            timestamp: '2026-12-10T01:00:00Z',
+          } satisfies WhoamiResponse),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/ip/73.158.20.5')) {
+        return new Response(JSON.stringify(cleanHomeReport), { status: 200 });
+      }
+      if (url.includes('/api/ip/1.1.1.1')) {
+        return new Response(JSON.stringify(makeIpReport({ ip: '1.1.1.1' })), { status: 200 });
+      }
+      throw new Error(`Unexpected API URL: ${url}`);
+    };
+
+    const orch = createScanOrchestrator({
+      fetchImpl: mockFetch,
+      storage,
+      onUpdate: (s) => {
+        if (s.phase !== 'complete') {
+          intermediateProgress.push(s.progress);
+          const eps = s.egress?.data?.endpoints.map((e) => e.id) ?? [];
+          if (eps.length > 0 && s.egress?.status === 'running') {
+            intermediateEgressIps.push(eps);
+          }
+        }
+        expect(s.headline).not.toContain('平台连通性');
+      },
+      collectEnvironmentSnapshot: async () => cnBrowserSnapshot,
+      collectBrowserSignals: async () => normalBrowserSignals,
+      probeRunners: {
+        fastPublicIpv4: async () => null,
+        egress: async (opts) => {
+          seenEgressProfiles.push(opts?.egressProfile);
+          const partial = evaluateEgressEndpoints([
+            {
+              id: 'x',
+              label: 'X (Twitter)',
+              category: 'global',
+              group: 'social',
+              ip: '73.158.20.5',
+              country: 'US',
+              reachable: true,
+              echoesIp: true,
+              status: 'ok',
+              latencyMs: 50,
+              source: 'x.com/cdn-cgi/trace',
+            },
+          ]);
+          opts?.onProgress?.({ ...partial, status: 'running' });
+          return {
+            probe: partial,
+            traces: { claude: null, chatgpt: null, cloudflare: null },
+            domesticDirectIpv6: null,
+          };
+        },
+        webrtc: async () =>
+          wrapWebRtcProbeResult({
+            status: 'ok',
+            leakedIps: [],
+            globalStunIps: ['73.158.20.5'],
+            chinaStunIps: [],
+            hasDomesticLeak: false,
+            hasMdnsOnly: false,
+            candidates: [],
+            conclusion: '正常',
+            evidence: '一致',
+            latencyMs: 10,
+          }),
+        dns: async () =>
+          wrapDnsProbeResult({
+            status: 'ok',
+            beta: false,
+            resolvers: [{ ip: '1.1.1.1', country: 'US', isp: 'Cloudflare', source: 'fastly' }],
+            hasLeak: false,
+            conclusion: '正常',
+            evidence: '正常',
+            latencyMs: 10,
+            source: 'fastly',
+          }),
+        claude: async () => {
+          aiRunnerCalls += 1;
+          return {
+            traceIp: '73.158.20.5',
+            traceCountry: 'US',
+            traceReachable: true,
+            apiHttpStatus: 401,
+            apiBodySnippet: '{}',
+            apiError: null,
+            latencyMs: 10,
+          };
+        },
+        chatgpt: async () => {
+          aiRunnerCalls += 1;
+          return {
+            traceIp: '73.158.20.5',
+            traceCountry: 'US',
+            traceReachable: true,
+            apiHttpStatus: 200,
+            cookieConsentRequired: false,
+            unsupportedCountryFlag: false,
+            apiBodySnippet: '{}',
+            apiError: null,
+            latencyMs: 10,
+          };
+        },
+        gemini: async () => {
+          aiRunnerCalls += 1;
+          return {
+            seenIp: '73.158.20.5',
+            seenCountry: 'US',
+            apiHttpStatus: 400,
+            apiKeyInvalidSeen: true,
+            locationUnsupportedSeen: false,
+            apiBodySnippet: 'API_KEY_INVALID',
+            apiError: null,
+            latencyMs: 10,
+          };
+        },
+      },
+    });
+
+    // 1) Home self scan
+    const homeSelf = await orch.startSelfScan({ skipAi: true, egressProfile: 'home' });
+    expect(homeSelf.phase).toBe('complete');
+    expect(homeSelf.progress).toBe(100);
+    expect(aiRunnerCalls).toBe(0);
+    expect(seenEgressProfiles).toEqual(['home']);
+    expect(intermediateEgressIps.length).toBeGreaterThan(0);
+    expect(intermediateProgress.some((p) => p > 5 && p < 100)).toBe(true);
+    expect(homeSelf.platforms).toEqual({ claude: null, chatgpt: null, gemini: null });
+    expect(homeSelf.aiAssessments).toEqual({});
+    expect(homeSelf.platformStability).toEqual({});
+    expect(storage.getItem('ipqc:platform-history:v1')).toBeNull();
+    expect(loadHistory(storage).length).toBe(1);
+
+    // 2) Lookup mode
+    const lookupState = await orch.lookupIp('1.1.1.1');
+    expect(lookupState.mode).toBe('lookup');
+    expect(aiRunnerCalls).toBe(0);
+    expect(lookupState.platforms).toEqual({ claude: null, chatgpt: null, gemini: null });
+
+    // 3) Back to home self scan
+    const backSelf = await orch.startSelfScan({ skipAi: true, egressProfile: 'home' });
+    expect(backSelf.mode).toBe('self');
+    expect(aiRunnerCalls).toBe(0);
+    expect(seenEgressProfiles).toEqual(['home', 'home']);
+
+    // 4) Rescan preserves home skipAi & egressProfile options
+    const rescanHome = await orch.rescan({ refresh: true });
+    expect(rescanHome.phase).toBe('complete');
+    expect(aiRunnerCalls).toBe(0);
+    expect(seenEgressProfiles).toEqual(['home', 'home', 'home']);
+    expect(rescanHome.platforms).toEqual({ claude: null, chatgpt: null, gemini: null });
+
+    // 5) Dedicated AI page scan enables AI probes
+    const aiOrch = createScanOrchestrator({
+      fetchImpl: mockFetch,
+      storage: createMemoryStorage(),
+      collectEnvironmentSnapshot: async () => cnBrowserSnapshot,
+      collectBrowserSignals: async () => normalBrowserSignals,
+      probeRunners: {
+        fastPublicIpv4: async () => null,
+        egress: async (opts) => {
+          seenEgressProfiles.push(opts?.egressProfile);
+          return {
+            probe: evaluateEgressEndpoints([]),
+            traces: { claude: null, chatgpt: null, cloudflare: null },
+            domesticDirectIpv6: null,
+          };
+        },
+        webrtc: async () =>
+          wrapWebRtcProbeResult({
+            status: 'ok',
+            leakedIps: [],
+            globalStunIps: ['73.158.20.5'],
+            chinaStunIps: [],
+            hasDomesticLeak: false,
+            hasMdnsOnly: false,
+            candidates: [],
+            conclusion: '正常',
+            evidence: '一致',
+            latencyMs: 10,
+          }),
+        dns: async () =>
+          wrapDnsProbeResult({
+            status: 'ok',
+            beta: false,
+            resolvers: [{ ip: '1.1.1.1', country: 'US', isp: 'Cloudflare', source: 'fastly' }],
+            hasLeak: false,
+            conclusion: '正常',
+            evidence: '正常',
+            latencyMs: 10,
+            source: 'fastly',
+          }),
+        claude: async () => {
+          aiRunnerCalls += 1;
+          return {
+            traceIp: '73.158.20.5',
+            traceCountry: 'US',
+            traceReachable: true,
+            apiHttpStatus: 401,
+            apiBodySnippet: '{}',
+            apiError: null,
+            latencyMs: 10,
+          };
+        },
+        chatgpt: async () => {
+          aiRunnerCalls += 1;
+          return {
+            traceIp: '73.158.20.5',
+            traceCountry: 'US',
+            traceReachable: true,
+            apiHttpStatus: 200,
+            cookieConsentRequired: false,
+            unsupportedCountryFlag: false,
+            apiBodySnippet: '{}',
+            apiError: null,
+            latencyMs: 10,
+          };
+        },
+        gemini: async () => {
+          aiRunnerCalls += 1;
+          return {
+            seenIp: '73.158.20.5',
+            seenCountry: 'US',
+            apiHttpStatus: 400,
+            apiKeyInvalidSeen: true,
+            locationUnsupportedSeen: false,
+            apiBodySnippet: 'API_KEY_INVALID',
+            apiError: null,
+            latencyMs: 10,
+          };
+        },
+      },
+    });
+
+    const dedicatedAi = await aiOrch.startSelfScan({ skipAi: false, egressProfile: 'ai' });
+    expect(dedicatedAi.phase).toBe('complete');
+    expect(aiRunnerCalls).toBe(3);
+    expect(seenEgressProfiles[seenEgressProfiles.length - 1]).toBe('ai');
+    expect(dedicatedAi.platforms.claude).not.toBeNull();
+    expect(dedicatedAi.aiAssessments?.claude).toBeDefined();
+  });
 });

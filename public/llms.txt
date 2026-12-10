@@ -1,10 +1,10 @@
 # IPQC (https://ipqc.cc)
 
-> 中立、无广告、公开评分算法的中文 IP 纯净度与 AI 网络环境质检站。不绑定任何代理商、不放置广告、不对任何网段开白名单，所有检测均按公开开源数据集与透明扣分规则计算。
+> 中立、无广告、公开评分算法的中文 IP 纯净度与多维网络环境质检站。不绑定任何代理商、不放置广告、不对任何网段开白名单，所有检测均按公开开源数据集与透明扣分规则计算。
 
 ## 核心检测页
 
-- [IP 纯净度检测首页](https://ipqc.cc/): 查询公网出口 IP 纯净度分（0–100）、家宽/机房与原生/广播判定、同 /24 邻居污染、多库归属地对比、WebRTC/DNS/IPv6 泄露及三大 AI 平台网络状态。支持查询指定 IP 并一键生成隐藏敏感 IP 的质检图与 Markdown 评测卡。
+- [IP 纯净度检测首页](https://ipqc.cc/): 查询公网出口 IP 纯净度分（0–100）、家宽/机房与原生/广播判定、9 家实时分类 DNSBL 黑名单、AS 规模与 BGP 观测邻接、同 /24 邻居污染与 PTR 模板一致性、WebRTC/DNS/IPv6 泄露、全品类多站分流以及访客浏览器按需直连五大 RIR RDAP 登记查询。支持查询指定 IP 并一键生成隐藏敏感 IP 的质检图与 Markdown 评测卡。
 - [Claude IP 检测与环境风控排查](https://ipqc.cc/claude): 专为 Claude 与 Claude Code 设计的 9 维综合环境排查。实测 claude.ai、api.anthropic.com（401/403 判别）与 console.anthropic.com 分流出口，支持网页 vs Claude Code 终端出口联动对比。
 - [ChatGPT IP 检测与 OpenAI 出口排查](https://ipqc.cc/chatgpt): 实测 chatgpt.com（Cloudflare）与 api.openai.com（Azure，含 cookie_requirements 合规探测）分流、邻段污染与 Turnstile 诱因。
 - [Gemini IP 检测与双轨地区排查](https://ipqc.cc/gemini): 核对 Gemini 网页 App 与 API 双轨可用地区、IPv6 双栈优先级、跨区广播段滞后与多地理库国家分歧。

@@ -203,7 +203,14 @@ export function ExportActions({
     scanState.phase === 'initializing' ||
     scanState.phase === 'probing';
   const ready = Boolean(report) && !disabled && !isScanning && scanState.phase === 'complete';
-  const pendingDimensions = useMemo(() => getPendingDimensions(scanState), [scanState]);
+  const hasPlatformScope = useMemo(
+    () => Boolean(focusPlatform) || Object.values(scanState.platforms).some(Boolean),
+    [focusPlatform, scanState.platforms],
+  );
+  const pendingDimensions = useMemo(
+    () => getPendingDimensions(scanState, { includeAiPlatforms: hasPlatformScope }),
+    [scanState, hasPlatformScope],
+  );
   const isProbingIncomplete = pendingDimensions.length > 0;
 
   // Close modal on Escape
@@ -842,12 +849,28 @@ export function ExportActions({
                           ))}
                         </div>
 
-                        {/* AI Platform Network Summary (self mode only) */}
+                        {/* Platform / Purity Summary (AI section only shown when platform scope active) */}
                         {isLookupMode ? (
                           <div className="px-4 py-3">
                             <p className="m-0 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                              指定 IP 查询仅评估基础 IP 纯净度；Claude / ChatGPT / Gemini 等 AI 平台检测需使用本机出口实测。
+                              {hasPlatformScope
+                                ? '指定 IP 查询仅评估基础 IP 纯净度；Claude / ChatGPT / Gemini 等 AI 平台检测需使用本机出口实测。'
+                                : '指定 IP 查询仅评估基础 IP 纯净度与网络属性，不含本机多站分流与本地环境实测。'}
                             </p>
+                          </div>
+                        ) : !hasPlatformScope ? (
+                          <div className="px-4 py-3">
+                            <p className="m-0 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                              基于公开信誉库与本机多站出口及网络环境实测，仅供日常风控自查参考。
+                            </p>
+                            {isProbingIncomplete ? (
+                              <p
+                                className="m-0 mt-1.5 text-[10.5px]"
+                                style={{ color: 'var(--tone-warn)' }}
+                              >
+                                注：导出时以下维度尚未完成：{pendingDimensions.join('、')}。
+                              </p>
+                            ) : null}
                           </div>
                         ) : (
                           <div className="px-4 py-3">

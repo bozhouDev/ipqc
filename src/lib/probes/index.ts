@@ -25,5 +25,6 @@ export {
   type PlatformExitInput,
 } from './platform-history';
 export * from './export';
+export * from './rdap';
 export * from './orchestrator';
 export * from './use-ipqc-scan';

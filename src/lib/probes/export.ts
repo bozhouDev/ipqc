@@ -141,18 +141,23 @@ export function formatReportDate(iso?: string | null): string {
 /**
  * 列出导出时尚未完成的异步检测维度（供卡片与导出图诚实标注）
  */
-export function getPendingDimensions(state: FullScanState): string[] {
+export function getPendingDimensions(
+  state: FullScanState,
+  options: { includeAiPlatforms?: boolean } = {},
+): string[] {
   if (state.phase === 'complete') return [];
   const pending: string[] = [];
   if (!state.ipReport) pending.push('IP 纯净度评估');
   if (state.mode === 'self') {
-    if (!state.egress) pending.push('多站出口与双栈');
+    if (!state.egress || state.egress.status === 'running') pending.push('多站出口与双栈');
     if (!state.webrtc) pending.push('WebRTC 地址对比');
     if (!state.dns) pending.push('DNS 解析服务商');
     if (!state.environment) pending.push('本机设置核对');
-    if (!state.platforms.claude) pending.push('Claude 接口探测');
-    if (!state.platforms.chatgpt) pending.push('ChatGPT 接口探测');
-    if (!state.platforms.gemini) pending.push('Gemini 接口探测');
+    if (options.includeAiPlatforms ?? true) {
+      if (!state.platforms.claude) pending.push('Claude 接口探测');
+      if (!state.platforms.chatgpt) pending.push('ChatGPT 接口探测');
+      if (!state.platforms.gemini) pending.push('Gemini 接口探测');
+    }
   }
   return pending;
 }
@@ -518,19 +523,24 @@ export function generateMarkdownCard(
     }
   }
 
-  const pending = getPendingDimensions(state);
+  const hasPlatformScope = Boolean(options.focusPlatform) || platformEntries.length > 0;
+  const pending = getPendingDimensions(state, { includeAiPlatforms: hasPlatformScope });
   if (pending.length > 0) {
     lines.push(`> *说明：导出时尚有部分异步检测未完成（未完成项：${pending.join('、')}）。*`);
   }
 
   if (state.mode === 'lookup') {
     lines.push(
-      '> *注：指定 IP 查询仅评估基础 IP 信誉与网络属性；Claude / ChatGPT / Gemini 等 AI 平台检测仅支持本机出口实测。*',
+      hasPlatformScope
+        ? '> *注：指定 IP 查询仅评估基础 IP 信誉与网络属性；Claude / ChatGPT / Gemini 等 AI 平台检测仅支持本机出口实测。*'
+        : '> *注：指定 IP 查询仅评估基础 IP 信誉、注册归属与网络属性，不含本机多站分流与本地环境实测。*',
     );
   } else if (focusedAi) {
     lines.push(`> *注：${focusedAi.disclaimer}*`);
   } else if (platformEntries.length > 0) {
     lines.push(`> *注：AI 平台标签${PLATFORM_DISCLAIMER}。*`);
+  } else {
+    lines.push('> *注：本结果基于公开信誉数据与本机多站出口及网络环境实测，仅供日常风控自查参考。*');
   }
 
   // 权威来源回链一律指向对应规范 URL，不再指向带 noindex 的 /?ip= 查询参数页；
@@ -619,12 +629,19 @@ export function renderExportCardDataUrl(
         ptrSummaryLine,
       ];
 
+  const hasAnyPlatformResult =
+    Boolean(options.focusPlatform) ||
+    Object.values(state.platforms).some((v) => v !== null);
   const disclaimerText =
     state.mode === 'lookup'
-      ? '指定 IP 查询仅评估基础 IP 纯净度；AI 平台检测需使用本机出口实测。'
+      ? hasAnyPlatformResult
+        ? '指定 IP 查询仅评估基础 IP 纯净度；AI 平台检测需使用本机出口实测。'
+        : '指定 IP 查询仅评估基础 IP 纯净度与网络属性，不含本机分流实测。'
       : focusedAi
         ? focusedAi.disclaimer
-        : `AI 平台标签${PLATFORM_DISCLAIMER}。`;
+        : hasAnyPlatformResult
+          ? `AI 平台标签${PLATFORM_DISCLAIMER}。`
+          : '基于公开信誉库与本机多站出口/网络环境实测，仅供风控参考。';
 
   const height = focusedAi ? 356 : 276;
 
@@ -733,7 +750,10 @@ export function generateStructuredSummary(
     location: formatLocation(state),
     neighborSummary: sanitize(report?.neighbor.summary ?? '暂无数据'),
     headline: sanitize(state.headline),
-    pendingDimensions: getPendingDimensions(state),
+    pendingDimensions: getPendingDimensions(state, {
+      includeAiPlatforms:
+        Boolean(options.focusPlatform) || Object.values(state.platforms).some((v) => v !== null),
+    }),
     platforms,
     environment: state.environment?.data
       ? {

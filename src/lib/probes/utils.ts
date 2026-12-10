@@ -240,7 +240,18 @@ const MULTI_PART_PUBLIC_SUFFIXES = new Set([
   'co.th',
 ]);
 
-const IP_FRAGMENT_LABEL_RE = /^(?:[a-z]{0,6}-)?\d{1,3}(?:[-.]\d{1,3}){2,3}$/i;
+const IP_FRAGMENT_LABEL_RE =
+  /^(?:[a-z]{0,8}[-_.]?)?\d{1,3}(?:[-_.x]\d{1,3}){2,3}(?:[-_.][a-z]{0,8})?$/i;
+const DECIMAL_IP_LABEL_RE = /^(?:[a-z]{0,8}[-_]?)?\d{8,10}(?:[-_]?[a-z]{0,8})?$/i;
+const IPV6_FRAGMENT_LABEL_RE = /(?:^|[-_])[0-9a-f]{1,4}(?:--?[0-9a-f]{0,4}){3,}(?:$|[-_])/i;
+
+function isIpFragmentLabel(label: string): boolean {
+  return (
+    IP_FRAGMENT_LABEL_RE.test(label) ||
+    DECIMAL_IP_LABEL_RE.test(label) ||
+    IPV6_FRAGMENT_LABEL_RE.test(label)
+  );
+}
 
 /**
  * 脱敏 PTR 反向解析主机名：隐藏左侧携带 IP 片段的主机标签，仅保留可注册父域后缀，
@@ -267,7 +278,8 @@ export function maskPtrHostname(hostname: string, maskIp: boolean): string {
       MULTI_PART_PUBLIC_SUFFIXES.has(joinedLower) ||
       joinedLower === 'in-addr.arpa' ||
       joinedLower === 'ip6.arpa' ||
-      /^\d+$/.test(labels[1])
+      /^\d+$/.test(labels[1]) ||
+      isIpFragmentLabel(labels[1])
     ) {
       return '***';
     }
@@ -284,17 +296,41 @@ export function maskPtrHostname(hostname: string, maskIp: boolean): string {
       return `***.${last2Lower}`;
     }
     const registrableLabel = labels[labels.length - 3];
-    if (IP_FRAGMENT_LABEL_RE.test(registrableLabel)) {
+    if (isIpFragmentLabel(registrableLabel)) {
       return `***.${last2Lower}`;
     }
     return `***.${labels.slice(-3).join('.')}`;
   }
 
   const registrableLabel = labels[labels.length - 2];
-  if (IP_FRAGMENT_LABEL_RE.test(registrableLabel)) {
+  if (isIpFragmentLabel(registrableLabel)) {
     return `***.${labels[labels.length - 1]}`;
   }
   return `***.${labels.slice(-2).join('.')}`;
+}
+
+/**
+ * 对 PTR 主机名模板做与 formatDisplayPtr 同等严格的 IP 打码脱敏：
+ * 开启隐藏 IP 时隐藏所有左侧主机模板标签并抹除十进制 / 分隔 IPv4 / IPv6 片段，
+ * 避免通过模板残留字符或子域定位还原真实 IP。
+ */
+export function maskPtrTemplate(template: string | null | undefined, maskIp: boolean): string {
+  const trimmed = template?.trim() ?? '';
+  if (!trimmed) return '';
+  if (!maskIp) return trimmed;
+
+  if (!/\s/.test(trimmed)) {
+    const maskedHost = maskPtrHostname(trimmed, true);
+    const scrubbed = maskedHost
+      .replace(/\b(?:\d{1,3}[-_.]){3}\d{1,3}\b/g, '***')
+      .replace(/\b\d{8,10}\b/g, '***');
+    return sanitizeIpsInText(scrubbed);
+  }
+
+  const scrubbed = trimmed
+    .replace(/\b(?:\d{1,3}[-_.]){3}\d{1,3}\b/g, '***.***.***.***')
+    .replace(/\b\d{8,10}\b/g, '***');
+  return sanitizeIpsInText(scrubbed);
 }
 
 /**

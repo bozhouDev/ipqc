@@ -21,6 +21,7 @@ import GuideBackboneTwitterImage from '@/app/guides/fake-residential-backbone-ip
 import HomeOgImage from '@/app/opengraph-image';
 import HomeTwitterImage from '@/app/twitter-image';
 import { metadata as aboutMetadata } from '@/app/about/page';
+import HomePage, { generateMetadata as generateHomeMetadata } from '@/app/page';
 import ChangelogPage, { metadata as changelogMetadata } from '@/app/changelog/page';
 import { generateMetadata as generateCorrectionsMetadata } from '@/app/corrections/page';
 import { metadata as methodologyMetadata } from '@/app/methodology/page';
@@ -89,7 +90,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
 
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
-      expect(entry.lastModified).toBe('2026-12-09');
+      expect(entry.lastModified).toBe('2026-12-10');
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
       expect(entry.url).not.toContain('?ip=');
@@ -284,7 +285,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(faqHtml).toContain('支持完整 IPv4 与 IPv6。');
   });
 
-  it('SITE_ENTITY_GRAPH, SiteFooter and ChangelogPage satisfy P1 Part A schema/semantics rules', () => {
+  it('SITE_ENTITY_GRAPH, SiteFooter and ChangelogPage satisfy P1 Part A schema/semantics rules', async () => {
     expect(SITE_ORGANIZATION_NODE['@id']).toBe('https://ipqc.cc/#organization');
     expect(SITE_ORGANIZATION_NODE.sameAs).toEqual(['https://github.com/bozhouDev/ipqc-cli']);
     expect(SITE_WEBSITE_NODE['@id']).toBe('https://ipqc.cc/#website');
@@ -295,13 +296,49 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     const methodologyLinks = footerHtml.match(/href="\/methodology"/g) ?? [];
     expect(methodologyLinks).toHaveLength(1);
     expect(footerHtml).toContain('https://db-ip.com');
+    expect(footerHtml).toContain('https://www.routeviews.org/');
+    expect(footerHtml).toContain('https://ris.ripe.net/');
     expect(footerHtml).toContain('CC BY 4.0');
+
+    const homeMeta = await generateHomeMetadata({ searchParams: Promise.resolve({}) });
+    const homeTitle =
+      typeof homeMeta.title === 'object' && homeMeta.title && 'absolute' in homeMeta.title
+        ? homeMeta.title.absolute
+        : homeMeta.title;
+    expect(homeTitle).toBe('IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC');
+    expect(homeMeta.description).toContain('WebRTC/DNS 泄露与多站分流风险');
+    expect(homeMeta.description).not.toContain('AI 平台风险');
+
+    const homeSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'page.tsx'),
+      'utf8',
+    );
+    expect(homeSrc).toContain('heading="IP 纯净度检测"');
+    expect(homeSrc).not.toContain('AI 平台风控按中性不扣分');
+    expect(homeSrc).not.toContain('与多平台分流状态');
+    expect(typeof HomePage).toBe('function');
+
+    const workbenchSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'inspector', 'InspectionWorkbench.tsx'),
+      'utf8',
+    );
+    expect(workbenchSrc).toContain('id="dedicated-ai-links"');
+    expect(workbenchSrc).toContain('专项检测');
+
+    const methodologySrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'methodology', 'page.tsx'),
+      'utf8',
+    );
+    expect(methodologySrc).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(methodologySrc).not.toMatch(/能用|保证不封|保活/);
 
     const changelogSrc = fs.readFileSync(
       path.join(process.cwd(), 'src', 'app', 'changelog', 'page.tsx'),
       'utf8',
     );
     expect(changelogSrc).toContain('<h2 className="m-0 flex items-center gap-2.5 text-[14px] font-bold">');
+    expect(changelogSrc).toContain('2026-12-10');
+    expect(changelogSrc).not.toMatch(/v1\.\d|ai-v\d/i);
     expect(typeof ChangelogPage).toBe('function');
   });
 
@@ -320,6 +357,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).not.toContain('能用');
     expect(llms).not.toContain('保证不封');
     expect(llms).not.toContain('保活');
+    expect(llms).not.toContain('及三大 AI 平台网络状态');
     expect(llms).not.toMatch(/v1\.\d|ai-v\d/i);
 
     // 确认旧流程位图已删除，而历史 /og/og-*.png 保留在磁盘上避免已有外链预览失效

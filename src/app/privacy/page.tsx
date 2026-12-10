@@ -73,7 +73,7 @@ const PRIVACY_JSON_LD: Record<string, unknown> = {
       description: PAGE_DESCRIPTION,
       url: 'https://ipqc.cc/privacy',
       inLanguage: 'zh-CN',
-      dateModified: '2026-12-09',
+      dateModified: '2026-12-10',
       breadcrumb: {
         '@id': 'https://ipqc.cc/privacy#breadcrumb',
       },
@@ -114,7 +114,7 @@ export default function PrivacyPage() {
           隐私政策
         </h1>
         <p className="font-mono-qc m-0 mt-1.5 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-          生效与更新日期：2026-12-09 · 适用站点：ipqc.cc
+          生效与更新日期：2026-12-10 · 适用站点：ipqc.cc
         </p>
 
         <div className="mt-6 space-y-5 text-[13.5px] leading-[1.78]" style={{ color: 'var(--ink-secondary)' }}>
@@ -134,7 +134,7 @@ export default function PrivacyPage() {
             </h2>
             <ul className="m-0 list-disc space-y-1.5 pl-5">
               <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>公网 IP 查询缓存</strong>：为加快查询速度并减少对上游公开源的重复请求，服务端会按网段（IPv4 /24、IPv6 /48）缓存归属地与 ASN 静态属性，按单 IP 短期缓存（24–72 小时）风险核验结果，不将其与任何个人身份或浏览器会话绑定。
+                <strong style={{ color: 'var(--ink-primary)' }}>公网 IP 与邻段统计缓存</strong>：为加快查询速度并减少对上游公开源的重复请求，服务端会按网段（IPv4 /24、IPv6 /48）缓存归属地与 ASN 静态属性，按单 IP 短期缓存（24–72 小时）风险核验结果；按需触发同网段 PTR 模板一致性采样（<code className="font-mono-qc">/api/ip/neighbors</code>）时，服务端仅统计并短期缓存聚合计数（抽样总数、有反向解析数、同模板命中数），绝不返回或保存邻居主机名，也不将其与任何个人身份或浏览器会话绑定。
               </li>
               <li>
                 <strong style={{ color: 'var(--ink-primary)' }}>网页 vs 终端联动令牌</strong>：你主动生成联动命令时，临时令牌与对应两端出口 IP 仅短暂保留 2 分钟，过期后自动失效清理。
@@ -150,8 +150,8 @@ export default function PrivacyPage() {
               3. 第三方探测端点说明
             </h2>
             <p className="m-0">
-              为了如实测出不同目标站看到的出口 IP 与接口状态，你的浏览器会直接向部分公开第三方域名发起只读探测请求（例如{' '}
-              <code className="font-mono-qc">api4.ipify.org</code>、<code className="font-mono-qc">claude.ai/cdn-cgi/trace</code>、<code className="font-mono-qc">chatgpt.com/cdn-cgi/trace</code>、<code className="font-mono-qc">api.anthropic.com</code>、<code className="font-mono-qc">api.openai.com</code>、公共 STUN 服务器及公共 DNS 解析器回显接口）。这些请求直接由你的浏览器发出，受相应第三方服务自身的隐私政策约束。
+              为了如实测出不同目标站看到的出口 IP 与连通状态，你的浏览器会在不同页面向对应公开第三方只读端点发起探测：首页通用检测向全品类公开站点（社交、跨境电商、自由职业、加密金融、办公教育与开发云服务，例如{' '}
+              <code className="font-mono-qc">api64.ipify.org</code>、<code className="font-mono-qc">x.com/cdn-cgi/trace</code>、<code className="font-mono-qc">www.shopify.com/cdn-cgi/trace</code>、<code className="font-mono-qc">gitlab.com/cdn-cgi/trace</code> 等）及大平台公开静态资源发起只读请求，并在用户主动点开「网段登记（注册局）」折叠区块时由浏览器直接向对应 RIR 官方 RDAP（<code className="font-mono-qc">rdap.arin.net</code>、<code className="font-mono-qc">rdap.db.ripe.net</code>、<code className="font-mono-qc">rdap.apnic.net</code>、<code className="font-mono-qc">rdap.lacnic.net</code> / <code className="font-mono-qc">rdap.registro.br</code>、<code className="font-mono-qc">rdap.afrinic.net</code>）发起一次不缓存、不落盘的只读查询；Claude / ChatGPT / Gemini 专页还会按需向各自平台接口端点探测；同时包含公共 STUN 与公共 DNS 解析器回显接口。以上请求均直接由你的浏览器发出，不经本站记录个人身份，受对应第三方公开服务自身隐私条款约束。
             </p>
           </section>
 

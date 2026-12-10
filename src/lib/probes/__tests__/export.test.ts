@@ -3,8 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { CorrectionForm } from '@/components/corrections/CorrectionForm';
 import { UiProvider } from '@/components/layout/ToastProvider';
+import { DetailsSection } from '@/components/inspector/DetailsSection';
+import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
 import { resolveShareCardScore } from '@/components/ui/ExportActions';
-import { getIpTypeTone } from '@/components/ui/theme-tokens';
+import { getIpTypeTone, maskPtrTemplate as maskPtrTemplateToken } from '@/components/ui/theme-tokens';
 import { VerdictHeadline } from '@/components/ui/VerdictHeadline';
 import { PLATFORM_DISCLAIMER, type FullScanState } from '@/types/ipqc';
 import {
@@ -17,7 +19,7 @@ import {
   maskIpAddress,
   renderExportCardDataUrl,
 } from '../export';
-import { formatDisplayPtr, maskPtrHostname } from '../utils';
+import { formatDisplayPtr, maskPtrHostname, maskPtrTemplate } from '../utils';
 import { AI_RISK_DISCLAIMER } from '@/lib/scoring';
 
 function makeSampleState(overrides: Partial<FullScanState> = {}): FullScanState {
@@ -750,5 +752,106 @@ describe('export', () => {
     expect(formHtml).not.toContain('骨干网 · 非家宽');
     expect(formHtml).toContain('value="isp_unverified"');
     expect(formHtml).toContain('实际应为：运营商网络 · 未确认家宽');
+  });
+
+  it('masks PTR templates strictly against decimal/separated IP leaks and omits AI sections in homepage export & widgets', () => {
+    expect(maskPtrTemplateToken).toBe(maskPtrTemplate);
+    expect(maskPtrTemplate('c-{oct1}-{oct2}-{oct3}-{oct4}.hsd1.ca.comcast.net', false)).toBe(
+      'c-{oct1}-{oct2}-{oct3}-{oct4}.hsd1.ca.comcast.net',
+    );
+    expect(maskPtrTemplate('c-{oct1}-{oct2}-{oct3}-{oct4}.hsd1.ca.comcast.net', true)).toBe(
+      '***.comcast.net',
+    );
+    expect(maskPtrTemplate('foo.73_158_20_5.co.uk', true)).toBe('***.co.uk');
+    expect(maskPtrTemplate('foo.3325256746.com', true)).toBe('***.com');
+    expect(maskPtrTemplate('host.198-51-100-42', true)).toBe('***');
+
+    const homeState = makeSampleState({
+      platforms: { claude: null, chatgpt: null, gemini: null },
+      aiAssessments: {},
+      platformStability: {},
+    });
+    expect(getPendingDimensions({ ...homeState, phase: 'probing' }, { includeAiPlatforms: false })).not.toContain(
+      'Claude 接口探测',
+    );
+
+    const homeMd = generateMarkdownCard(homeState);
+    expect(homeMd).not.toContain('AI 平台');
+    expect(homeMd).not.toContain(PLATFORM_DISCLAIMER);
+    expect(homeMd).toContain('多站出口');
+
+    const homeSvg = decodeURIComponent(renderExportCardDataUrl(homeState));
+    expect(homeSvg).not.toContain('AI 平台');
+    expect(homeSvg).not.toContain(PLATFORM_DISCLAIMER);
+
+    const cliHtml = renderToStaticMarkup(
+      React.createElement(UiProvider, null, React.createElement(CliLinkageWidget, { autoStart: false })),
+    );
+    expect(cliHtml).not.toContain('https://api.anthropic.com/v1/models');
+
+    const base = makeSampleState();
+    const richDetailsState = makeSampleState({
+      mode: 'lookup',
+      ipReport: {
+        ...base.ipReport!,
+        ip: '73.158.20.5',
+        ptr: {
+          status: 'found',
+          hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+          forwardConfirmed: true,
+          ownershipVerified: true,
+          template: 'c-{oct1}-{oct2}-{oct3}-{oct4}.hsd1.ca.comcast.net',
+          keywordHits: { hosting: [], access: ['hsd'], staticBusiness: [] },
+        },
+        asnScale: {
+          ipv4Announced: 4128768,
+          allocatedDate: '1997-02-14',
+          isTier1: false,
+        },
+        dnsblStats: {
+          applicable: 9,
+          succeeded: 9,
+          listed: 1,
+          failed: 0,
+        },
+        dnsblResults: [
+          {
+            zoneId: 'dronebl',
+            name: 'DroneBL',
+            category: 'attack',
+            status: 'listed',
+            codes: ['17'],
+            meaning: '检测到开放/自动扫描代理风险',
+          },
+        ],
+        bgpAdjacency: {
+          scope: 'origin_asn',
+          collectors: ['route-views2', 'rrc00'],
+          snapshotDate: '2026-12-10',
+          neighbors: [{ asn: 174, name: 'Cogent', observedPaths: 42, tier1: true }],
+          secondHop: [{ asn: 3356, via: 174 }],
+        },
+      },
+    });
+    const detailsHtml = renderToStaticMarkup(
+      React.createElement(
+        UiProvider,
+        null,
+        React.createElement(DetailsSection, {
+          scanState: richDetailsState,
+          maskIp: true,
+          initialMounted: true,
+        }),
+      ),
+    );
+    expect(detailsHtml).toContain('适用 9 家 · 成功 9 家 · 列入 1 家 · 失败 0 家');
+    expect(detailsHtml).toContain('DroneBL');
+    expect(detailsHtml).toContain('4,128,768');
+    expect(detailsHtml).toContain('RIR 登记的分配日期');
+    expect(detailsHtml).toContain('统计对象：源 ASN 聚合观测路由数');
+    expect(detailsHtml).toContain('***.comcast.net');
+    expect(detailsHtml).not.toContain('hsd1.ca');
+    expect(detailsHtml).toContain('id="registry"');
+    expect(detailsHtml).not.toContain('AI 平台实测');
   });
 });

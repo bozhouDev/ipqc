@@ -45,7 +45,7 @@ export async function generateMetadata({
       absolute: 'IP 纯净度检测与查询 - IP 风险、家宽机房与分流测试 | IPQC',
     },
     description:
-      '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与 AI 平台风险。',
+      '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与多站分流风险。',
     keywords: [
       'ip纯净度',
       'ip纯净度检测',
@@ -84,8 +84,8 @@ const HOME_FAQS: FaqEntry[] = [
     a: '打开 ipqc.cc 首页即可自动完成当前出口的 IP纯净度查询，也可在上方搜索框输入任意 IPv4/IPv6 地址发起指定 IP检测。单靠一家黑名单或只看是否机房极易误判：有些新开云主机自身无滥用，同 /24 网段却聚集了大量扫描节点；也有动态住宅段被个别邮件反垃圾列表误伤。IPQC 结合 stamparm/ipsum、bitwire、Spamhaus DROP 与同网段邻居污染计算，并设立豁免规则，所有扣分均可逐笔核对来源。',
   },
   {
-    q: '显示「地区可访问」就代表账号绝对安全、不会触发风控吗？',
-    a: '不代表。全站所有平台状态严格限定在当前网络出口与浏览器环境层面，只反映可观测的连通与地区信号；账号注册方式、历史记录、手机号或身份验证、支付卡发卡行与后续使用行为均不在网络检测范围内，任何 IP 检测工具都不可能提供不封号保证。',
+    q: '高分且多站分流一致，就代表在所有服务里都不会触发风控吗？',
+    a: '不代表。IP 纯净度与多站分流结果仅反映当前网络出口在公开黑名单、网段邻接与多站点通道层面的客观信号；账号历史记录、身份核验、支付风控与业务行为特征均不在网络检测范围内，任何 IP 检测工具都不可能提供绝对无风控承诺。',
   },
   {
     q: '为什么 IP 纯净度高达 85 分，还是容易触发人机验证？',
@@ -113,7 +113,7 @@ const HOME_FAQS: FaqEntry[] = [
   },
   {
     q: '为什么网络类型会显示「运营商网络 · 未确认家宽」？',
-    a: '当目标 IP 所属的 ASN 登记为运营商（ISP），但暂时缺少可确认家庭宽带接入的实证（既不在已核实的住宅白名单内，ipverse 角色也未标注 access_provider，且未查到经过正向 A/AAAA 回验的运营商住宅 PTR 域名）时，IPQC 会保守标记为「运营商网络 · 未确认家宽」（纯净度扣 4 分，AI 平台风控按中性不扣分，并保留单家邮件策略类 DNSBL 豁免）而不贸然猜成家宽。这只说明缺少家庭接入证据，并不代表该 IP 存在滥用或违规记录。',
+    a: '当目标 IP 所属的 ASN 登记为运营商（ISP），但暂时缺少可确认家庭宽带接入的实证（既不在已核实的住宅白名单内，ipverse 角色也未标注 access_provider，且未查到经过正向 A/AAAA 回验的运营商住宅 PTR 域名）时，IPQC 会保守标记为「运营商网络 · 未确认家宽」（纯净度扣 4 分，并保留单家邮件策略类 DNSBL 豁免）而不贸然猜成家宽。这只说明缺少家庭接入证据，并不代表该 IP 存在滥用或违规记录。',
   },
 ];
 
@@ -125,7 +125,7 @@ const HOME_JSON_LD: Record<string, unknown> = {
       '@id': 'https://ipqc.cc/#app',
       name: 'IPQC IP 纯净度检测工具',
       description:
-        '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与 AI 平台风险。',
+        '打开即测的 IP 纯净度检测与查询工具：全透明公开评分算法，免登录免验证，一键查清出口 IP 纯净度、家宽或机房、原生或广播、WebRTC/DNS 泄露与多站分流风险。',
       url: 'https://ipqc.cc/',
       applicationCategory: 'UtilitiesApplication',
       operatingSystem: 'Web',
@@ -171,7 +171,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
 
       <InspectionWorkbench
         heading="IP 纯净度检测"
-        subheading="IP 纯净度查询与测试：算法公开 · 免登录 · 一眼查清出口 IP 信誉、家宽机房、原生/广播与多平台分流状态"
+        subheading="IP 纯净度查询与测试：算法公开 · 免登录 · 一眼查清出口 IP 信誉、家宽机房、原生/广播与多站分流状态"
         initialLookupIp={lookupIp}
         showSearchBar
       />

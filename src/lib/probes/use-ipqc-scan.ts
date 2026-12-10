@@ -104,7 +104,9 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
 
   const startSelfScan = useCallback(async (opts?: ScanRunOptions) => {
     const orch = orchestratorRef.current!;
-    const result = await orch.startSelfScan(opts ?? scanOptionsRef.current);
+    const mergedOpts =
+      scanOptionsRef.current || opts ? { ...scanOptionsRef.current, ...opts } : undefined;
+    const result = await orch.startSelfScan(mergedOpts);
     refreshHistoryFromStorage();
     return result;
   }, [refreshHistoryFromStorage]);
@@ -116,7 +118,9 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
 
   const rescan = useCallback(async (opts?: ScanRunOptions) => {
     const orch = orchestratorRef.current!;
-    const result = await orch.rescan(opts ?? scanOptionsRef.current);
+    const mergedOpts =
+      scanOptionsRef.current || opts ? { ...scanOptionsRef.current, ...opts } : undefined;
+    const result = await orch.rescan(mergedOpts);
     refreshHistoryFromStorage();
     return result;
   }, [refreshHistoryFromStorage]);

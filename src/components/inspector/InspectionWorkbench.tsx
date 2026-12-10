@@ -135,9 +135,18 @@ export function InspectionWorkbench({
   const { openHistory, bumpHistory, showToast } = useUi();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  const scanOptions = useMemo(
+    () =>
+      focusPlatform
+        ? { skipAi: false, egressProfile: 'ai' as const }
+        : { skipAi: true, egressProfile: 'home' as const },
+    [focusPlatform],
+  );
+
   const { state, history, revisitMetrics, startSelfScan, lookupIp, rescan } = useIpqcScan({
     initialLookupIp,
     autoStart: true,
+    scanOptions,
   });
 
   const analyticsPage = resolveAnalyticsPage(pathname);
@@ -228,9 +237,11 @@ export function InspectionWorkbench({
     const completedMs = state.completedAt ? Date.parse(state.completedAt) : Date.now();
     const elapsed =
       Number.isNaN(startedMs) || Number.isNaN(completedMs) ? -1 : completedMs - startedMs;
-    const hasUnavailable = (['claude', 'chatgpt', 'gemini'] as const).some(
-      (id) => state.platforms[id]?.status === 'unavailable',
-    );
+    const hasUnavailable = focusPlatform
+      ? (['claude', 'chatgpt', 'gemini'] as const).some(
+          (id) => state.platforms[id]?.status === 'unavailable',
+        )
+      : undefined;
     trackEvent(
       'scan_completed',
       {
@@ -241,7 +252,7 @@ export function InspectionWorkbench({
         ip_type_reason: report.ipTypeReasonCode ?? 'unknown',
         ptr_status: report.ptr?.status ?? 'not_queried',
         has_split_egress: Boolean(state.egress?.data?.splitRoutingDetected),
-        has_unavailable: hasUnavailable,
+        ...(hasUnavailable !== undefined ? { has_unavailable: hasUnavailable } : {}),
         latency_bucket: bucketScanLatencyMs(elapsed),
         revisit_bucket: bucketRevisitDays(revisitMetrics.days_since_last),
       },
@@ -257,6 +268,7 @@ export function InspectionWorkbench({
     report,
     revisitMetrics.days_since_last,
     analyticsPage,
+    focusPlatform,
   ]);
 
   useEffect(() => {
@@ -350,15 +362,13 @@ export function InspectionWorkbench({
       ];
     }
 
-    const platformsDone = Boolean(
-      report && state.platforms.claude && state.platforms.chatgpt && state.platforms.gemini,
-    );
-    return [
+    const egressDone = Boolean(state.egress && state.egress.status !== 'running');
+    const baseSteps: ProbeChannelStep[] = [
       { id: 'ip', label: '出口 IP', state: report ? 'done' : 'active' },
       {
         id: 'egress',
         label: '多站分流',
-        state: state.egress ? 'done' : report ? 'active' : 'queued',
+        state: egressDone ? 'done' : report || state.egress ? 'active' : 'queued',
       },
       {
         id: 'webrtc',
@@ -370,13 +380,19 @@ export function InspectionWorkbench({
         label: 'DNS 解析',
         state: state.dns ? 'done' : report ? 'active' : 'queued',
       },
-      {
+    ];
+    if (focusPlatform) {
+      const platformsDone = Boolean(
+        report && state.platforms.claude && state.platforms.chatgpt && state.platforms.gemini,
+      );
+      baseSteps.push({
         id: 'ai',
         label: 'AI 平台',
         state: platformsDone ? 'done' : report ? 'active' : 'queued',
-      },
-    ];
-  }, [isLookup, report, state.egress, state.webrtc, state.dns, state.platforms]);
+      });
+    }
+    return baseSteps;
+  }, [isLookup, focusPlatform, report, state.egress, state.webrtc, state.dns, state.platforms]);
 
   // Safe transitional headline: NEVER claim "未见明显异常" before scan completes!
   const effectiveHeadline = useMemo(() => {
@@ -384,14 +400,21 @@ export function InspectionWorkbench({
     if (isScanning) {
       const raw = (state.headline || '').trim();
       if (raw && !/未见明显异常|无需特别处理/.test(raw)) {
-        return raw;
+        return !focusPlatform
+          ? raw
+              .replace(/网络通道与平台连通性/g, '多站分流与本地网络通道')
+              .replace(/与平台连通性/g, '及其他网络通道')
+          : raw;
       }
+      const tail = focusPlatform
+        ? '网络通道与平台连通性'
+        : '多站分流与本地网络通道';
       return report.score.insufficientEvidence
-        ? '已识别公网出口，正在核验其余网络通道与平台连通性…'
-        : `该地址属于${report.ipTypeLabel}（纯净度 ${report.score.value ?? '—'} 分 · ${report.score.label}）；正在核验网络通道与平台连通性…`;
+        ? `已识别公网出口，正在核验其余${focusPlatform ? tail : '网络通道'}…`
+        : `该地址属于${report.ipTypeLabel}（纯净度 ${report.score.value ?? '—'} 分 · ${report.score.label}）；正在核验${tail}…`;
     }
     return state.headline;
-  }, [report, isScanning, state.headline]);
+  }, [report, isScanning, state.headline, focusPlatform]);
 
   // Humanized, unified core facts table (left column — ONLY populated once real IP report is ready)
   const facts = useMemo(() => {
@@ -518,20 +541,36 @@ export function InspectionWorkbench({
       };
     }
     if (isLookup) {
-      return { text: '正在核对归属地与平台网络层…', tone: 'neutral' as Tone };
+      return {
+        text: focusPlatform ? '正在核对归属地与平台网络层…' : '正在核对归属地与网络风险库…',
+        tone: 'neutral' as Tone,
+      };
     }
     const pending: string[] = [];
-    if (!state.egress) pending.push('多站分流');
+    if (!state.egress || state.egress.status === 'running') pending.push('多站分流');
     if (!state.webrtc) pending.push('WebRTC');
     if (!state.dns) pending.push('DNS');
-    if (!state.platforms.claude || !state.platforms.chatgpt || !state.platforms.gemini) {
+    if (
+      focusPlatform &&
+      (!state.platforms.claude || !state.platforms.chatgpt || !state.platforms.gemini)
+    ) {
       pending.push('AI 平台');
     }
     return {
       text: pending.length > 0 ? `正在核验 ${pending.join(' · ')}…` : '正在收口整理结论…',
       tone: 'neutral' as Tone,
     };
-  }, [state.phase, state.error, state.egress, state.webrtc, state.dns, state.platforms, report, isLookup]);
+  }, [
+    state.phase,
+    state.error,
+    state.egress,
+    state.webrtc,
+    state.dns,
+    state.platforms,
+    report,
+    isLookup,
+    focusPlatform,
+  ]);
 
   const scrollToScoreLedger = useCallback(() => {
     setDetailsExpanded(true);
@@ -584,12 +623,12 @@ export function InspectionWorkbench({
       router.push(pathname, { scroll: false });
     }
     trackEvent('retest_click', { page: analyticsPage, mode: 'back_to_self' });
-    void startSelfScan();
+    void startSelfScan(scanOptions);
   };
 
   const handleRetest = () => {
     trackEvent('retest_click', { page: analyticsPage, mode: state.mode });
-    void rescan({ refresh: true });
+    void rescan({ ...scanOptions, refresh: true });
     showToast('已重新发起检测', 'info');
   };
 
@@ -991,7 +1030,9 @@ export function InspectionWorkbench({
 
                 {isLookup ? (
                   <p className="m-0 mt-1 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                    仅评估目标 IP 的基础网络与信誉属性，不含本机环境与 AI 平台实测
+                    {focusPlatform
+                      ? '仅评估目标 IP 的基础网络与信誉属性，不含本机环境与 AI 平台实测'
+                      : '仅评估目标 IP 的基础网络与信誉属性，不含本机环境与多站分流实测'}
                   </p>
                 ) : null}
               </div>
@@ -1394,52 +1435,84 @@ export function InspectionWorkbench({
                         </div>
                       </div>
 
-                      <div className="my-4" id="ai-row">
-                        <div className="mb-2.5 flex items-center justify-between gap-2">
-                          <span
-                            className="inline-flex items-center gap-1.5 text-[14px] font-semibold"
-                            style={{ color: 'var(--ink-secondary)' }}
-                          >
-                            <span>AI 平台</span>
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          {SSR_PLATFORM_LINKS.map((card) => (
-                            <Link
-                              key={card.id}
-                              href={
-                                initialLookupIp
-                                  ? `${card.href}?ip=${encodeURIComponent(initialLookupIp)}`
-                                  : card.href
-                              }
-                              className="lift-hover group relative flex flex-col gap-1.5 rounded-xl border px-3.5 py-3"
-                              style={{
-                                borderColor: 'var(--border-default)',
-                                background: 'var(--bg-elevated)',
-                              }}
+                      {focusPlatform ? (
+                        <div className="my-4" id="ai-row">
+                          <div className="mb-2.5 flex items-center justify-between gap-2">
+                            <span
+                              className="inline-flex items-center gap-1.5 text-[14px] font-semibold"
+                              style={{ color: 'var(--ink-secondary)' }}
                             >
-                              <div className="flex items-center justify-between gap-1.5">
-                                <span
-                                  className="text-[15px] font-semibold"
-                                  style={{ color: 'var(--ink-primary)' }}
-                                >
-                                  {card.name}
-                                </span>
-                                <span
+                              <span>AI 平台</span>
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            {SSR_PLATFORM_LINKS.map((card) => (
+                              <Link
+                                key={card.id}
+                                href={
+                                  initialLookupIp
+                                    ? `${card.href}?ip=${encodeURIComponent(initialLookupIp)}`
+                                    : card.href
+                                }
+                                className="lift-hover group relative flex flex-col gap-1.5 rounded-xl border px-3.5 py-3"
+                                style={{
+                                  borderColor: 'var(--border-default)',
+                                  background: 'var(--bg-elevated)',
+                                }}
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span
+                                    className="text-[15px] font-semibold"
+                                    style={{ color: 'var(--ink-primary)' }}
+                                  >
+                                    {card.name}
+                                  </span>
+                                  <span
+                                    aria-hidden="true"
+                                    data-nosnippet
+                                    className="skeleton-shimmer h-[22px] w-14 rounded-full"
+                                  />
+                                </div>
+                                <div
                                   aria-hidden="true"
                                   data-nosnippet
-                                  className="skeleton-shimmer h-[22px] w-14 rounded-full"
+                                  className="skeleton-shimmer h-[19px] w-32 rounded"
                                 />
-                              </div>
-                              <div
-                                aria-hidden="true"
-                                data-nosnippet
-                                className="skeleton-shimmer h-[19px] w-32 rounded"
-                              />
-                            </Link>
-                          ))}
+                              </Link>
+                            ))}
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <nav
+                          aria-label="专项检测"
+                          id="dedicated-ai-links"
+                          className="my-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[12.5px]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-elevated)',
+                          }}
+                        >
+                          <span className="font-semibold" style={{ color: 'var(--ink-secondary)' }}>
+                            专项检测
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {SSR_PLATFORM_LINKS.map((card) => (
+                              <Link
+                                key={card.id}
+                                href={card.href}
+                                className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                                style={{
+                                  borderColor: 'var(--border-default)',
+                                  background: 'var(--bg-paper)',
+                                  color: 'var(--ink-primary)',
+                                }}
+                              >
+                                {card.name}
+                              </Link>
+                            ))}
+                          </div>
+                        </nav>
+                      )}
 
                       <div
                         data-seo-protect="ipqc-export-actions"
@@ -1585,15 +1658,55 @@ export function InspectionWorkbench({
                         />
                       </div>
 
-                      <PlatformStatusRow
-                        platforms={state.platforms}
-                        isLoading={isScanning}
-                        hasRealIpReport={hasRealIpReport}
-                        isLookupMode={isLookup}
-                        targetIp={state.targetIp}
-                        highlightPlatform={focusPlatform}
-                        onBackToSelf={isLookup ? handleBackToSelf : undefined}
-                      />
+                      {focusPlatform ? (
+                        <PlatformStatusRow
+                          platforms={state.platforms}
+                          isLoading={isScanning}
+                          hasRealIpReport={hasRealIpReport}
+                          isLookupMode={isLookup}
+                          targetIp={state.targetIp}
+                          highlightPlatform={focusPlatform}
+                          onBackToSelf={isLookup ? handleBackToSelf : undefined}
+                        />
+                      ) : (
+                        <nav
+                          aria-label="专项检测"
+                          id="dedicated-ai-links"
+                          className="my-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[12.5px]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-elevated)',
+                          }}
+                        >
+                          <span className="font-semibold" style={{ color: 'var(--ink-secondary)' }}>
+                            专项检测
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {SSR_PLATFORM_LINKS.map((card) => (
+                              <Link
+                                key={card.id}
+                                href={card.href}
+                                onClick={() =>
+                                  trackEvent('ai_nav_click', {
+                                    from: analyticsPage,
+                                    to: card.id,
+                                    source: 'home_dedicated_bar',
+                                    is_lookup: isLookup,
+                                  })
+                                }
+                                className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                                style={{
+                                  borderColor: 'var(--border-default)',
+                                  background: 'var(--bg-paper)',
+                                  color: 'var(--ink-primary)',
+                                }}
+                              >
+                                {card.name}
+                              </Link>
+                            ))}
+                          </div>
+                        </nav>
+                      )}
                     </>
                   )}
 
@@ -1842,7 +1955,7 @@ export function InspectionWorkbench({
               </div>
               <div className="p-4.5">
                 <CliLinkageWidget
-                  platform={focusPlatform ?? 'claude'}
+                  platform={focusPlatform}
                   browserIp={displayIpRaw}
                   browserGeo={geoSummary}
                   browserScore={report?.score.value ?? null}
