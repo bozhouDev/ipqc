@@ -3,7 +3,8 @@
 import { ChevronDown, History, Moon, Star, Sun } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { useUi } from '@/components/layout/ToastProvider';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import { loadHistory } from '@/lib/probes/history';
@@ -62,17 +63,41 @@ export function SiteHeader() {
     };
   }, [aiMenuOpen]);
 
-  const toggleTheme = () => {
+  /**
+   * 切换深浅主题：支持 View Transitions 的浏览器从按钮位置圆形揭幕，
+   * 不支持或用户要求减少动态效果时直接切换
+   */
+  const toggleTheme = (e?: ReactMouseEvent<HTMLButtonElement>) => {
     const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    document.documentElement.dataset.theme = next;
-    document.documentElement.classList.toggle('dark', next === 'dark');
-    try {
-      localStorage.setItem('ipqc-theme', next);
-    } catch {
-      // 忽略无痕模式存储异常
+    const root = document.documentElement;
+    // 真正写主题：React 图标状态 + html 上的 data-theme / .dark + 本地记忆
+    const apply = () => {
+      flushSync(() => setTheme(next));
+      root.dataset.theme = next;
+      root.classList.toggle('dark', next === 'dark');
+      try {
+        localStorage.setItem('ipqc-theme', next);
+      } catch {
+        // 忽略无痕模式存储异常
+      }
+    };
+
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+    if (doc.startViewTransition && !reduced && e) {
+      // 揭幕圆心 = 按钮中心；只在这次切换期间挂类，避免影响别的页面过渡
+      const r = e.currentTarget.getBoundingClientRect();
+      root.style.setProperty('--qc-vx', `${r.left + r.width / 2}px`);
+      root.style.setProperty('--qc-vy', `${r.top + r.height / 2}px`);
+      root.classList.add('qc-theme-reveal');
+      const vt = doc.startViewTransition(apply);
+      vt.finished.finally(() => root.classList.remove('qc-theme-reveal'));
+    } else {
+      apply();
+      showToast(next === 'dark' ? '已切换深色主题' : '已切换浅色主题', 'info');
     }
-    showToast(next === 'dark' ? '已切换深色主题' : '已切换浅色主题', 'info');
   };
 
   const isMoreAiRoute =
@@ -326,7 +351,7 @@ export function SiteHeader() {
 
           <button
             type="button"
-            onClick={toggleTheme}
+            onClick={(e) => toggleTheme(e)}
             aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
             title="切换浅色 / 深色"
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.94] sm:h-8 sm:w-8"

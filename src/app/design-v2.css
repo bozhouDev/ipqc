@@ -43,6 +43,28 @@
 }
 
 /* ==========================================================================
+   主题切换：从按钮位置圆形揭幕（只在切主题时挂 .qc-theme-reveal，
+   不影响路由切换等其它 View Transition）
+   ========================================================================== */
+html.qc-theme-reveal::view-transition-old(root),
+html.qc-theme-reveal::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html.qc-theme-reveal::view-transition-new(root) {
+  animation: qc-reveal 0.65s var(--qc-ease);
+}
+/* 揭幕期间关掉其它过渡：新画面直接是终态，不出现书脊、背景半途渐变 */
+html.qc-theme-reveal *,
+html.qc-theme-reveal body {
+  transition: none !important;
+}
+@keyframes qc-reveal {
+  from { clip-path: circle(0 at var(--qc-vx, 50%) var(--qc-vy, 50%)); }
+  to { clip-path: circle(160vmax at var(--qc-vx, 50%) var(--qc-vy, 50%)); }
+}
+
+/* ==========================================================================
    根容器：容器查询决定桌面 / 手机布局（宽 ≥ 720px 走桌面）
    ========================================================================== */
 .qc-home,
@@ -992,5 +1014,8 @@
   }
   .qc-seg {
     stroke-dashoffset: 0 !important;
+  }
+  html.qc-theme-reveal::view-transition-new(root) {
+    animation: none;
   }
 }
