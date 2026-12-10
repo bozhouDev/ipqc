@@ -132,7 +132,7 @@ export function PurityHome(props: PurityHomeProps) {
             <span>{mounted ? status.text : '正在准备检测…'}</span>
           </span>
         )}
-        {props.searchSlot}
+        {props.searchSlot ? <div className="qc-search">{props.searchSlot}</div> : null}
       </div>
 
       <IdentityCard

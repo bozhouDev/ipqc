@@ -65,19 +65,15 @@ html.qc-theme-reveal body {
 }
 
 /* ==========================================================================
-   根容器：容器查询决定桌面 / 手机布局（宽 ≥ 720px 走桌面）
+   根容器
+   - 不设 container-type：部分浏览器会让容器成为 position: fixed 子元素的包含块，
+     嵌在里面的分享弹窗等会被困住；断点改用视口媒体查询（≥ 768px 走桌面）
+   - 不重置内部 button 的字体颜色：本文件不在 Tailwind 的 cascade layer 里，
+     元素选择器会盖过 slot 里旧组件的 text-[13px] / font-semibold 等工具类
    ========================================================================== */
 .qc-home,
 .qc-scope {
-  container-type: inline-size;
-  font-size: 14px;
-  line-height: 1.55;
   color: var(--ink-primary);
-}
-.qc-home button,
-.qc-scope button {
-  font: inherit;
-  color: inherit;
 }
 .qc-mono {
   font-family: var(--font-code);
@@ -135,6 +131,11 @@ html.qc-theme-reveal body {
 .qc-back:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.qc-search {
+  width: 100%;
+  min-width: 0;
 }
 
 /* ==========================================================================
@@ -303,7 +304,7 @@ html.qc-theme-reveal body {
 .qc-ip {
   min-width: 0;
   font-family: var(--font-code);
-  font-size: clamp(22px, 7.2cqw, 30px);
+  font-size: clamp(22px, 6.6vw, 30px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.1;
@@ -311,7 +312,7 @@ html.qc-theme-reveal body {
 }
 /* IPv6 主出口：字号降一档，允许在冒号处折行 */
 .qc-ip.is-long {
-  font-size: clamp(16px, 4.6cqw, 22px);
+  font-size: clamp(16px, 4.2vw, 22px);
   letter-spacing: -0.01em;
 }
 .qc-mini {
@@ -846,27 +847,28 @@ html.qc-theme-reveal body {
 
 /* ==========================================================================
    入场编排：卡片和面板依次上浮；事实逐条出现、圆点弹出；结论从左擦入
-   （直接挂动画，不依赖 JS 加类，脚本没跑起来时内容也能看到）
+   （直接挂动画，不依赖 JS 加类，脚本没跑起来时内容也能看到；
+     填充模式用 backwards：结束后不残留 transform，里面的 fixed 弹窗才能相对视口定位）
    ========================================================================== */
 .qc-rise {
-  animation: qc-rise 0.55s var(--qc-ease) both;
+  animation: qc-rise 0.55s var(--qc-ease) backwards;
   animation-delay: var(--dl, 0ms);
 }
 .qc-fact.is-in {
-  animation: qc-rise 0.45s var(--qc-ease) both;
+  animation: qc-rise 0.45s var(--qc-ease) backwards;
   animation-delay: calc(var(--i) * 70ms + 650ms);
 }
 .qc-fact.is-in .qc-dot {
-  animation: qc-pop 0.5s var(--qc-ease-spring) both;
+  animation: qc-pop 0.5s var(--qc-ease-spring) backwards;
   animation-delay: calc(var(--i) * 70ms + 800ms);
 }
 .qc-fact.is-in.qc-bad .qc-dot {
   animation:
-    qc-pop 0.5s var(--qc-ease-spring) both calc(var(--i) * 70ms + 800ms),
+    qc-pop 0.5s var(--qc-ease-spring) backwards calc(var(--i) * 70ms + 800ms),
     qc-pulse 1.4s ease-out 1.6s 2;
 }
 .qc-verdict.is-in {
-  animation: qc-wipe 0.8s var(--qc-ease) 0.45s both;
+  animation: qc-wipe 0.8s var(--qc-ease) 0.45s backwards;
 }
 
 @keyframes qc-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -895,14 +897,18 @@ html.qc-theme-reveal body {
 @keyframes qc-nudge { 0%, 100% { transform: none; } 30% { transform: translateX(-3px); } 60% { transform: translateX(3px); } }
 
 /* ==========================================================================
-   桌面布局（容器宽 ≥ 720px）
+   桌面布局（视口 ≥ 768px）
    ========================================================================== */
-@container (min-width: 720px) {
+@media (min-width: 768px) {
   .qc-toolbar {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
+  }
+  .qc-search {
+    width: 370px;
+    flex: none;
   }
   .qc-card {
     grid-template-columns: 230px minmax(0, 1fr);
