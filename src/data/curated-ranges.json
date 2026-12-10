@@ -1,0 +1,13 @@
+[
+  {
+    "target_type": "registrant",
+    "target": "Internet Utilities NA LLC",
+    "list": "leasing_entity",
+    "evidence": "ARIN RDAP registry record for 16.221.0.0/16 (16.221.x block, e.g. 16.221.123.250) shows direct registrant Internet Utilities NA LLC distinct from announcing ISP ASN (RCN/Astound); verified 2026-12-10 via https://rdap.arin.net/registry/ip/16.221.123.250",
+    "license": "ARIN Public RDAP",
+    "reviewer": "bozhou",
+    "added_at": "2026-12-10",
+    "review_due": "2027-06-10",
+    "status": "active"
+  }
+]

@@ -6,12 +6,14 @@ import type {
   DatasetSourceMeta,
 } from '@/types/ipqc';
 import {
+  type Avastel1dIndexV4,
   type BgpAdjacencyIndex,
   CLOUD_KIND_CDN_EDGE,
   CLOUD_KIND_DATACENTER,
   CLOUD_KIND_RELAY,
   CLOUD_KIND_VPN,
   CLOUD_KIND_WARP,
+  decodeAvastel1dIndexV4,
   decodeBgpAdjacencyIndex,
   decodeRangeIndexV4,
   decodeRangeIndexV6Compat,
@@ -20,6 +22,7 @@ import {
   decodeRiskIndexV4,
   DROP_FLAG_BOT_PROXY,
   DROP_FLAG_SPAMHAUS,
+  lookupAvastel1dV4,
   lookupBgpAdjacency,
   lookupNeighbor24V4,
   lookupRangeIndexV4,
@@ -35,7 +38,16 @@ import {
   type RiskIndexV4,
 } from './binary-format';
 import { parseIp, type ParsedIp } from './ip-utils';
+import {
+  buildOwnLibraryRuntimeIndex,
+  lookupOwnLibrary,
+  matchCuratedLeasingEntity,
+  type OwnLibraryRuntimeIndex,
+  type PublicOwnLibraryDerived,
+} from './own-library';
 import { isTier1Asn } from './tier1-asns';
+
+export { matchCuratedLeasingEntity };
 
 export interface CompactAsnMeta {
   /** organization name */
@@ -187,6 +199,9 @@ interface DatasetBundle {
   torV6: Set<string>;
   bgpAdj: BgpAdjacencyIndex | null;
   bgpMeta: BgpAdjacencyMeta | null;
+  avastel1dV4: Avastel1dIndexV4 | null;
+  avastel1dV6: Map<string, string>;
+  ownLibrary: OwnLibraryRuntimeIndex;
 }
 
 /** 公共 Anycast DNS 节点（绝不标记为 WARP 代理出口） */
@@ -339,6 +354,7 @@ export class DatasetStore {
       const cloudV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'cloud-v4.bin'));
       const cloudV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'cloud-v6.bin'));
       const bgpAdjBuf = readBufferStrictIfExists(path.join(resolvedDir, 'bgp-adj.bin'));
+      const avastel1dBuf = readBufferStrictIfExists(path.join(resolvedDir, 'avastel-1d.bin'));
 
       const asnV4 = asnV4Buf ? decodeRangeIndexV4(asnV4Buf) : null;
       const asnV6 = asnV6Buf ? decodeRangeIndexV6Hi(asnV6Buf) : null;
@@ -356,6 +372,7 @@ export class DatasetStore {
       // cloud-v6.bin 支持向后兼容读取旧版 IPQ6 与新版精确 128 位 IPQ6F
       const cloudV6 = cloudV6Buf ? decodeRangeIndexV6Compat(cloudV6Buf) : null;
       const bgpAdj = bgpAdjBuf ? decodeBgpAdjacencyIndex(bgpAdjBuf) : null;
+      const avastel1dV4 = avastel1dBuf ? decodeAvastel1dIndexV4(avastel1dBuf) : null;
 
       const bgpMeta = readJsonStrictIfExists<BgpAdjacencyMeta | null>(
         path.join(resolvedDir, 'bgp-meta.json'),
@@ -408,6 +425,24 @@ export class DatasetStore {
         path.join(resolvedDir, 'tor-v6.json'),
         []
       );
+      const avastel1dV6Raw = readJsonStrictIfExists<Record<string, string>>(
+        path.join(resolvedDir, 'avastel-1d-v6.json'),
+        {}
+      );
+      const avastel1dV6 = new Map<string, string>();
+      if (avastel1dV6Raw && typeof avastel1dV6Raw === 'object' && !Array.isArray(avastel1dV6Raw)) {
+        for (const [rawIp, day] of Object.entries(avastel1dV6Raw)) {
+          if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+            const key = parseIp(rawIp)?.normalized ?? rawIp.trim().toLowerCase();
+            avastel1dV6.set(key, day);
+          }
+        }
+      }
+      const ownLibraryRaw = readJsonStrictIfExists<PublicOwnLibraryDerived | null>(
+        path.join(resolvedDir, 'own-library-public.json'),
+        null
+      );
+      const ownLibrary = buildOwnLibraryRuntimeIndex(ownLibraryRaw);
 
       if (geoV4 && geoV4.count > 0 && geoStrings.length === 0) {
         throw new Error('Reload integrity check failed: geo-strings.json empty');
@@ -439,6 +474,9 @@ export class DatasetStore {
         ),
         bgpAdj,
         bgpMeta,
+        avastel1dV4,
+        avastel1dV6,
+        ownLibrary,
       };
 
       // 全部校验通过，原子替换内存引用并清空失败冷却态
@@ -480,7 +518,10 @@ export class DatasetStore {
     };
   }
 
-  public lookup(ipOrParsed: string | ParsedIp): OfflineLookupResult {
+  public lookup(
+    ipOrParsed: string | ParsedIp,
+    now?: Date | string | number
+  ): OfflineLookupResult {
     const parsed =
       typeof ipOrParsed === 'string' ? parseIp(ipOrParsed) : ipOrParsed;
     const b = this.maybeLoad();
@@ -519,7 +560,9 @@ export class DatasetStore {
         isBotProxy: false,
         inSpamhausDrop: false,
         inBlocklistDe: false,
+        avastel1d: null,
       },
+      ownLibrary: null,
       neighbor24: {
         cidr24: parsed?.cidr24 ?? null,
         flaggedCount: 0,
@@ -624,6 +667,7 @@ export class DatasetStore {
         empty.risk = {
           ...r,
           inSpamhausDrop: false,
+          avastel1d: null,
         };
         const nb = lookupNeighbor24V4(b.riskV4, ipInt);
         empty.neighbor24 = {
@@ -631,6 +675,17 @@ export class DatasetStore {
           flaggedCount: nb.flaggedCount,
           highConfidenceCount: nb.highConfidenceCount,
         };
+      }
+
+      if (b.avastel1dV4) {
+        const lastObserved = lookupAvastel1dV4(b.avastel1dV4, ipInt);
+        if (lastObserved) {
+          empty.risk.avastel1d = {
+            matched: true,
+            source: 'avastel_1d',
+            lastObserved,
+          };
+        }
       }
 
       if (b.dropV4) {
@@ -697,6 +752,24 @@ export class DatasetStore {
       if (cloudVal !== null) {
         empty.cloud = decodeCloudEntry(cloudVal, b.cloudProviders, parsed.normalized);
       }
+
+      if (b.avastel1dV6.size > 0) {
+        const lastObserved =
+          b.avastel1dV6.get(parsed.normalized) ??
+          (parsed.cidr64 ? b.avastel1dV6.get(parsed.cidr64) : undefined);
+        if (lastObserved) {
+          empty.risk.avastel1d = {
+            matched: true,
+            source: 'avastel_1d',
+            lastObserved,
+          };
+        }
+      }
+    }
+
+    const ownHit = lookupOwnLibrary(b.ownLibrary, parsed, empty.asn.asn, now);
+    if (ownHit) {
+      empty.ownLibrary = ownHit;
     }
 
     return empty;

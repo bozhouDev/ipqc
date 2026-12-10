@@ -48,6 +48,13 @@
  *    [counts:         Uint8Array(originCount)]      高 4 位 = nbCount(0..8)，低 4 位 = shCount(0..6)
  *    [shViaIdx:       Uint8Array(shTotal)]          对应 via 在当前 origin neighbors 切片中的下标 (0..7)
  *    [pad to 4B]
+ *
+ * 5. Avastel1dIndexV4（magic = 'IPQA'，独立非计分 1 天名单最近 7 天并集）：
+ *    [Header 24B: magic(4='IPQA'), version(u32=1), ipCount(u32), dateCount(u32), dateTableBytes(u32), rsv(u32=0)]
+ *    [ips:       Uint32Array(ipCount)]     严格升序唯一 IPv4
+ *    [dateIdx:   Uint8Array(ipCount)]      指向 dates[] 的下标（0..dateCount-1）
+ *    [pad to 4B]
+ *    [dateTable: UTF-8 JSON string[] ("YYYY-MM-DD")]
  */
 
 export const RISK_FLAG_IPSUM_MASK = 0x0f;
@@ -961,4 +968,164 @@ export function lookupBgpAdjacency(
   }
 
   return { neighbors, secondHop };
+}
+
+// ============================================================================
+// 5. Avastel1dIndexV4（magic = 'IPQA'，独立于 BOT_PROXY 的 1 天名单 7 天并集）
+// ============================================================================
+
+export const AVASTEL_1D_MAGIC = 'IPQA';
+
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export interface Avastel1dIndexV4 {
+  ipCount: number;
+  ips: Uint32Array;
+  dateIndices: Uint8Array;
+  dates: string[];
+}
+
+/**
+ * 编码 avastel 1 天名单独立 IPv4 索引（magic = 'IPQA'）。
+ * 每条记录仅存 5 字节（Uint32 IP + Uint8 日期下标），严格按 IP 升序且去重。
+ */
+export function encodeAvastel1dIndexV4(
+  ipToDate: ReadonlyMap<number, string> | ReadonlyArray<{ ipInt: number; lastObserved: string }>
+): Buffer {
+  const dedup = new Map<number, string>();
+  if (Array.isArray(ipToDate)) {
+    for (const item of ipToDate as ReadonlyArray<{ ipInt: number; lastObserved: string }>) {
+      if (!ISO_DAY_RE.test(item.lastObserved)) {
+        throw new Error(`Invalid avastel 1d snapshot date: ${item.lastObserved}`);
+      }
+      const key = item.ipInt >>> 0;
+      const prev = dedup.get(key);
+      if (!prev || item.lastObserved > prev) {
+        dedup.set(key, item.lastObserved);
+      }
+    }
+  } else {
+    for (const [ipInt, day] of (ipToDate as ReadonlyMap<number, string>).entries()) {
+      if (!ISO_DAY_RE.test(day)) {
+        throw new Error(`Invalid avastel 1d snapshot date: ${day}`);
+      }
+      const key = ipInt >>> 0;
+      const prev = dedup.get(key);
+      if (!prev || day > prev) {
+        dedup.set(key, day);
+      }
+    }
+  }
+
+  const datesSet = new Set<string>();
+  for (const day of dedup.values()) {
+    datesSet.add(day);
+  }
+  const dates = Array.from(datesSet).sort();
+  if (dates.length > 255) {
+    throw new Error(`Avastel1dIndexV4 supports at most 255 distinct dates, got ${dates.length}`);
+  }
+  const dateIndexMap = new Map<string, number>();
+  dates.forEach((d, idx) => dateIndexMap.set(d, idx));
+
+  const sortedIps = Array.from(dedup.keys()).sort((a, b) => a - b);
+  const ipCount = sortedIps.length;
+  const ips = new Uint32Array(ipCount);
+  const dateIndices = new Uint8Array(ipCount);
+  for (let i = 0; i < ipCount; i++) {
+    const ip = sortedIps[i];
+    ips[i] = ip;
+    dateIndices[i] = dateIndexMap.get(dedup.get(ip)!)!;
+  }
+
+  const dateTableBuf = Buffer.from(JSON.stringify(dates), 'utf8');
+  const offIps = 24;
+  const offDateIdx = offIps + ipCount * 4;
+  const offDateTable = align4(offDateIdx + ipCount);
+  const totalBytes = offDateTable + dateTableBuf.byteLength;
+
+  const buf = Buffer.alloc(totalBytes);
+  buf.write(AVASTEL_1D_MAGIC, 0, 4, 'ascii');
+  buf.writeUInt32LE(1, 4);
+  buf.writeUInt32LE(ipCount, 8);
+  buf.writeUInt32LE(dates.length, 12);
+  buf.writeUInt32LE(dateTableBuf.byteLength, 16);
+  buf.writeUInt32LE(0, 20);
+
+  const ab = buf.buffer;
+  const base = buf.byteOffset;
+  new Uint32Array(ab, base + offIps, ipCount).set(ips);
+  new Uint8Array(ab, base + offDateIdx, ipCount).set(dateIndices);
+  dateTableBuf.copy(buf, offDateTable);
+  return buf;
+}
+
+/**
+ * 解码 avastel 1 天名单独立 IPv4 索引（校验 magic='IPQA'、版本、边界与日期格式）。
+ */
+export function decodeAvastel1dIndexV4(raw: Buffer): Avastel1dIndexV4 {
+  if (raw.byteLength < 24 || raw.toString('ascii', 0, 4) !== AVASTEL_1D_MAGIC) {
+    throw new Error('Invalid Avastel1dIndexV4 binary header');
+  }
+  const version = raw.readUInt32LE(4);
+  if (version !== 1) {
+    throw new Error(`Unsupported Avastel1dIndexV4 version: ${version}`);
+  }
+  const ipCount = raw.readUInt32LE(8);
+  const dateCount = raw.readUInt32LE(12);
+  const dateTableBytes = raw.readUInt32LE(16);
+  if (dateCount > 255) {
+    throw new Error(`Invalid Avastel1dIndexV4 dateCount: ${dateCount}`);
+  }
+
+  const offIps = 24;
+  const offDateIdx = offIps + ipCount * 4;
+  const offDateTable = align4(offDateIdx + ipCount);
+  const expected = offDateTable + dateTableBytes;
+  if (raw.byteLength < expected) {
+    throw new Error(`Truncated Avastel1dIndexV4: got ${raw.byteLength}, need ${expected}`);
+  }
+
+  const parsedDates = JSON.parse(
+    raw.toString('utf8', offDateTable, offDateTable + dateTableBytes)
+  ) as unknown;
+  if (
+    !Array.isArray(parsedDates) ||
+    parsedDates.length !== dateCount ||
+    !parsedDates.every((d) => typeof d === 'string' && ISO_DAY_RE.test(d))
+  ) {
+    throw new Error('Invalid Avastel1dIndexV4 date table');
+  }
+
+  const { buffer: ab, byteOffset: base } = getAlignedView(raw);
+  return {
+    ipCount,
+    ips: new Uint32Array(ab, base + offIps, ipCount),
+    dateIndices: new Uint8Array(ab, base + offDateIdx, ipCount),
+    dates: parsedDates,
+  };
+}
+
+/**
+ * O(log N) 二分查询 avastel 1 天名单 7 天并集，命中时返回上游快照日期（YYYY-MM-DD），否则 null。
+ */
+export function lookupAvastel1dV4(index: Avastel1dIndexV4, ipInt: number): string | null {
+  const { ips, dateIndices, dates, ipCount } = index;
+  if (ipCount === 0 || dates.length === 0) return null;
+  const target = ipInt >>> 0;
+  let lo = 0;
+  let hi = ipCount - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const v = ips[mid];
+    if (target < v) {
+      hi = mid - 1;
+    } else if (target > v) {
+      lo = mid + 1;
+    } else {
+      const idx = dateIndices[mid];
+      return idx < dates.length ? dates[idx] : null;
+    }
+  }
+  return null;
 }

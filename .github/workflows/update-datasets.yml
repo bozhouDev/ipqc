@@ -211,8 +211,53 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Restore previous public rolling artifacts (avastel-1d & own-library)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p .prev-release .prev-data
+          if gh release download datasets-latest -p ipqc-data-latest.tar.gz -D .prev-release >/dev/null 2>&1; then
+            for f in avastel-1d.bin avastel-1d-v6.json own-library-public.json; do
+              tar -xzf .prev-release/ipqc-data-latest.tar.gz -C .prev-data "$f" 2>/dev/null || \
+                tar -xzf .prev-release/ipqc-data-latest.tar.gz -C .prev-data "./$f" 2>/dev/null || true
+            done
+            ls -la .prev-data/ || true
+          else
+            echo "::notice::No previous datasets-latest release found; starting fresh 7-day rolling window."
+          fi
+
       - name: Build multi-source compact binary indexes
+        env:
+          IPQC_AVASTEL_PREV_DIR: .prev-data
+          IPQC_AVASTEL_STATE_FILE: .cache/avastel-1d-state.json
         run: node scripts/build-datasets.mjs
+
+      - name: Validate curated ranges & build sanitized public own-library (DoH + holdout)
+        run: |
+          set -euo pipefail
+          mkdir -p .own-lib-staging .own-lib-private
+          # 1. 严格校验人工名单（结构、3.0 隔离、过期复核状态）
+          node scripts/own-library/validate-curated.mjs \
+            --input src/data/curated-ranges.json \
+            --public-out .own-lib-staging/curated-public.json
+
+          # 2. 每日 DoH 解析公开 VPN 服务器主机名（默认留出 TunnelBear,hide.me 不入公开库，供第 4 节留出法评估）
+          #    原始 observations 写入 data/ 外部的私有暂存目录，绝不随发布包打包
+          if ! node scripts/own-library/resolve-vpn-hostnames.mjs \
+            --holdout-vendors "TunnelBear,hide.me" \
+            --observations-out .own-lib-private/vpn-observations.jsonl \
+            --public-out .own-lib-staging/vpn-public.json \
+            --merge-prev .prev-data/own-library-public.json; then
+            echo "::warning::VPN hostname DoH resolution encountered an error; falling back to non-expired previous public entries."
+          fi
+
+          # 3. 合并去敏公开派生自有库并执行终审（严禁出现 vendor_id / 原始证据 / 商业源）
+          node scripts/own-library/merge-public.mjs \
+            --curated .own-lib-staging/curated-public.json \
+            --vpn .own-lib-staging/vpn-public.json \
+            --prev .prev-data/own-library-public.json \
+            --out data/own-library-public.json
 
       - name: Download & verify BGP artifact
         if: needs.build-bgp.outputs.bgp_ready == 'true'
@@ -277,13 +322,70 @@ jobs:
               }
             }
             // 可选扩展数据源仅作告警记录，不因单源网络波动阻塞主包发布
-            for (const optKey of ["spamhaus-dropv6", "blocklist-de", "x4bnet-vpn", "x4bnet-datacenter", "cloudflare-warp"]) {
+            for (const optKey of ["spamhaus-dropv6", "blocklist-de", "x4bnet-vpn", "x4bnet-datacenter", "cloudflare-warp", "avastel-1d"]) {
               const rec = m.sources?.[optKey]?.records ?? 0;
               if (rec === 0) {
                 console.warn(`::warning::Optional source ${optKey} produced 0 records in this run`);
               } else {
                 console.log(`Optional source ${optKey}: ${rec} records`);
               }
+            }
+            // 可选校验独立 avastel-1d.bin（IPQA 魔数与日期表，绝不复用 BOT_PROXY）
+            if (fs.existsSync("data/avastel-1d.bin")) {
+              const ab = fs.readFileSync("data/avastel-1d.bin");
+              if (ab.byteLength < 24 || ab.toString("ascii", 0, 4) !== "IPQA" || ab.readUInt32LE(4) !== 1) {
+                console.error("::error::Bad binary header in data/avastel-1d.bin");
+                process.exit(1);
+              }
+              const aIpCnt = ab.readUInt32LE(8);
+              const aDateCnt = ab.readUInt32LE(12);
+              const aDateBytes = ab.readUInt32LE(16);
+              const offDateTable = ((24 + aIpCnt * 4 + aIpCnt) + 3) & ~3;
+              if (aIpCnt === 0 || aDateCnt === 0 || aDateCnt > 14 || ab.byteLength < offDateTable + aDateBytes) {
+                console.error(`::error::Invalid avastel-1d.bin counts/length (ips=${aIpCnt}, dates=${aDateCnt})`);
+                process.exit(1);
+              }
+              const aDates = JSON.parse(ab.toString("utf8", offDateTable, offDateTable + aDateBytes));
+              if (!Array.isArray(aDates) || aDates.length !== aDateCnt || !aDates.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))) {
+                console.error("::error::Invalid avastel-1d.bin date table");
+                process.exit(1);
+              }
+              console.log(`Verified avastel-1d.bin: ${aIpCnt} IPs across ${aDates.join(", ")}`);
+            }
+            // 强校验公开派生自有库（3.0 隔离 + 严禁泄露 vendor_id / 原始证据 / 留出厂商）
+            if (fs.existsSync("data/own-library-public.json")) {
+              const ownRawText = fs.readFileSync("data/own-library-public.json", "utf8");
+              const own = JSON.parse(ownRawText);
+              const forbiddenKeys = new Set(["vendor_id", "vendorId", "evidence", "reviewer", "revoke_reason", "revokeReason", "batch_id", "batchId", "hostname"]);
+              const forbiddenSourcesRe = /(?:^|[^a-z0-9])(?:proxycheck|ipquery|ipapi[._-]?is|scamalytics|ip[-_]?api|ipqs|ipqualityscore|abuseipdb|ip2proxy|net[._-]?coffee|ippure|ipok|avastel)(?:$|[^a-z0-9])/i;
+              const holdoutProviders = new Set(["tunnelbear", "hide.me"]);
+              (function walk(node, p) {
+                if (node == null) return;
+                if (typeof node === "string") {
+                  if (forbiddenSourcesRe.test(node)) {
+                    console.error(`::error::3.0 isolation violation in data/own-library-public.json at ${p}: ${node}`);
+                    process.exit(1);
+                  }
+                  return;
+                }
+                if (Array.isArray(node)) return node.forEach((x, i) => walk(x, `${p}[${i}]`));
+                if (typeof node === "object") {
+                  for (const [k, v] of Object.entries(node)) {
+                    if (forbiddenKeys.has(k)) {
+                      console.error(`::error::Forbidden internal key "${k}" leaked in data/own-library-public.json at ${p}.${k}`);
+                      process.exit(1);
+                    }
+                    walk(v, `${p}.${k}`);
+                  }
+                }
+              })(own, "root");
+              for (const entry of own.vpnEntries || []) {
+                if (entry?.provider && holdoutProviders.has(String(entry.provider).trim().toLowerCase())) {
+                  console.error(`::error::Holdout VPN vendor "${entry.provider}" leaked into data/own-library-public.json`);
+                  process.exit(1);
+                }
+              }
+              console.log(`Verified own-library-public.json: vpnEntries=${(own.vpnEntries || []).length}, openProxies=${(own.openProxies || []).length}, curated=${(own.curated || []).length}`);
             }
             // 二进制魔数与长度强校验
             for (const f of ["asn-v4.bin", "geo-v4.bin", "reg-v4.bin", "cloud-v4.bin"]) {
@@ -523,14 +625,88 @@ jobs:
           pnpm test
           pnpm test:benchmark
 
-      - name: Package datasets tarball + sha256
+      - name: Package datasets tarball (explicit public whitelist) + sha256
         run: |
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
-          tar -C data -czf dist/ipqc-data-latest.tar.gz .
+
+          # Plan B §3.1 发布裁剪：严禁整目录打包 `data/`，仅允许显式白名单内的公开二进制/派生文件与 manifest.json
+          REQUIRED_PUBLIC_FILES=(
+            manifest.json
+            asn-v4.bin
+            asn-v6.bin
+            asn-meta.json
+            geo-v4.bin
+            geo-v6.bin
+            geo2-v4.bin
+            geo2-v6.bin
+            geo-strings.json
+            country-codes.json
+            reg-v4.bin
+            reg-v6.bin
+            risk-v4.bin
+            risk-v6.bin
+            tor-v6.json
+            drop-v4.bin
+            drop-v6.bin
+            cloud-v4.bin
+            cloud-v6.bin
+            cloud-providers.json
+          )
+          OPTIONAL_PUBLIC_FILES=(
+            bgp-adj.bin
+            bgp-meta.json
+            avastel-1d.bin
+            avastel-1d-v6.json
+            own-library-public.json
+          )
+
+          PACKAGE_FILES=()
+          for f in "${REQUIRED_PUBLIC_FILES[@]}"; do
+            if [ ! -s "data/${f}" ]; then
+              echo "::error::Required whitelisted public dataset file missing or empty: data/${f}"
+              exit 1
+            fi
+            PACKAGE_FILES+=("${f}")
+          done
+          for f in "${OPTIONAL_PUBLIC_FILES[@]}"; do
+            if [ -s "data/${f}" ]; then
+              PACKAGE_FILES+=("${f}")
+            fi
+          done
+
+          tar -C data -czf dist/ipqc-data-latest.tar.gz "${PACKAGE_FILES[@]}"
           (cd dist && sha256sum ipqc-data-latest.tar.gz > ipqc-data-latest.tar.gz.sha256)
-          ls -lh data/ dist/
+
+          # 打包后白名单与敏感内容双重审计：绝不允许 observations / vendor_id / 原始证据 / 商业缓存混入发布包
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const allowed = new Set([
+              "manifest.json",
+              "asn-v4.bin", "asn-v6.bin", "asn-meta.json",
+              "geo-v4.bin", "geo-v6.bin", "geo2-v4.bin", "geo2-v6.bin", "geo-strings.json", "country-codes.json",
+              "reg-v4.bin", "reg-v6.bin",
+              "risk-v4.bin", "risk-v6.bin", "tor-v6.json",
+              "drop-v4.bin", "drop-v6.bin",
+              "cloud-v4.bin", "cloud-v6.bin", "cloud-providers.json",
+              "bgp-adj.bin", "bgp-meta.json",
+              "avastel-1d.bin", "avastel-1d-v6.json",
+              "own-library-public.json",
+            ]);
+            const entries = execFileSync("tar", ["-tzf", "dist/ipqc-data-latest.tar.gz"], { encoding: "utf8" })
+              .split(/\r?\n/)
+              .map((s) => s.replace(/^\.\//, "").trim())
+              .filter(Boolean);
+            for (const entry of entries) {
+              if (!allowed.has(entry)) {
+                console.error(`::error::Non-whitelisted file detected in release tarball: ${entry}`);
+                process.exit(1);
+              }
+            }
+            console.log(`Tarball whitelist audit passed (${entries.length} public files): ${entries.join(", ")}`);
+          '
+          ls -lh dist/
           cat dist/ipqc-data-latest.tar.gz.sha256
 
       - name: Publish rolling release (datasets-latest)
@@ -550,6 +726,10 @@ jobs:
             if (fs.existsSync("data/bgp-meta.json")) {
               const bm = JSON.parse(fs.readFileSync("data/bgp-meta.json", "utf8"));
               rows.push(`- \`routeviews-bgp\`: **${bm.originAsnCount.toLocaleString()}** origin ASNs (${bm.collectors.join(", ")}, snapshot ${bm.snapshotDate}, CC BY 4.0)`);
+            }
+            if (fs.existsSync("data/own-library-public.json")) {
+              const own = JSON.parse(fs.readFileSync("data/own-library-public.json", "utf8"));
+              rows.push(`- \`own-library-public\`: **${(own.vpnEntries || []).length}** VPN entries, **${(own.openProxies || []).length}** open proxies, **${(own.curated || []).length}** curated entries (sanitized public projection)`);
             }
             console.log(rows.join("\n"));
           ')"
