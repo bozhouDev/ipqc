@@ -1,0 +1,600 @@
+/**
+ * AI 专页（先用于 /claude）「环境身份页」视图模型
+ *
+ * 把一次检测里 AI 环境评估、平台实测、出口与 IP 报告整理成首屏要展示的几块：
+ * 1. 身份页：Claude 环境分（五档）+ 一句话结论 + 六条固定事实 + 机读行
+ * 2. 出口线路：国内 / 本站 / 平台出口，外加只在评估里确有跨界扣分时才出现的泄露行
+ * 3. 扣分在哪：把评估里的扣分项和处理建议合成一张表，底部给出算式
+ * 4. 域名实测：每个核心域名一行，延迟或拦截状态
+ *
+ * 文案规则沿用站内红线：只说测到了什么，不出现"能用"，不写规避建议；
+ * 所有可能含地址的文字都过一遍打码。
+ */
+import { countryCodeToZhName, formatDisplayIp, maskIpsInText } from '@/components/ui/theme-tokens';
+import { createGaugeScale, type GaugeScale } from '@/lib/purity/gauge';
+import { compactIpv6 } from '@/lib/purity/view-model';
+import { AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
+import type {
+  AiEnvironmentAssessment,
+  AiRiskFactor,
+  AiRiskTier,
+  EgressReport,
+  IpReport,
+  PlatformEndpointProbe,
+  PlatformVerdict,
+  PrioritySuggestion,
+  WebRtcReport,
+} from '@/types/ipqc';
+
+export type AiTone = 'ok' | 'warn' | 'bad' | 'neutral';
+
+/* ============================================================================
+ * 五档刻度（与 AI_RISK_TIERS 一致，按分数从低到高）
+ * ========================================================================== */
+
+export interface AiGaugeTier {
+  tier: AiRiskTier;
+  /** 档名：环境自然 / 基本稳妥 / 存在风控诱因 / 高危风控特征 / 极高受限风险 */
+  label: string;
+  /** 风控程度：极低风控风险 … 极高受限/封控风险 */
+  riskLabel: string;
+  min: number;
+  hi: number;
+  range: string;
+}
+
+/** 五档，下标 0 = 最差（极高受限风险）… 4 = 最好（环境自然） */
+export const AI_GAUGE_TIERS: readonly AiGaugeTier[] = [...AI_RISK_TIERS]
+  .sort((a, b) => a.min - b.min)
+  .map((t) => ({
+    tier: t.tier,
+    label: t.label,
+    riskLabel: t.banLikelihoodLabel,
+    min: t.min,
+    hi: t.max >= 100 ? 100 : t.max + 1,
+    range: t.range,
+  }));
+
+/** 仪表刻度：240° 弧五等分 */
+export const AI_GAUGE_SCALE: GaugeScale = createGaugeScale(AI_GAUGE_TIERS);
+
+/**
+ * 五档对应的站内档位色：红、橙、琥珀、天蓝、翠绿
+ * （跳过第 5 档青色，让"基本稳妥"和"环境自然"一眼分得开）
+ */
+const AI_TIER_COLOR_SLOTS = [1, 2, 3, 4, 6] as const;
+export const AI_SEGMENT_COLORS: readonly string[] = AI_TIER_COLOR_SLOTS.map((n) => `var(--vivid-tier${n})`);
+export const AI_INK_COLORS: readonly string[] = AI_TIER_COLOR_SLOTS.map((n) => `var(--tone-tier${n})`);
+
+/** 引擎档位 → 下标 */
+export function aiTierIndex(tier: AiRiskTier | null | undefined): number | null {
+  if (!tier) return null;
+  const i = AI_GAUGE_TIERS.findIndex((t) => t.tier === tier);
+  return i >= 0 ? i : null;
+}
+
+/* ============================================================================
+ * 双 ISP 判定（三态：已核实 / 伪双 ISP / 不下结论）
+ * ========================================================================== */
+
+export type DualIspStatus = 'verified' | 'pseudo' | 'none';
+
+/**
+ * 按本站口径判断"双 ISP"：
+ * - 已核实：IP 所属 ASN 是宽带运营商，且这段地址的直接登记机构（RDAP）就是该运营商自己，
+ *   同时没有机房反证（引擎给出 native_isp），并且类型是家宽 / 移动 / 运营商网段；
+ * - 伪双 ISP：ASN 是运营商，但地址段经 RDAP / PTR / 多源实证外租给了托管机房（subleased_hosting）；
+ * - 其余（登记信息缺失、单一机构、未知）一律不下结论。
+ */
+export function classifyDualIsp(report: IpReport | null | undefined): DualIspStatus {
+  if (!report) return 'none';
+  const status = report.subleaseInfo?.status ?? null;
+  if (status === 'subleased_hosting' || (report.flags.isSubleased && status !== 'subleased_org')) {
+    return 'pseudo';
+  }
+  if (
+    status === 'native_isp' &&
+    (report.ipType === 'residential' || report.ipType === 'mobile' || report.ipType === 'isp_unverified')
+  ) {
+    return 'verified';
+  }
+  return 'none';
+}
+
+/* ============================================================================
+ * 输出结构
+ * ========================================================================== */
+
+export type AiFactKey = 'region' | 'reach' | 'network' | 'purity' | 'routing' | 'leak';
+
+export interface AiFact {
+  key: AiFactKey;
+  label: string;
+  value: string;
+  tone: AiTone;
+  /** 可点：IP 纯净度跳首页 */
+  href?: string;
+}
+
+/** 六条固定事实的标签，顺序即展示顺序（骨架和服务端渲染也用它） */
+export const AI_FACT_LABELS: ReadonlyArray<{ key: AiFactKey; label: string }> = [
+  { key: 'region', label: '地区支持' },
+  { key: 'reach', label: '接口连通' },
+  { key: 'network', label: '网络类型' },
+  { key: 'purity', label: 'IP 纯净度' },
+  { key: 'routing', label: '线路一致' },
+  { key: 'leak', label: '本机泄露' },
+];
+
+export interface AiExitRow {
+  key: 'domestic' | 'site' | 'platform' | 'webrtc' | 'ipv6';
+  label: string;
+  ip: string | null;
+  display: string | null;
+  note: string;
+  tone: 'normal' | 'bad' | 'pending';
+}
+
+export interface AiDeduction {
+  id: string;
+  /** 扣分值（负数）；只有建议、没有对应扣分时为 null */
+  delta: number | null;
+  title: string;
+  tone: 'bad' | 'warn' | 'neutral';
+  tag: '需处理' | '留意' | '参考';
+  /** 怎么做（一句话，只讲诊断与核对方向） */
+  action: string | null;
+  observed: string | null;
+  whenToCare: string | null;
+  howToVerify: string | null;
+}
+
+export interface AiEndpointRow {
+  id: string;
+  host: string;
+  role: string;
+  text: string;
+  tone: AiTone;
+  /** 延迟条宽度（0–100） */
+  width: number;
+}
+
+export interface AiPageView {
+  score: number | null;
+  tierIndex: number | null;
+  tierLabel: string | null;
+  riskLabel: string | null;
+  range: string | null;
+  verdict: string | null;
+  facts: AiFact[];
+  mrz: string | null;
+  exits: AiExitRow[];
+  route: { text: string; tone: AiTone } | null;
+  deductions: AiDeduction[];
+  /** 算式：100 − 21 = 79，公共 VPS 机房段封顶 78 → 78 */
+  sum: string | null;
+  endpoints: AiEndpointRow[];
+  dualIsp: DualIspStatus;
+  isPartial: boolean;
+}
+
+export interface AiPageInput {
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  assessment: AiEnvironmentAssessment | null;
+  verdict: PlatformVerdict | null;
+  /** 平台出口对应的 IP 报告（分流时是平台出口那条） */
+  report: IpReport | null;
+  egress: EgressReport | null;
+  webrtc: WebRtcReport | null;
+  maskIp: boolean;
+  /** 检测完成时间，用于机读行日期 */
+  completedAt?: string | null;
+}
+
+/* ============================================================================
+ * 小工具
+ * ========================================================================== */
+
+/** 地址展示：打码或压缩 IPv6 */
+function showIp(ip: string | null | undefined, maskIp: boolean): string | null {
+  if (!ip) return null;
+  if (maskIp) return formatDisplayIp(ip, true);
+  return ip.includes(':') ? compactIpv6(ip) : ip;
+}
+
+/** 国家代码 → 中文名；未知时返回空串 */
+function countryName(code: string | null | undefined, fallback?: string | null): string {
+  if (fallback) return fallback;
+  if (!code) return '';
+  return countryCodeToZhName(code) || code;
+}
+
+/** 评估里扣分项 id → 处理建议 id（名字不完全对应的几项单列） */
+const ACTION_ALIASES: Record<string, string> = {
+  cli_egress_mismatch: 'ai_cli_mismatch',
+  dns_leak_cross_region: 'ai_dns_leak',
+  dns_leak_unsupported: 'ai_dns_leak',
+  broadcast_ip: 'ai_gemini_broadcast',
+  region_single_track_unsupported: 'ai_gemini_single_track',
+  blacklist_active: 'ai_ip_blacklist',
+  spamhaus_drop: 'ai_ip_blacklist',
+  tor_exit: 'ai_ip_blacklist',
+  ip_hopping_high: 'ai_ip_hopping',
+  ip_hopping_moderate: 'ai_ip_hopping',
+  ipv6_cross_country: 'ai_ipv6_mismatch',
+  split_routing_cross_country: 'ai_split_routing',
+  split_routing_same_country: 'ai_split_routing',
+  vpn_or_bot_proxy: 'ai_vpn_or_bot',
+  webdriver_or_headless: 'ai_webdriver_detected',
+};
+
+/** 跨界泄露类扣分项 → 短名 */
+const LEAK_FACTOR_NAMES: Record<string, string> = {
+  webrtc_global_leak: 'WebRTC',
+  ipv6_cross_country: 'IPv6',
+  dns_leak_unsupported: 'DNS',
+  dns_leak_cross_region: 'DNS',
+};
+
+/** 扣分项严重度 → 语义色与标签 */
+function severityTone(severity: AiRiskFactor['severity'] | PrioritySuggestion['severity']): {
+  tone: AiDeduction['tone'];
+  tag: AiDeduction['tag'];
+} {
+  if (severity === 'critical' || severity === 'high') return { tone: 'bad', tag: '需处理' };
+  if (severity === 'medium') return { tone: 'warn', tag: '留意' };
+  return { tone: 'neutral', tag: '参考' };
+}
+
+/** 环境体检条目状态 → 语义色 */
+function checkTone(status: string | undefined): AiTone {
+  if (status === 'pass') return 'ok';
+  if (status === 'warn') return 'warn';
+  if (status === 'fail') return 'bad';
+  return 'neutral';
+}
+
+/* ============================================================================
+ * 各块构造
+ * ========================================================================== */
+
+/** 网络类型事实 + 结论里的类型短语 */
+function describeNetwork(
+  report: IpReport | null,
+  assessment: AiEnvironmentAssessment | null,
+  dualIsp: DualIspStatus,
+): { value: string; tone: AiTone; phrase: string; code: string } | null {
+  if (!report) return null;
+  const isDirtyVps = Boolean(assessment?.factors.some((f) => f.id === 'dirty_vps'));
+  if (dualIsp === 'pseudo') return { value: '外租托管 · 伪双 ISP', tone: 'warn', phrase: '外租托管出口（伪双 ISP）', code: 'SUBLEASE' };
+  const typeShort =
+    report.ipType === 'mobile' ? '移动网络' : report.ipType === 'isp_unverified' ? '运营商网段' : '家宽';
+  if (dualIsp === 'verified') {
+    return { value: `${typeShort} · 双 ISP 已核实`, tone: 'ok', phrase: `${typeShort}出口（双 ISP 已核实）`, code: 'ISP<DUAL' };
+  }
+  switch (report.ipType) {
+    case 'datacenter':
+      return isDirtyVps
+        ? { value: '机房 · 公共 VPS 段', tone: 'warn', phrase: '机房出口（公共 VPS 段）', code: 'DC<VPS' }
+        : { value: '机房 · 数据中心', tone: 'warn', phrase: '机房出口', code: 'DC' };
+    case 'residential':
+      return { value: '家宽', tone: 'ok', phrase: '家宽出口', code: 'ISP' };
+    case 'mobile':
+      return { value: '移动网络', tone: 'ok', phrase: '移动网络出口', code: 'MOB' };
+    case 'isp_unverified':
+      return { value: '运营商网段 · 未核实', tone: 'neutral', phrase: '运营商网段出口', code: 'ISP<UNV' };
+    case 'business':
+      return { value: '企业专线', tone: 'neutral', phrase: '企业专线出口', code: 'BIZ' };
+    case 'education':
+      return { value: '教育网', tone: 'neutral', phrase: '教育网出口', code: 'EDU' };
+    case 'government':
+      return { value: '政府机构网', tone: 'neutral', phrase: '政府机构网出口', code: 'GOV' };
+    default:
+      return { value: report.ipTypeLabel || '未识别', tone: 'neutral', phrase: '出口', code: 'UNK' };
+  }
+}
+
+/** 域名实测行 */
+function buildEndpoints(verdict: PlatformVerdict | null): AiEndpointRow[] {
+  const eps: PlatformEndpointProbe[] = verdict?.endpoints ?? [];
+  return eps.map((ep) => {
+    const ms = typeof ep.latencyMs === 'number' ? Math.round(ep.latencyMs) : null;
+    // 延迟条：800ms 以上画满
+    const width = ms !== null ? Math.max(4, Math.min(100, (ms / 800) * 100)) : 100;
+    switch (ep.status) {
+      case 'ok':
+        return { id: ep.id, host: ep.host, role: ep.role, text: ms !== null ? `${ms}ms` : '已连通', tone: 'ok', width };
+      case 'slow':
+        return { id: ep.id, host: ep.host, role: ep.role, text: ms !== null ? `${ms}ms · 较慢` : '较慢', tone: 'warn', width };
+      case 'restricted':
+        return {
+          id: ep.id, host: ep.host, role: ep.role,
+          text: `${ep.httpStatus ? `${ep.httpStatus} · ` : ''}地区不可用`, tone: 'bad', width: 100,
+        };
+      case 'blocked':
+        return {
+          id: ep.id, host: ep.host, role: ep.role,
+          text: `${ep.httpStatus ? `${ep.httpStatus} · ` : ''}拦截响应`, tone: 'bad', width: 100,
+        };
+      default:
+        return { id: ep.id, host: ep.host, role: ep.role, text: '未连通', tone: 'neutral', width: 0 };
+    }
+  });
+}
+
+/** 接口连通事实 */
+function describeReach(verdict: PlatformVerdict | null, endpoints: AiEndpointRow[]): { value: string; tone: AiTone; okCount: number; total: number } | null {
+  if (!verdict) return null;
+  if (endpoints.length > 0) {
+    const total = endpoints.length;
+    const okCount = endpoints.filter((e) => e.tone === 'ok' || e.tone === 'warn').length;
+    const restricted = endpoints.find((e) => e.tone === 'bad');
+    if (restricted) {
+      return { value: `${restricted.host} 返回${restricted.text.replace(/^\d+ · /, '')}`, tone: 'bad', okCount, total };
+    }
+    if (okCount === total) return { value: `${total} / ${total} 个域名可达`, tone: 'ok', okCount, total };
+    return { value: `${okCount} / ${total} 个域名可达`, tone: 'warn', okCount, total };
+  }
+  switch (verdict.apiProbeStatus) {
+    case 'pass':
+      return { value: '接口已连通', tone: 'ok', okCount: 1, total: 1 };
+    case 'restricted':
+      return { value: '接口返回地区受限', tone: 'bad', okCount: 0, total: 1 };
+    case 'blocked':
+      return { value: '接口返回拦截响应', tone: 'bad', okCount: 0, total: 1 };
+    default:
+      return { value: '未能实测', tone: 'neutral', okCount: 0, total: 0 };
+  }
+}
+
+/** 扣分在哪：扣分项按影响从大到小，配上对应的处理建议；没对上扣分项的建议单独成行 */
+function buildDeductions(assessment: AiEnvironmentAssessment, maskIp: boolean): AiDeduction[] {
+  const m = (t: string | null | undefined) => (t ? maskIpsInText(t, maskIp) : null);
+  const actions = new Map(assessment.priorityActions.map((a) => [a.id, a]));
+  const used = new Set<string>();
+  const rows: AiDeduction[] = [];
+
+  const negatives = assessment.factors.filter((f) => f.impact < 0).sort((a, b) => a.impact - b.impact);
+  for (const f of negatives) {
+    const actionId = ACTION_ALIASES[f.id] ?? `ai_${f.id}`;
+    const action = actions.get(actionId) && !used.has(actionId) ? actions.get(actionId)! : null;
+    if (action) used.add(actionId);
+    const { tone, tag } = severityTone(f.severity);
+    rows.push({
+      id: f.id,
+      delta: f.impact,
+      title: m(action?.title ?? f.label) ?? f.label,
+      tone,
+      tag,
+      action: m(action?.action),
+      observed: m(action?.observed ?? f.detail),
+      whenToCare: m(action?.whenToCare),
+      howToVerify: m(action?.howToVerify),
+    });
+  }
+  for (const a of assessment.priorityActions) {
+    if (used.has(a.id)) continue;
+    const { tone, tag } = severityTone(a.severity);
+    rows.push({
+      id: a.id,
+      delta: null,
+      title: m(a.title) ?? a.title,
+      tone,
+      tag,
+      action: m(a.action),
+      observed: m(a.observed ?? a.detail),
+      whenToCare: m(a.whenToCare),
+      howToVerify: m(a.howToVerify),
+    });
+  }
+  return rows;
+}
+
+/**
+ * 算式：只有扣分合计和封顶能对上最终分数时才写完整算式，对不上就只写封顶原因，避免写错
+ */
+function buildSum(assessment: AiEnvironmentAssessment): string | null {
+  const impacts = assessment.factors.reduce((acc, f) => acc + f.impact, 0);
+  const raw = Math.max(0, Math.min(100, Math.round(100 + impacts)));
+  const cap = assessment.hardCapApplied;
+  const capBinds = Boolean(cap && raw > cap.cap);
+  const expected = capBinds && cap ? cap.cap : raw;
+  if (expected !== assessment.score) {
+    return cap ? `受「${cap.reason}」限制` : null;
+  }
+  const deducted = Math.round(-impacts);
+  const base = deducted > 0 ? `100 − ${deducted} = ${raw}` : `100 分，未发现扣分项`;
+  return capBinds && cap ? `${base}，${cap.reason} → ${assessment.score}` : base;
+}
+
+/** 机读行日期：YYYYMMDD */
+function mrzDate(iso: string | null | undefined): string {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+}
+
+/* ============================================================================
+ * 主函数
+ * ========================================================================== */
+
+export function buildAiPageView(input: AiPageInput): AiPageView {
+  const { platformName, assessment, verdict, report, egress, webrtc, maskIp } = input;
+  const dualIsp = classifyDualIsp(report);
+  const tierIndex = assessment ? aiTierIndex(assessment.tier) : null;
+  const tierMeta = tierIndex !== null ? AI_GAUGE_TIERS[tierIndex] : null;
+
+  const endpoints = buildEndpoints(verdict);
+  const reach = describeReach(verdict, endpoints);
+  const network = describeNetwork(report, assessment, dualIsp);
+
+  // 平台出口的国家
+  const exitCc = verdict?.seenCountry ?? report?.geo.primary.countryCode ?? null;
+  const exitCountry = countryName(exitCc, report?.geo.primary.countryName ?? null);
+
+  // 地区是否受限：以评估扣分项和平台结论为准
+  const regionBlocked = Boolean(
+    verdict?.status === 'unsupported' || assessment?.factors.some((f) => f.id === 'region_unsupported'),
+  );
+
+  // 跨界泄露：只认评估里确实扣了分的那几项，保证和环境体检一致
+  const leakFactors = (assessment?.factors ?? []).filter((f) => f.impact < 0 && LEAK_FACTOR_NAMES[f.id]);
+  const leakNames = [...new Set(leakFactors.map((f) => LEAK_FACTOR_NAMES[f.id]))];
+
+  const checks = new Map((assessment?.checks ?? []).map((c) => [c.key, c]));
+
+  /* ---- 六条事实 ---- */
+  const facts: AiFact[] = [];
+  if (assessment && report) {
+    const regionCheck = checks.get('region');
+    facts.push({
+      key: 'region',
+      label: '地区支持',
+      value: regionBlocked
+        ? `${exitCountry || '当前地区'} · 不支持`
+        : regionCheck
+          ? maskIpsInText(regionCheck.currentValue, maskIp)
+          : exitCountry || '未知',
+      tone: regionBlocked ? 'bad' : regionCheck ? checkTone(regionCheck.status) : 'neutral',
+    });
+    facts.push({ key: 'reach', label: '接口连通', value: reach?.value ?? '未能实测', tone: reach?.tone ?? 'neutral' });
+    facts.push({ key: 'network', label: '网络类型', value: network?.value ?? '未识别', tone: network?.tone ?? 'neutral' });
+    const pv = report.score.value;
+    facts.push({
+      key: 'purity',
+      label: 'IP 纯净度',
+      value: pv !== null ? `${pv} 分 · ${report.score.label}` : report.score.label || '证据不足',
+      tone: pv === null ? 'neutral' : pv >= 80 ? 'ok' : pv < 50 ? 'bad' : 'neutral',
+      href: '/',
+    });
+    const routing = checks.get('routing_parity');
+    facts.push({
+      key: 'routing',
+      label: '线路一致',
+      value: routing ? maskIpsInText(routing.currentValue, maskIp) : '未能比对',
+      tone: routing ? checkTone(routing.status) : 'neutral',
+    });
+    facts.push({
+      key: 'leak',
+      label: '本机泄露',
+      value:
+        leakNames.length > 0
+          ? `${leakFactors.length} 处跨界 · ${leakNames.join('、')}`
+          : assessment.mode === 'lookup'
+            ? '指定 IP 不测本机'
+            : '未见跨界泄露',
+      tone: leakNames.length > 0 ? 'bad' : assessment.mode === 'lookup' ? 'neutral' : 'ok',
+    });
+  }
+
+  /* ---- 一句话结论（由事实拼出，不写"能用"） ---- */
+  let verdictText: string | null = null;
+  if (assessment && report) {
+    if (regionBlocked) {
+      const restricted = endpoints.find((e) => e.tone === 'bad');
+      verdictText = `出口在${exitCountry || '当前地区'}，不在 ${platformName} 支持地区名单内${
+        restricted ? `；${restricted.host} 实测返回${restricted.text.replace(/^\d+ · /, '')}` : ''
+      }。`;
+    } else {
+      const reachPart =
+        reach && reach.total > 1 && reach.okCount === reach.total
+          ? `地区支持，${reach.total} 个域名都已连通`
+          : reach?.tone === 'ok'
+            ? '地区支持，接口已连通'
+            : reach?.tone === 'bad'
+              ? `地区支持，但${reach.value}`
+              : reach && reach.total > 0
+                ? `地区支持，${reach.okCount} / ${reach.total} 个域名已连通`
+                : '地区支持';
+      const top = (assessment.factors ?? []).filter((f) => f.impact < 0).sort((a, b) => a.impact - b.impact)[0];
+      const tail = leakNames.length > 0
+        ? `；本机有 ${leakFactors.length} 处跨界泄露（${leakNames.join('、')}），是主要扣分`
+        : top
+          ? `；主要扣分来自「${maskIpsInText(top.label, maskIp)}」`
+          : '；未见明显扣分项';
+      verdictText = `${exitCountry}${network?.phrase ?? '出口'}，${reachPart}${tail}。`;
+    }
+  }
+
+  /* ---- 机读行 ---- */
+  let mrz: string | null = null;
+  if (assessment && report) {
+    const ipPart = maskIp ? formatDisplayIp(report.ip, true).replace(/\*/g, 'X') : report.ip;
+    const asn = report.asn.asn ? `AS${report.asn.asn}` : 'AS?';
+    const ep = reach && reach.total > 0 ? `EP${reach.okCount}/${reach.total}` : 'EP?';
+    mrz = [
+      'IPQC',
+      platformName.toUpperCase(),
+      ipPart,
+      exitCc ?? 'XX',
+      asn,
+      network?.code ?? 'UNK',
+      leakNames.length > 0 ? `${ep}<LEAK${leakFactors.length}` : ep,
+      String(assessment.score).padStart(3, '0'),
+      `<<<<${mrzDate(input.completedAt)}`,
+    ].join('<<');
+  }
+
+  /* ---- 出口线路 ---- */
+  const exits: AiExitRow[] = [];
+  const chinaEp = egress?.endpoints.find((e) => e.category === 'china') ?? null;
+  const chinaIp = egress?.chinaIp ?? chinaEp?.ip ?? null;
+  const selfEp = egress?.endpoints.find((e) => e.category === 'self') ?? null;
+  const siteIp = selfEp?.ip ?? egress?.ipv4 ?? (verdict?.usesDifferentEgress ? null : (report?.ip ?? null));
+  const siteCc = selfEp?.country ?? (verdict?.usesDifferentEgress ? null : (report?.geo.primary.countryCode ?? null));
+  const platformIp = verdict?.seenIp ?? verdict?.targetIp ?? null;
+  if (chinaIp) {
+    exits.push({
+      key: 'domestic', label: '国内出口', ip: chinaIp, display: showIp(chinaIp, maskIp),
+      note: `${countryName(chinaEp?.country ?? 'CN')} · 直连`, tone: 'normal',
+    });
+  }
+  exits.push({
+    key: 'site', label: '本站出口', ip: siteIp, display: showIp(siteIp, maskIp),
+    note: countryName(siteCc), tone: siteIp ? 'normal' : 'pending',
+  });
+  exits.push({
+    key: 'platform', label: `${platformName} 出口`, ip: platformIp, display: showIp(platformIp, maskIp),
+    note: countryName(verdict?.seenCountry ?? null), tone: platformIp ? 'normal' : 'pending',
+  });
+  // 跨界行：只在评估里有对应扣分时出现，地址取探测原始数据
+  if (leakFactors.some((f) => f.id === 'webrtc_global_leak')) {
+    const known = new Set([siteIp, platformIp].filter(Boolean));
+    const leaked = (webrtc?.globalStunIps ?? []).find((ip) => !known.has(ip)) ?? webrtc?.leakedIps?.[0] ?? null;
+    exits.push({ key: 'webrtc', label: '国外 WebRTC', ip: leaked, display: showIp(leaked, maskIp), note: '跨界', tone: 'bad' });
+  }
+  if (leakFactors.some((f) => f.id === 'ipv6_cross_country')) {
+    const v6 =
+      egress?.endpoints.find((e) => e.category !== 'china' && Boolean(e.ip?.includes(':')))?.ip ?? egress?.ipv6 ?? null;
+    exits.push({ key: 'ipv6', label: '国外 IPv6', ip: v6, display: showIp(v6, maskIp), note: '跨界', tone: 'bad' });
+  }
+
+  const route: AiPageView['route'] = !verdict
+    ? null
+    : leakNames.length > 0
+      ? { text: `${leakFactors.length} 处跨界`, tone: 'bad' }
+      : verdict.diagnostics?.routingConsistent === false
+        ? { text: '线路不一致', tone: 'warn' }
+        : verdict.diagnostics?.routingConsistent === true
+          ? { text: '线路一致', tone: 'ok' }
+          : null;
+
+  return {
+    score: assessment?.score ?? null,
+    tierIndex,
+    tierLabel: tierMeta?.label ?? null,
+    riskLabel: tierMeta?.riskLabel ?? null,
+    range: tierMeta?.range ?? null,
+    verdict: verdictText,
+    facts,
+    mrz,
+    exits,
+    route,
+    deductions: assessment ? buildDeductions(assessment, maskIp) : [],
+    sum: assessment ? buildSum(assessment) : null,
+    endpoints,
+    dualIsp,
+    isPartial: assessment?.isPartial ?? true,
+  };
+}
