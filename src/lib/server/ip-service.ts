@@ -7,6 +7,7 @@ import {
   type ParsedIp,
 } from '@/lib/datasets/ip-utils';
 import { evaluatePtrResidentialEvidence } from '@/lib/datasets/ptr-ownership';
+import { buildOfficialRegistryUrl } from '@/lib/datasets/rdap-bootstrap';
 import { getDatasetStore } from '@/lib/datasets/store';
 import { evaluateIpReport, type OnlineEnrichment } from '@/lib/scoring';
 import { resolveDnsblZoneRules } from '@/lib/scoring/rules-metadata';
@@ -14,6 +15,9 @@ import { coalesceInFlight, runWithHeavyGuard } from '@/lib/server/heavy-guard';
 import {
   DNSBL_PARSER_VERSION,
   fetchCompliantOnlineSignals,
+  fetchEngineInspect,
+  isEngineConfigured,
+  type ExtendedOnlineEnrichment,
 } from '@/lib/server/online-sources';
 import {
   enrichPtrMetadata,
@@ -31,6 +35,7 @@ import type {
   DnsblZoneResult,
   IpReport,
   PtrInfo,
+  RegistryLookupResult,
 } from '@/types/ipqc';
 
 const TOR_EXIT_REFRESH_MS = 30 * 60 * 1000;
@@ -226,6 +231,20 @@ async function queryDanTorexitSingle(
   }
 }
 
+function rebuildRegistryOfficialUrl(
+  reg: RegistryLookupResult | null | undefined,
+  targetIp: string,
+): RegistryLookupResult | null {
+  if (!reg) return null;
+  return {
+    ...reg,
+    officialUrl:
+      reg.registry && reg.registry !== 'unknown'
+        ? buildOfficialRegistryUrl(reg.registry, targetIp)
+        : '',
+  };
+}
+
 function mergeCachedRecords(
   net: NetworkCacheRecord | null,
   risk: IpRiskCacheRecord | null,
@@ -236,7 +255,8 @@ function mergeCachedRecords(
     dnsblStats: DnsblSummaryStats;
     dnsblParserVersion: number;
   } | null,
-): OnlineEnrichment | null {
+  targetIp?: string,
+): ExtendedOnlineEnrichment | null {
   if (!net && !risk && !liveDnsblFallback) return null;
   const source = [
     net?.source,
@@ -267,6 +287,11 @@ function mergeCachedRecords(
     ? (risk!.dnsblChecked ?? 0)
     : (liveDnsblFallback?.dnsblChecked ?? 0);
 
+  const rebuiltRegistry =
+    risk?.registry && targetIp
+      ? rebuildRegistryOfficialUrl(risk.registry, targetIp)
+      : (risk?.registry ?? null);
+
   return {
     source: source || '缓存源',
     fetchedAt,
@@ -295,6 +320,7 @@ function mergeCachedRecords(
     isAbuser: risk?.isAbuser ?? null,
     isBot: risk?.isBot ?? null,
     isBogon: risk?.isBogon ?? null,
+    isWarp: risk?.isWarp ?? null,
     abuserScore: risk?.abuserScore ?? null,
     abuserLevel: risk?.abuserLevel ?? null,
     riskScore: risk?.riskScore ?? null,
@@ -304,6 +330,12 @@ function mergeCachedRecords(
     ...(dnsblResults ? { dnsblResults } : {}),
     ...(dnsblStats ? { dnsblStats } : {}),
     ...(dnsblParserVersion ? { dnsblParserVersion } : {}),
+    ...(rebuiltRegistry ? { registry: rebuiltRegistry } : {}),
+    ...(risk?.externalConsensus ? { externalConsensus: risk.externalConsensus } : {}),
+    ...(risk?.asnTraffic ?? net?.asnTraffic
+      ? { asnTraffic: risk?.asnTraffic ?? net?.asnTraffic ?? null }
+      : {}),
+    ...(risk?.exposedServices ? { exposedServices: risk.exposedServices } : {}),
   };
 }
 
@@ -386,8 +418,11 @@ export async function queryIpReport(
     Array.isArray(cachedRisk!.dnsblResults);
   const usableRisk: IpRiskCacheRecord | null = hasValidRiskCache ? cachedRisk : null;
 
+  const engineConfigured = isEngineConfigured();
   const needGeo = !cachedNet;
   const needRisk = !usableRisk;
+  const needEngineEnrich =
+    engineConfigured && (!usableRisk || usableRisk.engineEnriched !== true);
   const torFetchedAtMs = usableRisk?.danTorexitFetchedAt
     ? Date.parse(usableRisk.danTorexitFetchedAt)
     : 0;
@@ -399,15 +434,22 @@ export async function queryIpReport(
       Date.now() - torFetchedAtMs >= TOR_EXIT_REFRESH_MS);
   const needPtr = !cachedPtrHit;
 
-  let online: OnlineEnrichment | null = null;
+  let online: ExtendedOnlineEnrichment | null = null;
   let cacheStatus: IpReport['cacheStatus'] = 'miss';
   let degraded = false;
   let degradeReason: string | null = null;
   let resolvedPtr: PtrInfo;
 
-  if (!needGeo && !needRisk && !needTorRefresh && !needPtr && cachedPtrHit) {
+  if (
+    !needGeo &&
+    !needRisk &&
+    !needTorRefresh &&
+    !needPtr &&
+    !needEngineEnrich &&
+    cachedPtrHit
+  ) {
     resolvedPtr = cachedPtrHit;
-    online = mergeCachedRecords(cachedNet, usableRisk);
+    online = mergeCachedRecords(cachedNet, usableRisk, null, parsed.normalized);
     cacheStatus = options.refresh ? 'bypass' : 'hit';
   } else {
     const baseOnlineTimeoutMs =
@@ -420,9 +462,13 @@ export async function queryIpReport(
       baseOnlineTimeoutMs >= 500
         ? Math.max(baseOnlineTimeoutMs * 2, 2400)
         : baseOnlineTimeoutMs;
+    const engineTimeoutMs =
+      baseOnlineTimeoutMs >= 500 ? 2800 : baseOnlineTimeoutMs;
     const guardTimeoutMs =
       baseOnlineTimeoutMs >= 500
-        ? Math.max(baseOnlineTimeoutMs + 500, ptrTimeoutMs + 400)
+        ? engineConfigured
+          ? Math.max(engineTimeoutMs + 1400, ptrTimeoutMs + 400)
+          : Math.max(baseOnlineTimeoutMs + 500, ptrTimeoutMs + 400)
         : Math.max(baseOnlineTimeoutMs + 350, 400);
 
     const guardRes = await runWithHeavyGuard(
@@ -451,6 +497,367 @@ export async function queryIpReport(
               } satisfies PtrInfo,
               cacheHit: false,
             }));
+
+        const nowIso = new Date().toISOString();
+        const writes: Promise<void>[] = [];
+
+        // 若配置了 Hostinger 独立引擎：并发调 engine-api（2800ms 超时 + Keep-Alive）与本地 PTR；
+        // 引擎未配置或超时故障时 100% 无缝降级回 Cloudflare DoH + ipwho.is。
+        if (
+          engineConfigured &&
+          (needGeo || needRisk || needTorRefresh || needEngineEnrich)
+        ) {
+          const enginePromise = fetchEngineInspect(
+            {
+              ip: parsed.normalized,
+              asn: offline.asn.asn,
+              needGeo: needGeo || needEngineEnrich,
+              needRisk: needRisk || needTorRefresh || needEngineEnrich,
+              needRegistry: true,
+            },
+            {
+              timeoutMs: engineTimeoutMs,
+              signal: guardSignal,
+            },
+          );
+
+          const [resolvedPtrRes, engineOut] = await Promise.all([
+            ptrPromise,
+            enginePromise,
+          ]);
+
+          if (engineOut) {
+            let nextNet = cachedNet;
+            if (engineOut.geo?.countryCode) {
+              nextNet = {
+                countryCode: engineOut.geo.countryCode,
+                countryName:
+                  engineOut.geo.countryName ??
+                  countryCodeToZh(engineOut.geo.countryCode),
+                region: engineOut.geo.region ?? null,
+                city: engineOut.geo.city ?? null,
+                latitude: engineOut.geo.latitude ?? null,
+                longitude: engineOut.geo.longitude ?? null,
+                timezone: engineOut.geo.timezone ?? null,
+                isp: engineOut.geo.isp ?? null,
+                asn: engineOut.asn ?? cachedNet?.asn ?? null,
+                org: engineOut.org ?? cachedNet?.org ?? null,
+                companyType:
+                  engineOut.companyType ?? cachedNet?.companyType ?? null,
+                datacenterName:
+                  engineOut.datacenterName ?? cachedNet?.datacenterName ?? null,
+                ...(engineOut.asnTraffic
+                  ? { asnTraffic: engineOut.asnTraffic }
+                  : {}),
+                source: engineOut.geo.source || engineOut.source,
+                fetchedAt: engineOut.fetchedAt,
+              };
+              writes.push(storage.setNetworkCache(netKey, nextNet));
+            }
+
+            const danZone = engineOut.dnsblResults?.find(
+              (r) => r.zoneId === 'dan_torexit',
+            );
+            const danSucceeded =
+              parsed.version === 6 ||
+              danZone?.status === 'clean' ||
+              danZone?.status === 'listed';
+
+            const nextRisk: IpRiskCacheRecord = {
+              isDatacenter: engineOut.isDatacenter ?? null,
+              isVpn: engineOut.isVpn ?? null,
+              isProxy: engineOut.isProxy ?? null,
+              isTor: engineOut.isTor ?? null,
+              isMobile: engineOut.isMobile ?? null,
+              isAbuser: engineOut.isAbuser ?? null,
+              isBot: engineOut.isBot ?? null,
+              isBogon: engineOut.isBogon ?? null,
+              isWarp: engineOut.isWarp ?? null,
+              abuserScore: engineOut.abuserScore ?? null,
+              abuserLevel: engineOut.abuserLevel ?? null,
+              riskScore: engineOut.riskScore ?? null,
+              vpnService: engineOut.vpnService ?? null,
+              dnsblHits: engineOut.dnsblHits ?? [],
+              dnsblChecked: engineOut.dnsblChecked ?? 0,
+              dnsblParserVersion:
+                engineOut.dnsblParserVersion ?? DNSBL_PARSER_VERSION,
+              dnsblResults: engineOut.dnsblResults ?? [],
+              dnsblStats: engineOut.dnsblStats,
+              ...(danSucceeded ? { danTorexitFetchedAt: nowIso } : {}),
+              registry: engineOut.registry ?? null,
+              externalConsensus: engineOut.externalConsensus ?? null,
+              asnTraffic: engineOut.asnTraffic ?? null,
+              exposedServices: engineOut.exposedServices ?? null,
+              engineEnriched: true,
+              source: engineOut.source,
+              fetchedAt: engineOut.fetchedAt,
+            };
+
+            if (
+              (engineOut.dnsblChecked ?? 0) > 0 ||
+              parsed.version === 6 ||
+              Boolean(engineOut.registry) ||
+              Boolean(engineOut.externalConsensus)
+            ) {
+              const riskCacheTtlMs =
+                (engineOut.dnsblChecked ?? 0) > 0 || parsed.version === 6
+                  ? RISK_TTL_MS
+                  : 5 * 60 * 1000;
+              writes.push(storage.setIpRiskCache(riskKey, nextRisk, riskCacheTtlMs));
+            }
+            if (writes.length > 0) {
+              await Promise.all(writes);
+            }
+
+            const mergedEngineOnline: ExtendedOnlineEnrichment = {
+              ...engineOut,
+              geo: engineOut.geo ?? (cachedNet?.countryCode
+                ? {
+                    source: cachedNet.source,
+                    countryCode: cachedNet.countryCode,
+                    countryName:
+                      cachedNet.countryName ??
+                      countryCodeToZh(cachedNet.countryCode),
+                    region: cachedNet.region,
+                    city: cachedNet.city,
+                    latitude: cachedNet.latitude,
+                    longitude: cachedNet.longitude,
+                    timezone: cachedNet.timezone,
+                    isp: cachedNet.isp,
+                  }
+                : null),
+              asn: engineOut.asn ?? cachedNet?.asn ?? null,
+              org: engineOut.org ?? cachedNet?.org ?? null,
+              companyType:
+                engineOut.companyType ?? cachedNet?.companyType ?? null,
+              datacenterName:
+                engineOut.datacenterName ?? cachedNet?.datacenterName ?? null,
+              registry: rebuildRegistryOfficialUrl(
+                engineOut.registry,
+                parsed.normalized,
+              ),
+            };
+
+            const localCacheStatus: IpReport['cacheStatus'] = options.refresh
+              ? 'bypass'
+              : cachedNet || usableRisk || resolvedPtrRes.cacheHit
+                ? 'partial'
+                : 'miss';
+
+            return {
+              ptr: resolvedPtrRes.ptr,
+              online: mergedEngineOnline,
+              cacheStatus: localCacheStatus,
+              degraded: false,
+              degradeReason: null as string | null,
+            };
+          }
+
+          // engine-api 超时或故障时，保留已并发完成的 ptrPromise，无缝降级回 Cloudflare DoH + ipwho.is
+          const [geoGuardOut, riskFetched, torRefreshed] = await Promise.all([
+            needGeo
+              ? coalesceInFlight(`geo:${netKey}`, async () => {
+                  const hit = await storage.getNetworkCache(netKey);
+                  if (hit) {
+                    return {
+                      geoEnrichment: {
+                        source: hit.source,
+                        fetchedAt: hit.fetchedAt,
+                        geo: hit.countryCode
+                          ? {
+                              source: hit.source,
+                              countryCode: hit.countryCode,
+                              countryName:
+                                hit.countryName ??
+                                countryCodeToZh(hit.countryCode),
+                              region: hit.region,
+                              city: hit.city,
+                              latitude: hit.latitude,
+                              longitude: hit.longitude,
+                              timezone: hit.timezone,
+                              isp: hit.isp,
+                            }
+                          : null,
+                        asn: hit.asn,
+                        org: hit.org,
+                      } satisfies OnlineEnrichment,
+                      fromCache: true,
+                      degraded: false,
+                      degradeReason: null as string | null,
+                    };
+                  }
+                  const geoRes = await fetchCompliantOnlineSignals(
+                    parsed.normalized,
+                    parsed.version,
+                    {
+                      needGeo: true,
+                      needRisk: false,
+                      timeoutMs: baseOnlineTimeoutMs,
+                    },
+                  );
+                  return {
+                    geoEnrichment: geoRes.geoEnrichment,
+                    fromCache: false,
+                    degraded: geoRes.degraded,
+                    degradeReason: geoRes.degradeReason,
+                  };
+                })
+              : Promise.resolve(null),
+            needRisk
+              ? fetchCompliantOnlineSignals(parsed.normalized, parsed.version, {
+                  needGeo: false,
+                  needRisk: true,
+                  timeoutMs: baseOnlineTimeoutMs,
+                })
+              : Promise.resolve(null),
+            needTorRefresh
+              ? queryDanTorexitSingle(
+                  parsed.normalized,
+                  Math.min(baseOnlineTimeoutMs, 1100),
+                  guardSignal,
+                )
+              : Promise.resolve(null),
+          ]);
+
+          let localDegraded = false;
+          let localDegradeReason: string | null = null;
+          let nextNet = cachedNet;
+          if (needGeo) {
+            if (geoGuardOut?.value.geoEnrichment?.geo?.countryCode) {
+              const g = geoGuardOut.value.geoEnrichment;
+              nextNet = {
+                countryCode: g.geo!.countryCode,
+                countryName: g.geo!.countryName,
+                region: g.geo!.region ?? null,
+                city: g.geo!.city ?? null,
+                latitude: g.geo!.latitude ?? null,
+                longitude: g.geo!.longitude ?? null,
+                timezone: g.geo!.timezone ?? null,
+                isp: g.geo!.isp ?? null,
+                asn: g.asn ?? null,
+                org: g.org ?? null,
+                companyType: null,
+                datacenterName: null,
+                source: g.source,
+                fetchedAt: g.fetchedAt,
+              };
+              if (!geoGuardOut.value.fromCache) {
+                writes.push(storage.setNetworkCache(netKey, nextNet));
+              }
+            } else {
+              localDegraded = true;
+              localDegradeReason =
+                geoGuardOut?.value.degradeReason ??
+                '独立引擎不可用且在线地理验证源超时，当前使用本地离线地理与风控库计算';
+            }
+          }
+
+          let nextRisk = usableRisk;
+          let liveDnsblFallback: {
+            dnsblHits: string[];
+            dnsblChecked: number;
+            dnsblResults: DnsblZoneResult[];
+            dnsblStats: DnsblSummaryStats;
+            dnsblParserVersion: number;
+          } | null = null;
+
+          if (needRisk && riskFetched) {
+            if (riskFetched.dnsblChecked > 0 || parsed.version === 6) {
+              const danZone = riskFetched.dnsblResults.find(
+                (r) => r.zoneId === 'dan_torexit',
+              );
+              const danSucceeded =
+                parsed.version === 6 ||
+                danZone?.status === 'clean' ||
+                danZone?.status === 'listed';
+
+              nextRisk = {
+                isDatacenter: null,
+                isVpn: null,
+                isProxy: null,
+                isTor: null,
+                isMobile: null,
+                isAbuser: null,
+                isBot: null,
+                isBogon: null,
+                abuserScore: null,
+                abuserLevel: null,
+                riskScore: null,
+                vpnService: null,
+                dnsblHits: riskFetched.dnsblHits,
+                dnsblChecked: riskFetched.dnsblChecked,
+                dnsblParserVersion: riskFetched.dnsblParserVersion,
+                dnsblResults: riskFetched.dnsblResults,
+                dnsblStats: riskFetched.dnsblStats,
+                ...(danSucceeded ? { danTorexitFetchedAt: nowIso } : {}),
+                source:
+                  riskFetched.dnsblChecked > 0 ? 'Cloudflare DoH DNSBL' : 'offline',
+                fetchedAt: nowIso,
+              };
+              writes.push(storage.setIpRiskCache(riskKey, nextRisk));
+            } else {
+              liveDnsblFallback = {
+                dnsblHits: riskFetched.dnsblHits,
+                dnsblChecked: riskFetched.dnsblChecked,
+                dnsblResults: riskFetched.dnsblResults,
+                dnsblStats: riskFetched.dnsblStats,
+                dnsblParserVersion: riskFetched.dnsblParserVersion,
+              };
+            }
+          } else if (needTorRefresh && usableRisk && torRefreshed) {
+            const baseResults = usableRisk.dnsblResults ?? [];
+            const hasDan = baseResults.some((r) => r.zoneId === 'dan_torexit');
+            const updatedResults = hasDan
+              ? baseResults.map((r) =>
+                  r.zoneId === 'dan_torexit' ? torRefreshed : r,
+                )
+              : [...baseResults, torRefreshed];
+            const summarized = summarizeDnsbl(updatedResults);
+            const danSucceeded =
+              torRefreshed.status === 'clean' || torRefreshed.status === 'listed';
+
+            const mergedRisk: IpRiskCacheRecord = {
+              ...usableRisk,
+              dnsblHits: summarized.hits,
+              dnsblChecked: summarized.checked,
+              dnsblParserVersion: DNSBL_PARSER_VERSION,
+              dnsblResults: updatedResults,
+              dnsblStats: summarized.stats,
+              ...(danSucceeded ? { danTorexitFetchedAt: nowIso } : {}),
+            };
+            nextRisk = mergedRisk;
+            if (danSucceeded) {
+              const origFetchedMs = Date.parse(usableRisk.fetchedAt);
+              const remainingTtlMs = Number.isFinite(origFetchedMs)
+                ? Math.max(60_000, origFetchedMs + RISK_TTL_MS - Date.now())
+                : RISK_TTL_MS;
+              writes.push(storage.setIpRiskCache(riskKey, mergedRisk, remainingTtlMs));
+            }
+          }
+
+          if (writes.length > 0) {
+            await Promise.all(writes);
+          }
+
+          const localCacheStatus: IpReport['cacheStatus'] = options.refresh
+            ? 'bypass'
+            : cachedNet || usableRisk || resolvedPtrRes.cacheHit
+              ? 'partial'
+              : 'miss';
+
+          return {
+            ptr: resolvedPtrRes.ptr,
+            online: mergeCachedRecords(
+              nextNet,
+              nextRisk,
+              liveDnsblFallback,
+              parsed.normalized,
+            ),
+            cacheStatus: localCacheStatus,
+            degraded: localDegraded,
+            degradeReason: localDegradeReason,
+          };
+        }
 
         const geoCoalescedPromise = needGeo
           ? coalesceInFlight(`geo:${netKey}`, async () => {
@@ -526,8 +933,6 @@ export async function queryIpReport(
 
         let localDegraded = false;
         let localDegradeReason: string | null = null;
-        const nowIso = new Date().toISOString();
-        const writes: Promise<void>[] = [];
 
         let nextNet = cachedNet;
         if (needGeo) {
@@ -655,7 +1060,12 @@ export async function queryIpReport(
 
         return {
           ptr: resolvedPtrRes.ptr,
-          online: mergeCachedRecords(nextNet, nextRisk, liveDnsblFallback),
+          online: mergeCachedRecords(
+            nextNet,
+            nextRisk,
+            liveDnsblFallback,
+            parsed.normalized,
+          ),
           cacheStatus: localCacheStatus,
           degraded: localDegraded,
           degradeReason: localDegradeReason,
@@ -678,7 +1088,7 @@ export async function queryIpReport(
         queriedAt: new Date().toISOString(),
         source: 'Cloudflare DoH PTR',
       };
-      online = mergeCachedRecords(cachedNet, usableRisk);
+      online = mergeCachedRecords(cachedNet, usableRisk, null, parsed.normalized);
       cacheStatus = options.refresh
         ? 'bypass'
         : cachedNet || usableRisk || cachedPtrHit
@@ -708,10 +1118,23 @@ export async function queryIpReport(
     ownershipVerified: ptrEval.ownershipVerified,
   });
 
+  // 显式透传新增服务端高阶字段（registry / externalConsensus / asnTraffic / exposedServices / isWarp / isAbuser）
+  const onlineForScoring: ExtendedOnlineEnrichment | null = online
+    ? {
+        ...online,
+        isWarp: online.isWarp ?? null,
+        isAbuser: online.isAbuser ?? null,
+        registry: rebuildRegistryOfficialUrl(online.registry, parsed.normalized),
+        externalConsensus: online.externalConsensus ?? null,
+        asnTraffic: online.asnTraffic ?? null,
+        exposedServices: online.exposedServices ?? null,
+      }
+    : null;
+
   const report = evaluateIpReport({
     parsed,
     offline,
-    online,
+    online: onlineForScoring as OnlineEnrichment | null,
     ptr: enrichedPtr,
     cacheStatus,
     degraded,
@@ -719,6 +1142,33 @@ export async function queryIpReport(
     latencyMs: Math.round(performance.now() - t0),
   });
 
+  // 跨分支兼容兜底：若合并前主仓 evaluateIpReport 尚未拷贝新增字段，在此安全透传；绝不覆盖已计算出的值
+  if (onlineForScoring) {
+    const extReport = report as IpReport & {
+      registry?: RegistryLookupResult | null;
+      externalConsensus?: ExtendedOnlineEnrichment['externalConsensus'];
+      asnTraffic?: ExtendedOnlineEnrichment['asnTraffic'];
+      exposedServices?: ExtendedOnlineEnrichment['exposedServices'];
+    };
+    if (onlineForScoring.registry && extReport.registry === undefined) {
+      extReport.registry = onlineForScoring.registry;
+    }
+    if (onlineForScoring.externalConsensus && extReport.externalConsensus === undefined) {
+      extReport.externalConsensus = onlineForScoring.externalConsensus;
+    }
+    if (onlineForScoring.asnTraffic && extReport.asnTraffic === undefined) {
+      extReport.asnTraffic = onlineForScoring.asnTraffic;
+    }
+    if (onlineForScoring.exposedServices && extReport.exposedServices === undefined) {
+      extReport.exposedServices = onlineForScoring.exposedServices;
+    }
+    if (onlineForScoring.isWarp === true) {
+      const extFlags = report.flags as typeof report.flags & { isWarp?: boolean };
+      if (extFlags.isWarp === undefined) extFlags.isWarp = true;
+    }
+  }
+
+  // 公共事实缓存与 feedbackToken 彻底分离：绝不存库或复用，每次响应前现场签发
   if (options.includeFeedbackToken) {
     report.feedbackToken = signFeedbackToken(parsed.normalized);
   }

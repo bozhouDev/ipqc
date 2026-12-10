@@ -7,7 +7,42 @@ import type {
   FeedbackKind,
   FeedbackPlatform,
   PtrStatus,
+  RegistryLookupResult,
 } from '@/types/ipqc';
+
+export interface CachedExternalSourceVote {
+  id: string;
+  label: string;
+  status: 'hit' | 'clean' | 'unavailable';
+  flags: string[];
+  scope: 'ip' | 'prefix' | 'asn';
+  observedAt: string;
+}
+
+export interface CachedExternalConsensusInfo {
+  checkedSources: number;
+  succeededSources: number;
+  proxyVotes: number;
+  vpnVotes: number;
+  hostingVotes: number;
+  abuserVotes: number;
+  sources: CachedExternalSourceVote[];
+}
+
+export interface CachedAsnTrafficInfo {
+  humanRatio: number | null;
+  botRatio: number | null;
+  windowDays: number;
+  source: string;
+}
+
+export interface CachedExposedServicesInfo {
+  ports: number[];
+  tags: string[];
+  cpes: string[];
+  observedAt: string;
+  source: string;
+}
 
 export interface NetworkCacheRecord {
   countryCode: string | null;
@@ -22,6 +57,7 @@ export interface NetworkCacheRecord {
   org: string | null;
   companyType: string | null;
   datacenterName: string | null;
+  asnTraffic?: CachedAsnTrafficInfo | null;
   source: string;
   fetchedAt: string;
 }
@@ -35,6 +71,7 @@ export interface IpRiskCacheRecord {
   isAbuser: boolean | null;
   isBot: boolean | null;
   isBogon: boolean | null;
+  isWarp?: boolean | null;
   abuserScore: number | null;
   abuserLevel: string | null;
   riskScore: number | null;
@@ -45,6 +82,11 @@ export interface IpRiskCacheRecord {
   dnsblResults?: DnsblZoneResult[];
   dnsblStats?: DnsblSummaryStats;
   danTorexitFetchedAt?: string;
+  registry?: RegistryLookupResult | null;
+  externalConsensus?: CachedExternalConsensusInfo | null;
+  asnTraffic?: CachedAsnTrafficInfo | null;
+  exposedServices?: CachedExposedServicesInfo | null;
+  engineEnriched?: boolean;
   source: string;
   fetchedAt: string;
 }
@@ -252,10 +294,20 @@ function isValidPtrCacheRecord(rec: unknown): rec is PtrCacheRecord {
   return true;
 }
 
+const PG_RETRY_COOLDOWN_MS = 15_000;
+
+export interface StorageServiceOptions {
+  pgRetryCooldownMs?: number;
+  postgresFactory?: (url: string) => Sql;
+}
+
 export class StorageService {
   private sql: Sql | null = null;
   private pgReady = false;
   private pgInitPromise: Promise<void> | null = null;
+  private pgRetryAfter = 0;
+  private readonly pgRetryCooldownMs: number;
+  private readonly postgresFactory?: (url: string) => Sql;
 
   private readonly networkMem = new Map<string, CacheEntry<NetworkCacheRecord>>();
   private readonly riskMem = new Map<string, CacheEntry<IpRiskCacheRecord>>();
@@ -267,7 +319,9 @@ export class StorageService {
   private readonly filePath: string;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor() {
+  constructor(options: StorageServiceOptions = {}) {
+    this.pgRetryCooldownMs = options.pgRetryCooldownMs ?? PG_RETRY_COOLDOWN_MS;
+    this.postgresFactory = options.postgresFactory;
     const cacheDir =
       process.env.IPQC_CACHE_DIR?.trim() || path.join(process.cwd(), '.cache');
     this.filePath = path.join(cacheDir, 'ipqc-store.json');
@@ -356,14 +410,18 @@ export class StorageService {
     const url = process.env.DATABASE_URL;
     if (!url) return null;
     if (this.pgReady && this.sql) return this.sql;
+    if (Date.now() < this.pgRetryAfter) return null;
     if (!this.pgInitPromise) {
-      this.pgInitPromise = (async () => {
+      const initTask = (async () => {
+        let client: Sql | null = null;
         try {
-          const client = postgres(url, {
-            max: 5,
-            idle_timeout: 20,
-            connect_timeout: 5,
-          });
+          client = this.postgresFactory
+            ? this.postgresFactory(url)
+            : postgres(url, {
+                max: 5,
+                idle_timeout: 20,
+                connect_timeout: 5,
+              });
           await client`
             CREATE TABLE IF NOT EXISTS ipqc_cache (
               cache_key TEXT PRIMARY KEY,
@@ -394,15 +452,30 @@ export class StorageService {
           `;
           this.sql = client;
           this.pgReady = true;
+          this.pgRetryAfter = 0;
         } catch (err) {
           console.warn(
             '[ipqc/storage] Postgres 不可用，自动降级为内存 LRU + 本地文件缓存:',
             err instanceof Error ? err.message : String(err)
           );
+          if (client) {
+            void client.end({ timeout: 1 }).catch(() => {});
+          }
           this.sql = null;
           this.pgReady = false;
+          // 修复首次连接失败后 pgInitPromise 永不清空导致永久失活的缺陷，设置冷却期后允许重试恢复
+          this.pgRetryAfter = Date.now() + this.pgRetryCooldownMs;
         }
       })();
+      this.pgInitPromise = initTask;
+      try {
+        await initTask;
+      } finally {
+        if (!this.pgReady && this.pgInitPromise === initTask) {
+          this.pgInitPromise = null;
+        }
+      }
+      return this.sql;
     }
     await this.pgInitPromise;
     return this.sql;

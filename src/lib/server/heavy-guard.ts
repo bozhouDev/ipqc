@@ -16,10 +16,13 @@ export const HEAVY_MAX_CONCURRENT = 12;
 export const HEAVY_CALLER_LIMIT_PER_MIN = 120;
 export const HEAVY_REFRESH_LIMIT_PER_MIN = 5;
 export const HEAVY_GLOBAL_LIMIT_PER_MIN = 1200;
+export const OFFLINE_CALLER_FLOOD_LIMIT_PER_MIN = 600;
+export const OFFLINE_GLOBAL_FLOOD_LIMIT_PER_MIN = 6000;
 export const HEAVY_WINDOW_MS = 60_000;
 
 export interface HeavyHttpAccessOptions {
   refresh?: boolean;
+  offlineOnly?: boolean;
   callerLimitPerMin?: number;
   refreshLimitPerMin?: number;
 }
@@ -31,12 +34,13 @@ export type HeavyHttpAccessResult =
       callerKey: string;
       retryAfterSec: number;
       error: string;
-      scope: 'global' | 'caller' | 'refresh';
+      scope: 'global' | 'caller' | 'refresh' | 'offline';
     };
 
 /**
  * 在路由入口处执行的共享重查询限流检查。
- * 注意：/api/whoami 轻量接口绝不接入此保护。
+ * - offlineOnly=true（纯内存离线查）时跳过重查询桶消耗，仅走宽松防洪保护，防止 CGNAT / 双栈扫描误 429；
+ * - 注意：/api/whoami 轻量接口绝不接入此保护。
  */
 export function checkHeavyHttpAccess(
   headers: Headers,
@@ -45,6 +49,73 @@ export function checkHeavyHttpAccess(
   const callerKey = getRateLimitIdentity(headers);
   const callerLimit = options.callerLimitPerMin ?? HEAVY_CALLER_LIMIT_PER_MIN;
   const refreshLimit = options.refreshLimitPerMin ?? HEAVY_REFRESH_LIMIT_PER_MIN;
+
+  if (options.offlineOnly) {
+    if (
+      isRateLimitExceeded(
+        'offline:global',
+        OFFLINE_GLOBAL_FLOOD_LIMIT_PER_MIN,
+        HEAVY_WINDOW_MS,
+      )
+    ) {
+      return {
+        allowed: false,
+        callerKey,
+        retryAfterSec: 5,
+        error: '服务当前离线查询防洪保护已触发，请稍后再试',
+        scope: 'offline',
+      };
+    }
+
+    if (options.refresh) {
+      const refreshCheck = checkRateLimit(
+        `heavy:refresh:${callerKey}`,
+        refreshLimit,
+        HEAVY_WINDOW_MS,
+      );
+      if (!refreshCheck.allowed) {
+        return {
+          allowed: false,
+          callerKey,
+          retryAfterSec: refreshCheck.retryAfterSec,
+          error: `单 IP 强制刷新频率超限（每分钟最多 ${refreshLimit} 次），请稍后再试`,
+          scope: 'refresh',
+        };
+      }
+    }
+
+    const offlineCallerCheck = checkRateLimit(
+      `offline:caller:${callerKey}`,
+      OFFLINE_CALLER_FLOOD_LIMIT_PER_MIN,
+      HEAVY_WINDOW_MS,
+    );
+    if (!offlineCallerCheck.allowed) {
+      return {
+        allowed: false,
+        callerKey,
+        retryAfterSec: offlineCallerCheck.retryAfterSec,
+        error: '离线查询请求过于频繁，请稍后再试',
+        scope: 'offline',
+      };
+    }
+
+    const offlineGlobalCheck = checkRateLimit(
+      'offline:global',
+      OFFLINE_GLOBAL_FLOOD_LIMIT_PER_MIN,
+      HEAVY_WINDOW_MS,
+    );
+    if (!offlineGlobalCheck.allowed) {
+      return {
+        allowed: false,
+        callerKey,
+        retryAfterSec: offlineGlobalCheck.retryAfterSec,
+        error: '服务当前离线查询负载较高，请稍后再试',
+        scope: 'offline',
+      };
+    }
+
+    return { allowed: true, callerKey };
+  }
 
   // O(1) 全局只读预检，防止极端突发流量打爆内存桶
   if (isRateLimitExceeded('heavy:global', HEAVY_GLOBAL_LIMIT_PER_MIN, HEAVY_WINDOW_MS)) {

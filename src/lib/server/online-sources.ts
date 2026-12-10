@@ -14,7 +14,10 @@
  * 【DNSBL 红线】绝不加入 Spamhaus/CBL/SpamRats/WPBL/Manitu/SORBS/Tornevall/PSBL/Mailspike！
  */
 
+import http from 'node:http';
+import https from 'node:https';
 import { countryCodeToZh, parseIp } from '@/lib/datasets/ip-utils';
+import { buildOfficialRegistryUrl } from '@/lib/datasets/rdap-bootstrap';
 import type { OnlineEnrichment } from '@/lib/scoring';
 import {
   DNSBL_ZONES_META,
@@ -22,10 +25,24 @@ import {
   resolveDnsblZoneRules,
 } from '@/lib/scoring/rules-metadata';
 import type {
+  CachedAsnTrafficInfo,
+  CachedExposedServicesInfo,
+  CachedExternalConsensusInfo,
+} from '@/lib/server/storage';
+import type {
   DnsblSummaryStats,
   DnsblZoneResult,
   GeoLocation,
+  RegistryLookupResult,
 } from '@/types/ipqc';
+
+export type ExtendedOnlineEnrichment = OnlineEnrichment & {
+  isWarp?: boolean | null;
+  registry?: RegistryLookupResult | null;
+  externalConsensus?: CachedExternalConsensusInfo | null;
+  asnTraffic?: CachedAsnTrafficInfo | null;
+  exposedServices?: CachedExposedServicesInfo | null;
+};
 
 const USER_AGENT = 'ipqc.cc/1.0 (+https://ipqc.cc)';
 
@@ -600,4 +617,329 @@ export async function fetchCompliantOnlineSignals(
       ? '在线地理验证源超时或已达日限额，当前使用本地双库离线地理与全量风控库计算'
       : null,
   };
+}
+
+// ============================================================================
+// 域名公网 A / AAAA DoH 解析（供 /api/resolve-target 使用）
+// ============================================================================
+
+export interface ResolveHostnameResult {
+  ok: boolean;
+  ipv4: string[];
+  ipv6: string[];
+  filteredPrivateCount: number;
+  upstreamFailed: boolean;
+}
+
+/**
+ * 仅经 Cloudflare DoH 并发解析公网域名的 A 与 AAAA 记录（默认 2500ms 超时），
+ * 逐条通过 parseIp 过滤剔除私网与保留地址，返回最多 4 个 IPv4 + 4 个 IPv6。
+ */
+export async function resolvePublicHostnameViaDoh(
+  asciiHost: string,
+  options: { timeoutMs?: number; fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<ResolveHostnameResult> {
+  const timeoutMs = options.timeoutMs ?? 2500;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (options.signal) options.signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (typeof timer === 'object' && 'unref' in timer) timer.unref();
+
+  const queryType = async (rrType: 1 | 28): Promise<{ ok: boolean; ips: string[]; filteredPrivate: number }> => {
+    const url = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(asciiHost)}&type=${rrType}`;
+    try {
+      const res = await fetchImpl(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/dns-json',
+        },
+        cache: 'no-store',
+      });
+      if (!res.ok) return { ok: false, ips: [], filteredPrivate: 0 };
+      const data = (await res.json()) as DohResponse;
+      if (!data || typeof data.Status !== 'number') {
+        return { ok: false, ips: [], filteredPrivate: 0 };
+      }
+      if (data.Status === 3) {
+        return { ok: true, ips: [], filteredPrivate: 0 };
+      }
+      if (data.Status !== 0) {
+        return { ok: false, ips: [], filteredPrivate: 0 };
+      }
+
+      const expectedVersion = rrType === 1 ? 4 : 6;
+      const ips: string[] = [];
+      let filteredPrivate = 0;
+      const answers = Array.isArray(data.Answer) ? data.Answer : [];
+      for (const ans of answers) {
+        if (!ans || ans.type !== rrType || typeof ans.data !== 'string') continue;
+        const parsed = parseIp(ans.data.trim());
+        if (!parsed || parsed.version !== expectedVersion) continue;
+        if (parsed.isPrivate || parsed.isBogon) {
+          filteredPrivate += 1;
+          continue;
+        }
+        if (!ips.includes(parsed.normalized)) {
+          ips.push(parsed.normalized);
+        }
+        if (ips.length >= 4) break;
+      }
+      return { ok: true, ips, filteredPrivate };
+    } catch {
+      return { ok: false, ips: [], filteredPrivate: 0 };
+    }
+  };
+
+  try {
+    const [v4Res, v6Res] = await Promise.all([queryType(1), queryType(28)]);
+    const upstreamFailed = !v4Res.ok && !v6Res.ok;
+    return {
+      ok: !upstreamFailed,
+      ipv4: v4Res.ips.slice(0, 4),
+      ipv6: v6Res.ips.slice(0, 4),
+      filteredPrivateCount: v4Res.filteredPrivate + v6Res.filteredPrivate,
+      upstreamFailed,
+    };
+  } finally {
+    clearTimeout(timer);
+    if (options.signal) options.signal.removeEventListener('abort', onAbort);
+  }
+}
+
+// ============================================================================
+// Hostinger 独立计算引擎客户端（2800ms 超时 + HTTP Keep-Alive 连接池复用）
+// ============================================================================
+
+const INITIAL_GLOBAL_FETCH = globalThis.fetch;
+const ENGINE_HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 30_000 });
+const ENGINE_HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 30_000 });
+const ENGINE_MAX_RESPONSE_BYTES = 1024 * 1024;
+
+export function getEngineClientConfig(): { url: string; secret: string } | null {
+  const rawUrl = process.env.IPQC_ENGINE_URL?.trim();
+  const secret = process.env.IPQC_ENGINE_SECRET?.trim();
+  if (!rawUrl || !secret) return null;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return { url: rawUrl.replace(/\/+$/, ''), secret };
+  } catch {
+    return null;
+  }
+}
+
+export function isEngineConfigured(): boolean {
+  return getEngineClientConfig() !== null;
+}
+
+function postJsonKeepAlive(
+  endpointUrl: string,
+  headers: Record<string, string>,
+  bodyText: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ status: number; text: string } | null> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
+
+    const u = new URL(endpointUrl);
+    const isHttps = u.protocol === 'https:';
+    const lib = isHttps ? https : http;
+    const agent = isHttps ? ENGINE_HTTPS_AGENT : ENGINE_HTTP_AGENT;
+
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (val: { status: number; text: string } | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(val);
+    };
+
+    const req = lib.request(
+      u,
+      {
+        method: 'POST',
+        agent,
+        headers: {
+          ...headers,
+          Connection: 'keep-alive',
+          'Content-Length': String(Buffer.byteLength(bodyText, 'utf8')),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes > ENGINE_MAX_RESPONSE_BYTES) {
+            req.destroy();
+            finish(null);
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          finish({
+            status: res.statusCode ?? 0,
+            text: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+        res.on('error', () => finish(null));
+      },
+    );
+
+    const onAbort = () => {
+      req.destroy();
+      finish(null);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    timer = setTimeout(() => {
+      req.destroy();
+      finish(null);
+    }, timeoutMs);
+    if (typeof timer === 'object' && 'unref' in timer) timer.unref();
+
+    req.on('error', () => finish(null));
+    req.write(bodyText);
+    req.end();
+  });
+}
+
+export interface EngineInspectInput {
+  ip: string;
+  asn?: number | null;
+  needGeo?: boolean;
+  needRisk?: boolean;
+  needRegistry?: boolean;
+}
+
+/**
+ * 调用 Hostinger 独立引擎 `/v1/inspect`：
+ * - 默认 2800ms 超时 + Keep-Alive 长连接复用；
+ * - 任意网络异常、超时、非 200 或契约不符均安全返回 null，由调用方无缝降级回 DoH + ipwho.is。
+ */
+export async function fetchEngineInspect(
+  payload: EngineInspectInput,
+  options: { timeoutMs?: number; fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<ExtendedOnlineEnrichment | null> {
+  const cfg = getEngineClientConfig();
+  if (!cfg) return null;
+
+  const timeoutMs = options.timeoutMs ?? 2800;
+  const endpoint = `${cfg.url}/v1/inspect`;
+  const bodyText = JSON.stringify(payload);
+  const reqHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    Authorization: `Bearer ${cfg.secret}`,
+    'User-Agent': USER_AGENT,
+  };
+
+  try {
+    let rawStatus = 0;
+    let rawText = '';
+
+    // 生产态原生 fetch 未被单测替换时使用 Keep-Alive Agent 池；单测 stub globalThis.fetch 或传 fetchImpl 时走 fetch
+    const useFetch = Boolean(options.fetchImpl) || globalThis.fetch !== INITIAL_GLOBAL_FETCH;
+    if (useFetch) {
+      const f = options.fetchImpl ?? globalThis.fetch;
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      if (options.signal) options.signal.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      if (typeof timer === 'object' && 'unref' in timer) timer.unref();
+      try {
+        const res = await f(endpoint, {
+          method: 'POST',
+          headers: reqHeaders,
+          body: bodyText,
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        rawStatus = res.status;
+        if (!res.ok) return null;
+        rawText = await res.text();
+      } finally {
+        clearTimeout(timer);
+        if (options.signal) options.signal.removeEventListener('abort', onAbort);
+      }
+    } else {
+      const res = await postJsonKeepAlive(endpoint, reqHeaders, bodyText, timeoutMs, options.signal);
+      if (!res || res.status < 200 || res.status >= 300) return null;
+      rawStatus = res.status;
+      rawText = res.text;
+    }
+
+    if (!rawText || rawStatus < 200 || rawStatus >= 300) return null;
+    const data = JSON.parse(rawText) as Record<string, unknown>;
+    if (!data || data.ok !== true || typeof data.source !== 'string') {
+      return null;
+    }
+
+    const rawReg = data.registry as RegistryLookupResult | null | undefined;
+    const registry: RegistryLookupResult | null =
+      rawReg && typeof rawReg === 'object'
+        ? {
+            ...rawReg,
+            // 无论引擎返回如何，按当前被查 IP 现场确保 officialUrl 与目标一致
+            officialUrl:
+              rawReg.registry && rawReg.registry !== 'unknown'
+                ? buildOfficialRegistryUrl(rawReg.registry, payload.ip)
+                : '',
+          }
+        : null;
+
+    return {
+      source: data.source,
+      fetchedAt:
+        typeof data.fetchedAt === 'string' ? data.fetchedAt : new Date().toISOString(),
+      geo: (data.geo as GeoLocation | null | undefined) ?? null,
+      secondaryGeo: (data.secondaryGeo as GeoLocation | null | undefined) ?? null,
+      asn: typeof data.asn === 'number' ? data.asn : null,
+      org: typeof data.org === 'string' ? data.org : null,
+      companyType: typeof data.companyType === 'string' ? data.companyType : null,
+      isDatacenter: typeof data.isDatacenter === 'boolean' ? data.isDatacenter : null,
+      isVpn: typeof data.isVpn === 'boolean' ? data.isVpn : null,
+      isProxy: typeof data.isProxy === 'boolean' ? data.isProxy : null,
+      isTor: typeof data.isTor === 'boolean' ? data.isTor : null,
+      isMobile: typeof data.isMobile === 'boolean' ? data.isMobile : null,
+      isAbuser: typeof data.isAbuser === 'boolean' ? data.isAbuser : null,
+      isBot: typeof data.isBot === 'boolean' ? data.isBot : null,
+      isBogon: typeof data.isBogon === 'boolean' ? data.isBogon : null,
+      isWarp: typeof data.isWarp === 'boolean' ? data.isWarp : null,
+      abuserScore: typeof data.abuserScore === 'number' ? data.abuserScore : null,
+      abuserLevel: typeof data.abuserLevel === 'string' ? data.abuserLevel : null,
+      riskScore: typeof data.riskScore === 'number' ? data.riskScore : null,
+      vpnService: typeof data.vpnService === 'string' ? data.vpnService : null,
+      datacenterName: typeof data.datacenterName === 'string' ? data.datacenterName : null,
+      dnsblHits: Array.isArray(data.dnsblHits)
+        ? data.dnsblHits.filter((x): x is string => typeof x === 'string')
+        : [],
+      dnsblChecked: typeof data.dnsblChecked === 'number' ? data.dnsblChecked : 0,
+      dnsblResults: Array.isArray(data.dnsblResults)
+        ? (data.dnsblResults as DnsblZoneResult[])
+        : undefined,
+      dnsblStats: (data.dnsblStats as DnsblSummaryStats | undefined) ?? undefined,
+      dnsblParserVersion:
+        typeof data.dnsblParserVersion === 'number' ? data.dnsblParserVersion : DNSBL_PARSER_VERSION,
+      registry,
+      externalConsensus:
+        (data.externalConsensus as CachedExternalConsensusInfo | null | undefined) ?? null,
+      asnTraffic: (data.asnTraffic as CachedAsnTrafficInfo | null | undefined) ?? null,
+      exposedServices:
+        (data.exposedServices as CachedExposedServicesInfo | null | undefined) ?? null,
+    };
+  } catch {
+    return null;
+  }
 }

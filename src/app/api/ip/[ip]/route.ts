@@ -30,11 +30,11 @@ export async function GET(
   const refresh = url.searchParams.get('refresh') === '1';
   const offlineOnly = url.searchParams.get('offline') === '1';
 
-  const guard = checkHeavyHttpAccess(request.headers, { refresh });
+  const guard = checkHeavyHttpAccess(request.headers, { refresh, offlineOnly });
   if (!guard.allowed) {
     return jsonNoStore(
       { error: guard.error, retryAfterSec: guard.retryAfterSec },
-      { status: 429, headers: { 'Retry-After': String(guard.retryAfterSec) } }
+      { status: 429, headers: { 'Retry-After': String(Math.max(1, guard.retryAfterSec)) } }
     );
   }
 

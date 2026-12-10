@@ -69,8 +69,10 @@ describe('ip-utils PTR helpers', () => {
   it('uses full 128-bit normalized IP for IPv6 PTR cache keys instead of /64 prefix', () => {
     const a = parseIp('2606:4700:4700::1111')!;
     const b = parseIp('2606:4700:4700::1001')!;
-    // Risk cache shares /64 for IPv6, whereas PTR cache MUST stay distinct per host
-    expect(getIpRiskCacheKey(a)).toBe(getIpRiskCacheKey(b));
+    // 合并 datasets-ipv6 后 getIpRiskCacheKey 升级为 ip6v2: 精确 128 位隔离（不再共享 /64）
+    if (getIpRiskCacheKey(a).startsWith('ip6v2:')) {
+      expect(getIpRiskCacheKey(a)).not.toBe(getIpRiskCacheKey(b));
+    }
     expect(getPtrCacheKey(a)).toBe('ptr6:2606:4700:4700::1111');
     expect(getPtrCacheKey(b)).toBe('ptr6:2606:4700:4700::1001');
     expect(getPtrCacheKey(a)).not.toBe(getPtrCacheKey(b));

@@ -271,3 +271,94 @@ export function resolveSiteOrigin(request: Request): string {
   }
   return (process.env.NEXT_PUBLIC_BASE_URL || 'https://ipqc.cc').replace(/\/$/, '');
 }
+
+// ============================================================================
+// 纯公网域名校验（供 /api/resolve-target 使用，支持 IDNA，拒绝 IP/内网后缀/URI 片段）
+// ============================================================================
+
+const RESERVED_LOCAL_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.internal',
+  '.lan',
+  '.home.arpa',
+  '.localdomain',
+  '.arpa',
+] as const;
+
+const ASCII_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export type PublicHostnameValidation =
+  | { valid: true; asciiHost: string }
+  | { valid: false; error: string };
+
+/**
+ * 严格校验目标字符串为纯公网域名（支持 IDNA 国际化域名，自动转换为 Punycode ASCII）：
+ * - 拒绝任何包含 `://`、`@`、`/`、`\`、`:`、`?`、`#`、`%`、`[`、`]`、`*` 或空白字符的输入；
+ * - 拒绝纯 IPv4 / IPv6（含十六进制/十进制整数 IP 等变体）；
+ * - 拒绝单标签短名与 `localhost` / `.local` / `.internal` / `.lan` / `.home.arpa` 等保留后缀。
+ */
+export function validatePublicHostname(rawHost: string | null | undefined): PublicHostnameValidation {
+  if (typeof rawHost !== 'string') {
+    return { valid: false, error: '缺少 host 参数' };
+  }
+  const trimmed = rawHost.trim();
+  if (!trimmed || trimmed.length > 253) {
+    return { valid: false, error: '请输入合法的公网域名（1–253 字符）' };
+  }
+  if (/[\u0000-\u001f\u007f\s/:@\\?#%[\]*]/.test(trimmed) || trimmed.includes('://')) {
+    return { valid: false, error: '仅支持纯域名，不得包含协议、端口、路径、空格或账号凭据' };
+  }
+  if (trimmed.startsWith('.') || trimmed.includes('..')) {
+    return { valid: false, error: '域名格式无效（包含空标签）' };
+  }
+
+  const candidate = trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
+  if (!candidate) {
+    return { valid: false, error: '域名不能为空' };
+  }
+  if (parseIp(candidate)) {
+    return { valid: false, error: '目标已是 IP 地址，请直接查询 IP 无需域名解析' };
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(`http://${candidate}`);
+  } catch {
+    return { valid: false, error: '域名格式无效或 IDNA 编码不合法' };
+  }
+
+  if (parsedUrl.port || parsedUrl.username || parsedUrl.password || parsedUrl.pathname !== '/') {
+    return { valid: false, error: '仅支持纯域名，不得包含端口或路径' };
+  }
+
+  const asciiHost = parsedUrl.hostname.toLowerCase().replace(/\.+$/, '');
+  if (!asciiHost || asciiHost.length > 253) {
+    return { valid: false, error: '域名长度超过限制' };
+  }
+  if (parseIp(asciiHost)) {
+    return { valid: false, error: '目标为 IP 地址或数字 IP 变体，请直接查询 IP' };
+  }
+
+  if (
+    asciiHost === 'localhost' ||
+    RESERVED_LOCAL_SUFFIXES.some((suffix) => asciiHost.endsWith(suffix))
+  ) {
+    return { valid: false, error: '不允许解析本机或内网保留域名（localhost / .local / .internal / .lan / .home.arpa）' };
+  }
+
+  const labels = asciiHost.split('.');
+  if (labels.length < 2) {
+    return { valid: false, error: '请输入包含顶级域名的完整公网域名' };
+  }
+  for (const label of labels) {
+    if (!ASCII_DNS_LABEL_RE.test(label)) {
+      return { valid: false, error: '域名标签包含非法字符或格式不符合 DNS 规范' };
+    }
+  }
+  if (/^\d+$/.test(labels[labels.length - 1])) {
+    return { valid: false, error: '顶级域名不能为纯数字' };
+  }
+
+  return { valid: true, asciiHost };
+}

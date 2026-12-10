@@ -10,6 +10,7 @@ import {
   getPtrCacheKey,
   parseIp,
 } from '@/lib/datasets/ip-utils';
+import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import { resetHeavyGuardForTest } from '@/lib/server/heavy-guard';
 import { resetDnsblBackoffState } from '@/lib/server/online-sources';
 import { clearRateLimitBuckets } from '@/lib/server/security';
@@ -214,7 +215,7 @@ describe('/api/tools/v1/* endpoints, rate limits & tool_call telemetry', () => {
     expect(purityRes.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     const purityBody = (await purityRes.json()) as ToolPurityResponse;
     expect(purityBody.ok).toBe(true);
-    expect(purityBody.modelVersion).toBe('v1.5');
+    expect(purityBody.modelVersion).toBe(SCORING_MODEL_VERSION);
     expect(purityBody.score.breakdown.length).toBeGreaterThan(0);
     expect(purityBody.reportUrl).toBe(
       `https://ipqc.cc/?ip=${targetIp}&ref=ipqc-toolkit&agent=cursor`,

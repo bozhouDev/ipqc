@@ -37,6 +37,10 @@ import type {
   DnsblZoneResult,
   KnownRegistryId,
   NeighborPtrSummary,
+  RegistryLookupResult,
+  ResidentialGateKey,
+  ResidentialGateResult,
+  ResidentialVerdict,
   ToolBlacklistResponse,
   ToolPurityResponse,
   ToolResidentialResponse,
@@ -256,18 +260,20 @@ function computeDnsblStats(zones: DnsblZoneResult[]): DnsblSummaryStats {
 function groupDnsblZones(
   zones: DnsblZoneResult[],
 ): Record<DnsblCategory, DnsblZoneResult[]> {
-  const grouped: Record<DnsblCategory, DnsblZoneResult[]> = {
+  const grouped: Record<DnsblCategory | 'policy_info', DnsblZoneResult[]> = {
     mail_policy: [],
     attack: [],
     proxy_abuse: [],
     tor_exit: [],
+    policy_info: [],
   };
   for (const z of zones) {
-    if (z.category in grouped) {
-      grouped[z.category].push(z);
+    const key = z.category as DnsblCategory | 'policy_info';
+    if (key in grouped) {
+      grouped[key].push(z);
     }
   }
-  return grouped;
+  return grouped as Record<DnsblCategory, DnsblZoneResult[]>;
 }
 
 export async function handleToolRequest(
@@ -358,6 +364,9 @@ export async function handleToolRequest(
                 : '离线模式跳过同网段邻居 PTR 抽样',
           };
 
+    const reportRegistry =
+      (report as { registry?: RegistryLookupResult | null }).registry ?? null;
+
     const evaluated = evaluateFourGates({
       ipType: report.ipType,
       ipTypeReasonCode: report.ipTypeReasonCode,
@@ -366,18 +375,29 @@ export async function handleToolRequest(
       flags: report.flags,
       ptr: report.ptr,
       neighborPtr,
+      ...(reportRegistry ? { registry: reportRegistry } : {}),
     });
 
     const gate1 = evaluated.gates.networkAttribution;
+    const gate2 = evaluated.gates.prefixAttribution;
+    const gate3 = evaluated.gates.registryContent;
     const gate4 = evaluated.gates.reverseDns;
+    const hasServerRegistry = Boolean(reportRegistry);
+
     const tier =
       report.isPrivate || report.flags.isBogon
         ? 'private'
-        : gate1.status === 'fail' || gate4.status === 'fail'
-          ? 'not_residential'
-          : gate1.status === 'pass' && gate4.status === 'pass'
-            ? 'gates_1_4_pass'
-            : 'unconfirmed';
+        : hasServerRegistry
+          ? evaluated.verdict === '不是住宅'
+            ? 'not_residential'
+            : evaluated.verdict === '真住宅'
+              ? 'residential_verified'
+              : 'unconfirmed'
+          : gate1.status === 'fail' || gate4.status === 'fail'
+            ? 'not_residential'
+            : gate1.status === 'pass' && gate4.status === 'pass'
+              ? 'gates_1_4_pass'
+              : 'unconfirmed';
 
     void emitToolCallEvent({
       tool,
@@ -387,7 +407,20 @@ export async function handleToolRequest(
       userAgent: request.headers.get('user-agent'),
     });
 
-    const body: ToolResidentialResponse = {
+    type ExtendedToolResidentialResponse = Omit<ToolResidentialResponse, 'gates'> & {
+      gates: ToolResidentialResponse['gates'] & {
+        prefixAttribution?: ResidentialGateResult;
+        registryContent?: ResidentialGateResult;
+      };
+      registry?: RegistryLookupResult;
+      verdict?: ResidentialVerdict;
+      summary?: string;
+      passedGates?: ResidentialGateKey[];
+      failedGates?: ResidentialGateKey[];
+      unknownGates?: ResidentialGateKey[];
+    };
+
+    const body: ExtendedToolResidentialResponse = {
       ok: true,
       ip: report.ip,
       version: report.version,
@@ -417,19 +450,37 @@ export async function handleToolRequest(
         isRelay: report.flags.isRelay,
         isBogon: report.flags.isBogon,
       },
-      gates: {
-        networkAttribution: gate1,
-        reverseDns: gate4,
-      },
+      gates: hasServerRegistry
+        ? {
+            networkAttribution: gate1,
+            prefixAttribution: gate2,
+            registryContent: gate3,
+            reverseDns: gate4,
+          }
+        : {
+            networkAttribution: gate1,
+            reverseDns: gate4,
+          },
+      ...(hasServerRegistry && reportRegistry
+        ? {
+            registry: reportRegistry,
+            verdict: evaluated.verdict,
+            summary: evaluated.summary,
+            passedGates: evaluated.passedGates,
+            failedGates: evaluated.failedGates,
+            unknownGates: evaluated.unknownGates,
+          }
+        : {}),
       officialRegistryUrls: buildOfficialRegistryUrlsMap(
         report.isPrivate ? null : report.ip,
       ),
       reportUrl,
-      disclaimer:
-        '服务端仅返回第 1 关（网络归属）与第 4 关（反向解析）证据；第 2、3 关由本机直连 RIR RDAP 核验，不代表平台可用性保证。',
+      disclaimer: hasServerRegistry
+        ? '服务端已整合 RDAP 注册局证据并完成全部四关判定（网络归属、网段归属、登记内容、反向解析），仅反映网络登记与基础设施属性，不代表平台可用性保证。'
+        : '服务端仅返回第 1 关（网络归属）与第 4 关（反向解析）证据；第 2、3 关由本机直连 RIR RDAP 核验，不代表平台可用性保证。',
     };
 
-    return jsonNoStore(body);
+    return jsonNoStore(body as ToolResidentialResponse);
   }
 
   if (tool === 'purity') {
@@ -487,6 +538,7 @@ export async function handleToolRequest(
 
   const stats = report.dnsblStats ?? computeDnsblStats(zones);
   const grouped = groupDnsblZones(zones);
+  const offlineRiskExtra = offline.risk as typeof offline.risk & { inBlocklistDe?: boolean };
   const offlineLists = {
     ipsumHits: offline.risk.ipsumHits,
     inBitwire: offline.risk.inBitwire,
@@ -495,6 +547,7 @@ export async function handleToolRequest(
     inAsnDrop: offline.asn.inAsnDrop,
     isTorExit: offline.risk.isTorExit,
     isBotProxy: offline.risk.isBotProxy,
+    ...(offlineRiskExtra.inBlocklistDe ? { inBlocklistDe: true } : {}),
   };
   const anyOfflineHit =
     offlineLists.ipsumHits > 0 ||
@@ -502,13 +555,19 @@ export async function handleToolRequest(
     offlineLists.inSpamhausDrop ||
     offlineLists.inAsnDrop ||
     offlineLists.isTorExit ||
-    offlineLists.isBotProxy;
+    offlineLists.isBotProxy ||
+    Boolean(offlineRiskExtra.inBlocklistDe);
+  // policy_info（如 Spamhaus PBL 动态拨号提示）不计入恶意黑名单命中；
+  // 0 成功查询时无论 IPv4 还是 IPv6 均返回 unavailable，绝不误判为 clean
+  const hasMaliciousDnsbl = zones.some(
+    (z) => z.status === 'listed' && (z.category as string) !== 'policy_info',
+  );
   const tier =
-    stats.listed > 0 || anyOfflineHit
+    hasMaliciousDnsbl || anyOfflineHit
       ? 'listed'
       : report.isPrivate
         ? 'private'
-        : stats.succeeded === 0 && report.version === 4
+        : stats.succeeded === 0
           ? 'unavailable'
           : 'clean';
 
@@ -520,8 +579,13 @@ export async function handleToolRequest(
     userAgent: request.headers.get('user-agent'),
   });
 
-  const body: ToolBlacklistResponse = {
+  type ExtendedToolBlacklistResponse = ToolBlacklistResponse & {
+    status: 'listed' | 'private' | 'unavailable' | 'clean';
+  };
+
+  const body: ExtendedToolBlacklistResponse = {
     ok: true,
+    status: tier,
     ip: report.ip,
     version: report.version,
     isPrivate: report.isPrivate,
@@ -536,8 +600,8 @@ export async function handleToolRequest(
     blacklistSummary: report.flags.blacklistSummary ?? '本次查询名单未见命中',
     reportUrl,
     disclaimer:
-      '包含离线恶意威胁情报与 9 家商用合规免费实时 DNSBL 逐家解析结果；未知返回码与超时均不视作干净。',
+      '包含离线恶意威胁情报与实时 DNSBL 逐家解析结果；未知返回码、超时及 0 成功查询均不视作干净。',
   };
 
-  return jsonNoStore(body);
+  return jsonNoStore(body as ToolBlacklistResponse);
 }
