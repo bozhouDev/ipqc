@@ -9,13 +9,11 @@ export interface EngineConfig {
   sharedSecret: string;
   unboundHost: string;
   unboundPort: number;
-  ipapiIsKey: string;
   cfRadarApiToken: string;
   abuseIpDbApiKey: string;
   proxyCheckApiKey: string;
   corsAllowedOrigin: string;
   limits: {
-    ipapiDailyLimit: number;
     ipqueryDailyLimit: number;
     cfRadarDailyLimit: number;
     shodanDailyLimit: number;
@@ -33,23 +31,17 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 export function loadEngineConfig(
   env: Record<string, string | undefined> = process.env,
 ): EngineConfig {
-  const ipapiIsKey = (env.IPAPI_IS_KEY || '').trim();
   return {
     port: parsePositiveInt(env.PORT, 4100),
     databaseUrl: (env.DATABASE_URL || '').trim(),
     sharedSecret: (env.ENGINE_SHARED_SECRET || '').trim(),
     unboundHost: (env.UNBOUND_HOST || 'unbound').trim() || 'unbound',
     unboundPort: parsePositiveInt(env.UNBOUND_PORT, 5335),
-    ipapiIsKey,
     cfRadarApiToken: (env.CF_RADAR_API_TOKEN || '').trim(),
     abuseIpDbApiKey: (env.ABUSEIPDB_API_KEY || '').trim(),
     proxyCheckApiKey: (env.PROXYCHECK_API_KEY || '').trim(),
     corsAllowedOrigin: (env.CORS_ALLOWED_ORIGIN || 'https://ipqc.cc').trim() || 'https://ipqc.cc',
     limits: {
-      ipapiDailyLimit: parsePositiveInt(
-        env.IPAPI_IS_DAILY_LIMIT,
-        ipapiIsKey ? 9000 : 900,
-      ),
       ipqueryDailyLimit: parsePositiveInt(env.IPQUERY_DAILY_LIMIT, 2000),
       cfRadarDailyLimit: parsePositiveInt(env.CF_RADAR_DAILY_LIMIT, 5000),
       shodanDailyLimit: parsePositiveInt(env.SHODAN_DAILY_LIMIT, 2500),

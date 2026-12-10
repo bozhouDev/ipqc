@@ -10,10 +10,9 @@ import { createEngineServer, runEngineInspect, verifyBearerSecret } from '../src
 
 describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoints', () => {
   it('enforces exact /32 or /128 intel_cache keys and isolates IPv6 /64 peers', async () => {
-    expect(() => buildIntelCacheKey('ipapi_is', 'ip', '2606:4700:1:2::/64')).toThrow();
+    expect(() => buildIntelCacheKey('ipquery_io', 'ip', '2606:4700:1:2::/64')).toThrow();
 
     const cfg = loadEngineConfig({
-      IPAPI_IS_DAILY_LIMIT: '1',
       CF_RADAR_API_TOKEN: 'radar-test-token',
       ABUSEIPDB_API_KEY: 'abuse-test-key',
       PROXYCHECK_API_KEY: 'proxycheck-test-key',
@@ -21,24 +20,6 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
 
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
-      if (url.includes('api.ipapi.is')) {
-        return new Response(
-          JSON.stringify({
-            is_datacenter: false,
-            is_vpn: false,
-            is_proxy: false,
-            is_tor: false,
-            is_mobile: false,
-            is_abuser: true,
-            is_crawler: false,
-            is_bogon: false,
-            asn: { asn: 7922, org: 'Comcast Cable' },
-            company: { name: 'Comcast Cable', type: 'isp', abuser_score: '0.12 (High)' },
-            location: { country_code: 'US', country: 'United States', city: 'San Jose' },
-          }),
-          { status: 200 },
-        );
-      }
       if (url.includes('api.cloudflare.com/client/v4/radar')) {
         return new Response(
           JSON.stringify({ success: true, result: { summary_0: { BOT: '12.5', HUMAN: '87.5' } } }),
@@ -81,18 +62,7 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
     const storage = new EngineStorage('');
     const adapters = new IntelAdapters(cfg, fetchMock);
 
-    // 1. 首个 IPv6 /128 命中 ipapi.is is_abuser=true（消耗每日限额 1/1）
-    const v6a = await adapters.queryIpapiIs(parseIp('2606:4700:1:2::1')!, storage);
-    expect(v6a.result?.isAbuser).toBe(true);
-    expect(v6a.vote.flags).toContain('abuser');
-
-    // 2. 同 /64 第二个 IPv6 /128 触发每日预算上限后降级网络元数据：绝不能继承 ::1 的 isAbuser！
-    const v6b = await adapters.queryIpapiIs(parseIp('2606:4700:1:2::2')!, storage);
-    expect(v6b.result?.isAbuser).toBeNull();
-    expect(v6b.result?.isProxy).toBeNull();
-    expect(v6b.vote.flags).not.toContain('abuser');
-
-    // 3. Shodan InternetDB 仅采集 ports/tags/cpes（绝不采集 hostnames/vulns），且跳过 IPv6
+    // 1. Shodan InternetDB 仅采集 ports/tags/cpes（绝不采集 hostnames/vulns），且跳过 IPv6
     const shodanV6 = await adapters.queryShodanInternetDb(parseIp('2606:4700:1:2::1')!, storage);
     expect(shodanV6).toBeNull();
     const shodanV4 = await adapters.queryShodanInternetDb(parseIp('73.158.20.5')!, storage);
@@ -102,7 +72,7 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
     expect(JSON.stringify(shodanV4)).not.toContain('should-not-store');
     expect(JSON.stringify(shodanV4)).not.toContain('CVE-2024-0001');
 
-    // 4. Cloudflare Radar 7d ASN 缓存
+    // 2. Cloudflare Radar 7d ASN 缓存
     const radar1 = await adapters.queryCloudflareRadar(7922, storage);
     expect(radar1?.humanRatio).toBeCloseTo(0.875);
     expect(radar1?.botRatio).toBeCloseTo(0.125);
@@ -132,18 +102,18 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
     const dnsbl = new UnboundDnsblService('127.0.0.1', 5335, () => mockResolver);
     await dnsbl.runRfc5782SelfCheck();
 
-    let ipapiCalls = 0;
+    let upstreamCalls = 0;
     const fetch429 = vi.fn<typeof fetch>(async () => {
-      ipapiCalls += 1;
+      upstreamCalls += 1;
       return new Response('too many', { status: 429, headers: { 'retry-after': '120' } });
     });
     const adapters = new IntelAdapters(cfg, fetch429);
 
     // 触发 429 -> 熔断器立即 open，第二次不再打外部 fetch
-    await adapters.queryIpapiIs(parseIp('8.8.8.8')!, storage);
-    await adapters.queryIpapiIs(parseIp('8.8.4.4')!, storage);
-    expect(ipapiCalls).toBe(1);
-    expect(adapters.breaker.getState('ipapi_is')).toBe('open');
+    await adapters.queryIpQueryIo(parseIp('8.8.8.8')!, storage);
+    await adapters.queryIpQueryIo(parseIp('8.8.4.4')!, storage);
+    expect(upstreamCalls).toBe(1);
+    expect(adapters.breaker.getState('ipquery_io')).toBe('open');
 
     const inspectOut = await runEngineInspect(
       { ip: '73.158.20.5', asn: 7922 },
@@ -268,26 +238,13 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
     expect(unboundConf).toContain('private-address: 127.0.0.0/8');
   });
 
-  it('integrates free ipquery.io adapter into externalConsensus and flags while filtering unkeyed unavailable ipapi.is noise', async () => {
+  it('integrates free ipquery.io adapter into externalConsensus and never requests ipapi.is', async () => {
     const cfg = loadEngineConfig({
       ENGINE_SHARED_SECRET: 'test-secret',
     });
 
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
-      if (url.includes('api.ipapi.is')) {
-        // 模拟无 IPAPI_IS_KEY 免费档返回（无任何风险布尔字段）
-        return new Response(
-          JSON.stringify({
-            ip: '23.226.40.10',
-            company: 'Oxylabs',
-            asn: 'AS396319 Oxylabs',
-            city: 'Mexico City',
-            country: 'Mexico',
-          }),
-          { status: 200 },
-        );
-      }
       if (url.includes('api.ipquery.io/23.226.40.10')) {
         return new Response(
           JSON.stringify({
@@ -335,7 +292,7 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
     await dnsbl.runRfc5782SelfCheck();
     const adapters = new IntelAdapters(cfg, fetchMock);
 
-    // 1. Oxylabs 在无 IPAPI_IS_KEY 时应由 ipquery.io 出票，且不混入无效 ipapi_is unavailable
+    // 1. Oxylabs 由 ipquery.io 出票；ipapi.is 已停用，既不发请求也不进入共识
     const oxRes = await runEngineInspect(
       { ip: '23.226.40.10', asn: 396319, needRegistry: false },
       { config: cfg, storage, dnsbl, adapters },
@@ -354,6 +311,8 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
       expect(oxRes.externalConsensus?.hostingVotes).toBe(1);
       expect(oxRes.externalConsensus?.sources.map((s) => s.id)).toEqual(['ipquery_io']);
     }
+    // ipapi.is 条款禁止公开回答第三方 IP 查询：整个检测流程不得向它发出任何请求
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('ipapi.is'))).toBe(false);
 
     // 2. 同 /64 下两个 IPv6 /128 在 ipquery_io 24h 缓存中严格隔离
     const v6a = await adapters.queryIpQueryIo(parseIp('2001:470:1:2::1')!, storage);

@@ -162,23 +162,13 @@ export async function runEngineInspect(
   const rdapFn = deps.rdapLookup ?? lookupServerRdap;
   const hintAsn = typeof reqBody.asn === 'number' && reqBody.asn > 0 ? reqBody.asn : null;
 
-  const [registry, dnsblOut, ipapiOut, ipqueryOut, shodanOut, abuseOut, proxyOut, earlyRadarOut] =
+  // ipapi.is 已停用：其条款 §2.3 禁止用其数据回答第三方的 IP 查询，这里不再请求它，也不读它的旧缓存。
+  const [registry, dnsblOut, ipqueryOut, shodanOut, abuseOut, proxyOut, earlyRadarOut] =
     await Promise.all([
       needRegistry ? rdapFn(parsed, deps.storage).catch(() => null) : Promise.resolve(null),
       needRisk
         ? deps.dnsbl.queryIp(parsed, deps.storage).catch(() => null)
         : Promise.resolve(null),
-      deps.adapters.queryIpapiIs(parsed, deps.storage).catch(() => ({
-        result: null,
-        vote: {
-          id: 'ipapi_is',
-          label: 'ipapi.is',
-          status: 'unavailable' as const,
-          flags: [],
-          scope: 'ip' as const,
-          observedAt: new Date().toISOString(),
-        },
-      })),
       needRisk || needGeo
         ? deps.adapters.queryIpQueryIo(parsed, deps.storage).catch(() => ({
             result: null,
@@ -216,24 +206,20 @@ export async function runEngineInspect(
         : Promise.resolve(null),
     ]);
 
-  const ipapi = ipapiOut.result;
   const ipquery = ipqueryOut.result;
-  const effectiveAsn = hintAsn ?? ipapi?.asn ?? ipquery?.asn ?? null;
+  const effectiveAsn = hintAsn ?? ipquery?.asn ?? null;
   let asnTraffic: AsnTrafficInfo | null = earlyRadarOut;
   if (!asnTraffic && effectiveAsn) {
     asnTraffic = await deps.adapters.queryCloudflareRadar(effectiveAsn, deps.storage).catch(() => null);
   }
 
   let fallbackGeo: { geo: EngineInspectResponse['geo']; asn: number | null; org: string | null } | null = null;
-  if (needGeo && !ipapi?.geo && !ipquery?.geo) {
+  if (needGeo && !ipquery?.geo) {
     fallbackGeo = await deps.adapters.queryFallbackGeo(parsed, deps.storage).catch(() => null);
   }
 
-  // 未配置 IPAPI_IS_KEY 且未返回风控布尔字段时不将无效 unavailable 噪声塞入共识分母
+  // 汇总各外部源投票（ipquery 在未请求风险且不可用时不计入分母）
   const votes: ExternalSourceVote[] = [];
-  if (deps.config.ipapiIsKey || ipapiOut.vote.status !== 'unavailable') {
-    votes.push(ipapiOut.vote);
-  }
   if (needRisk || ipqueryOut.vote.status !== 'unavailable') {
     votes.push(ipqueryOut.vote);
   }
@@ -242,62 +228,39 @@ export async function runEngineInspect(
   const externalConsensus = buildExternalConsensus(votes);
 
   const exposedServices: ExposedServicesInfo | null = shodanOut;
-  const geo = ipapi?.geo ?? ipquery?.geo ?? fallbackGeo?.geo ?? null;
-  const secondaryGeo = ipapi?.geo && ipquery?.geo ? ipquery.geo : null;
+  const geo = ipquery?.geo ?? fallbackGeo?.geo ?? null;
   const asn = effectiveAsn ?? fallbackGeo?.asn ?? null;
-  const org = ipapi?.org ?? ipquery?.org ?? fallbackGeo?.org ?? null;
+  const org = ipquery?.org ?? fallbackGeo?.org ?? null;
 
+  // 布尔字段合并：任一来源为 true 即 true，否则取 ipquery 的明确 false，都没有则为 null
   const isDatacenter =
-    ipapi?.isDatacenter === true || ipquery?.isDatacenter === true || proxyOut?.isDatacenter === true
+    ipquery?.isDatacenter === true || proxyOut?.isDatacenter === true
       ? true
-      : ipapi?.isDatacenter === false || ipquery?.isDatacenter === false
+      : ipquery?.isDatacenter === false
         ? false
         : null;
   const isVpn =
-    ipapi?.isVpn === true || ipquery?.isVpn === true || proxyOut?.isVpn === true
+    ipquery?.isVpn === true || proxyOut?.isVpn === true
       ? true
-      : ipapi?.isVpn === false || ipquery?.isVpn === false
+      : ipquery?.isVpn === false
         ? false
         : null;
   const isProxy =
-    ipapi?.isProxy === true || ipquery?.isProxy === true || proxyOut?.isProxy === true
+    ipquery?.isProxy === true || proxyOut?.isProxy === true
       ? true
-      : ipapi?.isProxy === false || ipquery?.isProxy === false
+      : ipquery?.isProxy === false
         ? false
         : null;
-  const isTor =
-    ipapi?.isTor === true || ipquery?.isTor === true
-      ? true
-      : ipapi?.isTor === false || ipquery?.isTor === false
-        ? false
-        : null;
-  const isMobile =
-    ipapi?.isMobile === true || ipquery?.isMobile === true
-      ? true
-      : ipapi?.isMobile === false || ipquery?.isMobile === false
-        ? false
-        : null;
-  const isAbuser =
-    ipapi?.isAbuser === true || abuseOut?.isAbuser === true
-      ? true
-      : ipapi?.isAbuser === false
-        ? false
-        : null;
-  const isWarp = ipapi?.isWarp === true ? true : null;
+  const isTor = ipquery?.isTor === true ? true : ipquery?.isTor === false ? false : null;
+  const isMobile = ipquery?.isMobile === true ? true : ipquery?.isMobile === false ? false : null;
+  // 滥用标记目前只来自 AbuseIPDB（配置 Key 时）；未命中时保持 null，不推断为干净
+  const isAbuser = abuseOut?.isAbuser === true ? true : null;
+  // WARP 识别改由主站离线数据集负责（offlineCloud.isWarp），引擎不再输出
+  const isWarp = null;
 
   const activeSourceTags: string[] = [];
   if (dnsblOut && dnsblOut.stats.succeeded > 0) activeSourceTags.push('Unbound DNSBL');
   if (registry?.status === 'ok') activeSourceTags.push('Server RDAP');
-  const ipapiHasUsefulSignal = Boolean(
-    ipapi &&
-      (ipapi.geo !== null ||
-        ipapi.isDatacenter !== null ||
-        ipapi.isVpn !== null ||
-        ipapi.isProxy !== null ||
-        ipapi.isTor !== null ||
-        ipapi.isAbuser !== null),
-  );
-  if (ipapiHasUsefulSignal) activeSourceTags.push('ipapi.is');
   const ipqueryHasUsefulSignal = Boolean(
     ipquery &&
       (ipquery.geo !== null ||
@@ -319,24 +282,23 @@ export async function runEngineInspect(
     source: activeSourceTags.length > 0 ? activeSourceTags.join(' + ') : 'ipqc-engine',
     fetchedAt: new Date().toISOString(),
     geo,
-    ...(secondaryGeo ? { secondaryGeo } : {}),
     asn,
     org,
-    companyType: ipapi?.companyType ?? null,
+    companyType: null,
     isDatacenter,
     isVpn,
     isProxy,
     isTor,
     isMobile,
     isAbuser,
-    isBot: ipapi?.isBot ?? null,
-    isBogon: ipapi?.isBogon ?? null,
+    isBot: null,
+    isBogon: null,
     isWarp,
-    abuserScore: ipapi?.abuserScore ?? null,
-    abuserLevel: ipapi?.abuserLevel ?? null,
+    abuserScore: null,
+    abuserLevel: null,
     riskScore: ipquery?.riskScore ?? null,
-    vpnService: ipapi?.vpnService ?? null,
-    datacenterName: ipapi?.datacenterName ?? null,
+    vpnService: null,
+    datacenterName: null,
     dnsblHits: dnsblOut?.hits ?? [],
     dnsblChecked: dnsblOut?.checked ?? 0,
     dnsblResults: dnsblOut?.results ?? [],

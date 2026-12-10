@@ -1,7 +1,7 @@
 /**
  * 可插拔外部情报适配器集合：
  * - ipquery.io（免费免密钥多源风险识别：is_proxy/is_vpn/is_tor/is_datacenter/is_mobile，IP 级 24h 缓存）
- * - ipapi.is（可选 Key，每日新查预算，IP 级 is_abuser 严格按 /32 或 /128 缓 24h）
+ * - ipapi.is 已停用：其条款 §2.3 禁止用其数据回答第三方的 IP 查询，本引擎不再请求、不再读取其缓存。
  * - Cloudflare Radar（配置 CF_RADAR_API_TOKEN 时查 ASN 近 30 天人类/机器比，按 ASN 缓 7 天）
  * - Shodan InternetDB（仅 IPv4 /32 缓 48h，仅采集 ports / tags / cpes）
  * - AbuseIPDB & proxycheck.io（按需配 Key 启用，全部汇总进 externalConsensus）
@@ -33,27 +33,6 @@ const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 const ADAPTER_TIMEOUT_MS = 1700;
 const ADAPTER_MAX_BYTES = 256 * 1024;
 
-export interface IpapiIntelResult {
-  geo: GeoLocation | null;
-  asn: number | null;
-  org: string | null;
-  companyType: string | null;
-  datacenterName: string | null;
-  vpnService: string | null;
-  isDatacenter: boolean | null;
-  isVpn: boolean | null;
-  isProxy: boolean | null;
-  isTor: boolean | null;
-  isMobile: boolean | null;
-  isAbuser: boolean | null;
-  isBot: boolean | null;
-  isBogon: boolean | null;
-  isWarp: boolean | null;
-  abuserScore: number | null;
-  abuserLevel: string | null;
-  observedAt: string;
-}
-
 export interface IpqueryIntelResult {
   geo: GeoLocation | null;
   asn: number | null;
@@ -64,16 +43,6 @@ export interface IpqueryIntelResult {
   isTor: boolean | null;
   isMobile: boolean | null;
   riskScore: number | null;
-  observedAt: string;
-}
-
-interface IpapiNetworkCachePayload {
-  geo: GeoLocation | null;
-  asn: number | null;
-  org: string | null;
-  companyType: string | null;
-  datacenterName: string | null;
-  isDatacenter: boolean | null;
   observedAt: string;
 }
 
@@ -98,22 +67,6 @@ interface ShodanCachePayload {
   observedAt: string;
 }
 
-function parseAbuserScoreText(raw: unknown): { score: number | null; level: string | null } {
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return { score: raw, level: null };
-  }
-  if (typeof raw !== 'string') return { score: null, level: null };
-  const trimmed = raw.trim();
-  if (!trimmed) return { score: null, level: null };
-  const m = /^([0-9]+(?:\.[0-9]+)?)(?:\s*\(([^)]+)\))?/.exec(trimmed);
-  if (!m) return { score: null, level: null };
-  const score = Number(m[1]);
-  return {
-    score: Number.isFinite(score) ? score : null,
-    level: m[2] ? m[2].trim() : null,
-  };
-}
-
 function parseRatioOrPercent(val: unknown): number | null {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
   if (typeof val === 'string' && val.trim()) {
@@ -133,7 +86,6 @@ export class IntelAdapters {
     private readonly fetchImpl: typeof fetch = globalThis.fetch,
   ) {
     this.budget = new DailyBudgetTracker({
-      ipapi_is: config.limits.ipapiDailyLimit,
       ipquery_io: config.limits.ipqueryDailyLimit,
       cf_radar: config.limits.cfRadarDailyLimit,
       shodan_internetdb: config.limits.shodanDailyLimit,
@@ -201,208 +153,6 @@ export class IntelAdapters {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  public async queryIpapiIs(
-    parsed: ParsedIp,
-    storage: EngineStorage,
-  ): Promise<{ result: IpapiIntelResult | null; vote: ExternalSourceVote }> {
-    const ipCacheKey = buildIntelCacheKey('ipapi_is', 'ip', parsed.normalized);
-    const netTarget =
-      parsed.version === 4 && parsed.cidr24
-        ? parsed.cidr24
-        : parsed.version === 6 && parsed.cidr48
-          ? parsed.cidr48
-          : parsed.normalized;
-    const netCacheKey = buildIntelCacheKey('ipapi_is_net', 'network', netTarget);
-
-    const cachedIp = await storage.getIntelCache<IpapiIntelResult>(ipCacheKey);
-    if (cachedIp?.payload) {
-      return {
-        result: cachedIp.payload,
-        vote: this.buildIpapiVote(cachedIp.payload, 'ip'),
-      };
-    }
-
-    const fetched = await this.coalescer.run(ipCacheKey, async (): Promise<IpapiIntelResult | null> => {
-      const keyParam = this.config.ipapiIsKey
-        ? `&key=${encodeURIComponent(this.config.ipapiIsKey)}`
-        : '';
-      const url = `https://api.ipapi.is/?q=${encodeURIComponent(parsed.normalized)}${keyParam}`;
-      const res = await this.fetchJsonBounded<Record<string, unknown>>('ipapi_is', url);
-      if (!res.ok || !res.data || typeof res.data.error === 'string') {
-        return null;
-      }
-
-      const d = res.data;
-      const loc = (d.location && typeof d.location === 'object' ? d.location : {}) as Record<string, unknown>;
-      const asnObj = (d.asn && typeof d.asn === 'object' ? d.asn : {}) as Record<string, unknown>;
-      const companyObj = (d.company && typeof d.company === 'object' ? d.company : {}) as Record<string, unknown>;
-      const dcObj = (d.datacenter && typeof d.datacenter === 'object' ? d.datacenter : {}) as Record<string, unknown>;
-      const vpnObj = (d.vpn && typeof d.vpn === 'object' ? d.vpn : {}) as Record<string, unknown>;
-
-      const cc = typeof loc.country_code === 'string' && loc.country_code.trim()
-        ? loc.country_code.trim().toUpperCase()
-        : null;
-      const geo: GeoLocation | null = cc
-        ? {
-            source: 'ipapi.is',
-            countryCode: cc,
-            countryName: countryCodeToZh(cc) ?? (typeof loc.country === 'string' ? loc.country : cc),
-            region: typeof loc.state === 'string' ? loc.state : null,
-            city: typeof loc.city === 'string' ? loc.city : null,
-            latitude: typeof loc.latitude === 'number' ? loc.latitude : null,
-            longitude: typeof loc.longitude === 'number' ? loc.longitude : null,
-            timezone: typeof loc.timezone === 'string' ? loc.timezone : null,
-            isp: typeof companyObj.name === 'string' ? companyObj.name : null,
-          }
-        : null;
-
-      const parsedAbuser = parseAbuserScoreText(companyObj.abuser_score ?? asnObj.abuser_score);
-      const vpnService = typeof vpnObj.service === 'string' && vpnObj.service.trim()
-        ? vpnObj.service.trim()
-        : null;
-      const datacenterName = typeof dcObj.datacenter === 'string' && dcObj.datacenter.trim()
-        ? dcObj.datacenter.trim()
-        : null;
-      const companyName = typeof companyObj.name === 'string' ? companyObj.name.trim() : null;
-      const asnOrg = typeof asnObj.org === 'string' ? asnObj.org.trim() : null;
-      const isWarp =
-        Boolean(vpnService && /\bwarp\b/i.test(vpnService)) ||
-        Boolean(companyName && /cloudflare\s*warp/i.test(companyName)) ||
-        Boolean(datacenterName && /cloudflare\s*warp/i.test(datacenterName));
-      const rawIsVpn = typeof d.is_vpn === 'boolean' ? d.is_vpn : null;
-      const isWarpOnlyVpn = isWarp && (!vpnService || /\bwarp\b/i.test(vpnService));
-
-      const observedAt = new Date().toISOString();
-      const result: IpapiIntelResult = {
-        geo,
-        asn: typeof asnObj.asn === 'number' ? asnObj.asn : null,
-        org: asnOrg ?? companyName ?? null,
-        companyType: typeof companyObj.type === 'string' ? companyObj.type : typeof asnObj.type === 'string' ? asnObj.type : null,
-        datacenterName,
-        vpnService,
-        isDatacenter: typeof d.is_datacenter === 'boolean' ? d.is_datacenter : null,
-        // WARP 已通过独立 isWarp 标志进入 cloudflare_warp 口径，不重复置 isVpn 避免叠扣商业 VPN
-        isVpn: isWarpOnlyVpn ? false : rawIsVpn,
-        isProxy: typeof d.is_proxy === 'boolean' ? d.is_proxy : null,
-        isTor: typeof d.is_tor === 'boolean' ? d.is_tor : null,
-        isMobile: typeof d.is_mobile === 'boolean' ? d.is_mobile : null,
-        isAbuser: typeof d.is_abuser === 'boolean' ? d.is_abuser : null,
-        isBot: typeof d.is_crawler === 'boolean' ? d.is_crawler : null,
-        isBogon: typeof d.is_bogon === 'boolean' ? d.is_bogon : null,
-        isWarp,
-        abuserScore: parsedAbuser.score,
-        abuserLevel: parsedAbuser.level,
-        observedAt,
-      };
-
-      const netPayload: IpapiNetworkCachePayload = {
-        geo,
-        asn: result.asn,
-        org: result.org,
-        companyType: result.companyType,
-        datacenterName: result.datacenterName,
-        isDatacenter: result.isDatacenter,
-        observedAt,
-      };
-
-      await Promise.all([
-        storage.setIntelCache('ipapi_is', 'ip', parsed.normalized, result, ONE_DAY_MS, observedAt),
-        storage.setIntelCache('ipapi_is_net', 'network', netTarget, netPayload, SEVEN_DAYS_MS, observedAt),
-      ]);
-
-      return result;
-    });
-
-    if (fetched) {
-      return {
-        result: fetched,
-        vote: this.buildIpapiVote(fetched, 'ip'),
-      };
-    }
-
-    // 预算耗尽或临时受限时，降级到网络级只读元数据（绝不传播单 IP is_abuser / is_vpn / is_proxy）
-    const cachedNet = await storage.getIntelCache<IpapiNetworkCachePayload>(netCacheKey);
-    if (cachedNet?.payload) {
-      const netRes: IpapiIntelResult = {
-        geo: cachedNet.payload.geo,
-        asn: cachedNet.payload.asn,
-        org: cachedNet.payload.org,
-        companyType: cachedNet.payload.companyType,
-        datacenterName: cachedNet.payload.datacenterName,
-        vpnService: null,
-        isDatacenter: cachedNet.payload.isDatacenter,
-        isVpn: null,
-        isProxy: null,
-        isTor: null,
-        isMobile: null,
-        isAbuser: null,
-        isBot: null,
-        isBogon: null,
-        isWarp: null,
-        abuserScore: null,
-        abuserLevel: null,
-        observedAt: cachedNet.payload.observedAt,
-      };
-      const flags = netRes.isDatacenter ? ['hosting'] : [];
-      return {
-        result: netRes,
-        vote: {
-          id: 'ipapi_is',
-          label: 'ipapi.is',
-          status: flags.length > 0 ? 'hit' : 'unavailable',
-          flags,
-          scope: 'prefix',
-          observedAt: netRes.observedAt,
-        },
-      };
-    }
-
-    return {
-      result: null,
-      vote: {
-        id: 'ipapi_is',
-        label: 'ipapi.is',
-        status: 'unavailable',
-        flags: [],
-        scope: 'ip',
-        observedAt: new Date().toISOString(),
-      },
-    };
-  }
-
-  private buildIpapiVote(res: IpapiIntelResult, scope: 'ip' | 'prefix'): ExternalSourceVote {
-    const hasRiskSignal =
-      res.isProxy !== null ||
-      res.isVpn !== null ||
-      res.isDatacenter !== null ||
-      res.isAbuser !== null ||
-      res.isTor !== null;
-    if (!hasRiskSignal) {
-      return {
-        id: 'ipapi_is',
-        label: 'ipapi.is',
-        status: 'unavailable',
-        flags: [],
-        scope,
-        observedAt: res.observedAt,
-      };
-    }
-    const flags: string[] = [];
-    if (res.isProxy && !res.isWarp) flags.push('proxy');
-    if (res.isVpn && !res.isWarp) flags.push('vpn');
-    if (res.isDatacenter) flags.push('hosting');
-    if (res.isAbuser) flags.push('abuser');
-    if (res.isTor) flags.push('tor');
-    return {
-      id: 'ipapi_is',
-      label: 'ipapi.is',
-      status: flags.length > 0 ? 'hit' : 'clean',
-      flags,
-      scope,
-      observedAt: res.observedAt,
-    };
   }
 
   /**
