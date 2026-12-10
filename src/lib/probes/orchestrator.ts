@@ -29,9 +29,11 @@ import type {
   ScanMode,
   WhoamiResponse,
 } from '@/types/ipqc';
+import { PLATFORM_STATUS_LABELS } from '@/types/ipqc';
 import { parseIp } from '@/lib/datasets/ip-utils';
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
 import {
+  classifyNetworkAndEnvRiskReasons,
   evaluateChatGptVerdict,
   evaluateClaudeVerdict,
   evaluateGeminiVerdict,
@@ -241,6 +243,7 @@ function enrichVerdictWithSecondaryReports(
   verdict: PlatformVerdict | null,
   primarySiteIp: string | null,
   extraReports: Map<string, IpReport | null>,
+  siteIpReport?: IpReport | null,
 ): PlatformVerdict | null {
   if (!verdict || !verdict.endpoints || verdict.endpoints.length === 0) {
     return verdict;
@@ -252,16 +255,27 @@ function enrichVerdictWithSecondaryReports(
   );
   const secondaryNotes: string[] = [];
   let endpointsChanged = false;
+  let secondaryElevated = false;
+  let secondaryDatacenterOnly = false;
 
   const updatedEndpoints = verdict.endpoints.map((ep) => {
     const epCanonical = canonicalizeTargetIp(ep.ip);
     if (!epCanonical || !isPublicIp(epCanonical)) return ep;
-    if (epCanonical === siteCanonical || epCanonical === primaryCanonical) return ep;
+    if (epCanonical === primaryCanonical) return ep;
     const rep =
       extraReports.get(epCanonical) ??
       (ep.ip ? extraReports.get(ep.ip) : null) ??
-      null;
+      (epCanonical === siteCanonical && siteIpReport && !siteIpReport.isPrivate
+        ? siteIpReport
+        : null);
     if (!rep) return ep;
+
+    const secRisk = classifyNetworkAndEnvRiskReasons({ ipReport: rep });
+    if (secRisk.elevated.length > 0) {
+      secondaryElevated = true;
+    } else if (secRisk.datacenterOnly.length > 0) {
+      secondaryDatacenterOnly = true;
+    }
 
     const scorePart =
       rep.score.value !== null ? `纯净度 ${rep.score.value} 分` : rep.score.label;
@@ -287,8 +301,34 @@ function enrichVerdictWithSecondaryReports(
     return ep;
   });
 
-  if (!endpointsChanged && secondaryNotes.length === 0) {
+  if (
+    !endpointsChanged &&
+    secondaryNotes.length === 0 &&
+    !secondaryElevated &&
+    !secondaryDatacenterOnly
+  ) {
     return verdict;
+  }
+
+  let nextStatus = verdict.status;
+  let nextLabel = verdict.label;
+  let nextRiskTone = verdict.riskTone;
+  let nextDisplayLabel = verdict.displayLabel;
+
+  if (
+    secondaryElevated &&
+    (verdict.status === 'accessible' ||
+      (verdict.status === 'risky' && verdict.riskTone === 'datacenter-only'))
+  ) {
+    nextStatus = 'risky';
+    nextLabel = PLATFORM_STATUS_LABELS.risky;
+    nextRiskTone = 'elevated-risk';
+    nextDisplayLabel = '接口已连通 · 子域名有风险';
+  } else if (secondaryDatacenterOnly && verdict.status === 'accessible') {
+    nextStatus = 'risky';
+    nextLabel = PLATFORM_STATUS_LABELS.risky;
+    nextRiskTone = 'datacenter-only';
+    nextDisplayLabel = '接口已连通 · 子域名机房出口';
   }
 
   const nextDiagnostics = verdict.diagnostics
@@ -310,6 +350,10 @@ function enrichVerdictWithSecondaryReports(
 
   return {
     ...verdict,
+    status: nextStatus,
+    label: nextLabel,
+    riskTone: nextRiskTone,
+    displayLabel: nextDisplayLabel,
     endpoints: updatedEndpoints,
     diagnostics: nextDiagnostics,
   };
@@ -505,6 +549,7 @@ export function createScanOrchestrator(
     const effectiveCanonical = canonicalizeTargetIp(
       effectiveIpReport?.ip ?? verdict?.targetIp ?? verdict?.seenIp,
     );
+    const siteCanonical = canonicalizeTargetIp(current.ipReport.ip);
     const secondaryIpReports: IpReport[] = [];
     const seenSecondaryIps = new Set<string>();
     if (current.mode === 'self' && verdict?.endpoints?.length) {
@@ -520,7 +565,9 @@ export function createScanOrchestrator(
         const secRep =
           extraReports.get(epCanonical) ??
           (ep.ip ? extraReports.get(ep.ip) : null) ??
-          null;
+          (epCanonical === siteCanonical && !current.ipReport.isPrivate && isPublicIp(current.ipReport.ip)
+            ? current.ipReport
+            : null);
         if (secRep && !secRep.isPrivate && isPublicIp(secRep.ip)) {
           seenSecondaryIps.add(epCanonical);
           secondaryIpReports.push(secRep);
@@ -1239,6 +1286,7 @@ export function createScanOrchestrator(
           ),
           primarySiteIp,
           extraEgressReports,
+          next.ipReport,
         );
         const chatgptVerdict = enrichVerdictWithSecondaryReports(
           computeSafePlatformVerdict(
@@ -1250,6 +1298,7 @@ export function createScanOrchestrator(
           ),
           primarySiteIp,
           extraEgressReports,
+          next.ipReport,
         );
         const geminiVerdict = computeSafePlatformVerdict(
           geminiWithFallback,

@@ -1457,5 +1457,27 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     });
     expect(diffCliAi.score).toBeLessThanOrEqual(54);
     expect(diffCliAi.checks.find((c) => c.key === 'routing_parity')?.status).toBe('fail');
+
+    // 6. 即使主跨出口 B 报告暂未核实 (usesDifferentUnverified=true)，已知脏次级 API 出口 C 仍必须扣分并更新 ip_reputation
+    const unverifiedMainWithDirtySecondary = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'self',
+      ipReport: makeIpReport({ ip: '73.158.20.5' }),
+      secondaryIpReports: [dirtyApiReport],
+      verdict: makeCleanVerdict('claude', {
+        usesDifferentEgress: true,
+        egressReputationVerified: false,
+        seenIp: '154.17.18.5',
+        targetIp: '154.17.18.5',
+        seenCountry: 'US',
+      }),
+    });
+    expect(
+      unverifiedMainWithDirtySecondary.factors.some((f) => f.id === 'secondary_api_ip_risk'),
+    ).toBe(true);
+    expect(unverifiedMainWithDirtySecondary.score).toBeLessThanOrEqual(34);
+    expect(
+      unverifiedMainWithDirtySecondary.checks.find((c) => c.key === 'ip_reputation')?.status,
+    ).toBe('fail');
   });
 });

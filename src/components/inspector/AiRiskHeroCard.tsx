@@ -266,7 +266,10 @@ export function AiRiskHeroCard({
 
   const selfEndpoint = egress?.endpoints.find((e) => e.category === 'self') ?? null;
   const siteColo = selfEndpoint?.colo ?? null;
-  const siteIp = selfEndpoint?.ip ?? egress?.ipv4 ?? report?.ip ?? null;
+  const siteIp =
+    selfEndpoint?.ip ??
+    egress?.ipv4 ??
+    (!isLookup && safeVerdict?.usesDifferentEgress ? null : (report?.ip ?? null));
   const siteCountry =
     selfEndpoint?.country ??
     (!isLookup && safeVerdict?.usesDifferentEgress

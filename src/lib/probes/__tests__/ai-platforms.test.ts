@@ -706,4 +706,23 @@ describe('ai-platforms', () => {
     });
     expect(resProxyReport.elevated.some((msg) => msg.includes('住宅代理'))).toBe(true);
   });
+
+  it('infers Gemini API split routing (risky + apiSupported=true) instead of hard unsupported when main site is HK/CN but live API returns API_KEY_INVALID', () => {
+    const geminiSplit = evaluateGeminiVerdict({
+      seenIp: '218.102.10.5',
+      seenCountry: 'HK',
+      apiHttpStatus: 400,
+      apiKeyInvalidSeen: true,
+      locationUnsupportedSeen: false,
+      apiBodySnippet: '{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}',
+      apiError: null,
+      latencyMs: 320,
+    });
+    expect(geminiSplit.status).toBe('risky');
+    expect(geminiSplit.riskTone).toBe('elevated-risk');
+    expect(geminiSplit.apiSupported).toBe(true);
+    expect(geminiSplit.appSupported).toBe(false);
+    expect(geminiSplit.usesDifferentEgress).toBe(true);
+    expect(geminiSplit.egressReputationVerified).toBe(false);
+  });
 });

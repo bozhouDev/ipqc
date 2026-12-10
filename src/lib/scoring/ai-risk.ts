@@ -938,64 +938,6 @@ export function evaluateAiEnvironmentRisk(
       ipIssues.push('多库国家分歧');
     }
 
-    // 同平台次级 API/子域名独立出口信誉评估（如 api.anthropic.com / api.openai.com 分流到更脏出口）
-    const evaluatedCanonical = canonicalAiIp(evaluatedIp);
-    const secondaryRisks = (input.secondaryIpReports ?? [])
-      .filter((sec) => {
-        const secCanonical = canonicalAiIp(sec.ip);
-        return Boolean(secCanonical && secCanonical !== evaluatedCanonical);
-      })
-      .map((sec) => classifySecondaryIpRisk(sec, w))
-      .filter((item): item is NonNullable<typeof item> => Boolean(item));
-
-    if (secondaryRisks.length > 0) {
-      secondaryRisks.sort((a, b) => {
-        const capDiff = (a.rule.cap ?? 100) - (b.rule.cap ?? 100);
-        if (capDiff !== 0) return capDiff;
-        return Math.abs(b.rule.delta) - Math.abs(a.rule.delta);
-      });
-      const worstSecondary = secondaryRisks[0];
-      const existingIpCaps = factors
-        .filter((item) => item.category === 'ip' && typeof item.hardCap === 'number')
-        .map((item) => item.hardCap as number);
-      const lowestExistingIpCap =
-        existingIpCaps.length > 0 ? Math.min(...existingIpCaps) : null;
-      const hasPrimaryHighOrMedIpPenalty = factors.some(
-        (item) =>
-          item.category === 'ip' &&
-          (item.severity === 'critical' ||
-            item.severity === 'high' ||
-            item.severity === 'medium'),
-      );
-      const secCap = worstSecondary.rule.cap;
-      const shouldPushSecondary =
-        (typeof secCap === 'number' &&
-          (lowestExistingIpCap === null || secCap < lowestExistingIpCap)) ||
-        !hasPrimaryHighOrMedIpPenalty;
-      if (shouldPushSecondary) {
-        const isSevereSecondary = typeof secCap === 'number' && secCap <= 50;
-        pushFactor(
-          {
-            id: 'secondary_api_ip_risk',
-            category: 'ip',
-            label: worstSecondary.label,
-            severity: isSevereSecondary ? 'high' : 'medium',
-            detail: worstSecondary.detail,
-          },
-          worstSecondary.rule,
-          typeof secCap === 'number'
-            ? `独立 API 子域名出口风险（${worstSecondary.ip}），上限 ≤ ${secCap}`
-            : undefined,
-        );
-        if (isSevereSecondary) {
-          ipCheckStatus = 'fail';
-        } else if (ipCheckStatus === 'pass' || ipCheckStatus === 'notice') {
-          ipCheckStatus = 'warn';
-        }
-        ipIssues.push(`子域名出口风险(${worstSecondary.ip})`);
-      }
-    }
-
     const scoreNote =
       effectiveIpReport.score.value !== null
         ? `纯净度 ${effectiveIpReport.score.value} 分`
@@ -1016,6 +958,70 @@ export function evaluateAiEnvironmentRisk(
             ? `当前出口为${effectiveIpReport.ipTypeLabel}（暂缺住宅接入证明），${scoreNote}，未命中公开黑名单与匿名代理库。`
             : `当前出口为${effectiveIpReport.ipTypeLabel}，${scoreNote}，未命中公开黑名单与匿名代理库。`,
     });
+  }
+
+  // 同平台次级 API/子域名独立出口信誉评估（即使主跨出口 B 报告暂未核实，也必须评估已核实的次级出口 C）
+  const evaluatedCanonical = canonicalAiIp(evaluatedIp);
+  const secondaryRisks = (input.secondaryIpReports ?? [])
+    .filter((sec) => {
+      const secCanonical = canonicalAiIp(sec.ip);
+      return Boolean(secCanonical && secCanonical !== evaluatedCanonical);
+    })
+    .map((sec) => classifySecondaryIpRisk(sec, w))
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  if (secondaryRisks.length > 0) {
+    secondaryRisks.sort((a, b) => {
+      const capDiff = (a.rule.cap ?? 100) - (b.rule.cap ?? 100);
+      if (capDiff !== 0) return capDiff;
+      return Math.abs(b.rule.delta) - Math.abs(a.rule.delta);
+    });
+    const worstSecondary = secondaryRisks[0];
+    const existingIpCaps = factors
+      .filter((item) => item.category === 'ip' && typeof item.hardCap === 'number')
+      .map((item) => item.hardCap as number);
+    const lowestExistingIpCap =
+      existingIpCaps.length > 0 ? Math.min(...existingIpCaps) : null;
+    const hasPrimaryHighOrMedIpPenalty = factors.some(
+      (item) =>
+        item.category === 'ip' &&
+        (item.severity === 'critical' ||
+          item.severity === 'high' ||
+          item.severity === 'medium'),
+    );
+    const secCap = worstSecondary.rule.cap;
+    const shouldPushSecondary =
+      (typeof secCap === 'number' &&
+        (lowestExistingIpCap === null || secCap < lowestExistingIpCap)) ||
+      !hasPrimaryHighOrMedIpPenalty;
+    if (shouldPushSecondary) {
+      const isSevereSecondary = typeof secCap === 'number' && secCap <= 50;
+      pushFactor(
+        {
+          id: 'secondary_api_ip_risk',
+          category: 'ip',
+          label: worstSecondary.label,
+          severity: isSevereSecondary ? 'high' : 'medium',
+          detail: worstSecondary.detail,
+        },
+        worstSecondary.rule,
+        typeof secCap === 'number'
+          ? `独立 API 子域名出口风险（${worstSecondary.ip}），上限 ≤ ${secCap}`
+          : undefined,
+      );
+      const ipRepCheck = checks.find((item) => item.key === 'ip_reputation');
+      if (ipRepCheck) {
+        if (isSevereSecondary) {
+          ipRepCheck.status = 'fail';
+        } else if (ipRepCheck.status !== 'fail') {
+          ipRepCheck.status = 'warn';
+        }
+        const riskSuffix = `子域名出口风险(${worstSecondary.ip})`;
+        if (!ipRepCheck.currentValue.includes(worstSecondary.ip)) {
+          ipRepCheck.currentValue = `${ipRepCheck.currentValue} · ${riskSuffix}`;
+        }
+      }
+    }
   }
 
   // ===========================================================================

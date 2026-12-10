@@ -1232,10 +1232,12 @@ function AiPlatformDedicatedBody({
     const secondaryIpReports: IpReport[] = [];
     const seenSec = new Set<string>();
     const primaryKey = platformReport?.ip ?? verdict?.targetIp ?? verdict?.seenIp ?? null;
-    if (!isLookup && verdict?.endpoints?.length && state.extraEgressReports) {
+    if (!isLookup && verdict?.endpoints?.length) {
       for (const ep of verdict.endpoints) {
         if (!ep.ip || ep.ip === primaryKey || seenSec.has(ep.ip)) continue;
-        const secRep = state.extraEgressReports[ep.ip];
+        const secRep =
+          state.extraEgressReports?.[ep.ip] ??
+          (ep.ip === report.ip && !report.isPrivate ? report : null);
         if (secRep && !secRep.isPrivate) {
           seenSec.add(ep.ip);
           secondaryIpReports.push(secRep);

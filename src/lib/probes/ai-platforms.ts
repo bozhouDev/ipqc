@@ -1137,12 +1137,22 @@ export function evaluateGeminiVerdict(
   const seenCountry =
     normalizeCountryCode(raw.seenCountry) ??
     normalizeCountryCode(effectiveRiskContext.ipReport?.geo.primary.countryCode);
-  const { appSupported, apiSupported } = getGeminiListSupport(seenCountry);
-  const inSupportedList = apiSupported;
+  const listSupport = getGeminiListSupport(seenCountry);
 
   // 严格核对 Gemini 400：只有包含 API_KEY_INVALID（或 200）才确认到达接口并地区放行
   const apiRestricted = raw.locationUnsupportedSeen;
   const apiPassed = raw.apiKeyInvalidSeen || raw.apiHttpStatus === 200;
+  // 主站参照地区位于 Gemini API 受限名单但实测 API 返回放行响应 -> 推断 API 独立按域名分流
+  const inferredGeminiSplit = Boolean(apiPassed && listSupport.apiSupported === false);
+  const apiSupported = apiPassed ? true : apiRestricted ? false : listSupport.apiSupported;
+  const appSupported = listSupport.appSupported;
+  const inSupportedList = apiSupported;
+  const effectiveUsesDifferentEgress = usesDifferentEgress || inferredGeminiSplit;
+  const effectiveEgressVerified = inferredGeminiSplit ? false : egressReputationVerified;
+  const effectiveTargetIp = inferredGeminiSplit ? null : targetIp;
+  const riskContextForGemini = inferredGeminiSplit
+    ? { ...effectiveRiskContext, ipReport: null }
+    : effectiveRiskContext;
 
   let apiProbeStatus: NonNullable<PlatformVerdict['apiProbeStatus']> = 'unverified';
   if (apiPassed) apiProbeStatus = 'pass';
@@ -1153,7 +1163,7 @@ export function evaluateGeminiVerdict(
   const evidenceBasis: PlatformEvidenceBasis =
     apiPassed || apiRestricted || raw.apiHttpStatus !== null ? 'live-api' : 'ip-inferred';
 
-  const classified = classifyNetworkAndEnvRiskReasons(effectiveRiskContext);
+  const classified = classifyNetworkAndEnvRiskReasons(riskContextForGemini);
   const reasons: string[] = [];
   let status: PlatformStatus;
   let riskTone: PlatformRiskTone;
@@ -1164,7 +1174,7 @@ export function evaluateGeminiVerdict(
   const appApiNote =
     '注：Gemini 网页/App 与 Gemini API 的地区政策并非同一份名单，且网页端还会结合 Google 账号归属地（本站看不到你的账号地区）。';
 
-  if (apiRestricted || (apiSupported === false && appSupported === false)) {
+  if (apiRestricted || (!apiPassed && apiSupported === false && appSupported === false)) {
     status = 'unsupported';
     riskTone = 'region-restricted';
     apiDetail = apiRestricted ? '接口返回地区受限响应' : '地区位于已知受限列表';
@@ -1180,7 +1190,18 @@ export function evaluateGeminiVerdict(
     suggestion = '确认出口归属地区符合 Gemini 对应产品（网页/App 或 API）的地区政策，并留意 Google 账号归属地。';
   } else if (apiPassed) {
     apiDetail = '接口已响应（测试密钥按预期被拒）';
-    if (classified.elevated.length > 0) {
+    if (inferredGeminiSplit) {
+      status = 'risky';
+      riskTone = 'elevated-risk';
+      reasons.push(
+        `Gemini API 接口实测返回放行响应（API_KEY_INVALID），但本站参照地区${seenCountry ? `${countryCodeToZh(seenCountry)}（${seenCountry}）` : ''}位于受限列表，推断开发者 API 使用了独立分流（网页/App 仍可能受限）`,
+      );
+      if (classified.elevated.length > 0) {
+        reasons.push(classified.elevated.join('；'));
+      }
+      evidence = `generativelanguage.googleapis.com 实测返回 HTTP ${raw.apiHttpStatus}（API_KEY_INVALID，API 放行）；但参照出口地区${seenCountry ? `${countryCodeToZh(seenCountry)}（${seenCountry}）` : ''}不在支持列表内，网页端或 App 仍可能受阻。${appApiNote}`;
+      suggestion = '核对浏览器访问 gemini.google.com 与 generativelanguage.googleapis.com 是否均路由到支持地区，并留意 Google 账号归属地。';
+    } else if (classified.elevated.length > 0) {
       status = 'risky';
       riskTone = 'elevated-risk';
       reasons.push(
@@ -1195,9 +1216,9 @@ export function evaluateGeminiVerdict(
       status = 'risky';
       riskTone = 'datacenter-only';
       const isBackboneOnly =
-        effectiveRiskContext.ipReport?.ipTypeReasonCode === 'backbone_transit' &&
-        effectiveRiskContext.ipReport?.ipType !== 'datacenter' &&
-        !effectiveRiskContext.ipReport?.flags.isDatacenter;
+        riskContextForGemini.ipReport?.ipTypeReasonCode === 'backbone_transit' &&
+        riskContextForGemini.ipReport?.ipType !== 'datacenter' &&
+        !riskContextForGemini.ipReport?.flags.isDatacenter;
       reasons.push(
         `${isBackboneOnly ? '地区可访问 · 仅骨干网属性' : '地区可访问 · 仅机房属性'}（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
@@ -1254,8 +1275,8 @@ export function evaluateGeminiVerdict(
       role: 'API 接口',
       host: 'generativelanguage.googleapis.com',
       reachable: apiPassed || apiRestricted || raw.apiHttpStatus !== null,
-      ip: raw.seenIp,
-      country: seenCountry,
+      ip: inferredGeminiSplit ? null : raw.seenIp,
+      country: inferredGeminiSplit ? null : seenCountry,
       colo: null,
       httpStatus: raw.apiHttpStatus,
       latencyMs: raw.apiHttpStatus !== null || !raw.apiError ? raw.latencyMs : null,
@@ -1270,7 +1291,7 @@ export function evaluateGeminiVerdict(
     evidenceBasis,
     apiProbeStatus,
     riskTone,
-    isBackboneOnly: isBackboneTransitOnly(effectiveRiskContext.ipReport),
+    isBackboneOnly: isBackboneTransitOnly(riskContextForGemini.ipReport),
   });
 
   return {
@@ -1280,15 +1301,15 @@ export function evaluateGeminiVerdict(
     label: PLATFORM_STATUS_LABELS[status],
     displayLabel,
     disclaimer: PLATFORM_DISCLAIMER,
-    targetIp,
+    targetIp: effectiveTargetIp,
     evidenceBasis,
-    usesDifferentEgress,
-    egressReputationVerified,
+    usesDifferentEgress: effectiveUsesDifferentEgress,
+    egressReputationVerified: effectiveEgressVerified,
     riskTone,
     appSupported,
     apiSupported,
-    seenIp: raw.seenIp,
-    seenCountry,
+    seenIp: inferredGeminiSplit ? null : raw.seenIp,
+    seenCountry: inferredGeminiSplit ? null : seenCountry,
     inSupportedList,
     snapshotDate: AI_REGION_SNAPSHOT_DATE,
     apiProbeStatus,
