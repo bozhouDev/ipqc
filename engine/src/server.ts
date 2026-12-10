@@ -158,7 +158,7 @@ export async function runEngineInspect(
   const rdapFn = deps.rdapLookup ?? lookupServerRdap;
   const hintAsn = typeof reqBody.asn === 'number' && reqBody.asn > 0 ? reqBody.asn : null;
 
-  const [registry, dnsblOut, ipapiOut, shodanOut, abuseOut, proxyOut, earlyRadarOut] =
+  const [registry, dnsblOut, ipapiOut, ipqueryOut, shodanOut, abuseOut, proxyOut, earlyRadarOut] =
     await Promise.all([
       needRegistry ? rdapFn(parsed, deps.storage).catch(() => null) : Promise.resolve(null),
       needRisk
@@ -175,6 +175,29 @@ export async function runEngineInspect(
           observedAt: new Date().toISOString(),
         },
       })),
+      needRisk || needGeo
+        ? deps.adapters.queryIpQueryIo(parsed, deps.storage).catch(() => ({
+            result: null,
+            vote: {
+              id: 'ipquery_io',
+              label: 'ipquery.io',
+              status: 'unavailable' as const,
+              flags: [],
+              scope: 'ip' as const,
+              observedAt: new Date().toISOString(),
+            },
+          }))
+        : Promise.resolve({
+            result: null,
+            vote: {
+              id: 'ipquery_io',
+              label: 'ipquery.io',
+              status: 'unavailable' as const,
+              flags: [],
+              scope: 'ip' as const,
+              observedAt: new Date().toISOString(),
+            },
+          }),
       needRisk && parsed.version === 4
         ? deps.adapters.queryShodanInternetDb(parsed, deps.storage).catch(() => null)
         : Promise.resolve(null),
@@ -190,49 +213,64 @@ export async function runEngineInspect(
     ]);
 
   const ipapi = ipapiOut.result;
-  const effectiveAsn = hintAsn ?? ipapi?.asn ?? null;
+  const ipquery = ipqueryOut.result;
+  const effectiveAsn = hintAsn ?? ipapi?.asn ?? ipquery?.asn ?? null;
   let asnTraffic: AsnTrafficInfo | null = earlyRadarOut;
   if (!asnTraffic && effectiveAsn) {
     asnTraffic = await deps.adapters.queryCloudflareRadar(effectiveAsn, deps.storage).catch(() => null);
   }
 
   let fallbackGeo: { geo: EngineInspectResponse['geo']; asn: number | null; org: string | null } | null = null;
-  if (needGeo && !ipapi?.geo) {
+  if (needGeo && !ipapi?.geo && !ipquery?.geo) {
     fallbackGeo = await deps.adapters.queryFallbackGeo(parsed, deps.storage).catch(() => null);
   }
 
-  const votes: ExternalSourceVote[] = [ipapiOut.vote];
+  // 未配置 IPAPI_IS_KEY 且未返回风控布尔字段时不将无效 unavailable 噪声塞入共识分母
+  const votes: ExternalSourceVote[] = [];
+  if (deps.config.ipapiIsKey || ipapiOut.vote.status !== 'unavailable') {
+    votes.push(ipapiOut.vote);
+  }
+  if (needRisk || ipqueryOut.vote.status !== 'unavailable') {
+    votes.push(ipqueryOut.vote);
+  }
   if (abuseOut) votes.push(abuseOut.vote);
   if (proxyOut) votes.push(proxyOut.vote);
   const externalConsensus = buildExternalConsensus(votes);
 
   const exposedServices: ExposedServicesInfo | null = shodanOut;
-  const geo = ipapi?.geo ?? fallbackGeo?.geo ?? null;
+  const geo = ipapi?.geo ?? ipquery?.geo ?? fallbackGeo?.geo ?? null;
+  const secondaryGeo = ipapi?.geo && ipquery?.geo ? ipquery.geo : null;
   const asn = effectiveAsn ?? fallbackGeo?.asn ?? null;
-  const org = ipapi?.org ?? fallbackGeo?.org ?? null;
+  const org = ipapi?.org ?? ipquery?.org ?? fallbackGeo?.org ?? null;
 
   const isDatacenter =
-    ipapi?.isDatacenter === true || proxyOut?.isDatacenter === true
+    ipapi?.isDatacenter === true || ipquery?.isDatacenter === true || proxyOut?.isDatacenter === true
       ? true
-      : ipapi?.isDatacenter === false
+      : ipapi?.isDatacenter === false || ipquery?.isDatacenter === false
         ? false
         : null;
   const isVpn =
-    ipapi?.isVpn === true || proxyOut?.isVpn === true
+    ipapi?.isVpn === true || ipquery?.isVpn === true || proxyOut?.isVpn === true
       ? true
-      : ipapi?.isVpn === false
+      : ipapi?.isVpn === false || ipquery?.isVpn === false
         ? false
         : null;
   const isProxy =
-    ipapi?.isProxy === true || proxyOut?.isProxy === true
+    ipapi?.isProxy === true || ipquery?.isProxy === true || proxyOut?.isProxy === true
       ? true
-      : ipapi?.isProxy === false
+      : ipapi?.isProxy === false || ipquery?.isProxy === false
         ? false
         : null;
   const isTor =
-    ipapi?.isTor === true
+    ipapi?.isTor === true || ipquery?.isTor === true
       ? true
-      : ipapi?.isTor === false
+      : ipapi?.isTor === false || ipquery?.isTor === false
+        ? false
+        : null;
+  const isMobile =
+    ipapi?.isMobile === true || ipquery?.isMobile === true
+      ? true
+      : ipapi?.isMobile === false || ipquery?.isMobile === false
         ? false
         : null;
   const isAbuser =
@@ -256,6 +294,16 @@ export async function runEngineInspect(
         ipapi.isAbuser !== null),
   );
   if (ipapiHasUsefulSignal) activeSourceTags.push('ipapi.is');
+  const ipqueryHasUsefulSignal = Boolean(
+    ipquery &&
+      (ipquery.geo !== null ||
+        ipquery.isDatacenter !== null ||
+        ipquery.isVpn !== null ||
+        ipquery.isProxy !== null ||
+        ipquery.isTor !== null ||
+        ipquery.isMobile !== null),
+  );
+  if (ipqueryHasUsefulSignal) activeSourceTags.push('ipquery.io');
   if (fallbackGeo) activeSourceTags.push('ipwho.is');
   if (asnTraffic) activeSourceTags.push('CF Radar');
   if (exposedServices) activeSourceTags.push('Shodan InternetDB');
@@ -267,6 +315,7 @@ export async function runEngineInspect(
     source: activeSourceTags.length > 0 ? activeSourceTags.join(' + ') : 'ipqc-engine',
     fetchedAt: new Date().toISOString(),
     geo,
+    ...(secondaryGeo ? { secondaryGeo } : {}),
     asn,
     org,
     companyType: ipapi?.companyType ?? null,
@@ -274,14 +323,14 @@ export async function runEngineInspect(
     isVpn,
     isProxy,
     isTor,
-    isMobile: ipapi?.isMobile ?? null,
+    isMobile,
     isAbuser,
     isBot: ipapi?.isBot ?? null,
     isBogon: ipapi?.isBogon ?? null,
     isWarp,
     abuserScore: ipapi?.abuserScore ?? null,
     abuserLevel: ipapi?.abuserLevel ?? null,
-    riskScore: null,
+    riskScore: ipquery?.riskScore ?? null,
     vpnService: ipapi?.vpnService ?? null,
     datacenterName: ipapi?.datacenterName ?? null,
     dnsblHits: dnsblOut?.hits ?? [],

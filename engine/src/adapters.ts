@@ -1,5 +1,6 @@
 /**
  * 可插拔外部情报适配器集合：
+ * - ipquery.io（免费免密钥多源风险识别：is_proxy/is_vpn/is_tor/is_datacenter/is_mobile，IP 级 24h 缓存）
  * - ipapi.is（可选 Key，每日新查预算，IP 级 is_abuser 严格按 /32 或 /128 缓 24h）
  * - Cloudflare Radar（配置 CF_RADAR_API_TOKEN 时查 ASN 近 30 天人类/机器比，按 ASN 缓 7 天）
  * - Shodan InternetDB（仅 IPv4 /32 缓 48h，仅采集 ports / tags / cpes）
@@ -50,6 +51,19 @@ export interface IpapiIntelResult {
   isWarp: boolean | null;
   abuserScore: number | null;
   abuserLevel: string | null;
+  observedAt: string;
+}
+
+export interface IpqueryIntelResult {
+  geo: GeoLocation | null;
+  asn: number | null;
+  org: string | null;
+  isDatacenter: boolean | null;
+  isVpn: boolean | null;
+  isProxy: boolean | null;
+  isTor: boolean | null;
+  isMobile: boolean | null;
+  riskScore: number | null;
   observedAt: string;
 }
 
@@ -120,6 +134,7 @@ export class IntelAdapters {
   ) {
     this.budget = new DailyBudgetTracker({
       ipapi_is: config.limits.ipapiDailyLimit,
+      ipquery_io: config.limits.ipqueryDailyLimit,
       cf_radar: config.limits.cfRadarDailyLimit,
       shodan_internetdb: config.limits.shodanDailyLimit,
       abuseipdb: config.limits.abuseIpDbDailyLimit,
@@ -386,6 +401,139 @@ export class IntelAdapters {
       status: flags.length > 0 ? 'hit' : 'clean',
       flags,
       scope,
+      observedAt: res.observedAt,
+    };
+  }
+
+  /**
+   * 免费免密钥多源风险情报 ipquery.io（严格按单 IP /32 或 /128 缓存 24h，绝不聚合到 IPv6 /64）。
+   */
+  public async queryIpQueryIo(
+    parsed: ParsedIp,
+    storage: EngineStorage,
+  ): Promise<{ result: IpqueryIntelResult | null; vote: ExternalSourceVote }> {
+    const cacheKey = buildIntelCacheKey('ipquery_io', 'ip', parsed.normalized);
+    const cached = await storage.getIntelCache<IpqueryIntelResult>(cacheKey);
+    if (cached?.payload) {
+      return {
+        result: cached.payload,
+        vote: this.buildIpqueryVote(cached.payload),
+      };
+    }
+
+    const fetched = await this.coalescer.run(cacheKey, async (): Promise<IpqueryIntelResult | null> => {
+      const url = `https://api.ipquery.io/${encodeURIComponent(parsed.normalized)}`;
+      const res = await this.fetchJsonBounded<Record<string, unknown>>('ipquery_io', url, {
+        timeoutMs: ADAPTER_TIMEOUT_MS,
+      });
+      if (!res.ok || !res.data || typeof res.data !== 'object') {
+        return null;
+      }
+
+      const d = res.data;
+      const ispObj = (d.isp && typeof d.isp === 'object' ? d.isp : {}) as Record<string, unknown>;
+      const locObj = (d.location && typeof d.location === 'object' ? d.location : {}) as Record<string, unknown>;
+      const riskObj = (d.risk && typeof d.risk === 'object' ? d.risk : {}) as Record<string, unknown>;
+
+      let parsedAsn: number | null = null;
+      if (typeof ispObj.asn === 'number' && Number.isInteger(ispObj.asn)) {
+        parsedAsn = ispObj.asn;
+      } else if (typeof ispObj.asn === 'string') {
+        const m = /(\d+)/.exec(ispObj.asn.trim());
+        if (m) parsedAsn = Number(m[1]);
+      }
+
+      const org =
+        typeof ispObj.org === 'string' && ispObj.org.trim()
+          ? ispObj.org.trim()
+          : typeof ispObj.isp === 'string' && ispObj.isp.trim()
+            ? ispObj.isp.trim()
+            : null;
+
+      const cc =
+        typeof locObj.country_code === 'string' && locObj.country_code.trim()
+          ? locObj.country_code.trim().toUpperCase()
+          : null;
+      const geo: GeoLocation | null = cc
+        ? {
+            source: 'ipquery.io',
+            countryCode: cc,
+            countryName: countryCodeToZh(cc) ?? (typeof locObj.country === 'string' ? locObj.country : cc),
+            region: typeof locObj.state === 'string' && locObj.state ? locObj.state : null,
+            city: typeof locObj.city === 'string' && locObj.city ? locObj.city : null,
+            latitude: typeof locObj.latitude === 'number' ? locObj.latitude : null,
+            longitude: typeof locObj.longitude === 'number' ? locObj.longitude : null,
+            timezone: typeof locObj.timezone === 'string' && locObj.timezone ? locObj.timezone : null,
+            isp: typeof ispObj.isp === 'string' && ispObj.isp ? ispObj.isp : org,
+          }
+        : null;
+
+      const observedAt = new Date().toISOString();
+      const result: IpqueryIntelResult = {
+        geo,
+        asn: parsedAsn,
+        org,
+        isDatacenter: typeof riskObj.is_datacenter === 'boolean' ? riskObj.is_datacenter : null,
+        isVpn: typeof riskObj.is_vpn === 'boolean' ? riskObj.is_vpn : null,
+        isProxy: typeof riskObj.is_proxy === 'boolean' ? riskObj.is_proxy : null,
+        isTor: typeof riskObj.is_tor === 'boolean' ? riskObj.is_tor : null,
+        isMobile: typeof riskObj.is_mobile === 'boolean' ? riskObj.is_mobile : null,
+        riskScore: typeof riskObj.risk_score === 'number' ? riskObj.risk_score : null,
+        observedAt,
+      };
+
+      await storage.setIntelCache('ipquery_io', 'ip', parsed.normalized, result, ONE_DAY_MS, observedAt);
+      return result;
+    });
+
+    if (fetched) {
+      return {
+        result: fetched,
+        vote: this.buildIpqueryVote(fetched),
+      };
+    }
+
+    return {
+      result: null,
+      vote: {
+        id: 'ipquery_io',
+        label: 'ipquery.io',
+        status: 'unavailable',
+        flags: [],
+        scope: 'ip',
+        observedAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  private buildIpqueryVote(res: IpqueryIntelResult): ExternalSourceVote {
+    const hasRiskSignal =
+      res.isProxy !== null ||
+      res.isVpn !== null ||
+      res.isDatacenter !== null ||
+      res.isTor !== null ||
+      res.isMobile !== null;
+    if (!hasRiskSignal) {
+      return {
+        id: 'ipquery_io',
+        label: 'ipquery.io',
+        status: 'unavailable',
+        flags: [],
+        scope: 'ip',
+        observedAt: res.observedAt,
+      };
+    }
+    const flags: string[] = [];
+    if (res.isProxy) flags.push('proxy');
+    if (res.isVpn) flags.push('vpn');
+    if (res.isDatacenter) flags.push('hosting');
+    if (res.isTor) flags.push('tor');
+    return {
+      id: 'ipquery_io',
+      label: 'ipquery.io',
+      status: flags.length > 0 ? 'hit' : 'clean',
+      flags,
+      scope: 'ip',
       observedAt: res.observedAt,
     };
   }

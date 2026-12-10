@@ -798,8 +798,17 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const hasExternalProxyVote = (online?.externalConsensus?.proxyVotes ?? 0) >= 1;
   const hasExternalAbuserVote = (online?.externalConsensus?.abuserVotes ?? 0) >= 2;
 
+  const isCommercialProxyAsn =
+    !isAnycastInfra &&
+    !isRelay &&
+    !isWarp &&
+    (knownAsn?.kind === 'proxy' || kw.isProxyOrg);
   const isVpnBackboneAsn =
-    !isAnycastInfra && !isRelay && !isWarp && (knownAsn?.kind === 'vpn' || kw.isVpnOrg);
+    !isAnycastInfra &&
+    !isRelay &&
+    !isWarp &&
+    !isCommercialProxyAsn &&
+    (knownAsn?.kind === 'vpn' || kw.isVpnOrg);
   const isVpn =
     !isAnycastInfra &&
     !isRelay &&
@@ -808,7 +817,12 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     !isAnycastInfra &&
     !isRelay &&
     !isWarp &&
-    Boolean(online?.isProxy || offline.risk.isBotProxy || hasExternalProxyVote);
+    Boolean(
+      isCommercialProxyAsn ||
+        online?.isProxy ||
+        offline.risk.isBotProxy ||
+        hasExternalProxyVote,
+    );
   const isProxy =
     !isAnycastInfra &&
     !isRelay &&
@@ -912,6 +926,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         knownAsn?.kind !== 'vps_dirty' &&
         knownAsn?.kind !== 'cdn' &&
         knownAsn?.kind !== 'vpn' &&
+        knownAsn?.kind !== 'proxy' &&
         knownAsn?.kind !== 'mobile' &&
         (ipverseCat === 'isp' ||
           ipverseCat === 'residential' ||
@@ -928,6 +943,16 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       !hasStrongHostingCounterEvidence &&
       rdapSameIsp.matched,
   );
+
+  const regDirectCloudMatch =
+    registry?.status === 'ok' ? matchCuratedCloudHostingOrg(regDirectName) : null;
+  const sameByCuratedCloud = Boolean(
+    !isBroadbandBgpAsn &&
+      asnCuratedHostingMatch &&
+      (regDirectCloudMatch || regCloudMatch) &&
+      asnCuratedHostingMatch.entry === (regDirectCloudMatch?.entry ?? regCloudMatch?.entry),
+  );
+  const rdapSameOrg = rdapSameIsp.matched || sameByCuratedCloud;
 
   let subleaseInfo: SubleaseInfo | null = null;
   let isSubleased = false;
@@ -968,13 +993,8 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         ? `RDAP 直接登记机构与 ASN 同属 ${rdapSameIsp.canonicalName}`
         : 'RDAP 直接登记机构与 ASN 机构名称一致',
     };
-  } else if (
-    registry?.status === 'ok' &&
-    !hasStrongHostingCounterEvidence &&
-    regDirectName &&
-    asnOrg
-  ) {
-    if (!rdapSameIsp.matched) {
+  } else if (registry?.status === 'ok' && regDirectName && asnOrg) {
+    if (!rdapSameOrg) {
       subleaseInfo = {
         status: 'subleased_org',
         label: '网段登记机构与 ASN 主体不一致（异机构转租/分配）',
@@ -989,7 +1009,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         label: 'ASN 与网段登记归属同一机构',
         asnOrg,
         registrantOrg: regDirectName,
-        evidence: 'RDAP 直接登记机构与 ASN 机构一致',
+        evidence: sameByCuratedCloud && asnCuratedHostingMatch
+          ? `ASN 与 RDAP 直接登记机构均归属 ${asnCuratedHostingMatch.entry}`
+          : 'RDAP 直接登记机构与 ASN 机构一致',
       };
     }
   } else if (registry) {
@@ -1010,7 +1032,8 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
           (knownAsn.kind === 'cloud' ||
             knownAsn.kind === 'vps_dirty' ||
             knownAsn.kind === 'cdn' ||
-            knownAsn.kind === 'vpn')
+            knownAsn.kind === 'vpn' ||
+            knownAsn.kind === 'proxy')
         ? knownAsn.provider
         : normalizeProviderName(
             regCloudMatch?.entry ??
@@ -1049,7 +1072,8 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       knownAsn?.kind === 'cloud' ||
       knownAsn?.kind === 'vps_dirty' ||
       knownAsn?.kind === 'cdn' ||
-      knownAsn?.kind === 'vpn');
+      knownAsn?.kind === 'vpn' ||
+      knownAsn?.kind === 'proxy');
 
   if (isRelay) {
     ipType = 'business';
@@ -1777,17 +1801,25 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         id: 'proxy_confirmed',
         label: isResidentialProxy
           ? '商业住宅代理池信号'
-          : offline.risk.isBotProxy
-            ? '高频代理 Bot 活跃段'
-            : '确认代理 / 开放代理节点',
+          : isCommercialProxyAsn
+            ? `商业代理专属网络（${knownAsn?.provider ?? asnOrg ?? `AS${asnNum}`}）`
+            : offline.risk.isBotProxy
+              ? '高频代理 Bot 活跃段'
+              : '确认代理 / 开放代理节点',
         reason: isResidentialProxy
           ? '该 IP 属于真实宽带运营商接入段，但近期命中商业住宅代理或开放代理信号；保留其住宅物理属性并对代理用途作单次扣分封顶。'
-          : '命中公开代理 Bot 或开放代理情报库，账号注册与登录极易触发风控拦截。',
+          : isCommercialProxyAsn
+            ? '所属 ASN 为知名商业代理基础设施（如 Oxylabs / IPRoyal 等），高度共享用于代理转发与自动化采集，极易被风控拦截。'
+            : '命中公开代理 Bot 或开放代理情报库，账号注册与登录极易触发风控拦截。',
         delta: C.proxyConfirmed.delta,
         cap: C.proxyConfirmed.cap,
         source: offline.risk.isBotProxy
           ? 'avastel-bot-ips-lists (MIT)'
-          : online?.source || '风控情报源',
+          : isCommercialProxyAsn
+            ? online?.isProxy || hasExternalProxyVote
+              ? `商业代理 ASN 特征库 + ${online?.source || '外源共识'}`
+              : '商业代理 ASN 特征库'
+            : online?.source || '风控情报源',
         severity: 'high',
         category: 'anonymizer',
       });

@@ -267,4 +267,98 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
     expect(unboundConf).toContain('do-tcp: yes');
     expect(unboundConf).toContain('private-address: 127.0.0.0/8');
   });
+
+  it('integrates free ipquery.io adapter into externalConsensus and flags while filtering unkeyed unavailable ipapi.is noise', async () => {
+    const cfg = loadEngineConfig({
+      ENGINE_SHARED_SECRET: 'test-secret',
+    });
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('api.ipapi.is')) {
+        // 模拟无 IPAPI_IS_KEY 免费档返回（无任何风险布尔字段）
+        return new Response(
+          JSON.stringify({
+            ip: '23.226.40.10',
+            company: 'Oxylabs',
+            asn: 'AS396319 Oxylabs',
+            city: 'Mexico City',
+            country: 'Mexico',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('api.ipquery.io/23.226.40.10')) {
+        return new Response(
+          JSON.stringify({
+            ip: '23.226.40.10',
+            isp: { asn: 'AS396319', org: 'Oxylabs', isp: 'Oxylabs' },
+            location: { country: 'United States', country_code: 'US', city: 'Albany', state: 'New York' },
+            risk: { is_mobile: false, is_vpn: false, is_tor: false, is_proxy: true, is_datacenter: true, risk_score: 25 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('api.ipquery.io/2001%3A470%3A1%3A2%3A%3A1')) {
+        return new Response(
+          JSON.stringify({
+            ip: '2001:470:1:2::1',
+            isp: { asn: 'AS6939', org: 'Hurricane Electric' },
+            location: { country: 'United States', country_code: 'US' },
+            risk: { is_mobile: false, is_vpn: false, is_tor: false, is_proxy: true, is_datacenter: true, risk_score: 55 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('api.ipquery.io/2001%3A470%3A1%3A2%3A%3A2')) {
+        return new Response(
+          JSON.stringify({
+            ip: '2001:470:1:2::2',
+            isp: { asn: 'AS7922', org: 'Comcast' },
+            location: { country: 'United States', country_code: 'US' },
+            risk: { is_mobile: false, is_vpn: false, is_tor: false, is_proxy: false, is_datacenter: false, risk_score: 0 },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const storage = new EngineStorage('');
+    const dnsbl = new UnboundDnsblService('127.0.0.1', 5335, () => ({
+      async resolve4() {
+        const err = new Error('ENOTFOUND') as Error & { code: string };
+        err.code = 'ENOTFOUND';
+        throw err;
+      },
+    }));
+    await dnsbl.runRfc5782SelfCheck();
+    const adapters = new IntelAdapters(cfg, fetchMock);
+
+    // 1. Oxylabs 在无 IPAPI_IS_KEY 时应由 ipquery.io 出票，且不混入无效 ipapi_is unavailable
+    const oxRes = await runEngineInspect(
+      { ip: '23.226.40.10', asn: 396319, needRegistry: false },
+      { config: cfg, storage, dnsbl, adapters },
+    );
+    expect('ok' in oxRes && oxRes.ok).toBe(true);
+    if ('ok' in oxRes) {
+      expect(oxRes.isProxy).toBe(true);
+      expect(oxRes.isDatacenter).toBe(true);
+      expect(oxRes.isVpn).toBe(false);
+      expect(oxRes.riskScore).toBe(25);
+      expect(oxRes.source).toContain('ipquery.io');
+      expect(oxRes.source).not.toContain('ipapi.is');
+      expect(oxRes.externalConsensus?.checkedSources).toBe(1);
+      expect(oxRes.externalConsensus?.succeededSources).toBe(1);
+      expect(oxRes.externalConsensus?.proxyVotes).toBe(1);
+      expect(oxRes.externalConsensus?.hostingVotes).toBe(1);
+      expect(oxRes.externalConsensus?.sources.map((s) => s.id)).toEqual(['ipquery_io']);
+    }
+
+    // 2. 同 /64 下两个 IPv6 /128 在 ipquery_io 24h 缓存中严格隔离
+    const v6a = await adapters.queryIpQueryIo(parseIp('2001:470:1:2::1')!, storage);
+    const v6b = await adapters.queryIpQueryIo(parseIp('2001:470:1:2::2')!, storage);
+    expect(v6a.result?.isProxy).toBe(true);
+    expect(v6b.result?.isProxy).toBe(false);
+  });
 });

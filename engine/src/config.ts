@@ -16,6 +16,7 @@ export interface EngineConfig {
   corsAllowedOrigin: string;
   limits: {
     ipapiDailyLimit: number;
+    ipqueryDailyLimit: number;
     cfRadarDailyLimit: number;
     shodanDailyLimit: number;
     abuseIpDbDailyLimit: number;
@@ -49,6 +50,7 @@ export function loadEngineConfig(
         env.IPAPI_IS_DAILY_LIMIT,
         ipapiIsKey ? 9000 : 900,
       ),
+      ipqueryDailyLimit: parsePositiveInt(env.IPQUERY_DAILY_LIMIT, 2000),
       cfRadarDailyLimit: parsePositiveInt(env.CF_RADAR_DAILY_LIMIT, 5000),
       shodanDailyLimit: parsePositiveInt(env.SHODAN_DAILY_LIMIT, 2500),
       abuseIpDbDailyLimit: parsePositiveInt(env.ABUSEIPDB_DAILY_LIMIT, 900),

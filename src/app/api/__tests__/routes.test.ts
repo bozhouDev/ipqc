@@ -319,13 +319,26 @@ describe('API route handlers & middleware integration', () => {
     expect(browserRes.headers.get('x-middleware-rewrite')).toBeNull();
     expect(browserRes.headers.get('x-robots-tag')).toBe('noindex, follow');
 
-    const claudeLookupReq = new NextRequest('https://ipqc.cc/claude?ip=45.76.1.1', {
+    const claudeLookupRes = await getCliText(
+      new Request(
+        'http://localhost:3000/api/cli-text?ip=' +
+          encodeURIComponent('vless://secret@example.com:443#my-node'),
+        { headers: { 'user-agent': 'curl/8.7.1', host: 'ipqc.cc' } },
+      ),
+    );
+    expect(claudeLookupRes.status).toBe(400);
+    const badCliText = await claudeLookupRes.text();
+    expect(badCliText).not.toContain('secret');
+    expect(badCliText).not.toContain('vless://');
+    expect(badCliText).not.toContain('my-node');
+
+    const claudeMetaReq = new NextRequest('https://ipqc.cc/claude?ip=45.76.1.1', {
       headers: {
         'user-agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)',
       },
     });
-    const claudeLookupRes = middleware(claudeLookupReq);
-    expect(claudeLookupRes.headers.get('x-robots-tag')).toBe('noindex, follow');
-    expect(claudeLookupRes.headers.get('vary')).toBe('User-Agent');
+    const claudeMetaRes = middleware(claudeMetaReq);
+    expect(claudeMetaRes.headers.get('x-robots-tag')).toBe('noindex, follow');
+    expect(claudeMetaRes.headers.get('vary')).toBe('User-Agent');
   });
 });

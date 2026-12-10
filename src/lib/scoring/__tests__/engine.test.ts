@@ -1360,7 +1360,7 @@ describe('scoring engine unit rules', () => {
     expect(btSubleasedWithProxy.score.value).toBeLessThanOrEqual(50);
     expect(btSubleasedWithProxy.score.appliedCap?.cap).toBe(50);
 
-    // 3. Oxylabs (CLOUD-INTERNET-SERVICES) 即使 ipverse 标为 isp/access_provider 也必须判 datacenter
+    // 3. Oxylabs (CLOUD-INTERNET-SERVICES / AS396319) 判为商业代理 datacenter + isProxy + cap<=50，且 RDAP 同主体不误报 unknown
     const oxylabsReport = evaluateIpReport({
       parsed: parseIp('23.226.40.10')!,
       offline: makeOffline({
@@ -1378,20 +1378,68 @@ describe('scoring engine unit rules', () => {
           inAsnDrop: false,
         },
       }),
+      online: {
+        source: 'Server RDAP + ipquery.io',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        registry: {
+          registry: 'arin',
+          status: 'ok',
+          handle: 'NET-23-226-40-0-1',
+          name: 'OXYLA',
+          rawType: 'DIRECT ALLOCATION',
+          rdapStatus: ['active'],
+          range: { start: '23.226.40.0', end: '23.226.40.255' },
+          directRegistrant: { name: 'Oxylabs', handle: 'OXYLA', source: 'ARIN RDAP' },
+          curatedMatch: { list: 'cloud_hosting', entry: 'Oxylabs', source: 'RIPE & ARIN RDAP' },
+          keywordTags: { hosting: ['CLOUD'], access: [], static: [] },
+          rwhoisHint: false,
+          officialUrl: 'https://search.arin.net/rdap/?query=23.226.40.10',
+        },
+      },
     });
     expect(oxylabsReport.ipType).toBe('datacenter');
     expect(oxylabsReport.flags.isDatacenter).toBe(true);
+    expect(oxylabsReport.flags.isProxy).toBe(true);
+    expect(oxylabsReport.flags.isVpn).toBe(false);
+    expect(oxylabsReport.score.value).toBeLessThanOrEqual(50);
+    expect(oxylabsReport.score.appliedCap?.cap).toBe(50);
+    expect(oxylabsReport.subleaseInfo?.status).toBe('single_org');
+    expect(oxylabsReport.subleaseInfo?.label).toBe('ASN 与网段登记归属同一机构');
 
-    // 4. Evoxt：FCrDNS 已回验 PTR (.ip.evoxt.io) 否决为 datacenter，未回验 PTR 绝不否决
+    // 3b. IPRoyal (AS209043) 商业代理专属网段同样触发 isProxy + cap<=50
+    const iproyalReport = evaluateIpReport({
+      parsed: parseIp('5.44.248.10')!,
+      offline: makeOffline({
+        asn: {
+          asn: 209043,
+          org: 'IPRoyal Services FZE LLC',
+          country: 'AE',
+          category: 'business',
+          networkRole: 'stub',
+          handle: 'IPROYAL',
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 53_760,
+          inAsnDrop: false,
+        },
+      }),
+    });
+    expect(iproyalReport.ipType).toBe('datacenter');
+    expect(iproyalReport.flags.isProxy).toBe(true);
+    expect(iproyalReport.score.value).toBeLessThanOrEqual(50);
+    expect(iproyalReport.score.appliedCap?.cap).toBe(50);
+
+    // 4. Evoxt：FCrDNS 已回验 PTR (.ip.evoxt.io) 否决为 datacenter，且同主体的 Evoxt (HK) 不误报 unknown 或 subleased_org
     const evoxtFcrdnsConfirmed = evaluateIpReport({
       parsed: parseIp('23.26.20.10')!,
       offline: makeOffline({
         asn: {
-          asn: 64900,
-          org: 'Generic ISP LLC',
-          country: 'US',
-          category: 'isp',
-          networkRole: 'access_provider',
+          asn: 149440,
+          org: 'Evoxt Sdn. Bhd.',
+          country: 'MY',
+          category: 'business',
+          networkRole: 'stub',
           handle: null,
           domain: null,
           pollutionRate: 0,
@@ -1400,6 +1448,24 @@ describe('scoring engine unit rules', () => {
           inAsnDrop: false,
         },
       }),
+      online: {
+        source: 'Server RDAP',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        registry: {
+          registry: 'apnic',
+          status: 'ok',
+          handle: 'EVOXT-MY',
+          name: 'EVOXT',
+          rawType: 'ASSIGNED PORTABLE',
+          rdapStatus: ['active'],
+          range: { start: '23.26.20.0', end: '23.26.20.255' },
+          directRegistrant: { name: 'Evoxt (HK)', handle: 'ORG-EH-AP', source: 'APNIC RDAP' },
+          curatedMatch: { list: 'cloud_hosting', entry: 'Evoxt', source: 'APNIC RDAP' },
+          keywordTags: { hosting: [], access: [], static: [] },
+          rwhoisHint: false,
+          officialUrl: 'https://wq.apnic.net/static/search.html?query=23.26.20.10',
+        },
+      },
       ptr: {
         status: 'found',
         hostname: 'vm10.ip.evoxt.io',
@@ -1408,6 +1474,7 @@ describe('scoring engine unit rules', () => {
       },
     });
     expect(evoxtFcrdnsConfirmed.ipType).toBe('datacenter');
+    expect(evoxtFcrdnsConfirmed.subleaseInfo?.status).toBe('single_org');
     expect(evoxtFcrdnsConfirmed.flags.isDatacenter).toBe(true);
 
     const evoxtUnconfirmedPtr = evaluateIpReport({

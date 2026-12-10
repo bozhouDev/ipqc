@@ -397,9 +397,14 @@ describe('Cloudflare WARP 104.28.0.0/16 & Blocklist.de IPv4', () => {
 
 describe('asn-classify expansion', () => {
   it('includes newly added VPN/proxy and high-turnover VPS ASNs', () => {
-    const vpnAsns = [396319, 209043, 395925, 136787, 141039, 147049, 207137, 58546, 9009];
+    const vpnAsns = [136787, 141039, 147049, 207137, 58546, 9009];
     for (const asn of vpnAsns) {
       expect(KNOWN_ASNS[asn]?.kind, `AS${asn} should be vpn`).toBe('vpn');
+    }
+
+    const proxyAsns = [396319, 209043, 395925];
+    for (const asn of proxyAsns) {
+      expect(KNOWN_ASNS[asn]?.kind, `AS${asn} should be proxy`).toBe('proxy');
     }
 
     const vpsAsns = [

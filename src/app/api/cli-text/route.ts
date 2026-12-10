@@ -37,7 +37,7 @@ export async function GET(request: Request) {
   const targetParsed = ipParam ? parseIp(ipParam) : extracted.parsed;
 
   if (!targetParsed) {
-    return textNoStore(`无效的 IP 地址: ${ipParam}\n`, { status: 400 });
+    return textNoStore('无效的 IP 地址参数，请传入合法的公网 IPv4 或 IPv6 地址\n', { status: 400 });
   }
 
   const report = await queryIpReport(targetParsed, {

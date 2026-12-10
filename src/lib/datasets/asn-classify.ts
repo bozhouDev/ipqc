@@ -56,15 +56,16 @@ export function resolveIpTypeLabel(
 
 export interface KnownAsnInfo {
   provider: string;
-  kind: 'cloud' | 'vps_dirty' | 'cdn' | 'vpn' | 'mobile' | 'residential';
+  kind: 'cloud' | 'vps_dirty' | 'cdn' | 'vpn' | 'proxy' | 'mobile' | 'residential';
 }
 
 /**
- * 知名云/VPS/CDN/VPN/运营商 ASN 精确映射
+ * 知名云/VPS/CDN/VPN/商业代理/运营商 ASN 精确映射
  * - vps_dirty: 高频率用作代理/机场/批量建站的 VPS 厂商（并非直接判恶意，但配合滥用/邻居污染或作机房提示更精准）
  * - cloud: 大型公有云
  * - cdn: 共享 CDN / Anycast DNS
  * - vpn: 商业 VPN 常用骨干/出口 ASN
+ * - proxy: 商业住宅/数据中心代理商专属 ASN（如 Oxylabs / IPRoyal）
  * - mobile: 移动蜂窝运营商
  * - residential: 典型宽带/家宽 ISP
  */
@@ -159,9 +160,9 @@ export const KNOWN_ASNS: Record<number, KnownAsnInfo> = {
   141039: { provider: 'PacketHub (NordVPN)', kind: 'vpn' },
   147049: { provider: 'PacketHub (NordVPN)', kind: 'vpn' },
   207137: { provider: 'PacketHub (NordVPN)', kind: 'vpn' },
-  396319: { provider: 'Oxylabs (Cloud Internet Services)', kind: 'vpn' },
-  209043: { provider: 'IPRoyal', kind: 'vpn' },
-  395925: { provider: 'IPRoyal', kind: 'vpn' },
+  396319: { provider: 'Oxylabs (Cloud Internet Services)', kind: 'proxy' },
+  209043: { provider: 'IPRoyal', kind: 'proxy' },
+  395925: { provider: 'IPRoyal', kind: 'proxy' },
   58546: { provider: 'Astrill VPN', kind: 'vpn' },
   1367870: { provider: 'VPN', kind: 'vpn' },
   57858: { provider: 'Inter Connects (Mullvad)', kind: 'vpn' },
@@ -270,10 +271,15 @@ const VPN_ORG_KEYWORDS = [
   '31173 SERVICES',
   'PACKETHUB',
   'TEFINCOM',
-  'OXYLABS',
-  'IPROYAL',
   'ASTRILL',
   'VPN',
+];
+
+const PROXY_ORG_KEYWORDS = [
+  'OXYLABS',
+  'IPROYAL',
+  'BRIGHT DATA',
+  'LUMINATI',
 ];
 
 const RESIDENTIAL_ISP_KEYWORDS = [
@@ -303,6 +309,7 @@ export function matchAsnOrgKeywords(org: string | null | undefined): {
   isHosting: boolean;
   isMobile: boolean;
   isVpnOrg: boolean;
+  isProxyOrg: boolean;
   isResidentialIsp: boolean;
 } {
   if (!org) {
@@ -310,11 +317,13 @@ export function matchAsnOrgKeywords(org: string | null | undefined): {
       isHosting: false,
       isMobile: false,
       isVpnOrg: false,
+      isProxyOrg: false,
       isResidentialIsp: false,
     };
   }
   const u = org.toUpperCase();
   const isVpnOrg = VPN_ORG_KEYWORDS.some((kw) => u.includes(kw));
+  const isProxyOrg = PROXY_ORG_KEYWORDS.some((kw) => u.includes(kw));
   const isMobile = MOBILE_KEYWORDS.some((kw) => u.includes(kw));
   const isResidentialIsp = RESIDENTIAL_ISP_KEYWORDS.some((kw) => u.includes(kw));
 
@@ -325,7 +334,7 @@ export function matchAsnOrgKeywords(org: string | null | undefined): {
     hasIdcToken ||
     HOSTING_KEYWORDS.some((kw) => u.includes(kw));
 
-  return { isHosting, isMobile, isVpnOrg, isResidentialIsp };
+  return { isHosting, isMobile, isVpnOrg, isProxyOrg, isResidentialIsp };
 }
 
 export function mapIpverseCategoryToType(category: string | null | undefined): IpType | null {
