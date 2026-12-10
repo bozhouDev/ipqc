@@ -246,8 +246,17 @@ export async function runEngineInspect(
   const activeSourceTags: string[] = [];
   if (dnsblOut && dnsblOut.stats.succeeded > 0) activeSourceTags.push('Unbound DNSBL');
   if (registry?.status === 'ok') activeSourceTags.push('Server RDAP');
-  if (ipapi) activeSourceTags.push('ipapi.is');
-  else if (fallbackGeo) activeSourceTags.push('ipwho.is');
+  const ipapiHasUsefulSignal = Boolean(
+    ipapi &&
+      (ipapi.geo !== null ||
+        ipapi.isDatacenter !== null ||
+        ipapi.isVpn !== null ||
+        ipapi.isProxy !== null ||
+        ipapi.isTor !== null ||
+        ipapi.isAbuser !== null),
+  );
+  if (ipapiHasUsefulSignal) activeSourceTags.push('ipapi.is');
+  if (fallbackGeo) activeSourceTags.push('ipwho.is');
   if (asnTraffic) activeSourceTags.push('CF Radar');
   if (exposedServices) activeSourceTags.push('Shodan InternetDB');
   if (abuseOut && abuseOut.vote.status !== 'unavailable') activeSourceTags.push('AbuseIPDB');

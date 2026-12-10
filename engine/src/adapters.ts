@@ -358,6 +358,22 @@ export class IntelAdapters {
   }
 
   private buildIpapiVote(res: IpapiIntelResult, scope: 'ip' | 'prefix'): ExternalSourceVote {
+    const hasRiskSignal =
+      res.isProxy !== null ||
+      res.isVpn !== null ||
+      res.isDatacenter !== null ||
+      res.isAbuser !== null ||
+      res.isTor !== null;
+    if (!hasRiskSignal) {
+      return {
+        id: 'ipapi_is',
+        label: 'ipapi.is',
+        status: 'unavailable',
+        flags: [],
+        scope,
+        observedAt: res.observedAt,
+      };
+    }
     const flags: string[] = [];
     if (res.isProxy && !res.isWarp) flags.push('proxy');
     if (res.isVpn && !res.isWarp) flags.push('vpn');
