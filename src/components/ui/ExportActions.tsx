@@ -5,7 +5,9 @@ import { toBlob } from 'html-to-image';
 import {
   Check,
   ClipboardCopy,
+  Code2,
   Download,
+  Eye,
   FileText,
   Image as ImageIcon,
   Loader2,
@@ -29,6 +31,7 @@ import {
   getTierMeta,
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
+import { MarkdownCardPreview } from '@/components/ui/MarkdownCardPreview';
 import { generateMarkdownCard, getPendingDimensions } from '@/lib/probes/export';
 import {
   PLATFORM_DISCLAIMER,
@@ -188,6 +191,7 @@ export function ExportActions({
 
   const [shareOpen, setShareOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'image' | 'markdown'>('image');
+  const [mdViewMode, setMdViewMode] = useState<'preview' | 'source'>('preview');
   // P0 privacy default: ALWAYS mask IP by default in public shares; user opts in explicitly for VPS reviews
   const [revealTargetIp, setRevealTargetIp] = useState(false);
   const [exportingImg, setExportingImg] = useState(false);
@@ -478,8 +482,9 @@ export function ExportActions({
       setTimeout(() => setMdSuccess(false), 1800);
     } catch {
       setActiveTab('markdown');
+      setMdViewMode('source');
       setShareOpen(true);
-      showToast('浏览器限制自动复制，已为你打开预览框', 'info');
+      showToast('浏览器限制自动复制，已为你打开源码框便于手动复制', 'info');
     }
   };
 
@@ -518,6 +523,7 @@ export function ExportActions({
           title={ready ? '预览并导出高清质检图或 Markdown 卡' : '全部通道核验完成后解锁分享'}
           onClick={() => {
             setActiveTab('image');
+            setMdViewMode('preview');
             setShareOpen(true);
             trackEvent('share_modal_open', { page: analyticsPage, mode: shareMode });
           }}
@@ -970,16 +976,89 @@ export function ExportActions({
                     </div>
                   </div>
                 ) : (
-                  <pre
-                    className="font-mono-qc m-0 max-h-[50vh] overflow-auto rounded-lg border p-3.5 text-[12px] leading-[1.6] whitespace-pre-wrap"
+                  <div
+                    className="overflow-hidden rounded-[12px] border"
                     style={{
                       background: 'var(--bg-elevated)',
                       borderColor: 'var(--border-default)',
-                      color: 'var(--ink-primary)',
                     }}
                   >
-                    {publicMarkdown}
-                  </pre>
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
+                      style={{
+                        borderColor: 'var(--border-default)',
+                        background: 'var(--bg-paper)',
+                      }}
+                    >
+                      <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {mdViewMode === 'preview'
+                          ? '渲染预览（复制与下载仍为标准 Markdown）'
+                          : 'Markdown 源码（可直接粘贴至论坛或文档）'}
+                      </span>
+                      <div
+                        className="inline-flex rounded-full border p-[2px]"
+                        style={{
+                          background: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-default)',
+                        }}
+                        role="tablist"
+                        aria-label="Markdown 显示模式"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mdViewMode === 'preview'}
+                          onClick={() => setMdViewMode('preview')}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"
+                          style={{
+                            background:
+                              mdViewMode === 'preview' ? 'var(--bg-paper)' : 'transparent',
+                            color:
+                              mdViewMode === 'preview'
+                                ? 'var(--ink-primary)'
+                                : 'var(--ink-secondary)',
+                          }}
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>预览</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mdViewMode === 'source'}
+                          onClick={() => setMdViewMode('source')}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"
+                          style={{
+                            background:
+                              mdViewMode === 'source' ? 'var(--bg-paper)' : 'transparent',
+                            color:
+                              mdViewMode === 'source'
+                                ? 'var(--ink-primary)'
+                                : 'var(--ink-secondary)',
+                          }}
+                        >
+                          <Code2 className="h-3 w-3" />
+                          <span>源码</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {mdViewMode === 'preview' ? (
+                      <div className="max-h-[52vh] overflow-y-auto p-3.5 sm:p-4">
+                        <MarkdownCardPreview markdown={publicMarkdown} />
+                      </div>
+                    ) : (
+                      <pre
+                        className="font-mono-qc m-0 max-h-[52vh] overflow-auto p-3.5 text-[12px] leading-[1.6] whitespace-pre-wrap"
+                        style={{
+                          background: 'var(--bg-elevated)',
+                          color: 'var(--ink-primary)',
+                        }}
+                      >
+                        {publicMarkdown}
+                      </pre>
+                    )}
+                  </div>
                 )}
               </div>
 
