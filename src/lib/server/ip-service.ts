@@ -2,20 +2,36 @@ import {
   countryCodeToZh,
   getIpRiskCacheKey,
   getNetworkCacheKey,
+  getPtrCacheKey,
   parseIp,
   type ParsedIp,
 } from '@/lib/datasets/ip-utils';
+import { evaluatePtrResidentialEvidence } from '@/lib/datasets/ptr-ownership';
 import { getDatasetStore } from '@/lib/datasets/store';
 import { evaluateIpReport, type OnlineEnrichment } from '@/lib/scoring';
-import { fetchCompliantOnlineSignals } from '@/lib/server/online-sources';
-import { lookupPtrWithCache } from '@/lib/server/ptr';
+import { resolveDnsblZoneRules } from '@/lib/scoring/rules-metadata';
+import { coalesceInFlight, runWithHeavyGuard } from '@/lib/server/heavy-guard';
+import {
+  DNSBL_PARSER_VERSION,
+  fetchCompliantOnlineSignals,
+} from '@/lib/server/online-sources';
+import { enrichPtrMetadata, lookupPtrWithCache } from '@/lib/server/ptr';
 import { signFeedbackToken } from '@/lib/server/security';
 import {
   getStorage,
   type IpRiskCacheRecord,
   type NetworkCacheRecord,
 } from '@/lib/server/storage';
-import type { IpReport, PtrInfo } from '@/types/ipqc';
+import type {
+  DnsblSummaryStats,
+  DnsblZoneResult,
+  IpReport,
+  PtrInfo,
+} from '@/types/ipqc';
+
+const TOR_EXIT_REFRESH_MS = 30 * 60 * 1000;
+const RISK_TTL_MS = 36 * 60 * 60 * 1000;
+const DOH_USER_AGENT = 'ipqc.cc/1.0 (+https://ipqc.cc)';
 
 export interface QueryIpOptions {
   /** 强制跳过单 IP 缓存刷新实时风险源 */
@@ -26,17 +42,226 @@ export interface QueryIpOptions {
   includeFeedbackToken?: boolean;
   /** 在线源最大等待时间 */
   onlineTimeoutMs?: number;
+  /** 外部取消信号 */
+  signal?: AbortSignal;
+}
+
+function summarizeDnsbl(results: DnsblZoneResult[]): {
+  hits: string[];
+  checked: number;
+  stats: DnsblSummaryStats;
+} {
+  let applicable = 0;
+  let succeeded = 0;
+  let listed = 0;
+  let failed = 0;
+  const hits: string[] = [];
+
+  for (const r of results) {
+    if (r.status === 'unsupported') continue;
+    applicable += 1;
+    if (r.status === 'listed') {
+      succeeded += 1;
+      listed += 1;
+      hits.push(r.name);
+    } else if (r.status === 'clean') {
+      succeeded += 1;
+    } else {
+      failed += 1;
+    }
+  }
+
+  return {
+    hits,
+    checked: succeeded,
+    stats: { applicable, succeeded, listed, failed },
+  };
+}
+
+async function queryDanTorexitSingle(
+  ipv4Normalized: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<DnsblZoneResult> {
+  const reversed = ipv4Normalized.split('.').reverse().join('.');
+  const url = `https://cloudflare-dns.com/dns-query?name=${reversed}.torexit.dan.me.uk&type=A`;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': DOH_USER_AGENT,
+        Accept: 'application/dns-json',
+      },
+      cache: 'no-store',
+    });
+    if (res.status === 429) {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'error',
+        meaning: 'DoH 查询触发速率限制 (HTTP 429)',
+      };
+    }
+    if (!res.ok) {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'error',
+        meaning: `DoH 返回 HTTP ${res.status}`,
+      };
+    }
+    const data = (await res.json()) as {
+      Status?: number;
+      Answer?: Array<{ type?: number; data?: string }>;
+    };
+    if (!data || typeof data.Status !== 'number') {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'error',
+        meaning: 'DoH 响应缺少有效的 DNS Status 字段',
+      };
+    }
+    if (data.Status === 3) {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'clean',
+        meaning: '未列入',
+      };
+    }
+    if (data.Status === 5) {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'refused',
+        meaning: 'DNSBL 拒绝查询 (DNS Status=5 REFUSED)',
+      };
+    }
+    if (data.Status !== 0) {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'error',
+        meaning: `DNSBL 查询返回异常 DNS 状态 (Status=${data.Status})`,
+      };
+    }
+    const answers = Array.isArray(data.Answer) ? data.Answer : [];
+    const codes = Array.from(
+      new Set(
+        answers
+          .filter((a) => a && a.type === 1 && typeof a.data === 'string')
+          .map((a) => a.data!.trim())
+          .filter((c) => /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(c)),
+      ),
+    );
+    if (codes.length === 0) {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'error',
+        meaning: 'DNSBL 返回 NODATA（无 127.x A 记录），按查询异常处理',
+      };
+    }
+    const refused = codes.find((c) => c.startsWith('127.255.255.'));
+    if (refused) {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'refused',
+        codes,
+        code: refused,
+        meaning: `DNSBL 返回查询受限码 (${refused})，公共解析器查询被拒`,
+      };
+    }
+    if (!codes.includes('127.0.0.100')) {
+      return {
+        zoneId: 'dan_torexit',
+        name: 'dan.me.uk Tor Exit',
+        category: 'tor_exit',
+        status: 'error',
+        codes,
+        code: codes[0],
+        meaning: `DNSBL 返回未知状态码 (${codes.join(', ')})，不视作干净`,
+      };
+    }
+    const resolved = resolveDnsblZoneRules('dan_torexit', ['127.0.0.100']);
+    return {
+      zoneId: 'dan_torexit',
+      name: 'dan.me.uk Tor Exit',
+      category: resolved.category,
+      status: 'listed',
+      codes,
+      code: '127.0.0.100',
+      meaning: resolved.meaning,
+    };
+  } catch {
+    return {
+      zoneId: 'dan_torexit',
+      name: 'dan.me.uk Tor Exit',
+      category: 'tor_exit',
+      status: 'error',
+      meaning: 'dan.me.uk Tor Exit 查询失败或超时',
+    };
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 function mergeCachedRecords(
   net: NetworkCacheRecord | null,
-  risk: IpRiskCacheRecord | null
+  risk: IpRiskCacheRecord | null,
+  liveDnsblFallback?: {
+    dnsblHits: string[];
+    dnsblChecked: number;
+    dnsblResults: DnsblZoneResult[];
+    dnsblStats: DnsblSummaryStats;
+    dnsblParserVersion: number;
+  } | null,
 ): OnlineEnrichment | null {
-  if (!net && !risk) return null;
-  const source = [net?.source, risk?.source]
+  if (!net && !risk && !liveDnsblFallback) return null;
+  const source = [
+    net?.source,
+    risk?.source ?? (liveDnsblFallback ? 'Cloudflare DoH DNSBL' : undefined),
+  ]
     .filter((x, i, arr) => Boolean(x) && arr.indexOf(x) === i)
     .join(' + ');
   const fetchedAt = risk?.fetchedAt ?? net?.fetchedAt ?? new Date().toISOString();
+
+  const hasVersionedRisk =
+    Boolean(risk) &&
+    risk!.dnsblParserVersion === DNSBL_PARSER_VERSION &&
+    Array.isArray(risk!.dnsblResults);
+
+  const dnsblResults = hasVersionedRisk
+    ? risk!.dnsblResults
+    : liveDnsblFallback?.dnsblResults;
+  const dnsblStats = hasVersionedRisk
+    ? risk!.dnsblStats
+    : liveDnsblFallback?.dnsblStats;
+  const dnsblParserVersion = hasVersionedRisk
+    ? risk!.dnsblParserVersion
+    : liveDnsblFallback?.dnsblParserVersion;
+  const dnsblHits = hasVersionedRisk
+    ? (risk!.dnsblHits ?? [])
+    : (liveDnsblFallback?.dnsblHits ?? []);
+  const dnsblChecked = hasVersionedRisk
+    ? (risk!.dnsblChecked ?? 0)
+    : (liveDnsblFallback?.dnsblChecked ?? 0);
 
   return {
     source: source || '缓存源',
@@ -70,8 +295,11 @@ function mergeCachedRecords(
     abuserLevel: risk?.abuserLevel ?? null,
     riskScore: risk?.riskScore ?? null,
     vpnService: risk?.vpnService ?? null,
-    dnsblHits: risk?.dnsblHits ?? [],
-    dnsblChecked: risk?.dnsblChecked ?? 0,
+    dnsblHits,
+    dnsblChecked,
+    ...(dnsblResults ? { dnsblResults } : {}),
+    ...(dnsblStats ? { dnsblStats } : {}),
+    ...(dnsblParserVersion ? { dnsblParserVersion } : {}),
   };
 }
 
@@ -115,133 +343,361 @@ export async function queryIpReport(
   const storage = getStorage();
   const netKey = getNetworkCacheKey(parsed);
   const riskKey = getIpRiskCacheKey(parsed);
+  const ptrKey = getPtrCacheKey(parsed);
 
   let cachedNet: NetworkCacheRecord | null = null;
   let cachedRisk: IpRiskCacheRecord | null = null;
+  let cachedPtrHit: PtrInfo | null = null;
 
   if (!options.refresh) {
-    [cachedNet, cachedRisk] = await Promise.all([
+    const [netRes, riskRes, ptrCacheRec] = await Promise.all([
       storage.getNetworkCache(netKey),
       storage.getIpRiskCache(riskKey),
+      storage.getPtrCache(ptrKey),
     ]);
+    cachedNet = netRes;
+    cachedRisk = riskRes;
+    if (ptrCacheRec) {
+      cachedPtrHit = {
+        status: ptrCacheRec.status,
+        hostname: ptrCacheRec.hostname,
+        forwardConfirmed: ptrCacheRec.forwardConfirmed,
+        ownershipVerified: false,
+        queriedAt: ptrCacheRec.queriedAt,
+        source: 'Cloudflare DoH PTR',
+      };
+    }
   } else {
     cachedNet = await storage.getNetworkCache(netKey);
-    await storage.deleteIpRiskCache(riskKey);
+    await Promise.all([
+      storage.deleteIpRiskCache(riskKey),
+      storage.deletePtrCache(ptrKey),
+    ]);
   }
+
+  // 严禁从旧缓存 dnsblHits / dnsblChecked 反推逐家结果：版本不一致即视为无效并重查
+  const hasValidRiskCache =
+    Boolean(cachedRisk) &&
+    cachedRisk!.dnsblParserVersion === DNSBL_PARSER_VERSION &&
+    Array.isArray(cachedRisk!.dnsblResults);
+  const usableRisk: IpRiskCacheRecord | null = hasValidRiskCache ? cachedRisk : null;
+
+  const needGeo = !cachedNet;
+  const needRisk = !usableRisk;
+  const torFetchedAtMs = usableRisk?.danTorexitFetchedAt
+    ? Date.parse(usableRisk.danTorexitFetchedAt)
+    : 0;
+  const needTorRefresh =
+    parsed.version === 4 &&
+    !needRisk &&
+    (!Number.isFinite(torFetchedAtMs) ||
+      torFetchedAtMs <= 0 ||
+      Date.now() - torFetchedAtMs >= TOR_EXIT_REFRESH_MS);
+  const needPtr = !cachedPtrHit;
 
   let online: OnlineEnrichment | null = null;
   let cacheStatus: IpReport['cacheStatus'] = 'miss';
   let degraded = false;
   let degradeReason: string | null = null;
+  let resolvedPtr: PtrInfo;
 
-  const needGeo = !cachedNet;
-  const needRisk = !cachedRisk;
-  const ptrTimeoutMs = Math.min(options.onlineTimeoutMs ?? 900, 900);
-  const ptrPromise = lookupPtrWithCache(parsed, {
-    refresh: options.refresh,
-    timeoutMs: ptrTimeoutMs,
-    storage,
-  }).catch(() => ({
-    ptr: {
-      status: 'error',
-      hostname: null,
-      forwardConfirmed: false,
-      ownershipVerified: false,
-      queriedAt: new Date().toISOString(),
-      source: 'Cloudflare DoH PTR',
-    } satisfies PtrInfo,
-    cacheHit: false,
-  }));
-
-  let ptrResult: { ptr: PtrInfo; cacheHit: boolean };
-
-  if (!needGeo && !needRisk) {
-    ptrResult = await ptrPromise;
-    online = mergeCachedRecords(cachedNet, cachedRisk);
-    cacheStatus = options.refresh
-      ? 'bypass'
-      : ptrResult.cacheHit
-        ? 'hit'
-        : 'partial';
+  if (!needGeo && !needRisk && !needTorRefresh && !needPtr && cachedPtrHit) {
+    resolvedPtr = cachedPtrHit;
+    online = mergeCachedRecords(cachedNet, usableRisk);
+    cacheStatus = options.refresh ? 'bypass' : 'hit';
   } else {
-    const [fetched, resolvedPtr] = await Promise.all([
-      fetchCompliantOnlineSignals(parsed.normalized, parsed.version, {
-        needGeo,
-        needRisk,
-        timeoutMs: options.onlineTimeoutMs ?? 1200,
-      }),
-      ptrPromise,
-    ]);
-    ptrResult = resolvedPtr;
-    degraded = fetched.degraded;
-    degradeReason = fetched.degradeReason;
+    const baseOnlineTimeoutMs = options.onlineTimeoutMs ?? 1200;
+    const ptrTimeoutMs = Math.min(baseOnlineTimeoutMs, 900);
+    const guardTimeoutMs = Math.max(baseOnlineTimeoutMs + 350, 400);
 
-    const nowIso = new Date().toISOString();
-    const writes: Promise<void>[] = [];
+    const guardRes = await runWithHeavyGuard(
+      {
+        coalesceKey: `report:${parsed.normalized}:${options.refresh ? 'refresh' : 'live'}`,
+        timeoutMs: guardTimeoutMs,
+        signal: options.signal,
+      },
+      async (guardSignal) => {
+        const ptrPromise = cachedPtrHit
+          ? Promise.resolve({ ptr: cachedPtrHit, cacheHit: true })
+          : lookupPtrWithCache(parsed, {
+              refresh: options.refresh,
+              timeoutMs: ptrTimeoutMs,
+              storage,
+              signal: guardSignal,
+              asn: offline.asn.asn,
+            }).catch(() => ({
+              ptr: {
+                status: 'error',
+                hostname: null,
+                forwardConfirmed: false,
+                ownershipVerified: false,
+                queriedAt: new Date().toISOString(),
+                source: 'Cloudflare DoH PTR',
+              } satisfies PtrInfo,
+              cacheHit: false,
+            }));
 
-    let nextNet = cachedNet;
-    if (needGeo && fetched.geoEnrichment?.geo?.countryCode) {
-      const g = fetched.geoEnrichment;
-      nextNet = {
-        countryCode: g.geo!.countryCode,
-        countryName: g.geo!.countryName,
-        region: g.geo!.region ?? null,
-        city: g.geo!.city ?? null,
-        latitude: g.geo!.latitude ?? null,
-        longitude: g.geo!.longitude ?? null,
-        timezone: g.geo!.timezone ?? null,
-        isp: g.geo!.isp ?? null,
-        asn: g.asn ?? null,
-        org: g.org ?? null,
-        companyType: null,
-        datacenterName: null,
-        source: g.source,
-        fetchedAt: g.fetchedAt,
+        const geoCoalescedPromise = needGeo
+          ? coalesceInFlight(`geo:${netKey}`, async () => {
+              const hit = await storage.getNetworkCache(netKey);
+              if (hit) {
+                return {
+                  geoEnrichment: {
+                    source: hit.source,
+                    fetchedAt: hit.fetchedAt,
+                    geo: hit.countryCode
+                      ? {
+                          source: hit.source,
+                          countryCode: hit.countryCode,
+                          countryName:
+                            hit.countryName ?? countryCodeToZh(hit.countryCode),
+                          region: hit.region,
+                          city: hit.city,
+                          latitude: hit.latitude,
+                          longitude: hit.longitude,
+                          timezone: hit.timezone,
+                          isp: hit.isp,
+                        }
+                      : null,
+                    asn: hit.asn,
+                    org: hit.org,
+                  } satisfies OnlineEnrichment,
+                  fromCache: true,
+                  degraded: false,
+                  degradeReason: null as string | null,
+                };
+              }
+              const geoRes = await fetchCompliantOnlineSignals(
+                parsed.normalized,
+                parsed.version,
+                {
+                  needGeo: true,
+                  needRisk: false,
+                  timeoutMs: baseOnlineTimeoutMs,
+                },
+              );
+              return {
+                geoEnrichment: geoRes.geoEnrichment,
+                fromCache: false,
+                degraded: geoRes.degraded,
+                degradeReason: geoRes.degradeReason,
+              };
+            })
+          : Promise.resolve(null);
+
+        const riskPromise = needRisk
+          ? fetchCompliantOnlineSignals(parsed.normalized, parsed.version, {
+              needGeo: false,
+              needRisk: true,
+              timeoutMs: baseOnlineTimeoutMs,
+            })
+          : Promise.resolve(null);
+
+        const torRefreshPromise = needTorRefresh
+          ? queryDanTorexitSingle(
+              parsed.normalized,
+              Math.min(baseOnlineTimeoutMs, 1100),
+              guardSignal,
+            )
+          : Promise.resolve(null);
+
+        const [resolvedPtrRes, geoGuardOut, riskFetched, torRefreshed] =
+          await Promise.all([
+            ptrPromise,
+            geoCoalescedPromise,
+            riskPromise,
+            torRefreshPromise,
+          ]);
+
+        let localDegraded = false;
+        let localDegradeReason: string | null = null;
+        const nowIso = new Date().toISOString();
+        const writes: Promise<void>[] = [];
+
+        let nextNet = cachedNet;
+        if (needGeo) {
+          if (geoGuardOut?.value.geoEnrichment?.geo?.countryCode) {
+            const g = geoGuardOut.value.geoEnrichment;
+            nextNet = {
+              countryCode: g.geo!.countryCode,
+              countryName: g.geo!.countryName,
+              region: g.geo!.region ?? null,
+              city: g.geo!.city ?? null,
+              latitude: g.geo!.latitude ?? null,
+              longitude: g.geo!.longitude ?? null,
+              timezone: g.geo!.timezone ?? null,
+              isp: g.geo!.isp ?? null,
+              asn: g.asn ?? null,
+              org: g.org ?? null,
+              companyType: null,
+              datacenterName: null,
+              source: g.source,
+              fetchedAt: g.fetchedAt,
+            };
+            if (!geoGuardOut.value.fromCache) {
+              writes.push(storage.setNetworkCache(netKey, nextNet));
+            }
+          } else {
+            localDegraded = true;
+            localDegradeReason =
+              geoGuardOut?.value.degradeReason ??
+              '在线地理验证源超时或并发受限，当前使用本地双库离线地理与全量风控库计算';
+          }
+        }
+
+        let nextRisk = usableRisk;
+        let liveDnsblFallback: {
+          dnsblHits: string[];
+          dnsblChecked: number;
+          dnsblResults: DnsblZoneResult[];
+          dnsblStats: DnsblSummaryStats;
+          dnsblParserVersion: number;
+        } | null = null;
+
+        if (needRisk && riskFetched) {
+          if (riskFetched.dnsblChecked > 0 || parsed.version === 6) {
+            const danZone = riskFetched.dnsblResults.find(
+              (r) => r.zoneId === 'dan_torexit',
+            );
+            const danSucceeded =
+              parsed.version === 6 ||
+              danZone?.status === 'clean' ||
+              danZone?.status === 'listed';
+
+            nextRisk = {
+              isDatacenter: null,
+              isVpn: null,
+              isProxy: null,
+              isTor: null,
+              isMobile: null,
+              isAbuser: null,
+              isBot: null,
+              isBogon: null,
+              abuserScore: null,
+              abuserLevel: null,
+              riskScore: null,
+              vpnService: null,
+              dnsblHits: riskFetched.dnsblHits,
+              dnsblChecked: riskFetched.dnsblChecked,
+              dnsblParserVersion: riskFetched.dnsblParserVersion,
+              dnsblResults: riskFetched.dnsblResults,
+              dnsblStats: riskFetched.dnsblStats,
+              ...(danSucceeded ? { danTorexitFetchedAt: nowIso } : {}),
+              source:
+                riskFetched.dnsblChecked > 0 ? 'Cloudflare DoH DNSBL' : 'offline',
+              fetchedAt: nowIso,
+            };
+            writes.push(storage.setIpRiskCache(riskKey, nextRisk));
+          } else {
+            liveDnsblFallback = {
+              dnsblHits: riskFetched.dnsblHits,
+              dnsblChecked: riskFetched.dnsblChecked,
+              dnsblResults: riskFetched.dnsblResults,
+              dnsblStats: riskFetched.dnsblStats,
+              dnsblParserVersion: riskFetched.dnsblParserVersion,
+            };
+          }
+        } else if (needTorRefresh && usableRisk && torRefreshed) {
+          const baseResults = usableRisk.dnsblResults ?? [];
+          const hasDan = baseResults.some((r) => r.zoneId === 'dan_torexit');
+          const updatedResults = hasDan
+            ? baseResults.map((r) =>
+                r.zoneId === 'dan_torexit' ? torRefreshed : r,
+              )
+            : [...baseResults, torRefreshed];
+          const summarized = summarizeDnsbl(updatedResults);
+          const danSucceeded =
+            torRefreshed.status === 'clean' || torRefreshed.status === 'listed';
+
+          const mergedRisk: IpRiskCacheRecord = {
+            ...usableRisk,
+            dnsblHits: summarized.hits,
+            dnsblChecked: summarized.checked,
+            dnsblParserVersion: DNSBL_PARSER_VERSION,
+            dnsblResults: updatedResults,
+            dnsblStats: summarized.stats,
+            ...(danSucceeded ? { danTorexitFetchedAt: nowIso } : {}),
+          };
+          nextRisk = mergedRisk;
+          if (danSucceeded) {
+            const origFetchedMs = Date.parse(usableRisk.fetchedAt);
+            const remainingTtlMs = Number.isFinite(origFetchedMs)
+              ? Math.max(60_000, origFetchedMs + RISK_TTL_MS - Date.now())
+              : RISK_TTL_MS;
+            writes.push(storage.setIpRiskCache(riskKey, mergedRisk, remainingTtlMs));
+          }
+        }
+
+        if (writes.length > 0) {
+          await Promise.all(writes);
+        }
+
+        const localCacheStatus: IpReport['cacheStatus'] = options.refresh
+          ? 'bypass'
+          : cachedNet || usableRisk || resolvedPtrRes.cacheHit
+            ? 'partial'
+            : 'miss';
+
+        return {
+          ptr: resolvedPtrRes.ptr,
+          online: mergeCachedRecords(nextNet, nextRisk, liveDnsblFallback),
+          cacheStatus: localCacheStatus,
+          degraded: localDegraded,
+          degradeReason: localDegradeReason,
+        };
+      },
+    );
+
+    if (guardRes.ok) {
+      resolvedPtr = guardRes.value.ptr;
+      online = guardRes.value.online;
+      cacheStatus = guardRes.value.cacheStatus;
+      degraded = guardRes.value.degraded;
+      degradeReason = guardRes.value.degradeReason;
+    } else {
+      resolvedPtr = cachedPtrHit ?? {
+        status: 'error',
+        hostname: null,
+        forwardConfirmed: false,
+        ownershipVerified: false,
+        queriedAt: new Date().toISOString(),
+        source: 'Cloudflare DoH PTR',
       };
-      writes.push(storage.setNetworkCache(netKey, nextNet));
+      online = mergeCachedRecords(cachedNet, usableRisk);
+      cacheStatus = options.refresh
+        ? 'bypass'
+        : cachedNet || usableRisk || cachedPtrHit
+          ? 'partial'
+          : 'miss';
+      degraded = true;
+      degradeReason =
+        guardRes.reason === 'overloaded'
+          ? '当前重查询并发已达上限，已自动降级为本地离线与已缓存信号评估'
+          : guardRes.reason === 'timeout'
+            ? '在线重查询超时，已降级为本地离线与已缓存信号评估'
+            : '在线重查询已取消，已降级为本地离线信号评估';
     }
-
-    let nextRisk = cachedRisk;
-    if (needRisk && (fetched.dnsblChecked > 0 || parsed.version === 6)) {
-      nextRisk = {
-        isDatacenter: null,
-        isVpn: null,
-        isProxy: null,
-        isTor: null,
-        isMobile: null,
-        // 不在此处提前置 isAbuser，交由 scoring/engine.ts 结合 IP 类型判断家宽单家 SMTP DNSBL 误报
-        isAbuser: null,
-        isBot: null,
-        isBogon: null,
-        abuserScore: null,
-        abuserLevel: null,
-        riskScore: null,
-        vpnService: null,
-        dnsblHits: fetched.dnsblHits,
-        dnsblChecked: fetched.dnsblChecked,
-        source: fetched.dnsblChecked > 0 ? 'Cloudflare DoH DNSBL' : 'offline',
-        fetchedAt: nowIso,
-      };
-      writes.push(storage.setIpRiskCache(riskKey, nextRisk));
-    }
-
-    if (writes.length > 0) {
-      await Promise.all(writes);
-    }
-
-    cacheStatus = options.refresh
-      ? 'bypass'
-      : cachedNet || cachedRisk || ptrResult.cacheHit
-        ? 'partial'
-        : 'miss';
-    online = mergeCachedRecords(nextNet, nextRisk);
   }
+
+  const finalAsnNum = offline.asn.asn ?? online?.asn ?? null;
+  const ptrEval =
+    resolvedPtr.status === 'found'
+      ? evaluatePtrResidentialEvidence(
+          finalAsnNum,
+          resolvedPtr.hostname,
+          resolvedPtr.forwardConfirmed,
+        )
+      : { ownershipVerified: false };
+  const enrichedPtr = enrichPtrMetadata(resolvedPtr, parsed, {
+    asn: finalAsnNum,
+    ownershipVerified: ptrEval.ownershipVerified,
+  });
 
   const report = evaluateIpReport({
     parsed,
     offline,
     online,
-    ptr: ptrResult.ptr,
+    ptr: enrichedPtr,
     cacheStatus,
     degraded,
     degradeReason,
@@ -300,7 +756,7 @@ export function formatCliReport(
     : [
         `  出口 IP    : ${report.ip} (IPv${report.version})`,
         '  说明       : 此为当前终端【访问本站】的出口 IP；若代理按域名分流，',
-        '               访问 Claude / OpenAI 的实际出口可能与此处不同。',
+        '               访问海外网站或不同服务时的实际出口可能与此处不同。',
       ];
 
   const lines: string[] = [
@@ -349,10 +805,6 @@ export function formatCliReport(
     }
   }
 
-  lines.push('');
-  lines.push('  ── 透明直测 Anthropic API（本机直接运行，无需执行远程脚本）──');
-  lines.push(`  ${ANTHROPIC_DIRECT_CHECK_CMD}`);
-  lines.push('  说明: 401 仅说明本次无 Key 请求到达鉴权层，403 仅说明本次请求被拒，不代表整个 ASN 受限。');
   lines.push('');
   const normalizedOrigin = opts.siteOrigin.replace(/\/+$/, '');
   const mdUrl = opts.isExplicitLookup

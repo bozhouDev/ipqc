@@ -3,6 +3,7 @@ import {
   sendUmamiServerEvent,
 } from '@/lib/analytics/umami-server';
 import { parseIp } from '@/lib/datasets/ip-utils';
+import { checkHeavyHttpAccess } from '@/lib/server/heavy-guard';
 import {
   formatCliMarkdownCard,
   formatCliReport,
@@ -24,6 +25,14 @@ export async function GET(request: Request) {
   const token = url.searchParams.get('t')?.trim().toLowerCase();
   const format = url.searchParams.get('format')?.trim().toLowerCase();
 
+  const guard = checkHeavyHttpAccess(request.headers);
+  if (!guard.allowed) {
+    return textNoStore(`${guard.error}\n`, {
+      status: 429,
+      headers: { 'Retry-After': String(guard.retryAfterSec) },
+    });
+  }
+
   const extracted = extractClientIp(request.headers);
   const targetParsed = ipParam ? parseIp(ipParam) : extracted.parsed;
 
@@ -34,6 +43,7 @@ export async function GET(request: Request) {
   const report = await queryIpReport(targetParsed, {
     includeFeedbackToken: false,
     onlineTimeoutMs: 1200,
+    signal: request.signal,
   });
 
   if (!report) {

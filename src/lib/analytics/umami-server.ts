@@ -14,6 +14,21 @@ const SERVER_SEND_TIMEOUT_MS = 1500;
 export const FALLBACK_BROWSER_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+const NON_BROWSER_UA_RE =
+  /^(?:curl|wget|httpie|xh|ipqc-toolkit|node|undici|python|go-http-client|axios|java|ruby|php|perl|okhttp|powershell|libwww-perl|fetch)\b|(?:bot|crawler|spider|headless)/i;
+
+/**
+ * Umami 会过滤 curl/*、ipqc-toolkit/* 等非浏览器 UA；仅发常规浏览器 UA 以便统计 CLI 与工具访问趋势。
+ */
+export function resolveUmamiUserAgent(userAgent?: string | null): string {
+  const trimmed = userAgent?.trim();
+  if (!trimmed) return FALLBACK_BROWSER_UA;
+  if (NON_BROWSER_UA_RE.test(trimmed) || !/^Mozilla\//i.test(trimmed)) {
+    return FALLBACK_BROWSER_UA;
+  }
+  return trimmed;
+}
+
 export interface UmamiServerConfig {
   base: string;
   website: string;
@@ -98,11 +113,7 @@ export async function sendUmamiServerEvent(
 
     const headers: Record<string, string> = {
       'content-type': 'application/json',
-      // Umami 会丢弃 curl/* / node 等默认 UA，这里仅发常规浏览器 UA 以便记数 CLI 访问趋势
-      'user-agent':
-        input.userAgent && !/^curl\//i.test(input.userAgent)
-          ? input.userAgent
-          : FALLBACK_BROWSER_UA,
+      'user-agent': resolveUmamiUserAgent(input.userAgent),
     };
     if (input.clientIp) {
       headers['x-pw-client-ip'] = input.clientIp;

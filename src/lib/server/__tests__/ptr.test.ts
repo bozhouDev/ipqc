@@ -18,7 +18,9 @@ import {
   matchesDnsLabelSuffix,
 } from '@/lib/datasets/ptr-ownership';
 import { queryIpReport } from '@/lib/server/ip-service';
+import { resetDnsblBackoffState } from '@/lib/server/online-sources';
 import { lookupPtrWithCache, queryPtrViaDoh } from '@/lib/server/ptr';
+import { DNSBL_ZONES_META } from '@/lib/scoring/rules-metadata';
 import { getStorage, StorageService, type PtrCacheRecord } from '@/lib/server/storage';
 
 describe('ip-utils PTR helpers', () => {
@@ -489,6 +491,151 @@ describe('Cloudflare DoH PTR/FCrDNS resolver & full-IP cache', () => {
       if (prevCacheDir === undefined) delete process.env.IPQC_CACHE_DIR;
       else process.env.IPQC_CACHE_DIR = prevCacheDir;
       fs.rmSync(tmpCache, { recursive: true, force: true });
+    }
+  });
+
+  it('never backfills dnsblResults from legacy v1 cache and refreshes dan_torexit independently after 30 minutes', async () => {
+    resetDnsblBackoffState();
+    const storage = getStorage();
+    const testIp = '73.158.20.77';
+    const parsed = parseIp(testIp)!;
+    const netKey = `net4:${parsed.cidr24}`;
+    const riskKey = getIpRiskCacheKey(parsed);
+    const ptrKey = getPtrCacheKey(parsed);
+
+    await storage.deleteIpRiskCache(riskKey);
+    await storage.deletePtrCache(ptrKey);
+
+    try {
+      const nowIso = new Date().toISOString();
+      await storage.setNetworkCache(netKey, {
+        countryCode: 'US',
+        countryName: '美国',
+        region: 'CA',
+        city: 'Los Angeles',
+        latitude: 34.05,
+        longitude: -118.24,
+        timezone: 'America/Los_Angeles',
+        isp: 'Test ISP',
+        asn: 7922,
+        org: 'Comcast Cable',
+        companyType: null,
+        datacenterName: null,
+        source: 'ipwho.is',
+        fetchedAt: nowIso,
+      });
+      await storage.setPtrCache(ptrKey, {
+        status: 'found',
+        hostname: 'c-73-158-20-77.hsd1.ca.comcast.net',
+        forwardConfirmed: true,
+        queriedAt: nowIso,
+        ttlSec: 3600,
+      });
+
+      // 1. 旧版缓存（无 dnsblParserVersion，仅有 dnsblHits / dnsblChecked）-> 严禁反推，必须重查 9 家
+      await storage.setIpRiskCache(riskKey, {
+        isDatacenter: null,
+        isVpn: null,
+        isProxy: null,
+        isTor: null,
+        isMobile: null,
+        isAbuser: null,
+        isBot: null,
+        isBogon: null,
+        abuserScore: null,
+        abuserLevel: null,
+        riskScore: null,
+        vpnService: null,
+        dnsblHits: ['SpamCop'],
+        dnsblChecked: 5,
+        source: 'Cloudflare DoH DNSBL',
+        fetchedAt: nowIso,
+      });
+
+      const queriedZones: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          const u = new URL(url);
+          const qname = u.searchParams.get('name') ?? '';
+          queriedZones.push(qname);
+          if (qname.endsWith('.bl.blocklist.de')) {
+            return new Response(
+              JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '127.0.0.3' }] }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ Status: 3 }), { status: 200 });
+        }),
+      );
+
+      const upgraded = await queryIpReport(testIp);
+      expect(upgraded).not.toBeNull();
+      expect(queriedZones).toHaveLength(9);
+      expect(upgraded!.dnsblResults).toHaveLength(9);
+      expect(upgraded!.dnsblStats).toEqual({
+        applicable: 9,
+        succeeded: 9,
+        listed: 1,
+        failed: 0,
+      });
+      // 不应沿用旧缓存的 SpamCop 命中
+      expect(upgraded!.flags.dnsblHits).toEqual(['Blocklist.de']);
+
+      const cachedAfterUpgrade = await storage.getIpRiskCache(riskKey);
+      expect(cachedAfterUpgrade?.dnsblParserVersion).toBe(2);
+      expect(cachedAfterUpgrade?.danTorexitFetchedAt).toBeTruthy();
+
+      // 2. dan_torexit 未超过 30 分钟 -> 全缓存命中，零 DoH 请求
+      queriedZones.length = 0;
+      const warmHit = await queryIpReport(testIp);
+      expect(warmHit?.cacheStatus).toBe('hit');
+      expect(queriedZones).toHaveLength(0);
+
+      // 3. 将 danTorexitFetchedAt 拨回 31 分钟前 -> 仅单独刷新 torexit.dan.me.uk（1 次请求，不刷其余 8 家）
+      const staleTorIso = new Date(Date.now() - 31 * 60 * 1000).toISOString();
+      await storage.setIpRiskCache(riskKey, {
+        ...cachedAfterUpgrade!,
+        danTorexitFetchedAt: staleTorIso,
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          const u = new URL(url);
+          const qname = u.searchParams.get('name') ?? '';
+          queriedZones.push(qname);
+          if (qname.endsWith('.torexit.dan.me.uk')) {
+            return new Response(
+              JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '127.0.0.100' }] }),
+              { status: 200 },
+            );
+          }
+          throw new Error(`Should not query non-torexit zone: ${qname}`);
+        }),
+      );
+
+      const torRefreshedReport = await queryIpReport(testIp);
+      expect(queriedZones).toEqual(['77.20.158.73.torexit.dan.me.uk']);
+      expect(torRefreshedReport?.flags.isTor).toBe(true);
+      expect(torRefreshedReport?.dnsblStats?.listed).toBe(2);
+      const danZone = torRefreshedReport?.dnsblResults?.find(
+        (r) => r.zoneId === 'dan_torexit',
+      );
+      expect(danZone?.status).toBe('listed');
+      expect(danZone?.code).toBe('127.0.0.100');
+
+      const refreshedCache = await storage.getIpRiskCache(riskKey);
+      expect(Date.parse(refreshedCache!.danTorexitFetchedAt!)).toBeGreaterThan(
+        Date.parse(staleTorIso),
+      );
+      expect(DNSBL_ZONES_META).toHaveLength(9);
+    } finally {
+      await storage.deleteIpRiskCache(riskKey);
+      await storage.deletePtrCache(ptrKey);
+      resetDnsblBackoffState();
     }
   });
 });

@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import postgres, { type Sql } from 'postgres';
-import type { FeedbackKind, FeedbackPlatform, PtrStatus } from '@/types/ipqc';
+import type {
+  DnsblSummaryStats,
+  DnsblZoneResult,
+  FeedbackKind,
+  FeedbackPlatform,
+  PtrStatus,
+} from '@/types/ipqc';
 
 export interface NetworkCacheRecord {
   countryCode: string | null;
@@ -35,8 +41,29 @@ export interface IpRiskCacheRecord {
   vpnService: string | null;
   dnsblHits?: string[];
   dnsblChecked?: number;
+  dnsblParserVersion?: number;
+  dnsblResults?: DnsblZoneResult[];
+  dnsblStats?: DnsblSummaryStats;
+  danTorexitFetchedAt?: string;
   source: string;
   fetchedAt: string;
+}
+
+export interface NeighborPtrSamplePoint {
+  octet: number;
+  status: 'found' | 'nxdomain';
+  template: string | null;
+}
+
+export interface NeighborPtrCacheRecord {
+  cidr24: string;
+  usableStartOctet: number;
+  usableEndOctet: number;
+  sampledCount: number;
+  foundCount: number;
+  templateCounts: Record<string, number>;
+  points: NeighborPtrSamplePoint[];
+  queriedAt: string;
 }
 
 export interface PtrCacheRecord {
@@ -82,12 +109,112 @@ interface PersistedJsonStore {
   networkCache: Record<string, CacheEntry<NetworkCacheRecord>>;
   riskCache: Record<string, CacheEntry<IpRiskCacheRecord>>;
   ptrCache: Record<string, CacheEntry<PtrCacheRecord>>;
+  neighborPtrCache?: Record<string, CacheEntry<NeighborPtrCacheRecord>>;
   feedback: StoredFeedback[];
 }
 
 const MAX_MEMORY_ENTRIES = 5000;
 const NETWORK_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 天（网段级 /24 或 /48）
 const RISK_TTL_MS = 36 * 60 * 60 * 1000; // 36 小时（单 IP 或 /64）
+const NEIGHBOR_PTR_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 天（/24 邻居 PTR 模板分布）
+
+const RAW_IPV4_RE =
+  /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:[.-](?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/;
+
+function isSafeNeighborTemplate(tpl: unknown): tpl is string | null {
+  if (tpl === null) return true;
+  if (typeof tpl !== 'string') return false;
+  const trimmed = tpl.trim();
+  if (!trimmed || trimmed.length > 253 || trimmed.includes(':')) return false;
+  if (RAW_IPV4_RE.test(trimmed)) return false;
+  return trimmed.includes('{ip}') || trimmed.startsWith('*.');
+}
+
+function isValidNeighborPtrCacheRecord(rec: unknown): rec is NeighborPtrCacheRecord {
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
+  const r = rec as Partial<NeighborPtrCacheRecord>;
+  if (typeof r.cidr24 !== 'string' || !r.cidr24.trim()) return false;
+  if (
+    typeof r.usableStartOctet !== 'number' ||
+    !Number.isInteger(r.usableStartOctet) ||
+    r.usableStartOctet < 1 ||
+    r.usableStartOctet > 254
+  ) {
+    return false;
+  }
+  if (
+    typeof r.usableEndOctet !== 'number' ||
+    !Number.isInteger(r.usableEndOctet) ||
+    r.usableEndOctet < r.usableStartOctet ||
+    r.usableEndOctet > 254
+  ) {
+    return false;
+  }
+  if (
+    typeof r.sampledCount !== 'number' ||
+    !Number.isInteger(r.sampledCount) ||
+    r.sampledCount < 0
+  ) {
+    return false;
+  }
+  if (
+    typeof r.foundCount !== 'number' ||
+    !Number.isInteger(r.foundCount) ||
+    r.foundCount < 0
+  ) {
+    return false;
+  }
+  if (typeof r.queriedAt !== 'string' || Number.isNaN(Date.parse(r.queriedAt))) {
+    return false;
+  }
+  if (!r.templateCounts || typeof r.templateCounts !== 'object' || Array.isArray(r.templateCounts)) {
+    return false;
+  }
+  for (const [tpl, cnt] of Object.entries(r.templateCounts)) {
+    if (!isSafeNeighborTemplate(tpl) || tpl === null) return false;
+    if (typeof cnt !== 'number' || !Number.isInteger(cnt) || cnt < 0) return false;
+  }
+  if (!Array.isArray(r.points)) return false;
+  for (const pt of r.points) {
+    if (!pt || typeof pt !== 'object') return false;
+    const p = pt as Partial<NeighborPtrSamplePoint> & Record<string, unknown>;
+    if ('hostname' in p && p.hostname !== undefined) return false;
+    if (
+      typeof p.octet !== 'number' ||
+      !Number.isInteger(p.octet) ||
+      p.octet < 1 ||
+      p.octet > 254
+    ) {
+      return false;
+    }
+    if (p.status !== 'found' && p.status !== 'nxdomain') return false;
+    if (!isSafeNeighborTemplate(p.template ?? null)) return false;
+  }
+  return true;
+}
+
+function sanitizeNeighborPtrRecord(rec: NeighborPtrCacheRecord): NeighborPtrCacheRecord {
+  const cleanCounts: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rec.templateCounts)) {
+    if (isSafeNeighborTemplate(k) && k !== null && typeof v === 'number' && v > 0) {
+      cleanCounts[k] = v;
+    }
+  }
+  return {
+    cidr24: rec.cidr24,
+    usableStartOctet: rec.usableStartOctet,
+    usableEndOctet: rec.usableEndOctet,
+    sampledCount: rec.sampledCount,
+    foundCount: rec.foundCount,
+    templateCounts: cleanCounts,
+    points: rec.points.map((pt) => ({
+      octet: pt.octet,
+      status: pt.status,
+      template: pt.template ?? null,
+    })),
+    queriedAt: rec.queriedAt,
+  };
+}
 
 function isValidPtrCacheRecord(rec: unknown): rec is PtrCacheRecord {
   if (!rec || typeof rec !== 'object') return false;
@@ -113,6 +240,7 @@ export class StorageService {
   private readonly networkMem = new Map<string, CacheEntry<NetworkCacheRecord>>();
   private readonly riskMem = new Map<string, CacheEntry<IpRiskCacheRecord>>();
   private readonly ptrMem = new Map<string, CacheEntry<PtrCacheRecord>>();
+  private readonly neighborPtrMem = new Map<string, CacheEntry<NeighborPtrCacheRecord>>();
   private readonly cliSessions = new Map<string, StoredCliSession>();
   private readonly feedbackMem: StoredFeedback[] = [];
 
@@ -150,6 +278,17 @@ export class StorageService {
           }
         }
       }
+      if (raw.neighborPtrCache) {
+        for (const [k, v] of Object.entries(raw.neighborPtrCache)) {
+          if (v && v.expiresAt > now && isValidNeighborPtrCacheRecord(v.value)) {
+            this.neighborPtrMem.set(k, {
+              value: sanitizeNeighborPtrRecord(v.value),
+              expiresAt: v.expiresAt,
+            });
+          }
+        }
+        this.pruneLru(this.neighborPtrMem);
+      }
       if (Array.isArray(raw.feedback)) {
         this.feedbackMem.push(...raw.feedback.slice(-2000));
       }
@@ -175,6 +314,9 @@ export class StorageService {
           ),
           ptrCache: Object.fromEntries(
             Array.from(this.ptrMem.entries()).slice(-2000)
+          ),
+          neighborPtrCache: Object.fromEntries(
+            Array.from(this.neighborPtrMem.entries()).slice(-2000)
           ),
           feedback: this.feedbackMem.slice(-2000),
         };
@@ -462,6 +604,84 @@ export class StorageService {
     if (!sql) return;
     try {
       await sql`DELETE FROM ipqc_cache WHERE cache_key = ${key} AND tier = 'ptr'`;
+    } catch {
+      // ignore
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 同网段邻居 PTR 规范化模板分布缓存（按 /24 存储，7 天 TTL，绝不存原始邻居主机名）
+  // -------------------------------------------------------------------------
+  public async getNeighborPtrCache(key: string): Promise<NeighborPtrCacheRecord | null> {
+    const now = Date.now();
+    const mem = this.neighborPtrMem.get(key);
+    if (mem) {
+      if (mem.expiresAt > now && isValidNeighborPtrCacheRecord(mem.value)) {
+        this.neighborPtrMem.delete(key);
+        this.neighborPtrMem.set(key, mem);
+        return mem.value;
+      }
+      this.neighborPtrMem.delete(key);
+    }
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return null;
+    try {
+      const rows = await sql<{ payload: NeighborPtrCacheRecord; expires_at: Date }[]>`
+        SELECT payload, expires_at FROM ipqc_cache
+        WHERE cache_key = ${key} AND tier = 'neighbor_ptr' AND expires_at > NOW()
+        LIMIT 1
+      `;
+      if (rows.length > 0 && isValidNeighborPtrCacheRecord(rows[0].payload)) {
+        const sanitized = sanitizeNeighborPtrRecord(rows[0].payload);
+        const exp = new Date(rows[0].expires_at).getTime();
+        this.neighborPtrMem.set(key, { value: sanitized, expiresAt: exp });
+        this.pruneLru(this.neighborPtrMem);
+        return sanitized;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  public async setNeighborPtrCache(
+    key: string,
+    value: NeighborPtrCacheRecord,
+    ttlMs: number = NEIGHBOR_PTR_TTL_MS,
+  ): Promise<void> {
+    if (!isValidNeighborPtrCacheRecord(value)) {
+      return;
+    }
+    const sanitized = sanitizeNeighborPtrRecord(value);
+    const expiresAt = Date.now() + Math.max(1000, ttlMs);
+    this.neighborPtrMem.set(key, { value: sanitized, expiresAt });
+    this.pruneLru(this.neighborPtrMem);
+    this.scheduleJsonFlush();
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`
+        INSERT INTO ipqc_cache (cache_key, tier, payload, expires_at, updated_at)
+        VALUES (${key}, 'neighbor_ptr', ${sql.json(sanitized as unknown as postgres.JSONValue)}, ${new Date(expiresAt)}, NOW())
+        ON CONFLICT (cache_key) DO UPDATE SET
+          tier = 'neighbor_ptr',
+          payload = EXCLUDED.payload,
+          expires_at = EXCLUDED.expires_at,
+          updated_at = NOW()
+      `;
+    } catch {
+      // ignore
+    }
+  }
+
+  public async deleteNeighborPtrCache(key: string): Promise<void> {
+    this.neighborPtrMem.delete(key);
+    const sql = await this.ensurePostgres();
+    if (!sql) return;
+    try {
+      await sql`DELETE FROM ipqc_cache WHERE cache_key = ${key} AND tier = 'neighbor_ptr'`;
     } catch {
       // ignore
     }

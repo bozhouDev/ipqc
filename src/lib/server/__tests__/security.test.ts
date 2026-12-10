@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseIp } from '@/lib/datasets/ip-utils';
 import { evaluateIpReport } from '@/lib/scoring';
 import {
+  ANTHROPIC_DIRECT_CHECK_CMD,
   formatCliMarkdownCard,
   formatCliReport,
 } from '@/lib/server/ip-service';
@@ -127,7 +128,10 @@ describe('server security helpers', () => {
       cliSessionLinked: { token: 'abcd1234', browserIp: '73.158.20.5', same: true },
     });
     expect(cli).toContain('访问本站');
-    expect(cli).toContain('api.anthropic.com/v1/models');
+    expect(cli).toContain('访问海外网站或不同服务时的实际出口可能与此处不同');
+    expect(cli).not.toContain('api.anthropic.com');
+    expect(cli).not.toMatch(/Claude|OpenAI|Anthropic/i);
+    expect(ANTHROPIC_DIRECT_CHECK_CMD).toContain('api.anthropic.com/v1/models');
     expect(cli).toContain('DB-IP');
     expect(cli).not.toMatch(/curl.*\|\s*(ba)?sh/i);
 

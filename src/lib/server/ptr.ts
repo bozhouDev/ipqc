@@ -12,6 +12,10 @@ import {
   type ParsedIp,
 } from '@/lib/datasets/ip-utils';
 import { getStorage, type PtrCacheRecord } from '@/lib/server/storage';
+import {
+  extractPtrKeywordHits,
+  extractPtrTemplate,
+} from '@/lib/server/ptr-template';
 import type { PtrInfo, PtrStatus } from '@/types/ipqc';
 
 const USER_AGENT = 'ipqc.cc/1.0 (+https://ipqc.cc)';
@@ -35,6 +39,7 @@ interface DohJsonResponse {
 export interface QueryPtrOptions {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 export interface PtrQueryResult {
@@ -58,9 +63,14 @@ async function fetchDohJson(
   rrType: number,
   timeoutMs: number,
   fetchImpl: typeof fetch,
+  externalSignal?: AbortSignal,
 ): Promise<DohJsonResponse | null> {
-  if (timeoutMs <= 0) return null;
+  if (timeoutMs <= 0 || externalSignal?.aborted) return null;
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const url = `${DOH_ENDPOINT}?name=${encodeURIComponent(name)}&type=${rrType}`;
@@ -78,6 +88,9 @@ async function fetchDohJson(
     return null;
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -125,7 +138,7 @@ export async function queryPtrViaDoh(
   const timeoutMs = options.timeoutMs ?? DEFAULT_PTR_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
 
-  const ptrJson = await fetchDohJson(arpaName, 12, timeoutMs, fetchImpl);
+  const ptrJson = await fetchDohJson(arpaName, 12, timeoutMs, fetchImpl, options.signal);
   if (!ptrJson || typeof ptrJson.Status !== 'number') {
     return {
       status: 'error',
@@ -182,7 +195,7 @@ export async function queryPtrViaDoh(
 
   if (remainingMs > 20) {
     const fwdType = parsed.version === 4 ? 1 : 28;
-    const fwdJson = await fetchDohJson(hostname, fwdType, remainingMs, fetchImpl);
+    const fwdJson = await fetchDohJson(hostname, fwdType, remainingMs, fetchImpl, options.signal);
     if (fwdJson && fwdJson.Status === 0 && Array.isArray(fwdJson.Answer)) {
       forwardConfirmed = fwdJson.Answer.some((ans) => {
         if (ans.type !== fwdType || typeof ans.data !== 'string') return false;
@@ -202,6 +215,30 @@ export async function queryPtrViaDoh(
   };
 }
 
+export function enrichPtrMetadata(
+  ptr: PtrInfo,
+  parsed: ParsedIp,
+  options: { asn?: number | null; ownershipVerified?: boolean } = {},
+): PtrInfo {
+  if (ptr.status !== 'found' || !ptr.hostname) {
+    return ptr;
+  }
+  const template = extractPtrTemplate({
+    ip: parsed.normalized,
+    version: parsed.version,
+    hostname: ptr.hostname,
+    asn: options.asn,
+    forwardConfirmed: ptr.forwardConfirmed,
+    ownershipVerified: options.ownershipVerified ?? ptr.ownershipVerified,
+  });
+  const keywordHits = extractPtrKeywordHits(ptr.hostname);
+  return {
+    ...ptr,
+    template,
+    keywordHits,
+  };
+}
+
 export async function lookupPtrWithCache(
   parsed: ParsedIp,
   options: {
@@ -209,6 +246,9 @@ export async function lookupPtrWithCache(
     timeoutMs?: number;
     fetchImpl?: typeof fetch;
     storage?: ReturnType<typeof getStorage>;
+    signal?: AbortSignal;
+    asn?: number | null;
+    ownershipVerified?: boolean;
   } = {},
 ): Promise<{ ptr: PtrInfo; cacheHit: boolean }> {
   const storage = options.storage ?? getStorage();
@@ -231,8 +271,8 @@ export async function lookupPtrWithCache(
   } else {
     const cached = await storage.getPtrCache(ptrKey);
     if (cached) {
-      return {
-        ptr: {
+      const ptr = enrichPtrMetadata(
+        {
           status: cached.status,
           hostname: cached.hostname,
           forwardConfirmed: cached.forwardConfirmed,
@@ -240,6 +280,11 @@ export async function lookupPtrWithCache(
           queriedAt: cached.queriedAt,
           source: 'Cloudflare DoH PTR',
         },
+        parsed,
+        { asn: options.asn, ownershipVerified: options.ownershipVerified },
+      );
+      return {
+        ptr,
         cacheHit: true,
       };
     }
@@ -248,6 +293,7 @@ export async function lookupPtrWithCache(
   const live = await queryPtrViaDoh(parsed, {
     timeoutMs: options.timeoutMs ?? DEFAULT_PTR_TIMEOUT_MS,
     fetchImpl: options.fetchImpl,
+    signal: options.signal,
   });
 
   if (live.status === 'found' || live.status === 'nxdomain') {
@@ -261,8 +307,8 @@ export async function lookupPtrWithCache(
     await storage.setPtrCache(ptrKey, record);
   }
 
-  return {
-    ptr: {
+  const ptr = enrichPtrMetadata(
+    {
       status: live.status,
       hostname: live.hostname,
       forwardConfirmed: live.forwardConfirmed,
@@ -270,6 +316,12 @@ export async function lookupPtrWithCache(
       queriedAt: live.queriedAt,
       source: live.source,
     },
+    parsed,
+    { asn: options.asn, ownershipVerified: options.ownershipVerified },
+  );
+
+  return {
+    ptr,
     cacheHit: false,
   };
 }

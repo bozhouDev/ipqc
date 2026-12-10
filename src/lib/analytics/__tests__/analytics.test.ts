@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseFirstTouchFromUrl } from '../first-touch';
+import { getFirstTouchAttributes, parseFirstTouchFromUrl } from '../first-touch';
 import { hasOptOutCookie, isClientOptedOut, readCookieValue } from '../opt-out';
 import { cleanData, cleanUmamiBody, containsIpLiteral } from '../payload';
 import { handleUmamiProxyRequest } from '../proxy-handler';
-import { extractUmamiClientIp, FALLBACK_BROWSER_UA, sendUmamiServerEvent } from '../umami-server';
+import {
+  extractUmamiClientIp,
+  FALLBACK_BROWSER_UA,
+  resolveUmamiUserAgent,
+  sendUmamiServerEvent,
+} from '../umami-server';
 import { cleanPath, cleanQuery, cleanReferrer } from '../url-clean';
 
 describe('analytics privacy & Umami first-party relay', () => {
@@ -18,6 +23,13 @@ describe('analytics privacy & Umami first-party relay', () => {
     );
     expect(cleanQuery('?ip=2606:4700::1')).toBe('?mode=lookup');
     expect(cleanQuery('?foo=bar&t=xyz')).toBe('');
+    expect(cleanQuery('?ip=73.158.20.5&ref=ipqc-toolkit&agent=claude-code')).toBe(
+      '?mode=lookup&utm_source=ipqc-toolkit&utm_medium=ai_tool&utm_campaign=claude-code',
+    );
+    expect(cleanQuery('?ref=ipqc-toolkit&agent=203.0.113.5')).toBe(
+      '?utm_source=ipqc-toolkit&utm_medium=ai_tool&utm_campaign=unknown',
+    );
+    expect(cleanQuery('?ref=external-random')).toBe('');
 
     expect(cleanPath('/claude/')).toBe('/claude');
     expect(cleanPath('/api/ip/73.158.20.5')).toBe('/api/ip/[ip]');
@@ -101,6 +113,34 @@ describe('analytics privacy & Umami first-party relay', () => {
       landingPath: '/claude',
       seenAt: '2026-12-09T12:00:00.000Z',
     });
+
+    const toolkitTouch = parseFirstTouchFromUrl({
+      href: 'https://ipqc.cc/?ip=203.0.113.16&ref=ipqc-toolkit&agent=codex',
+      referrer: '',
+      host: 'ipqc.cc',
+      nowIso: '2026-12-10T01:00:00.000Z',
+    });
+    expect(toolkitTouch).toEqual({
+      referrer: null,
+      utmSource: 'ipqc-toolkit',
+      utmMedium: 'ai_tool',
+      utmCampaign: 'codex',
+      landingPath: '/',
+      seenAt: '2026-12-10T01:00:00.000Z',
+    });
+
+    const injectedTouch = parseFirstTouchFromUrl({
+      href: 'https://ipqc.cc/?ref=ipqc-toolkit&agent=198.51.100.7&utm_term=2001:4860::1',
+      referrer: '',
+      host: 'ipqc.cc',
+      nowIso: '2026-12-10T01:00:00.000Z',
+    });
+    expect(injectedTouch.utmSource).toBe('ipqc-toolkit');
+    expect(injectedTouch.utmMedium).toBe('ai_tool');
+    expect(injectedTouch.utmCampaign).toBe('unknown');
+
+    // Node 无 window 时安全返回空属性
+    expect(getFirstTouchAttributes()).toEqual({});
   });
 
   it('drops opt-out requests at /api/e, enforces size/schema, forwards x-pw-client-ip & cache, and sets zero cookies', async () => {
@@ -204,5 +244,33 @@ describe('analytics privacy & Umami first-party relay', () => {
       is_lookup: true,
       has_token: false,
     });
+
+    // ipqc-toolkit/* 与其它非浏览器 UA 均回退为 FALLBACK_BROWSER_UA，且不传 clientIp 时不带 x-pw-client-ip
+    expect(resolveUmamiUserAgent('ipqc-toolkit/0.1.0 (tool=residential; agent=claude-code)')).toBe(
+      FALLBACK_BROWSER_UA,
+    );
+    expect(resolveUmamiUserAgent('Mozilla/5.0 (Macintosh) Safari/537.36')).toContain('Mozilla/5.0');
+
+    const toolkitSpy = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    const toolOk = await sendUmamiServerEvent(
+      {
+        name: 'tool_call',
+        url: '/api/tools/v1/residential',
+        data: {
+          tool: 'residential',
+          agent: 'claude-code',
+          version: '0.1.0',
+          tier: 'gates_1_4_pass',
+        },
+        userAgent: 'ipqc-toolkit/0.1.0 (tool=residential; agent=claude-code)',
+      },
+      { base: 'https://stats.bozhouai.com', website: 'site-123' },
+      toolkitSpy as unknown as typeof fetch,
+    );
+    expect(toolOk).toBe(true);
+    const [, toolInit] = toolkitSpy.mock.calls[0] as unknown as [string, RequestInit];
+    const toolHdrs = toolInit.headers as Record<string, string>;
+    expect(toolHdrs['user-agent']).toBe(FALLBACK_BROWSER_UA);
+    expect(toolHdrs['x-pw-client-ip']).toBeUndefined();
   });
 });

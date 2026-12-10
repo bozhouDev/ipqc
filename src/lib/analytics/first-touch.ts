@@ -3,7 +3,8 @@
  * 只在访客首次进站时记录外部来源 origin、utm_source/medium/campaign 与初始落地页。
  */
 
-import { cleanPath, cleanReferrer } from './url-clean';
+import { containsIpLiteral } from './payload';
+import { cleanPath, cleanReferrer, sanitizeToolkitAgent } from './url-clean';
 
 export const FIRST_TOUCH_STORAGE_KEY = 'ipqc:first-touch:v1';
 
@@ -18,7 +19,8 @@ export interface FirstTouchRecord {
 
 function clip(raw: string | null | undefined, max: number): string | null {
   const trimmed = (raw ?? '').trim();
-  return trimmed ? trimmed.slice(0, max) : null;
+  if (!trimmed || containsIpLiteral(trimmed)) return null;
+  return trimmed.slice(0, max);
 }
 
 export function parseFirstTouchFromUrl(input: {
@@ -38,12 +40,21 @@ export function parseFirstTouchFromUrl(input: {
   }
 
   const refOrigin = cleanReferrer(input.referrer, input.host).replace(/\/$/, '');
+  const isToolkitRef = params.get('ref')?.trim().toLowerCase() === 'ipqc-toolkit';
+
+  const utmSource =
+    clip(params.get('utm_source'), 80) ?? (isToolkitRef ? 'ipqc-toolkit' : null);
+  const utmMedium =
+    clip(params.get('utm_medium'), 80) ?? (isToolkitRef ? 'ai_tool' : null);
+  const utmCampaign =
+    clip(params.get('utm_campaign'), 80) ??
+    (isToolkitRef ? sanitizeToolkitAgent(params.get('agent')) : null);
 
   return {
     referrer: clip(refOrigin, 120),
-    utmSource: clip(params.get('utm_source'), 80),
-    utmMedium: clip(params.get('utm_medium'), 80),
-    utmCampaign: clip(params.get('utm_campaign'), 80),
+    utmSource,
+    utmMedium,
+    utmCampaign,
     landingPath,
     seenAt: input.nowIso ?? new Date().toISOString(),
   };
@@ -85,8 +96,17 @@ export function getFirstTouchAttributes(): Record<string, string> {
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Partial<FirstTouchRecord>;
     const attrs: Record<string, string> = {};
-    if (parsed.utmSource) attrs.ft_utm_source = parsed.utmSource;
-    else if (parsed.referrer) attrs.ft_ref = parsed.referrer;
+    if (parsed.utmSource && !containsIpLiteral(parsed.utmSource)) {
+      attrs.ft_utm_source = parsed.utmSource;
+    } else if (parsed.referrer && !containsIpLiteral(parsed.referrer)) {
+      attrs.ft_ref = parsed.referrer;
+    }
+    if (parsed.utmMedium && !containsIpLiteral(parsed.utmMedium)) {
+      attrs.ft_utm_medium = parsed.utmMedium;
+    }
+    if (parsed.utmCampaign && !containsIpLiteral(parsed.utmCampaign)) {
+      attrs.ft_utm_campaign = parsed.utmCampaign;
+    }
     if (parsed.landingPath) attrs.ft_landing = parsed.landingPath;
     return attrs;
   } catch {

@@ -131,10 +131,12 @@ describe('API route handlers & middleware integration', () => {
     const txt = await cliTextRes.text();
     expect(txt).toContain('45.76.1.1');
     expect(txt).toContain('访问本站');
+    expect(txt).toContain('访问海外网站或不同服务时的实际出口可能与此处不同');
     expect(txt).toContain('不一致');
     expect(txt).toContain('完整报告与环境检测: https://ipqc.cc/');
     expect(txt).not.toContain('完整报告与环境检测: https://ipqc.cc/?ip=');
     expect(txt).toContain('/?format=md"');
+    expect(txt).not.toMatch(/api\.anthropic\.com|Anthropic|Claude|OpenAI|Gemini/i);
 
     // 网页轮询拿到亮灯结果
     const pollRes = await getCliSession(
@@ -160,6 +162,7 @@ describe('API route handlers & middleware integration', () => {
     expect(mdText).toContain('| 判定依据 |');
     expect(mdText).toContain('[IPQC 中文 IP 纯净度质检](https://ipqc.cc/)');
     expect(mdText).not.toContain('/?ip=');
+    expect(mdText).not.toMatch(/api\.anthropic\.com|Anthropic|Claude|OpenAI|Gemini/i);
     expect(mdText).not.toMatch(/v\d+\.\d+|ai-v\d+/i);
     expect(mdText).not.toMatch(/能用|露馅|真实出口/);
     expect(mdText).toMatch(/同 \/24 有 \d+ 个地址被标记/);
@@ -175,6 +178,7 @@ describe('API route handlers & middleware integration', () => {
     expect(explicitText).toContain('指定 IP 查询结果（非本机出口）');
     expect(explicitText).not.toContain('此为当前终端【访问本站】的出口 IP');
     expect(explicitText).toContain('判定依据   :');
+    expect(explicitText).not.toMatch(/api\.anthropic\.com|Anthropic|Claude|OpenAI|Gemini/i);
     expect(explicitText).not.toMatch(/v\d+\.\d+|ai-v\d+/i);
     expect(explicitText).not.toMatch(/能用|露馅|真实出口/);
     expect(explicitText).toMatch(/同 \/24 有 \d+ 个地址被标记/);
