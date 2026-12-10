@@ -1566,7 +1566,8 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     expect(tokyoJaCheck?.currentValue).toContain('Asia/Shanghai（中国大陆时区）· ja-JP');
     expect(tokyoJaCheck?.currentValue).toContain('相差不超过 1 小时');
     expect(tokyoJaCheck?.detail).toContain('相差不超过 1 小时');
-    expect(tokyoJaCheck?.detail).toContain('网页可以读到这个值，本页不据此扣分');
+    expect(tokyoJaCheck?.detail).toContain('是不是大陆时区本身不扣分');
+    expect(tokyoJaCheck?.detail).not.toContain('不据此扣分');
     expect(tokyoJaCheck?.faqAnchor?.id).toBe('faq-claude-code-timezone');
 
     // 3. Asia/Shanghai + zh-CN，出口新加坡
@@ -1608,6 +1609,9 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
       '出口所在地常用时区 America/Los_Angeles（仅用于比对，无需修改）',
     );
     expect(laZhCheck?.faqAnchor?.id).toBe('faq-claude-code-timezone');
+    // 实际扣了时区分的情况下，文案必须承认这几分照常计算，不能再说"不据此扣分"
+    expect(laZhCheck?.detail).toContain('时差超过 1 小时的，照常扣 3 分（和语言合计最多扣 5 分）');
+    expect(laZhCheck?.detail).not.toContain('不据此扣分');
 
     // 5. 出口时区未知：偏移说明是「出口时区未知」，绝不出现「协调」或「接近」
     const unknownTzPass = evaluateAiEnvironmentRisk(

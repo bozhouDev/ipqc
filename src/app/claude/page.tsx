@@ -9,6 +9,7 @@ import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram'
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { DUAL_ISP_FAQ_ID } from '@/lib/ai-page/view-model';
+import { AI_RISK_PLATFORM_WEIGHTS } from '@/lib/scoring/ai-risk-rules';
 import { extractIpFromUserInput, isValidIpInput } from '@/components/ui/theme-tokens';
 
 interface ClaudePageProps {
@@ -75,6 +76,9 @@ export async function generateMetadata({
   };
 }
 
+/** Claude 的扣分权重：FAQ 里提到的时区分值直接从规则表取，避免改了规则忘了改文案 */
+const CLAUDE_WEIGHTS = AI_RISK_PLATFORM_WEIGHTS.claude;
+
 const CLAUDE_FAQS: FaqEntry[] = [
   {
     q: 'Claude IP 检测主要看哪几项？怎么判断当前 IP 适不适合用 Claude？',
@@ -99,7 +103,7 @@ const CLAUDE_FAQS: FaqEntry[] = [
   {
     id: 'faq-claude-code-timezone',
     q: '听说 Claude Code 会根据 Asia/Shanghai 时区做特殊处理，是怎么回事？',
-    a: '2026 年 7 月，有媒体转述用户的逆向分析，称 Claude Code 命令行曾根据系统时区（Asia/Shanghai、Asia/Urumqi）改动发给模型的内容。Anthropic 的 Claude Code 团队当时回应说，这是一项防止未授权转售和模型蒸馏的实验，并表示会移除。本站无法验证这些说法，也无法确认你所用版本的实际行为；截至 2026-12，Claude Code 官方更新日志里没有找到相关记载。报道涉及的是命令行工具，不是 claude.ai 网页。本页只展示网页能读到的时区，不据此扣分。',
+    a: `2026 年 7 月，有媒体转述用户的逆向分析，称 Claude Code 命令行曾根据系统时区（Asia/Shanghai、Asia/Urumqi）改动发给模型的内容。Anthropic 的 Claude Code 团队当时回应说，这是一项防止未授权转售和模型蒸馏的实验，并表示会移除。本站无法验证这些说法，也无法确认你所用版本的实际行为；截至 2026-12，Claude Code 官方更新日志里没有找到相关记载。报道涉及的是命令行工具，不是 claude.ai 网页。本页不会因为浏览器用的是大陆时区就扣分；浏览器时区和出口所在地时差超过 1 小时的，照常按公开规则扣 ${Math.abs(CLAUDE_WEIGHTS.timezoneMismatch.delta)} 分（和语言合计最多扣 ${CLAUDE_WEIGHTS.maxLocaleAlignmentPenalty} 分），口径见方法论页。`,
     sources: [
       {
         label: 'the-decoder 报道（2026-07-01）',

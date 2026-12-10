@@ -1838,8 +1838,9 @@ export function evaluateAiEnvironmentRisk(
               ? '出口时区未知，没有比对。'
               : '';
 
+      // 说清两件事：是不是大陆时区本身不扣分；时区和出口时差超过 1 小时的那几分照常算（分值取自规则表）
       const claudeMainlandDetailSuffix = showChinaMainlandTzNote
-        ? ' 当前浏览器时区属于中国大陆时区。网页可以读到这个值，本页不据此扣分。相关公开报道的背景见常见问题「Claude Code 与时区的报道」。'
+        ? ` 当前浏览器时区属于中国大陆时区，网页可以读到这个值。是不是大陆时区本身不扣分；时区和出口所在地时差超过 1 小时的，照常扣 ${Math.abs(w.timezoneMismatch.delta)} 分（和语言合计最多扣 ${w.maxLocaleAlignmentPenalty} 分）。相关公开报道的背景见常见问题「Claude Code 与时区的报道」。`
         : '';
       const claudeFaqAnchor = showChinaMainlandTzNote
         ? {

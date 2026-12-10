@@ -84,7 +84,7 @@ describe('Claude page four improvements: UI, SSR, status card, browser signals, 
           label: '查看常见问题「Claude Code 与时区的报道」',
         },
         detail:
-          '时区名不同，当前 UTC 偏移相差不超过 1 小时。 当前浏览器时区属于中国大陆时区。网页可以读到这个值，本页不据此扣分。相关公开报道的背景见常见问题「Claude Code 与时区的报道」。',
+          '时区名不同，当前 UTC 偏移相差不超过 1 小时。 当前浏览器时区属于中国大陆时区，网页可以读到这个值。是不是大陆时区本身不扣分；时区和出口所在地时差超过 1 小时的，照常扣 3 分（和语言合计最多扣 5 分）。相关公开报道的背景见常见问题「Claude Code 与时区的报道」。',
       },
     ];
 
@@ -130,6 +130,10 @@ describe('Claude page four improvements: UI, SSR, status card, browser signals, 
     // #faq-claude-code-timezone 来源与红线：不含具体版本号、触发条件与字符替换细节
     expect(claudeHtml).toContain('听说 Claude Code 会根据 Asia/Shanghai 时区做特殊处理');
     expect(claudeHtml).toContain('截至 2026-12，Claude Code 官方更新日志里没有找到相关记载');
+    // 时区口径：大陆时区本身不扣分，但时差超过 1 小时的 3 分照常算，不能笼统说"不据此扣分"
+    expect(claudeHtml).toContain('本页不会因为浏览器用的是大陆时区就扣分');
+    expect(claudeHtml).toContain('照常按公开规则扣 3 分（和语言合计最多扣 5 分）');
+    expect(claudeHtml).not.toContain('不据此扣分');
     expect(claudeHtml).not.toMatch(/2\.1\.91|2\.1\.197|2\.1\.341|ANTHROPIC_BASE_URL|撇号/);
 
     // #faq-dual-isp：只讲口径和怎么分辨，不点名运营商、不说"最适合 / 能用"、不承诺平台认可
