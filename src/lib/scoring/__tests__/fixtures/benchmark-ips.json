@@ -1502,10 +1502,11 @@
           "tor_exit": false
         }
       },
-      "notes": "运营商权威 DNS 基础设施（澳门电讯 AS4609），不再作为家宽标杆；MO 地区受限家宽标杆转由 60.246.0.5 承担。",
+      "notes": "运营商权威 DNS 基础设施（澳门电讯 AS4609），不再作为家宽标杆；MO 地区受限家宽标杆转由 60.246.0.5 承担（纯离线无 PTR/RDAP 时呈 isp_unverified）。",
       "allowed_types": [
         "residential",
-        "business"
+        "business",
+        "isp_unverified"
       ]
     },
     {
