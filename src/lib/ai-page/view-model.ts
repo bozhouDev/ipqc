@@ -79,6 +79,9 @@ export function aiTierIndex(tier: AiRiskTier | null | undefined): number | null 
 
 export type DualIspStatus = 'verified' | 'pseudo' | 'none';
 
+/** /claude 常见问题里"什么是双 ISP"那一条的锚点 id；页面和卡片共用，避免两边写岔 */
+export const DUAL_ISP_FAQ_ID = 'faq-dual-isp';
+
 /**
  * 按本站口径判断"双 ISP"：
  * - 已核实：IP 所属 ASN 是宽带运营商，且这段地址的直接登记机构（RDAP）就是该运营商自己，
@@ -112,7 +115,7 @@ export interface AiFact {
   label: string;
   value: string;
   tone: AiTone;
-  /** 可点：IP 纯净度跳首页 */
+  /** 可点：IP 纯净度跳首页；双 ISP 结论跳本页常见问题锚点（以 # 开头） */
   href?: string;
 }
 
@@ -462,7 +465,14 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
       tone: regionBlocked ? 'bad' : regionCheck ? checkTone(regionCheck.status) : 'neutral',
     });
     facts.push({ key: 'reach', label: '接口连通', value: reach?.value ?? '未能实测', tone: reach?.tone ?? 'neutral' });
-    facts.push({ key: 'network', label: '网络类型', value: network?.value ?? '未识别', tone: network?.tone ?? 'neutral' });
+    facts.push({
+      key: 'network',
+      label: '网络类型',
+      value: network?.value ?? '未识别',
+      tone: network?.tone ?? 'neutral',
+      // 只有给出了"双 ISP 已核实 / 伪双 ISP"结论时，才链到页面下方的名词解释
+      ...(dualIsp !== 'none' ? { href: `#${DUAL_ISP_FAQ_ID}` } : {}),
+    });
     const pv = report.score.value;
     facts.push({
       key: 'purity',

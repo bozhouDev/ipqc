@@ -132,6 +132,15 @@ describe('Claude page four improvements: UI, SSR, status card, browser signals, 
     expect(claudeHtml).toContain('截至 2026-12，Claude Code 官方更新日志里没有找到相关记载');
     expect(claudeHtml).not.toMatch(/2\.1\.91|2\.1\.197|2\.1\.341|ANTHROPIC_BASE_URL|撇号/);
 
+    // #faq-dual-isp：只讲口径和怎么分辨，不点名运营商、不说"最适合 / 能用"、不承诺平台认可
+    expect(claudeHtml).toContain('id="faq-dual-isp"');
+    const dualIspStart = claudeHtml.indexOf('id="faq-dual-isp"');
+    const dualIspHtml = claudeHtml.slice(dualIspStart, claudeHtml.indexOf('id="', dualIspStart + 20));
+    expect(dualIspHtml).toContain('常说的「双 ISP」是什么？怎么分辨「伪双 ISP」？');
+    expect(dualIspHtml).toContain('本站无法确认 Claude 或其他平台实际参考哪些数据，「双 ISP」本身不加分');
+    expect(dualIspHtml).toContain('登记信息查不到或证据不足时，页面不写任何双 ISP 字样');
+    expect(dualIspHtml).not.toMatch(/AT&(amp;)?T|Verizon|Comcast|最适合|最好|能用|推荐购买/);
+
     const claudePageSrc = fs.readFileSync(
       path.join(process.cwd(), 'src', 'app', 'claude', 'page.tsx'),
       'utf8',

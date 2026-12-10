@@ -100,4 +100,21 @@ describe('Claude 专页身份页渲染', () => {
     expect(html).not.toContain('198.51.100.240');
     expect(html).toContain('已打码');
   });
+
+  it('伪双 ISP 读数用原生锚点链到常见问题（浏览器触发 hashchange 才能自动展开那一条）', () => {
+    const report = makeReport({
+      subleaseInfo: {
+        status: 'subleased_hosting',
+        label: '运营商子段外租托管（伪双 ISP）',
+        asnOrg: 'Example Broadband',
+        registrantOrg: 'Example Hosting',
+        evidence: 'RDAP 直接登记机构命中托管名单',
+      },
+    });
+    const html = render({ report });
+    expect(html).toContain('<a href="#faq-dual-isp"');
+    expect(html).toContain('外租托管 · 伪双 ISP');
+    // 普通读数不带链接
+    expect(render()).not.toContain('#faq-dual-isp');
+  });
 });

@@ -9,6 +9,7 @@ import {
   aiTierIndex,
   buildAiPageView,
   classifyDualIsp,
+  DUAL_ISP_FAQ_ID,
   type AiPageInput,
 } from '../view-model';
 import type { EgressReport, WebRtcReport } from '@/types/ipqc';
@@ -66,6 +67,14 @@ describe('双 ISP 三态', () => {
     expect(verified.verdict).toContain('双 ISP 已核实');
     const pseudo = buildAiPageView(input({ report: makeReport({ subleaseInfo: { ...native, status: 'subleased_hosting' } }) }));
     expect(pseudo.facts.find((f) => f.key === 'network')).toMatchObject({ value: '外租托管 · 伪双 ISP', tone: 'warn' });
+  });
+  it('给出双 ISP 结论时事实格链到常见问题，不下结论时不链', () => {
+    const verified = buildAiPageView(input({ report: makeReport({ ipType: 'residential', ipTypeLabel: '住宅家宽', subleaseInfo: native }) }));
+    expect(verified.facts.find((f) => f.key === 'network')?.href).toBe(`#${DUAL_ISP_FAQ_ID}`);
+    const pseudo = buildAiPageView(input({ report: makeReport({ subleaseInfo: { ...native, status: 'subleased_hosting' } }) }));
+    expect(pseudo.facts.find((f) => f.key === 'network')?.href).toBe('#faq-dual-isp');
+    const plain = buildAiPageView(input());
+    expect(plain.facts.find((f) => f.key === 'network')?.href).toBeUndefined();
   });
 });
 

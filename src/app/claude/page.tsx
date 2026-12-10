@@ -8,6 +8,7 @@ import { PageShell } from '@/components/layout/PageShell';
 import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
+import { DUAL_ISP_FAQ_ID } from '@/lib/ai-page/view-model';
 import { extractIpFromUserInput, isValidIpInput } from '@/components/ui/theme-tokens';
 
 interface ClaudePageProps {
@@ -118,6 +119,11 @@ const CLAUDE_FAQS: FaqEntry[] = [
   {
     q: '怎么看我的出口 IP 是原生家宽还是机房广播 IP？',
     a: '在页面结果区与明细中，我们结合 ipverse、origin-asn、detect-radar 等离线数据集与经正向回验的 PTR 记录，区分能确认家庭接入的住宅宽带（并非所有运营商 ISP 段都是家宽）、未确认家宽的运营商网段、纯骨干网与机房（Hosting）属性，并通过五大 RIR delegated 登记文件对比登记国与地理定位国是否一致来识别跨区广播段。你也可以随时回到 IP 纯净度检测首页查看完整的六档纯净度账单。',
+  },
+  {
+    id: DUAL_ISP_FAQ_ID,
+    q: '常说的「双 ISP」是什么？怎么分辨「伪双 ISP」？',
+    a: '「双 ISP」是线路和代理圈的说法，一般指一个 IP 在查询库里两处都显示为宽带运营商：宣告这段地址的网络（ASN）是运营商，这段地址的登记归属也是运营商，而不是机房或云厂商。它说的是地址归属，不等于一定是家庭宽带，也不是任何平台公布过的标准；本站无法确认 Claude 或其他平台实际参考哪些数据，「双 ISP」本身不加分。本页只在证据都对得上时才写「双 ISP 已核实」：ASN 属于宽带运营商，这段地址在 RDAP 登记库里的直接登记机构就是这家运营商自己，并且没有机房反证（登记名或网段备注指向托管机构、经正反向解析回验的 PTR 指向机房、外部情报确认为机房）。「伪双 ISP」是 ASN 仍是运营商，但这一小段地址已经外租给托管机房：查询库里看着像运营商，实际是机房出口。本站按「运营商子段外租托管」规则计分，比普通机房段封顶更低，具体分值见方法论页。登记信息查不到或证据不足时，页面不写任何双 ISP 字样。',
   },
   {
     q: 'Claude IP 检测拿了高分，就能保证一定不触发验证或封号吗？',
