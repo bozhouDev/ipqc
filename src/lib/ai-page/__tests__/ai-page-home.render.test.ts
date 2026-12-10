@@ -113,7 +113,7 @@ describe('Claude 专页身份页渲染', () => {
     });
     const html = render({ report });
     expect(html).toContain('<a href="#faq-dual-isp"');
-    expect(html).toContain('外租托管 · 伪双 ISP');
+    expect(html).toContain('外租托管 · 伪双 ISP ↓');
     // 普通读数不带链接
     expect(render()).not.toContain('#faq-dual-isp');
   });

@@ -245,7 +245,8 @@ export function AiIdentityCard({
                     {f.href?.startsWith('#') ? (
                       // 本页锚点用原生 <a>：浏览器会触发 hashchange，常见问题折叠面板据此自动展开
                       <a href={f.href} title="这是什么意思？看页面下方的解释">
-                        {f.value} ?
+                        {/* 用"↓"表示跳到本页下方；不用问号，免得"已核实"读起来像存疑 */}
+                        {f.value} ↓
                       </a>
                     ) : f.href ? (
                       <Link href={f.href} title="去首页看 IP 纯净度明细">
