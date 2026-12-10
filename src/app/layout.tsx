@@ -65,6 +65,11 @@ export const metadata: Metadata = {
     icon: { url: '/icon.svg', type: 'image/svg+xml' },
     apple: { url: '/apple-icon.png', sizes: '180x180' },
   },
+  verification: {
+    other: {
+      'bytedance-verification-code': '24LlRZxBxUwK4KsseY2J',
+    },
+  },
 };
 
 export const viewport: Viewport = {
