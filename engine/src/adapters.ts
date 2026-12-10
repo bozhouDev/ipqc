@@ -257,6 +257,8 @@ export class IntelAdapters {
         Boolean(vpnService && /\bwarp\b/i.test(vpnService)) ||
         Boolean(companyName && /cloudflare\s*warp/i.test(companyName)) ||
         Boolean(datacenterName && /cloudflare\s*warp/i.test(datacenterName));
+      const rawIsVpn = typeof d.is_vpn === 'boolean' ? d.is_vpn : null;
+      const isWarpOnlyVpn = isWarp && (!vpnService || /\bwarp\b/i.test(vpnService));
 
       const observedAt = new Date().toISOString();
       const result: IpapiIntelResult = {
@@ -267,7 +269,8 @@ export class IntelAdapters {
         datacenterName,
         vpnService,
         isDatacenter: typeof d.is_datacenter === 'boolean' ? d.is_datacenter : null,
-        isVpn: typeof d.is_vpn === 'boolean' ? d.is_vpn : null,
+        // WARP 已通过独立 isWarp 标志进入 cloudflare_warp 口径，不重复置 isVpn 避免叠扣商业 VPN
+        isVpn: isWarpOnlyVpn ? false : rawIsVpn,
         isProxy: typeof d.is_proxy === 'boolean' ? d.is_proxy : null,
         isTor: typeof d.is_tor === 'boolean' ? d.is_tor : null,
         isMobile: typeof d.is_mobile === 'boolean' ? d.is_mobile : null,
@@ -357,8 +360,8 @@ export class IntelAdapters {
 
   private buildIpapiVote(res: IpapiIntelResult, scope: 'ip' | 'prefix'): ExternalSourceVote {
     const flags: string[] = [];
-    if (res.isProxy) flags.push('proxy');
-    if (res.isVpn) flags.push('vpn');
+    if (res.isProxy && !res.isWarp) flags.push('proxy');
+    if (res.isVpn && !res.isWarp) flags.push('vpn');
     if (res.isDatacenter) flags.push('hosting');
     if (res.isAbuser) flags.push('abuser');
     if (res.isTor) flags.push('tor');

@@ -803,10 +803,11 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const isVpn =
     !isAnycastInfra &&
     !isRelay &&
-    Boolean(isOfflineVpn || online?.isVpn || hasExternalVpnVote);
+    Boolean(isOfflineVpn || (!isWarp && (online?.isVpn || hasExternalVpnVote)));
   const hasNonWarpNonXblProxySignal =
     !isAnycastInfra &&
     !isRelay &&
+    !isWarp &&
     Boolean(online?.isProxy || offline.risk.isBotProxy || hasExternalProxyVote);
   const isProxy =
     !isAnycastInfra &&

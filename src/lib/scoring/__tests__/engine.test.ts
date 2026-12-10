@@ -1191,6 +1191,53 @@ describe('scoring engine unit rules', () => {
     expect(warpBreakdownItem?.cap).toBe(58);
     expect(extractConciseScoreTags(warpReport)).toContain('WARP 隧道');
 
+    // 在线引擎返回 ipapi.is 的 Cloudflare WARP 标（含 isVpn/isProxy）时不得重复叠扣商业 VPN/代理分
+    const warpWithOnlineReport = evaluateIpReport({
+      parsed: parseIp('104.28.198.10')!,
+      offline: {
+        ...makeOffline({
+          asn: {
+            asn: 13335,
+            org: 'Cloudflare, Inc.',
+            country: 'US',
+            category: 'hosting',
+            networkRole: null,
+            handle: 'CLOUDFLARENET',
+            domain: 'cloudflare.com',
+            pollutionRate: 0,
+            flaggedIps: 0,
+            totalIpv4: 5_000_000,
+            inAsnDrop: false,
+          },
+          neighbor24: { cidr24: '104.28.198.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+        }),
+        cloud: {
+          matched: true,
+          provider: 'Cloudflare WARP',
+          isDatacenter: true,
+          isCdnEdge: false,
+          isRelay: false,
+          isVpn: false,
+          isWarp: true,
+        } as OfflineLookupResult['cloud'] & { isWarp: boolean },
+      },
+      online: {
+        source: 'ipapi.is',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        isWarp: true,
+        isVpn: true,
+        isProxy: true,
+        isDatacenter: true,
+        vpnService: 'Cloudflare WARP',
+      },
+    });
+    expect(warpWithOnlineReport.flags.isWarp).toBe(true);
+    expect(warpWithOnlineReport.flags.isVpn).toBe(false);
+    expect(warpWithOnlineReport.flags.isProxy).toBe(true);
+    expect(warpWithOnlineReport.score.value).toBe(53);
+    expect(warpWithOnlineReport.score.breakdown.some((b) => b.id === 'vpn_confirmed')).toBe(false);
+    expect(warpWithOnlineReport.score.breakdown.some((b) => b.id === 'proxy_confirmed')).toBe(false);
+
     // 1.1.1.1 公共 Anycast DNS 不受 WARP 误伤
     const cfDnsReport = evaluateIpReport({
       parsed: parseIp('1.1.1.1')!,

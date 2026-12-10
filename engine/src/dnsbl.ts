@@ -252,6 +252,8 @@ export class UnboundDnsblService {
   private resolvedServerIp: string | null = null;
   private readonly healthMap = new Map<string, ZoneHealthState>();
   private selfCheckTimer: ReturnType<typeof setInterval> | null = null;
+  private bootstrapRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
   private readonly coalescer = new InFlightCoalescer();
 
   constructor(
@@ -435,15 +437,27 @@ export class UnboundDnsblService {
 
   public startPeriodicSelfCheck(): void {
     if (this.selfCheckTimer) return;
-    void this.runRfc5782SelfCheck().then((snap) => {
-      // 容器冷启动时若 Unbound 尚未安装完毕，3 秒后补一次自检
-      if (snap.every((s) => !s.healthy)) {
-        const retryTimer = setTimeout(() => {
-          void this.runRfc5782SelfCheck().catch(() => {});
-        }, 3500);
-        if (typeof retryTimer === 'object' && 'unref' in retryTimer) retryTimer.unref();
-      }
-    }).catch(() => {});
+    this.stopped = false;
+    const retryDelaysMs = [4000, 10_000, 20_000];
+
+    const runWithBootstrapRetry = (attempt: number) => {
+      void this.runRfc5782SelfCheck()
+        .then((snap) => {
+          // 容器冷启动时若 Unbound 尚未安装完毕，按阶梯退避补检直至至少一个 zone 就绪
+          if (!this.stopped && snap.every((s) => !s.healthy) && attempt < retryDelaysMs.length) {
+            this.bootstrapRetryTimer = setTimeout(() => {
+              this.bootstrapRetryTimer = null;
+              runWithBootstrapRetry(attempt + 1);
+            }, retryDelaysMs[attempt]);
+            if (typeof this.bootstrapRetryTimer === 'object' && 'unref' in this.bootstrapRetryTimer) {
+              this.bootstrapRetryTimer.unref();
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    runWithBootstrapRetry(0);
 
     this.selfCheckTimer = setInterval(() => {
       void this.runRfc5782SelfCheck().catch(() => {});
@@ -454,6 +468,11 @@ export class UnboundDnsblService {
   }
 
   public stopPeriodicSelfCheck(): void {
+    this.stopped = true;
+    if (this.bootstrapRetryTimer) {
+      clearTimeout(this.bootstrapRetryTimer);
+      this.bootstrapRetryTimer = null;
+    }
     if (this.selfCheckTimer) {
       clearInterval(this.selfCheckTimer);
       this.selfCheckTimer = null;
