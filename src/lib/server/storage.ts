@@ -4,30 +4,19 @@ import postgres, { type Sql } from 'postgres';
 import type {
   DnsblSummaryStats,
   DnsblZoneResult,
+  ExternalConsensusInfo,
+  ExternalProxyHint,
+  ExternalSourceVote,
   FeedbackKind,
   FeedbackPlatform,
   PtrStatus,
   RegistryLookupResult,
+  VpnLabelKind,
 } from '@/types/ipqc';
 
-export interface CachedExternalSourceVote {
-  id: string;
-  label: string;
-  status: 'hit' | 'clean' | 'unavailable';
-  flags: string[];
-  scope: 'ip' | 'prefix' | 'asn';
-  observedAt: string;
-}
+export type CachedExternalSourceVote = ExternalSourceVote;
 
-export interface CachedExternalConsensusInfo {
-  checkedSources: number;
-  succeededSources: number;
-  proxyVotes: number;
-  vpnVotes: number;
-  hostingVotes: number;
-  abuserVotes: number;
-  sources: CachedExternalSourceVote[];
-}
+export type CachedExternalConsensusInfo = ExternalConsensusInfo;
 
 export interface CachedAsnTrafficInfo {
   humanRatio: number | null;
@@ -76,6 +65,9 @@ export interface IpRiskCacheRecord {
   abuserLevel: string | null;
   riskScore: number | null;
   vpnService: string | null;
+  vpnServiceSource?: string | null;
+  vpnRole?: VpnLabelKind | null;
+  proxyHint?: ExternalProxyHint | null;
   dnsblHits?: string[];
   dnsblChecked?: number;
   dnsblParserVersion?: number;
@@ -87,6 +79,10 @@ export interface IpRiskCacheRecord {
   externalConsensus?: CachedExternalConsensusInfo | null;
   asnTraffic?: CachedAsnTrafficInfo | null;
   exposedServices?: CachedExposedServicesInfo | null;
+  /** 上游商业源观测时间（两层共享 72h 绝对上限基准） */
+  upstreamObservedAt?: string | null;
+  /** 引擎与主站共享的绝对缓存到期时间（ISO 8601，绝不超过上游观测后 72 小时） */
+  cacheExpiresAt?: string | null;
   engineEnriched?: boolean;
   source: string;
   fetchedAt: string;
@@ -164,7 +160,72 @@ interface PersistedJsonStore {
 const MAX_MEMORY_ENTRIES = 5000;
 const NETWORK_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 天（网段级 /24 或 /48）
 const RISK_TTL_MS = 36 * 60 * 60 * 1000; // 36 小时（单 IP 或 /64）
+export const SHARED_UPSTREAM_MAX_AGE_MS = 72 * 60 * 60 * 1000; // 两层共享上限：上游观测后 72 小时
 const NEIGHBOR_PTR_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 天（/24 邻居 PTR 模板分布）
+
+function parseIsoTimestampMs(raw: string | null | undefined): number | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * 解析引擎与主站两层共享的绝对缓存过期时间：
+ * - 若有 upstreamObservedAt，硬上限为 upstreamObservedAt + 72h；
+ * - 若同时有 cacheExpiresAt，取两者更早者，绝不超过上游观测后 72 小时。
+ */
+export function resolveSharedCacheExpiration(input: {
+  upstreamObservedAt?: string | null;
+  cacheExpiresAt?: string | null;
+}): {
+  upstreamObservedAt: string | null;
+  cacheExpiresAt: string | null;
+  expiresAtMs: number | null;
+} {
+  const obsMs = parseIsoTimestampMs(input.upstreamObservedAt);
+  const expMs = parseIsoTimestampMs(input.cacheExpiresAt);
+  const hardCapMs = obsMs !== null ? obsMs + SHARED_UPSTREAM_MAX_AGE_MS : null;
+
+  let effectiveExpMs: number | null = null;
+  if (expMs !== null && hardCapMs !== null) {
+    effectiveExpMs = Math.min(expMs, hardCapMs);
+  } else if (expMs !== null) {
+    effectiveExpMs = expMs;
+  } else if (hardCapMs !== null) {
+    effectiveExpMs = hardCapMs;
+  }
+
+  return {
+    upstreamObservedAt: obsMs !== null ? new Date(obsMs).toISOString() : null,
+    cacheExpiresAt: effectiveExpMs !== null ? new Date(effectiveExpMs).toISOString() : null,
+    expiresAtMs: effectiveExpMs,
+  };
+}
+
+export function isSharedRiskCacheExpired(
+  record: Pick<IpRiskCacheRecord, 'upstreamObservedAt' | 'cacheExpiresAt'> | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!record) return false;
+  const { expiresAtMs } = resolveSharedCacheExpiration(record);
+  return expiresAtMs !== null && expiresAtMs <= nowMs;
+}
+
+/**
+ * 计算主站单 IP 风险缓存的有效 TTL：min(默认 TTL, cacheExpiresAt - now)；
+ * 若已超过共享到期时间返回 0（调用方不应写入缓存）。
+ */
+export function computeEffectiveRiskCacheTtlMs(
+  defaultTtlMs: number,
+  record: Pick<IpRiskCacheRecord, 'upstreamObservedAt' | 'cacheExpiresAt'>,
+  nowMs: number = Date.now(),
+): number {
+  const { expiresAtMs } = resolveSharedCacheExpiration(record);
+  if (expiresAtMs === null) return defaultTtlMs;
+  const remaining = expiresAtMs - nowMs;
+  if (remaining <= 0) return 0;
+  return Math.min(defaultTtlMs, remaining);
+}
 
 const RAW_IPV4_RE =
   /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:[.-](?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/;
@@ -347,7 +408,9 @@ export class StorageService {
       }
       if (raw.riskCache) {
         for (const [k, v] of Object.entries(raw.riskCache)) {
-          if (v && v.expiresAt > now) this.riskMem.set(k, v);
+          if (v && v.expiresAt > now && !isSharedRiskCacheExpired(v.value, now)) {
+            this.riskMem.set(k, v);
+          }
         }
       }
       if (raw.ptrCache) {
@@ -565,7 +628,7 @@ export class StorageService {
     const now = Date.now();
     const mem = this.riskMem.get(key);
     if (mem) {
-      if (mem.expiresAt > now) {
+      if (mem.expiresAt > now && !isSharedRiskCacheExpired(mem.value, now)) {
         this.riskMem.delete(key);
         this.riskMem.set(key, mem);
         return mem.value;
@@ -582,10 +645,19 @@ export class StorageService {
         LIMIT 1
       `;
       if (rows.length > 0) {
-        const exp = new Date(rows[0].expires_at).getTime();
-        this.riskMem.set(key, { value: rows[0].payload, expiresAt: exp });
+        const payload = rows[0].payload;
+        if (isSharedRiskCacheExpired(payload, now)) {
+          return null;
+        }
+        const sharedExp = resolveSharedCacheExpiration(payload).expiresAtMs;
+        const rowExp = new Date(rows[0].expires_at).getTime();
+        const exp = sharedExp !== null ? Math.min(rowExp, sharedExp) : rowExp;
+        if (exp <= now) {
+          return null;
+        }
+        this.riskMem.set(key, { value: payload, expiresAt: exp });
         this.pruneLru(this.riskMem);
-        return rows[0].payload;
+        return payload;
       }
     } catch {
       // ignore
@@ -598,7 +670,13 @@ export class StorageService {
     value: IpRiskCacheRecord,
     ttlMs: number = RISK_TTL_MS
   ): Promise<void> {
-    const expiresAt = Date.now() + ttlMs;
+    const now = Date.now();
+    const effectiveTtlMs = computeEffectiveRiskCacheTtlMs(ttlMs, value, now);
+    if (effectiveTtlMs <= 0) {
+      await this.deleteIpRiskCache(key);
+      return;
+    }
+    const expiresAt = now + effectiveTtlMs;
     this.riskMem.set(key, { value, expiresAt });
     this.pruneLru(this.riskMem);
     this.scheduleJsonFlush();

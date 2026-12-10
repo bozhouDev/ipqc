@@ -41,9 +41,11 @@ export async function GET(request: Request) {
     return textNoStore('无效的 IP 地址参数，请传入合法的公网 IPv4 或 IPv6 地址\n', { status: 400 });
   }
 
+  const callClass = ipParam ? 'ip_lookup' : 'self_check';
   const report = await queryIpReport(targetParsed, {
     includeFeedbackToken: false,
     onlineTimeoutMs: 1200,
+    callClass,
     signal: request.signal,
   });
 

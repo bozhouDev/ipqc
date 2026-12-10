@@ -32,12 +32,22 @@ import type {
 import type {
   DnsblSummaryStats,
   DnsblZoneResult,
+  ExternalProxyHint,
+  ExternalSourceUnavailableReason,
+  ExternalSourceVote,
   GeoLocation,
+  InspectCallClass,
   RegistryLookupResult,
+  VpnLabelKind,
 } from '@/types/ipqc';
 
 export type ExtendedOnlineEnrichment = OnlineEnrichment & {
   isWarp?: boolean | null;
+  vpnServiceSource?: string | null;
+  vpnRole?: VpnLabelKind | null;
+  proxyHint?: ExternalProxyHint | null;
+  upstreamObservedAt?: string | null;
+  cacheExpiresAt?: string | null;
   registry?: RegistryLookupResult | null;
   externalConsensus?: CachedExternalConsensusInfo | null;
   asnTraffic?: CachedAsnTrafficInfo | null;
@@ -821,6 +831,145 @@ export interface EngineInspectInput {
   needGeo?: boolean;
   needRisk?: boolean;
   needRegistry?: boolean;
+  callClass?: InspectCallClass;
+  ownListConcluded?: boolean;
+}
+
+const VALID_VPN_ROLES = new Set<VpnLabelKind>([
+  'external_labeled',
+  'server_entry',
+  'verified_exit',
+]);
+
+const VALID_UNAVAILABLE_REASONS = new Set<ExternalSourceUnavailableReason>([
+  'timeout',
+  'circuit_open',
+  'quota_exhausted',
+  'http_error',
+  'invalid_response',
+  'not_configured',
+]);
+
+function parseVpnRole(raw: unknown): VpnLabelKind | null {
+  return typeof raw === 'string' && VALID_VPN_ROLES.has(raw as VpnLabelKind)
+    ? (raw as VpnLabelKind)
+    : null;
+}
+
+function parseProxyHint(raw: unknown): ExternalProxyHint | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.source !== 'string' || !r.source.trim()) return null;
+  if (typeof r.type !== 'string' || !r.type.trim()) return null;
+  const observedAt =
+    typeof r.observedAt === 'string' && r.observedAt.trim()
+      ? r.observedAt.trim()
+      : new Date().toISOString();
+  return {
+    source: r.source.trim(),
+    type: r.type.trim(),
+    observedAt,
+  };
+}
+
+function normalizeExternalConsensus(raw: unknown): CachedExternalConsensusInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const rawSources = Array.isArray(obj.sources) ? obj.sources : [];
+  const sources: ExternalSourceVote[] = [];
+
+  for (const item of rawSources) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const s = item as Record<string, unknown>;
+    if (typeof s.id !== 'string' || typeof s.label !== 'string') continue;
+    const status =
+      s.status === 'hit' ||
+      s.status === 'clean' ||
+      s.status === 'skipped' ||
+      s.status === 'unavailable'
+        ? s.status
+        : 'unavailable';
+    const scope =
+      s.scope === 'ip' || s.scope === 'prefix' || s.scope === 'asn' ? s.scope : 'ip';
+    const flags = Array.isArray(s.flags)
+      ? s.flags.filter((f): f is string => typeof f === 'string')
+      : [];
+    const observedAt =
+      typeof s.observedAt === 'string' && s.observedAt.trim()
+        ? s.observedAt.trim()
+        : new Date().toISOString();
+
+    const vote: ExternalSourceVote = {
+      id: s.id,
+      label: s.label,
+      status,
+      flags,
+      scope,
+      observedAt,
+    };
+
+    if (
+      typeof s.unavailableReason === 'string' &&
+      VALID_UNAVAILABLE_REASONS.has(s.unavailableReason as ExternalSourceUnavailableReason)
+    ) {
+      vote.unavailableReason = s.unavailableReason as ExternalSourceUnavailableReason;
+    }
+    if (typeof s.cached === 'boolean') {
+      vote.cached = s.cached;
+    }
+    if (typeof s.cachedAt === 'string' || s.cachedAt === null) {
+      vote.cachedAt = s.cachedAt;
+    }
+    if (typeof s.skipReason === 'string' || s.skipReason === null) {
+      vote.skipReason = s.skipReason;
+    }
+    if (typeof s.detail === 'string' || s.detail === null) {
+      vote.detail = s.detail;
+    }
+    if (typeof s.vpnService === 'string' || s.vpnService === null) {
+      vote.vpnService = s.vpnService;
+    }
+    const voteVpnRole = parseVpnRole(s.vpnRole);
+    if (voteVpnRole !== null || s.vpnRole === null) {
+      vote.vpnRole = voteVpnRole;
+    }
+    if (typeof s.proxyHintType === 'string' || s.proxyHintType === null) {
+      vote.proxyHintType = s.proxyHintType;
+    }
+    if (typeof s.rawType === 'string' || s.rawType === null) {
+      vote.rawType = s.rawType;
+    }
+    sources.push(vote);
+  }
+
+  const skippedCount =
+    typeof obj.skippedSources === 'number'
+      ? obj.skippedSources
+      : sources.filter((s) => s.status === 'skipped').length;
+  const torVotes =
+    typeof obj.torVotes === 'number'
+      ? obj.torVotes
+      : sources.filter((s) => s.status === 'hit' && s.flags.includes('tor')).length;
+
+  return {
+    checkedSources:
+      typeof obj.checkedSources === 'number'
+        ? obj.checkedSources
+        : sources.filter((s) => s.status !== 'skipped').length,
+    succeededSources:
+      typeof obj.succeededSources === 'number'
+        ? obj.succeededSources
+        : sources.filter((s) => s.status === 'hit' || s.status === 'clean').length,
+    proxyVotes: typeof obj.proxyVotes === 'number' ? obj.proxyVotes : 0,
+    vpnVotes: typeof obj.vpnVotes === 'number' ? obj.vpnVotes : 0,
+    ...(typeof obj.torVotes === 'number' || torVotes > 0 ? { torVotes } : {}),
+    hostingVotes: typeof obj.hostingVotes === 'number' ? obj.hostingVotes : 0,
+    abuserVotes: typeof obj.abuserVotes === 'number' ? obj.abuserVotes : 0,
+    ...(typeof obj.skippedSources === 'number' || skippedCount > 0
+      ? { skippedSources: skippedCount }
+      : {}),
+    sources,
+  };
 }
 
 /**
@@ -921,6 +1070,14 @@ export async function fetchEngineInspect(
       abuserLevel: typeof data.abuserLevel === 'string' ? data.abuserLevel : null,
       riskScore: typeof data.riskScore === 'number' ? data.riskScore : null,
       vpnService: typeof data.vpnService === 'string' ? data.vpnService : null,
+      vpnServiceSource:
+        typeof data.vpnServiceSource === 'string' ? data.vpnServiceSource : null,
+      vpnRole: parseVpnRole(data.vpnRole ?? data.vpnLabelKind),
+      proxyHint: parseProxyHint(data.proxyHint),
+      upstreamObservedAt:
+        typeof data.upstreamObservedAt === 'string' ? data.upstreamObservedAt : null,
+      cacheExpiresAt:
+        typeof data.cacheExpiresAt === 'string' ? data.cacheExpiresAt : null,
       datacenterName: typeof data.datacenterName === 'string' ? data.datacenterName : null,
       dnsblHits: Array.isArray(data.dnsblHits)
         ? data.dnsblHits.filter((x): x is string => typeof x === 'string')
@@ -933,8 +1090,7 @@ export async function fetchEngineInspect(
       dnsblParserVersion:
         typeof data.dnsblParserVersion === 'number' ? data.dnsblParserVersion : DNSBL_PARSER_VERSION,
       registry,
-      externalConsensus:
-        (data.externalConsensus as CachedExternalConsensusInfo | null | undefined) ?? null,
+      externalConsensus: normalizeExternalConsensus(data.externalConsensus),
       asnTraffic: (data.asnTraffic as CachedAsnTrafficInfo | null | undefined) ?? null,
       exposedServices:
         (data.exposedServices as CachedExposedServicesInfo | null | undefined) ?? null,

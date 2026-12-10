@@ -542,7 +542,7 @@ describe('scoring engine unit rules', () => {
   });
 
   it('keeps SCORING_RULES_TABLE / SCORING_CONSTANTS strictly aligned with live engine.ts deductions', () => {
-    expect(SCORING_MODEL_VERSION).toBe('v1.6');
+    expect(SCORING_MODEL_VERSION).toBe('v1.7');
     expect(SCORING_TIERS[0].description).toBe('未见黑名单与异常记录的高信誉接入网段。');
     expect(SCORING_TIERS[0].description).not.toContain('干净住宅家宽');
     expect(SCORING_TIERS.length).toBe(6);
@@ -1800,7 +1800,8 @@ describe('scoring engine unit rules', () => {
     });
     expect(coxSubleased.subleaseInfo?.status).toBe('subleased_org');
     expect(coxSubleased.ipType).toBe('isp_unverified');
-    expect(coxSubleased.ipTypeReasonCode).toBe('isp_unverified');
+    expect(coxSubleased.ipTypeReasonCode).toBe('curated_leasing_entity');
+    expect(coxSubleased.ipTypeLabel).toBe('运营商网络 · 疑似转租');
 
     // 4. T-Mobile (172.56.110.5) 无固定宽带 PTR/接入词，保持 mobile
     const tmobile = evaluateIpReport({

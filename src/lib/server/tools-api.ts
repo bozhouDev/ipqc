@@ -328,6 +328,7 @@ export async function handleToolRequest(
     refresh,
     offlineOnly,
     includeFeedbackToken: false,
+    callClass: 'tools_api',
     signal: request.signal,
   });
 
@@ -511,6 +512,7 @@ export async function handleToolRequest(
       nativeCheck: report.nativeCheck,
       neighbor: report.neighbor,
       flags: report.flags,
+      anonymousNetwork: report.anonymousNetwork ?? null,
       reportUrl,
       disclaimer: '纯净度分仅反映公开黑名单与网络信誉风险维度，不代表账号或业务放行保证。',
     };
