@@ -162,12 +162,19 @@ export function InspectionWorkbench({
   });
 
   const analyticsPage = resolveAnalyticsPage(pathname);
-  const firstPaintTrackedRef = useRef<string | null>(null);
-  const completedTrackedRef = useRef<string | null>(null);
+  // 若从会话级缓存直接秒开已完成结果，跳过重复上报 scan_first_paint / scan_completed
+  const initialCachedRunId =
+    state.phase === 'complete' && state.startedAt ? state.startedAt : null;
+  const firstPaintTrackedRef = useRef<string | null>(initialCachedRunId);
+  const completedTrackedRef = useRef<string | null>(initialCachedRunId);
   const errorTrackedRef = useRef<string | null>(null);
   const urlLookupTrackedRef = useRef<string | null>(null);
 
-  const [mounted, setMounted] = useState(false);
+  // SSR 与首次整页水合时会话缓存必为空（state.phase === 'idle'），故 mounted 必为 false 不破坏水合；
+  // 仅客户端站内切换命中已完成缓存时首帧即视为已挂载，避免 1 帧骨架闪烁。
+  const [mounted, setMounted] = useState(
+    () => typeof window !== 'undefined' && state.phase === 'complete' && Boolean(state.ipReport),
+  );
   const [searchOpen, setSearchOpen] = useState(Boolean(initialLookupIp));
   const [searchInput, setSearchInput] = useState(initialLookupIp ?? '');
   const [inputError, setInputError] = useState<string | null>(null);

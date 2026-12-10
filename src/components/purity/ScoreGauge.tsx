@@ -44,12 +44,29 @@ const SPARKS: ReadonlyArray<[number, number, number]> = [
   [40, -82, 120],
 ];
 
+/** 记录本次浏览器会话已揭晓完动画的检测标识，切回页面复用缓存时不再重播 1.5s 扫针动画 */
+const revealedGaugeRuns = new Set<string>();
+
+export function hasRevealedGaugeRun(runKey: string | null): boolean {
+  return Boolean(typeof window !== 'undefined' && runKey && revealedGaugeRuns.has(runKey));
+}
+
+function markGaugeRunRevealed(runKey: string): void {
+  if (typeof window === 'undefined') return;
+  revealedGaugeRuns.add(runKey);
+  if (revealedGaugeRuns.size > 50) {
+    const first = revealedGaugeRuns.values().next().value;
+    if (first) revealedGaugeRuns.delete(first);
+  }
+}
+
 export function ScoreGauge({ value, tierIndex, runKey, tierName, onSettled }: ScoreGaugeProps) {
   const reduced = usePrefersReducedMotion();
+  const alreadyRevealed = hasRevealedGaugeRun(runKey);
   const segRefs = useRef<Array<SVGPathElement | null>>([]);
   const needleRef = useRef<SVGCircleElement | null>(null);
   const numRef = useRef<HTMLElement | null>(null);
-  const [drawn, setDrawn] = useState(false);
+  const [drawn, setDrawn] = useState(alreadyRevealed);
   const labelId = useId();
 
   // 回调放进 ref，避免它的引用变化触发重扫
@@ -104,10 +121,12 @@ export function ScoreGauge({ value, tierIndex, runKey, tierName, onSettled }: Sc
       paint(value, tierIndex);
       shownRef.current = value;
       settledRunRef.current = runKey;
+      markGaugeRunRevealed(runKey);
       onSettledRef.current?.(runKey);
     };
 
-    if (reduced || (!isNewRun && from === value)) {
+    if (reduced || hasRevealedGaugeRun(runKey) || (!isNewRun && from === value)) {
+      setDrawn(true);
       finish();
       return;
     }

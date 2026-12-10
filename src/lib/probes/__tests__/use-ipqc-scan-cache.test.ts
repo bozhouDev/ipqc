@@ -1,0 +1,266 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FullScanState, IpReport } from '@/types/ipqc';
+import type { ScanOrchestrator, ScanOrchestratorOptions, ScanRunOptions } from '../orchestrator';
+
+const mockCreateScanOrchestrator = vi.fn();
+
+vi.mock('../orchestrator', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../orchestrator')>();
+  return {
+    ...actual,
+    createScanOrchestrator: (opts: ScanOrchestratorOptions = {}) =>
+      mockCreateScanOrchestrator(opts),
+  };
+});
+
+import {
+  clearScanSessionCacheForTest,
+  SCAN_SESSION_CACHE_TTL_MS,
+} from '../use-ipqc-scan';
+
+function makeFakeReport(ip: string): IpReport {
+  return {
+    ip,
+    version: 4,
+    isPrivate: false,
+    queriedAt: '2026-12-11T00:00:00.000Z',
+    cacheStatus: 'miss',
+    dataFreshness: {
+      offlineBuiltAt: '2026-12-10T00:00:00.000Z',
+      onlineFetchedAt: '2026-12-11T00:00:00.000Z',
+      onlineSource: 'test',
+      degraded: false,
+    },
+    score: {
+      value: 72,
+      grade: 'moderate',
+      label: '中性',
+      verdict: '中性',
+      insufficientEvidence: false,
+      evidenceCount: 8,
+      baseScore: 100,
+      appliedCap: null,
+      breakdown: [],
+    },
+    ipType: 'datacenter',
+    ipTypeLabel: '数据中心/机房',
+    ipTypeSource: 'test',
+    asn: { asn: 25820, org: 'IT7 Networks Inc', source: 'test' },
+    geo: {
+      primary: { source: 'test', countryCode: 'US', countryName: '美国' },
+      sources: [],
+      hasDiscrepancy: false,
+    },
+    nativeCheck: {
+      status: 'broadcast',
+      label: '广播 IP',
+      registeredCountry: 'CA',
+      locatedCountry: 'US',
+      note: 'test',
+      source: 'test',
+    },
+    neighbor: {
+      cidr24: '203.0.113.0/24',
+      flaggedCount: 0,
+      highConfidenceCount: 0,
+      ratio: 0,
+      level: 'clean',
+      summary: 'clean',
+      source: 'test',
+    },
+    flags: {
+      isTor: false,
+      isVpn: false,
+      isProxy: false,
+      isDatacenter: true,
+      isMobile: false,
+      isAbuser: false,
+      isBot: false,
+      isRelay: false,
+      isBogon: false,
+      ipsumHits: 0,
+      inBitwire: false,
+    },
+    signals: [],
+    latencyMs: 12,
+  };
+}
+
+function makeCompleteState(ip: string, mode: 'self' | 'lookup' = 'self'): FullScanState {
+  return {
+    mode,
+    targetIp: ip,
+    phase: 'complete',
+    progress: 100,
+    whoami: null,
+    ipReport: makeFakeReport(ip),
+    egress: null,
+    webrtc: null,
+    dns: null,
+    environment: null,
+    platforms: { claude: null, chatgpt: null, gemini: null },
+    suggestions: [],
+    headline: 'done',
+    historyDiff: null,
+    feedbackToken: null,
+    startedAt: '2026-12-11T00:00:00.000Z',
+    completedAt: '2026-12-11T00:00:01.000Z',
+    error: null,
+  };
+}
+
+describe('useIpqcScan browser session cache across tab switches', () => {
+  let startSelfScanCalls: Array<{ id: number; opts?: ScanRunOptions }> = [];
+  let lookupCalls: Array<{ id: number; ip: string; opts?: { refresh?: boolean } }> = [];
+  let abortCalls: number[] = [];
+  let createdCount = 0;
+
+  beforeEach(() => {
+    startSelfScanCalls = [];
+    lookupCalls = [];
+    abortCalls = [];
+    createdCount = 0;
+
+    // Provide minimal browser-like window + online listener support in node test env
+    const onlineListeners = new Set<() => void>();
+    vi.stubGlobal('window', {
+      addEventListener: (event: string, cb: () => void) => {
+        if (event === 'online') onlineListeners.add(cb);
+      },
+      removeEventListener: (event: string, cb: () => void) => {
+        if (event === 'online') onlineListeners.delete(cb);
+      },
+      __triggerOnline: () => {
+        for (const cb of onlineListeners) cb();
+      },
+    });
+
+    mockCreateScanOrchestrator.mockImplementation((opts: ScanOrchestratorOptions) => {
+      const id = ++createdCount;
+      let state: FullScanState = makeCompleteState('203.0.113.10');
+      state = { ...state, phase: 'idle', ipReport: null, targetIp: null };
+
+      const orch: ScanOrchestrator = {
+        getState: () => state,
+        startSelfScan: async (runOpts?: ScanRunOptions) => {
+          startSelfScanCalls.push({ id, opts: runOpts });
+          const next = makeCompleteState(
+            runOpts?.egressProfile === 'ai' ? '203.0.113.20' : '203.0.113.10',
+            'self',
+          );
+          state = next;
+          opts.onUpdate?.(next);
+          return next;
+        },
+        lookupIp: async (ip: string, runOpts?: { refresh?: boolean }) => {
+          lookupCalls.push({ id, ip, opts: runOpts });
+          const next = makeCompleteState(ip, 'lookup');
+          state = next;
+          opts.onUpdate?.(next);
+          return next;
+        },
+        rescan: async (runOpts?: ScanRunOptions) => orch.startSelfScan(runOpts),
+        updateCliLinkage: () => state,
+        clearPlatformStability: () => state,
+        abort: () => {
+          abortCalls.push(id);
+        },
+      };
+      return orch;
+    });
+
+    clearScanSessionCacheForTest();
+  });
+
+  afterEach(() => {
+    clearScanSessionCacheForTest();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('reuses completed home/ai scan results across home -> claude -> home and claude -> chatgpt switches without rescanning', async () => {
+    // Dynamically import React + react-dom/client-free minimal hook runner via renderToStaticMarkup?
+    // Better: test via the module's exported hook in a tiny React test harness using react-dom/server + useEffect simulation?
+    // Actually we can verify with React's own renderToStaticMarkup + direct hook controller or jsdom? Check available test utilities!
+    const {
+      __scanSessionCacheForTest,
+    } = await import('../use-ipqc-scan');
+
+    // Simulate home mount -> startSelfScan -> completes -> unmount
+    const homeEntry = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    expect(__scanSessionCacheForTest.isReusableComplete(homeEntry)).toBe(false);
+    await homeEntry.orchestrator.startSelfScan({ skipAi: true, egressProfile: 'home' });
+    expect(__scanSessionCacheForTest.isReusableComplete(homeEntry)).toBe(true);
+    expect(startSelfScanCalls).toHaveLength(1);
+
+    // Switch to /claude (ai profile) -> runs ai scan once
+    const aiEntry = __scanSessionCacheForTest.acquire('self:ai', 'self', null);
+    expect(__scanSessionCacheForTest.isReusableComplete(aiEntry)).toBe(false);
+    await aiEntry.orchestrator.startSelfScan({ skipAi: false, egressProfile: 'ai' });
+    expect(__scanSessionCacheForTest.isReusableComplete(aiEntry)).toBe(true);
+    expect(startSelfScanCalls).toHaveLength(2);
+
+    // Switch /claude -> /chatgpt (same self:ai profile) -> reused immediately, 0 extra scans
+    const aiReused = __scanSessionCacheForTest.acquire('self:ai', 'self', null);
+    expect(aiReused).toBe(aiEntry);
+    expect(__scanSessionCacheForTest.isReusableComplete(aiReused)).toBe(true);
+    expect(aiReused.state.ipReport?.ip).toBe('203.0.113.20');
+
+    // Switch back to / (纯净度, self:home) -> reused immediately, 0 extra scans
+    const homeReused = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    expect(homeReused).toBe(homeEntry);
+    expect(__scanSessionCacheForTest.isReusableComplete(homeReused)).toBe(true);
+    expect(homeReused.state.ipReport?.ip).toBe('203.0.113.10');
+    expect(startSelfScanCalls).toHaveLength(2);
+
+    // Explicit invalidation (e.g. user clicked 重新检测) clears all self:* caches
+    __scanSessionCacheForTest.invalidateSelf();
+    expect(__scanSessionCacheForTest.isReusableComplete(homeEntry)).toBe(false);
+    expect(__scanSessionCacheForTest.isReusableComplete(aiEntry)).toBe(false);
+  });
+
+  it('expires cached entries after TTL and invalidates self cache on browser online event', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-11T00:00:00.000Z'));
+
+    const { __scanSessionCacheForTest } = await import('../use-ipqc-scan');
+    const homeEntry = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    await homeEntry.orchestrator.startSelfScan({ skipAi: true, egressProfile: 'home' });
+    expect(__scanSessionCacheForTest.isReusableComplete(homeEntry)).toBe(true);
+
+    // Still valid before TTL
+    vi.advanceTimersByTime(SCAN_SESSION_CACHE_TTL_MS - 1_000);
+    expect(__scanSessionCacheForTest.isReusableComplete(homeEntry)).toBe(true);
+
+    // Expired at TTL
+    vi.advanceTimersByTime(2_000);
+    expect(__scanSessionCacheForTest.isReusableComplete(homeEntry)).toBe(false);
+
+    // Fresh scan then trigger browser online event -> invalidated
+    const freshEntry = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    await freshEntry.orchestrator.startSelfScan({ skipAi: true, egressProfile: 'home' });
+    expect(__scanSessionCacheForTest.isReusableComplete(freshEntry)).toBe(true);
+
+    (window as unknown as { __triggerOnline: () => void }).__triggerOnline();
+    expect(__scanSessionCacheForTest.isReusableComplete(freshEntry)).toBe(false);
+  });
+
+  it('keeps lookup cache isolated from self cache so returning from lookup restores self scan', async () => {
+    const { __scanSessionCacheForTest } = await import('../use-ipqc-scan');
+
+    const homeEntry = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    await homeEntry.orchestrator.startSelfScan({ skipAi: true, egressProfile: 'home' });
+
+    const lookupEntry = __scanSessionCacheForTest.acquire('lookup:198.51.100.7', 'lookup', '198.51.100.7');
+    await lookupEntry.orchestrator.lookupIp('198.51.100.7');
+    expect(__scanSessionCacheForTest.isReusableComplete(lookupEntry)).toBe(true);
+    expect(lookupCalls).toHaveLength(1);
+
+    // Self cache remains intact and reusable after lookup
+    const homeAgain = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    expect(homeAgain).toBe(homeEntry);
+    expect(__scanSessionCacheForTest.isReusableComplete(homeAgain)).toBe(true);
+    expect(homeAgain.state.ipReport?.ip).toBe('203.0.113.10');
+  });
+});

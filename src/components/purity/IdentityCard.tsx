@@ -14,7 +14,7 @@ import { GAUGE_TIERS, tierIndexOfGrade } from '@/lib/purity/gauge';
 import { FACT_LABELS, type PurityView, type ViewTone } from '@/lib/purity/view-model';
 import type { IpReport } from '@/types/ipqc';
 import { CountUp, ScrambleText, TypeLine } from './motion';
-import { ScoreGauge } from './ScoreGauge';
+import { hasRevealedGaugeRun, ScoreGauge } from './ScoreGauge';
 
 /** 语义色 → 类名 */
 export const TONE_CLASS: Record<ViewTone, string> = {
@@ -68,13 +68,19 @@ export function IdentityCard({
   onRetry,
   onSearch,
 }: IdentityCardProps) {
-  // 指针落定的那次检测；和当前 runKey 相同才算"已落定"
-  const [settledRun, setSettledRun] = useState<string | null>(null);
+  // 指针落定的那次检测；和当前 runKey 相同才算"已落定"（从缓存秒开已揭晓过的检测直接视为已落定）
+  const [settledRun, setSettledRun] = useState<string | null>(() =>
+    hasRevealedGaugeRun(runKey) ? runKey : null,
+  );
   const handleSettled = useCallback((key: string) => setSettledRun(key), []);
 
   const value = phase === 'ready' ? (report?.score.value ?? null) : null;
   const tier = phase === 'ready' ? tierIndexOfGrade(report?.score.grade) : null;
-  const settled = runKey !== null && settledRun === runKey && value !== null && tier !== null;
+  const settled =
+    runKey !== null &&
+    (settledRun === runKey || hasRevealedGaugeRun(runKey)) &&
+    value !== null &&
+    tier !== null;
   const tierMeta = tier !== null ? GAUGE_TIERS[tier] : null;
 
   // 仪表中间的小字

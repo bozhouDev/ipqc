@@ -105,9 +105,12 @@ export function ScrambleText({ text, duration = 480 }: { text: string; duration?
   return <>{shown}</>;
 }
 
+/** 记录本次浏览器会话已打字展示过的机读行，切回首页复用缓存时直接完整呈现 */
+const revealedTypedRuns = new Set<string>();
+
 /**
  * 机读行打字机：同一次检测（runKey 不变）第一次拿到文字时逐字打出；
- * 之后文字再变（比如切换打码）直接替换，不重复打字
+ * 之后文字再变（比如切换打码）或切回页面复用同一次检测时直接替换，不重复打字
  */
 export function TypeLine({
   text,
@@ -123,7 +126,9 @@ export function TypeLine({
   const reduced = usePrefersReducedMotion();
   const [shown, setShown] = useState<string | null>(text);
   const [typing, setTyping] = useState(false);
-  const typedRunRef = useRef<string | null>(null);
+  const typedRunRef = useRef<string | null>(
+    typeof window !== 'undefined' && runKey && revealedTypedRuns.has(runKey) ? runKey : null,
+  );
 
   useEffect(() => {
     if (!text) {
@@ -131,8 +136,11 @@ export function TypeLine({
       setTyping(false);
       return;
     }
+    const alreadyTypedInSession = Boolean(
+      typeof window !== 'undefined' && runKey && revealedTypedRuns.has(runKey),
+    );
     // 本次检测已经打过字：直接替换
-    if (reduced || typedRunRef.current === runKey) {
+    if (reduced || typedRunRef.current === runKey || alreadyTypedInSession) {
       typedRunRef.current = runKey;
       setShown(text);
       setTyping(false);
@@ -148,6 +156,13 @@ export function TypeLine({
       if (i >= text.length) {
         window.clearInterval(timer);
         setTyping(false);
+        if (typeof window !== 'undefined' && runKey) {
+          revealedTypedRuns.add(runKey);
+          if (revealedTypedRuns.size > 50) {
+            const first = revealedTypedRuns.values().next().value;
+            if (first) revealedTypedRuns.delete(first);
+          }
+        }
       }
     }, 16);
     return () => {
