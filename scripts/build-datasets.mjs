@@ -18,6 +18,13 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
+import {
+  AVASTEL_1D_WINDOW_DAYS,
+  decodeAvastel1dBinaryToMap,
+  encodeAvastel1dBinary,
+  mergeAvastel1dRollingWindow,
+  parseAvastel1dText,
+} from './own-library/avastel-1d-lib.mjs';
 
 const DATA_DIR =
   process.env.IPQC_DATA_DIR || path.join(process.cwd(), 'data');
@@ -90,6 +97,8 @@ const URLS = {
   bitwireInbound: 'https://raw.githubusercontent.com/bitwire-it/ipblocklist/main/inbound.txt',
   torExit: 'https://raw.githubusercontent.com/SecOps-Institute/Tor-IP-Addresses/master/tor-exit-nodes.lst',
   avastelBot: 'https://raw.githubusercontent.com/antoinevastel/avastel-bot-ips-lists/master/avastel-proxy-bot-ips-blocklist-5days.txt',
+  avastel1d: 'https://raw.githubusercontent.com/antoinevastel/avastel-bot-ips-lists/master/avastel-proxy-bot-ips-1day.txt',
+  avastel1dCommitsApi: 'https://api.github.com/repos/antoinevastel/avastel-bot-ips-lists/commits?path=avastel-proxy-bot-ips-1day.txt&per_page=1',
   spamhausDrop: 'https://www.spamhaus.org/drop/drop.txt',
   spamhausDropV6: 'https://www.spamhaus.org/drop/dropv6.txt',
   spamhausAsnDrop: 'https://www.spamhaus.org/drop/asndrop.json',
@@ -1768,6 +1777,181 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
   );
 }
 
+async function fetchAvastel1dCommitDateFallback() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(URLS.avastel1dCommitsApi, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'application/vnd.github+json',
+      },
+    });
+    if (!res.ok) return null;
+    const commits = await res.json();
+    const rawDate =
+      commits?.[0]?.commit?.committer?.date || commits?.[0]?.commit?.author?.date || null;
+    return typeof rawDate === 'string' && rawDate.length >= 10 ? rawDate.slice(0, 10) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 构建独立 avastel 1 天名单最近 7 天并集索引（avastel-1d.bin，magic='IPQA'）。
+ *
+ * 严格隔离规则（Plan B §2.2）：
+ * - 绝不写入 risk-v4.bin / drop-v4.bin，绝不复用 5 天名单的 BOT_PROXY 标志，不影响 /24 邻居污染或 ASN 污染密度。
+ * - `lastObserved` 严格按上游快照日期（YYYY-MM-DD）记录，重复下载同一份快照绝不续期。
+ * - 内部快照哈希状态文件保存在 `DATA_DIR` 外部（默认 `.cache/avastel-1d-state.json`），绝不混入公开发布目录。
+ */
+async function buildAvastel1dDataset(manifestSources) {
+  console.log('[6/6] 构建独立 avastel 1 天名单最近 7 天并集 (avastel-1d.bin，独立非计分字段)...');
+
+  const prevDir = process.env.IPQC_AVASTEL_PREV_DIR || DATA_DIR;
+  const stateFile =
+    process.env.IPQC_AVASTEL_STATE_FILE ||
+    path.join(process.cwd(), '.cache', 'avastel-1d-state.json');
+
+  let previousV4Map = new Map();
+  const prevBinPath = path.join(prevDir, 'avastel-1d.bin');
+  if (fs.existsSync(prevBinPath)) {
+    try {
+      previousV4Map = decodeAvastel1dBinaryToMap(fs.readFileSync(prevBinPath));
+    } catch (err) {
+      console.warn(`  [warn] 读取旧 avastel-1d.bin 失败（忽略旧快照）: ${err.message}`);
+    }
+  }
+
+  let previousV6Map = new Map();
+  const prevV6Path = path.join(prevDir, 'avastel-1d-v6.json');
+  if (fs.existsSync(prevV6Path)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(prevV6Path, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string') previousV6Map.set(k.toLowerCase(), v);
+        }
+      }
+    } catch (err) {
+      console.warn(`  [warn] 读取旧 avastel-1d-v6.json 失败（忽略旧快照）: ${err.message}`);
+    }
+  }
+
+  let previousSnapshotsMeta = {};
+  if (fs.existsSync(stateFile)) {
+    try {
+      const stateJson = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      if (stateJson && typeof stateJson.snapshots === 'object' && stateJson.snapshots) {
+        previousSnapshotsMeta = stateJson.snapshots;
+      }
+    } catch (err) {
+      console.warn(`  [warn] 读取 avastel 1d 状态文件失败: ${err.message}`);
+    }
+  }
+
+  let incoming = null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90000);
+    let text = '';
+    let lastModified = null;
+    try {
+      const res = await fetch(URLS.avastel1d, {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { 'User-Agent': USER_AGENT },
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} for ${URLS.avastel1d}`);
+      }
+      lastModified = res.headers.get('last-modified');
+      text = await res.text();
+    } finally {
+      clearTimeout(timer);
+    }
+
+    let parsed = parseAvastel1dText(text, { httpLastModified: lastModified });
+    if (!parsed.snapshotDate) {
+      const commitDate = await fetchAvastel1dCommitDateFallback();
+      parsed = parseAvastel1dText(text, {
+        httpLastModified: lastModified,
+        fallbackUpstreamDate: commitDate,
+      });
+    }
+    incoming = parsed;
+  } catch (err) {
+    console.warn('  [warn] avastel 1d 拉取失败（保留 7 天内未过期历史并集）:', err.message);
+  }
+
+  const merged = mergeAvastel1dRollingWindow({
+    previousV4Map,
+    previousV6Map,
+    previousSnapshotsMeta,
+    incoming,
+    windowDays: AVASTEL_1D_WINDOW_DAYS,
+  });
+
+  if (merged.incomingSkippedReason) {
+    console.warn(
+      `  [warn] avastel 1d 跳过入库（${merged.incomingSkippedReason}）：无法确认上游快照日期，拒绝用本机时间续期`
+    );
+  }
+
+  if (merged.v4Map.size > 0) {
+    fs.writeFileSync(
+      path.join(STAGING_DIR, 'avastel-1d.bin'),
+      encodeAvastel1dBinary(merged.v4Map)
+    );
+  }
+  if (merged.v6Map.size > 0) {
+    const v6Obj = Object.fromEntries(Array.from(merged.v6Map.entries()).sort());
+    fs.writeFileSync(
+      path.join(STAGING_DIR, 'avastel-1d-v6.json'),
+      JSON.stringify(v6Obj)
+    );
+  }
+
+  // 内部快照状态文件写到 DATA_DIR 外部，避免随公开发布包泄露
+  try {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify(
+        {
+          version: 1,
+          windowDays: AVASTEL_1D_WINDOW_DAYS,
+          updatedAt: new Date().toISOString(),
+          latestSnapshotDate: merged.latestSnapshotDate,
+          snapshots: merged.snapshotsMeta,
+        },
+        null,
+        2
+      )
+    );
+  } catch (err) {
+    console.warn(`  [warn] 写入 avastel 1d 内部状态文件失败: ${err.message}`);
+  }
+
+  const totalRecords = merged.v4Map.size + merged.v6Map.size;
+  if (totalRecords > 0) {
+    manifestSources['avastel-1d'] = {
+      records: totalRecords,
+      updatedAt: merged.latestSnapshotDate || undefined,
+      license: 'MIT',
+      url: 'https://github.com/antoinevastel/avastel-bot-ips-lists',
+    };
+  }
+
+  console.log(
+    `  ✓ avastel-1d 7天并集完成: v4=${merged.v4Map.size}, v6=${merged.v6Map.size}, latestSnapshot=${merged.latestSnapshotDate ?? 'none'}, duplicate=${merged.duplicateSnapshot}, pruned=${merged.prunedCount}`
+  );
+}
+
 /**
  * 覆盖目标目录前对暂存区数据集执行覆盖率与代表样本硬门槛自检。
  */
@@ -1917,6 +2101,15 @@ function verifyStagedDatasets(stagingDir, asnMeta) {
     throw new Error('质量门禁失败: 公共 DNS 2606:4700:4700::1111 误标 CLOUD_KIND_WARP');
   }
 
+  // 可选校验独立 avastel-1d.bin（IPQA 魔数与日期表）
+  const avastel1dPath = path.join(stagingDir, 'avastel-1d.bin');
+  if (fs.existsSync(avastel1dPath)) {
+    const a1dMap = decodeAvastel1dBinaryToMap(fs.readFileSync(avastel1dPath));
+    if (a1dMap.size === 0) {
+      throw new Error('质量门禁失败: avastel-1d.bin 存在但条目为空');
+    }
+  }
+
   console.log(
     `  ✓ 离线质量门禁通过: asnMeta=${totalMeta}, cat=${catCount} (${(catRatio * 100).toFixed(2)}%), r=${rCount} (${(rRatio * 100).toFixed(2)}%), tv=${tvCount}, ad=${adCount}`
   );
@@ -1950,6 +2143,7 @@ async function main() {
 
     const asnFlaggedCounts = await buildRiskDatasets(manifestSources, asnBundle);
     await buildCloudAndVpnDatasets(manifestSources, asnBundle, asnFlaggedCounts);
+    await buildAvastel1dDataset(manifestSources);
 
     // 写入所有有宣告 IPv4 的 ASN 全量去重总数 (tv) 与 RIR 分配日期 (ad)
     let totalV4Asns = 0;
