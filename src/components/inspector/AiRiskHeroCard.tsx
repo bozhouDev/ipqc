@@ -23,6 +23,7 @@ import {
   getToneColors,
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
+import { AI_REGION_SNAPSHOT_DATE } from '@/lib/probes/ai-platforms';
 import { AI_RISK_DISCLAIMER, AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
 import {
   PLATFORM_STATUS_LABELS,
@@ -475,12 +476,23 @@ export function AiRiskHeroCard({
 
                 {/* Explicit Ban-Risk Severity Subtitle (concise plain Chinese) */}
                 {isSettled && assessment && activeVisual ? (
-                  <p
-                    className="m-0 mt-2 text-[14px] leading-[1.55]"
-                    style={{ color: 'var(--ink-secondary)' }}
-                  >
-                    {activeVisual.severitySubtitle}
-                  </p>
+                  <>
+                    <p
+                      className="m-0 mt-2 text-[14px] leading-[1.55]"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      {activeVisual.severitySubtitle}
+                    </p>
+                    {/* Claude 页固定提示：分数只是网络层参考，避免被误读为平台判定 */}
+                    {platform === 'claude' ? (
+                      <p
+                        className="m-0 mt-1.5 text-[11.5px] leading-[1.5]"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        网络层参考分，不是 Anthropic 的风控判定
+                      </p>
+                    ) : null}
+                  </>
                 ) : isLoading ? (
                   <div className="mt-2 space-y-1.5">
                     <div className="skeleton-shimmer h-3.5 w-36 rounded" />
@@ -584,6 +596,22 @@ export function AiRiskHeroCard({
                   <div className="mt-0.5 text-[11.5px] opacity-95">
                     当前出口地区不在 {platformName} 支持列表内，网络层即会拒绝访问，综合评分已触发硬上限封顶
                     {assessment?.hardCapApplied ? `（≤ ${assessment.hardCapApplied.cap} 分）` : ''}。
+                    {/* Claude 的地区名单需标注依据与同步日期 */}
+                    {platform === 'claude' ? (
+                      <>
+                        {' '}
+                        依据{' '}
+                        <a
+                          href="https://www.anthropic.com/legal/supported-regions"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline underline-offset-2"
+                        >
+                          Anthropic Supported Regions Policy
+                        </a>{' '}
+                        · 同步于 {AI_REGION_SNAPSHOT_DATE}
+                      </>
+                    ) : null}
                   </div>
                 </div>
               </div>

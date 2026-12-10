@@ -8,6 +8,7 @@ import { PageShell } from '@/components/layout/PageShell';
 import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
+import { AI_REGION_SNAPSHOT_DATE } from '@/lib/probes/ai-platforms';
 import { DUAL_ISP_FAQ_ID } from '@/lib/ai-page/view-model';
 import { AI_RISK_PLATFORM_WEIGHTS } from '@/lib/scoring/ai-risk-rules';
 import { extractIpFromUserInput, isValidIpInput } from '@/components/ui/theme-tokens';
@@ -85,8 +86,8 @@ const CLAUDE_FAQS: FaqEntry[] = [
     a: '完整的 Claude IP 检测不能只看归属国。本页从 100 分起算，结合 Anthropic 平台特点评估地区合规、出口 IP 纯净度与家宽/机房类型、同 /24 邻居与 ASN 污染、4 个核心域名实测（claude.ai、api.anthropic.com、控制台等）、DNS/WebRTC/IPv6 泄露、时区语言自洽度、7 日出口稳定性以及网页与 Claude Code 终端出口一致性共 9 个维度，并映射为 5 档风控等级（从「环境自然 · 极低风控风险」到「极高受限风险」）。',
   },
   {
-    q: '为什么探测 api.anthropic.com 返回 401 属于正常到达认证层？',
-    a: '因为我们在浏览器端发送的是不带任何 API Key 的公开只读请求。当出口网络顺利抵达接口鉴权层时，服务会返回标准的 HTTP 401（缺少鉴权凭证），仅说明本次探测已到达鉴权层；若返回 403，则仅说明本次请求在边缘或策略层被拒绝，不能直接等同于整个 ASN 被永久封锁。',
+    q: '探测 api.anthropic.com 返回 401 或 403，分别说明什么？',
+    a: '我们在浏览器端发送的是不带任何 API Key 的公开只读请求。401 通常表示请求已到达鉴权层（缺少鉴权凭证）。403 可能是边缘或策略层拒绝，也可能是权限或请求本身的问题，要结合响应正文判断，不能单凭状态码下结论，更不能直接等同于整个 ASN 被封锁。',
   },
   {
     q: 'Claude 封号前，IP 与环境通常有哪些高危信号？',
@@ -101,9 +102,23 @@ const CLAUDE_FAQS: FaqEntry[] = [
     a: '在 IPQC 的公开规则里，首选语言和出口地区的常用语言不一致时扣 2 分，时区偏差扣 3 分，两者合并扣分上限严格封顶为 5 分，国内 STUN 直连分流仅作客观提示（0 扣分），口径说明见方法论页，不会将正常双语桌面环境打成高危。工具真正重扣分并触发硬上限的，是受限地区出口、公开黑名单、商业 VPN/Tor、高污染机房网段、海外 STUN 或 DNS 跨区泄露以及浏览器自动化/时钟矛盾等客观网络信号。',
   },
   {
+    q: '怎么看我的出口 IP 是原生家宽还是机房广播 IP？',
+    a: '在页面结果区与明细中，我们结合 ipverse、origin-asn、detect-radar 等离线数据集与经正向回验的 PTR 记录，区分能确认家庭接入的住宅宽带（并非所有运营商 ISP 段都是家宽）、未确认家宽的运营商网段、纯骨干网与机房（Hosting）属性，并通过五大 RIR delegated 登记文件对比登记国与地理定位国是否一致来识别跨区广播段。你也可以随时回到 IP 纯净度检测首页查看完整的六档纯净度账单。',
+  },
+  {
+    id: DUAL_ISP_FAQ_ID,
+    q: '常说的「双 ISP」是什么？怎么分辨「伪双 ISP」？',
+    a: '「双 ISP」是线路和代理圈的说法，一般指一个 IP 在查询库里两处都显示为宽带运营商：宣告这段地址的网络（ASN）是运营商，这段地址的登记归属也是运营商，而不是机房或云厂商。它说的是地址归属，不等于一定是家庭宽带，也不是任何平台公布过的标准；本站无法确认 Claude 或其他平台实际参考哪些数据，「双 ISP」本身不加分。本页只在证据都对得上时才写「双 ISP 已核实」：ASN 属于宽带运营商，这段地址在 RDAP 登记库里的直接登记机构就是这家运营商自己，并且没有机房反证（登记名或网段备注指向托管机构、经正反向解析回验的 PTR 指向机房、外部情报确认为机房）。「伪双 ISP」是 ASN 仍是运营商，但这一小段地址已经外租给托管机房：查询库里看着像运营商，实际是机房出口。本站按「运营商子段外租托管」规则计分，比普通机房段封顶更低，具体分值见方法论页。登记信息查不到或证据不足时，页面不写任何双 ISP 字样。',
+  },
+  {
+    q: 'Claude IP 检测拿了高分，就能保证一定不触发验证或封号吗？',
+    a: '不能。任何网络与浏览器层面的检测都只代表当前出口 IP 与环境本身的风险水平；账号注册邮箱信誉、手机号验证、绑卡发卡行地区、账单信息以及日常交互行为均在网页不可见范围内，高分不构成不封号保证。',
+  },
+  // 未证实传闻放在 FAQ 末尾，且不参与评分
+  {
     id: 'faq-claude-code-timezone',
-    q: '听说 Claude Code 会根据 Asia/Shanghai 时区做特殊处理，是怎么回事？',
-    a: `2026 年 7 月，有媒体转述用户的逆向分析，称 Claude Code 命令行曾根据系统时区（Asia/Shanghai、Asia/Urumqi）改动发给模型的内容。Anthropic 的 Claude Code 团队当时回应说，这是一项防止未授权转售和模型蒸馏的实验，并表示会移除。本站无法验证这些说法，也无法确认你所用版本的实际行为；截至 2026-12，Claude Code 官方更新日志里没有找到相关记载。报道涉及的是命令行工具，不是 claude.ai 网页。本页不会因为浏览器用的是大陆时区就扣分；浏览器时区和出口所在地时差超过 1 小时的，照常按公开规则扣 ${Math.abs(CLAUDE_WEIGHTS.timezoneMismatch.delta)} 分（和语言合计最多扣 ${CLAUDE_WEIGHTS.maxLocaleAlignmentPenalty} 分），口径见方法论页。`,
+    q: '【未经证实】听说 Claude Code 会根据 Asia/Shanghai 时区做特殊处理，是怎么回事？',
+    a: `未经证实、Anthropic 官方文档未记载、不参与本页评分。2026 年 7 月，有媒体转述用户的逆向分析，称 Claude Code 命令行曾根据系统时区（Asia/Shanghai、Asia/Urumqi）改动发给模型的内容。Anthropic 的 Claude Code 团队当时回应说，这是一项防止未授权转售和模型蒸馏的实验，并表示会移除。本站无法验证这些说法，也无法确认你所用版本的实际行为；截至 2026-12，Claude Code 官方更新日志里没有找到相关记载。报道涉及的是命令行工具，不是 claude.ai 网页。本页不会因为浏览器用的是大陆时区就扣分；浏览器时区和出口所在地时差超过 1 小时的，照常按公开规则扣 ${Math.abs(CLAUDE_WEIGHTS.timezoneMismatch.delta)} 分（和语言合计最多扣 ${CLAUDE_WEIGHTS.maxLocaleAlignmentPenalty} 分），口径见方法论页。`,
     sources: [
       {
         label: 'the-decoder 报道（2026-07-01）',
@@ -119,19 +134,6 @@ const CLAUDE_FAQS: FaqEntry[] = [
       },
     ],
     updatedAt: '2026-12',
-  },
-  {
-    q: '怎么看我的出口 IP 是原生家宽还是机房广播 IP？',
-    a: '在页面结果区与明细中，我们结合 ipverse、origin-asn、detect-radar 等离线数据集与经正向回验的 PTR 记录，区分能确认家庭接入的住宅宽带（并非所有运营商 ISP 段都是家宽）、未确认家宽的运营商网段、纯骨干网与机房（Hosting）属性，并通过五大 RIR delegated 登记文件对比登记国与地理定位国是否一致来识别跨区广播段。你也可以随时回到 IP 纯净度检测首页查看完整的六档纯净度账单。',
-  },
-  {
-    id: DUAL_ISP_FAQ_ID,
-    q: '常说的「双 ISP」是什么？怎么分辨「伪双 ISP」？',
-    a: '「双 ISP」是线路和代理圈的说法，一般指一个 IP 在查询库里两处都显示为宽带运营商：宣告这段地址的网络（ASN）是运营商，这段地址的登记归属也是运营商，而不是机房或云厂商。它说的是地址归属，不等于一定是家庭宽带，也不是任何平台公布过的标准；本站无法确认 Claude 或其他平台实际参考哪些数据，「双 ISP」本身不加分。本页只在证据都对得上时才写「双 ISP 已核实」：ASN 属于宽带运营商，这段地址在 RDAP 登记库里的直接登记机构就是这家运营商自己，并且没有机房反证（登记名或网段备注指向托管机构、经正反向解析回验的 PTR 指向机房、外部情报确认为机房）。「伪双 ISP」是 ASN 仍是运营商，但这一小段地址已经外租给托管机房：查询库里看着像运营商，实际是机房出口。本站按「运营商子段外租托管」规则计分，比普通机房段封顶更低，具体分值见方法论页。登记信息查不到或证据不足时，页面不写任何双 ISP 字样。',
-  },
-  {
-    q: 'Claude IP 检测拿了高分，就能保证一定不触发验证或封号吗？',
-    a: '不能。任何网络与浏览器层面的检测都只代表当前出口 IP 与环境本身的风险水平；账号注册邮箱信誉、手机号验证、绑卡发卡行地区、账单信息以及日常交互行为均在网页不可见范围内，高分不构成不封号保证。',
   },
 ];
 
@@ -225,6 +227,23 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
         <span aria-hidden="true">/</span>
         <span style={{ color: 'var(--ink-secondary)' }}>Claude IP 检测</span>
       </nav>
+
+      {/* 第三方声明 + 地区名单依据（日期取名单实际同步日 AI_REGION_SNAPSHOT_DATE） */}
+      <p
+        className="m-0 mt-3 text-[12px] leading-[1.6]"
+        style={{ color: 'var(--ink-muted)' }}
+      >
+        本页为第三方网络诊断工具，与 Anthropic 无关联。受限地区名单依据{' '}
+        <a
+          href="https://www.anthropic.com/legal/supported-regions"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline underline-offset-2"
+        >
+          Anthropic Supported Regions Policy
+        </a>{' '}
+        · 同步于 {AI_REGION_SNAPSHOT_DATE}
+      </p>
 
       <ClaudeWorkbench rejectedLookupIp={rejectedLookupIp} />
 
@@ -350,7 +369,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
               秒内即可把浏览器出口 IP 与终端出口 IP 并排比对，并实时重新参与上方 9
               维综合环境分计算；同时附带一条直接探测{' '}
               <code className="font-mono-qc">api.anthropic.com</code>{' '}
-              认证层的只读命令（返回 401 仅说明本次请求已到达鉴权层，403 仅说明本次请求在边缘或策略层被拒绝，不直接等同于整个 ASN 受限）。
+              认证层的只读命令（401 通常表示请求已到达鉴权层；403 可能是边缘或策略层拒绝，也可能是权限或请求本身的问题，需结合响应正文判断，不能单凭状态码下结论）。
             </p>
           </article>
 
