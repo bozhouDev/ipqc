@@ -304,6 +304,12 @@ export function getIpTypeTone(
   ipType: IpType,
   reasonCode?: IpTypeReasonCode | null,
 ): 'ok' | 'warn' | 'bad' | 'neutral' {
+  if (
+    reasonCode === 'curated_leasing_entity' ||
+    reasonCode === 'curated_isp_proxy_asn'
+  ) {
+    return 'warn';
+  }
   if (ipType === 'residential' || ipType === 'mobile') {
     return 'ok';
   }

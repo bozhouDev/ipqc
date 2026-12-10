@@ -51,6 +51,12 @@ export function resolveIpTypeLabel(
   if (reasonCode === 'backbone_transit') {
     return '骨干网';
   }
+  if (reasonCode === 'curated_leasing_entity') {
+    return '运营商网络 · 疑似转租';
+  }
+  if (reasonCode === 'curated_isp_proxy_asn') {
+    return 'ISP 代理段';
+  }
   return IP_TYPE_LABELS[ipType];
 }
 

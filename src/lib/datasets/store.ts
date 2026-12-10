@@ -121,7 +121,31 @@ export interface OfflineLookupResult {
     isBotProxy: boolean;
     inSpamhausDrop: boolean;
     inBlocklistDe?: boolean;
+    /** avastel 1 天名单独立提示（不复用 5 天名单 BOT_PROXY，不计分） */
+    avastel1d?: {
+      matched: boolean;
+      source: 'avastel_1d';
+      lastObserved: string;
+    } | null;
   };
+  /** 自有库派生查询结果（仅含允许公开的派生字段，严格遵守 3.0 隔离规则） */
+  ownLibrary?: {
+    vpnEntry?: {
+      matched: boolean;
+      provider: string | null;
+      observedAt: string;
+    } | null;
+    openProxy?: {
+      matched: boolean;
+      observedAt: string;
+      source: string;
+    } | null;
+    curatedIspProxyAsn?: {
+      matched: boolean;
+      entry: string;
+      source: string;
+    } | null;
+  } | null;
   neighbor24: {
     cidr24: string | null;
     flaggedCount: number;
