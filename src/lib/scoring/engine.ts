@@ -86,6 +86,7 @@ export interface ScoringInput {
   offline: OfflineLookupResult;
   online?: OnlineEnrichment | null;
   ptr?: PtrInfo | null;
+  neighborPtr?: NeighborPtrSummary | null;
   cacheStatus?: IpReport['cacheStatus'];
   degraded?: boolean;
   degradeReason?: string | null;
@@ -1937,22 +1938,21 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     degradeReason,
   };
 
-  const offlineOptional = offline as OfflineLookupResult & {
-    asnScale?: AsnScaleInfo;
-    bgpAdjacency?: BgpAdjacencyInfo;
-    neighborPtr?: NeighborPtrSummary;
-  };
-  const passthroughAsnScale =
-    offlineOptional.asnScale && typeof offlineOptional.asnScale === 'object'
-      ? offlineOptional.asnScale
+  const offlineNeighborPtr = (
+    offline as OfflineLookupResult & { neighborPtr?: NeighborPtrSummary }
+  ).neighborPtr;
+  const rawNeighborPtr = input.neighborPtr ?? offlineNeighborPtr;
+  const passthroughAsnScale: AsnScaleInfo | undefined =
+    offline.asnScale && typeof offline.asnScale === 'object'
+      ? offline.asnScale
       : undefined;
-  const passthroughBgpAdjacency =
-    offlineOptional.bgpAdjacency && typeof offlineOptional.bgpAdjacency === 'object'
-      ? offlineOptional.bgpAdjacency
+  const passthroughBgpAdjacency: BgpAdjacencyInfo | undefined =
+    offline.bgpAdjacency && typeof offline.bgpAdjacency === 'object'
+      ? offline.bgpAdjacency
       : undefined;
-  const passthroughNeighborPtr =
-    offlineOptional.neighborPtr && typeof offlineOptional.neighborPtr === 'object'
-      ? offlineOptional.neighborPtr
+  const passthroughNeighborPtr: NeighborPtrSummary | undefined =
+    rawNeighborPtr && typeof rawNeighborPtr === 'object'
+      ? rawNeighborPtr
       : undefined;
 
   return {

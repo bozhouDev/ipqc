@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DatasetSourceMeta } from '@/types/ipqc';
+import type {
+  AsnScaleInfo,
+  BgpAdjacencyInfo,
+  DatasetSourceMeta,
+} from '@/types/ipqc';
 import {
   type BgpAdjacencyIndex,
   CLOUD_KIND_CDN_EDGE,
@@ -87,27 +91,9 @@ export interface OfflineLookupResult {
     isTier1?: boolean;
   };
   /** 第一关 ASN 规模与骨干标识（仅作展示，不单独改类型或分数） */
-  asnScale?: {
-    ipv4Announced: number | null;
-    allocatedDate: string | null;
-    isTier1: boolean;
-  };
+  asnScale?: AsnScaleInfo;
   /** 批次 7：RouteViews BGP 观测邻接（仅作展示，不标商业上游、不改分） */
-  bgpAdjacency?: {
-    scope: 'prefix' | 'origin_asn';
-    neighbors: Array<{
-      asn: number;
-      name: string;
-      observedPaths: number;
-      tier1: boolean;
-    }>;
-    secondHop: Array<{
-      asn: number;
-      via: number;
-    }>;
-    collectors: string[];
-    snapshotDate: string;
-  };
+  bgpAdjacency?: BgpAdjacencyInfo;
   geo: {
     countryCode: string | null;
     region: string | null;
