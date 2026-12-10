@@ -17,6 +17,7 @@ import {
   evaluatePtrResidentialEvidence,
   matchesDnsLabelSuffix,
 } from '@/lib/datasets/ptr-ownership';
+import { resetHeavyGuardForTest } from '@/lib/server/heavy-guard';
 import { queryIpReport } from '@/lib/server/ip-service';
 import { resetDnsblBackoffState } from '@/lib/server/online-sources';
 import { lookupPtrWithCache, queryPtrViaDoh } from '@/lib/server/ptr';
@@ -636,6 +637,490 @@ describe('Cloudflare DoH PTR/FCrDNS resolver & full-IP cache', () => {
       await storage.deleteIpRiskCache(riskKey);
       await storage.deletePtrCache(ptrKey);
       resetDnsblBackoffState();
+    }
+  });
+
+  it('completes two-hop FCrDNS (~1.3s real-world RTT: 650ms PTR + 650ms A) under default lookupPtrWithCache and queryIpReport budgets', async () => {
+    resetDnsblBackoffState();
+    resetHeavyGuardForTest();
+    const tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ipqc-ptr-slow-'));
+    const prevCacheDir = process.env.IPQC_CACHE_DIR;
+    const prevStorage = (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage;
+    process.env.IPQC_CACHE_DIR = tmpCacheDir;
+    (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage = undefined;
+
+    try {
+      const slowFetch = vi.fn<typeof fetch>(async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('ipwho.is')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              country_code: 'US',
+              country: 'United States',
+              connection: { asn: 7922, org: 'Comcast Cable' },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('type=12')) {
+          await new Promise((r) => setTimeout(r, 650));
+          return new Response(
+            JSON.stringify({
+              Status: 0,
+              Answer: [
+                { type: 12, TTL: 3600, data: 'c-73-158-20-5.hsd1.ca.comcast.net.' },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('type=1') && url.includes('c-73-158-20-5.hsd1.ca.comcast.net')) {
+          await new Promise((r) => setTimeout(r, 650));
+          return new Response(
+            JSON.stringify({
+              Status: 0,
+              Answer: [{ type: 1, TTL: 3600, data: '73.158.20.5' }],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ Status: 3 }), { status: 200 });
+      });
+      vi.stubGlobal('fetch', slowFetch);
+
+      // 1. lookupPtrWithCache 默认预算（2400ms）下 1.3s 双跳成功
+      const isoStorage = new StorageService();
+      const parsed = parseIp('73.158.20.5')!;
+      const ptrRes = await lookupPtrWithCache(parsed, {
+        storage: isoStorage,
+        fetchImpl: slowFetch,
+        asn: 7922,
+      });
+      expect(ptrRes.ptr.status).toBe('found');
+      expect(ptrRes.ptr.hostname).toBe('c-73-158-20-5.hsd1.ca.comcast.net');
+      expect(ptrRes.ptr.forwardConfirmed).toBe(true);
+      const cachedRec = await isoStorage.getPtrCache(getPtrCacheKey(parsed));
+      expect(cachedRec?.forwardConfirmed).toBe(true);
+      expect(cachedRec?.forwardStatus).toBe('confirmed');
+
+      // 2. queryIpReport 默认与 cli-text (onlineTimeoutMs: 1200) 场景下 1.3s 双跳均成功
+      const reportDefault = await queryIpReport('73.158.20.5', { refresh: true });
+      expect(reportDefault).not.toBeNull();
+      expect(reportDefault?.ptr?.status).toBe('found');
+      expect(reportDefault?.ptr?.forwardConfirmed).toBe(true);
+      expect(reportDefault?.ptr?.ownershipVerified).toBe(true);
+
+      const reportCli = await queryIpReport('73.158.20.5', {
+        refresh: true,
+        onlineTimeoutMs: 1200,
+      });
+      expect(reportCli?.ptr?.status).toBe('found');
+      expect(reportCli?.ptr?.forwardConfirmed).toBe(true);
+    } finally {
+      (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage = prevStorage;
+      if (prevCacheDir === undefined) delete process.env.IPQC_CACHE_DIR;
+      else process.env.IPQC_CACHE_DIR = prevCacheDir;
+      fs.rmSync(tmpCacheDir, { recursive: true, force: true });
+      resetDnsblBackoffState();
+      resetHeavyGuardForTest();
+    }
+  }, 10_000);
+
+  it('guarantees forward lookup budget when first-hop PTR is slow (~1300ms + 650ms)', async () => {
+    const isoStorage = new StorageService();
+    const parsed = parseIp('5.9.1.1')!;
+    const key = getPtrCacheKey(parsed);
+    await isoStorage.deletePtrCache(key);
+
+    const slowHop1Fetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('type=12')) {
+        await new Promise((r) => setTimeout(r, 1300));
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: [
+              { type: 12, TTL: 3600, data: 'static.1.1.9.5.clients.your-server.de.' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('type=1') && url.includes('your-server.de')) {
+        await new Promise((r) => setTimeout(r, 650));
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: [{ type: 1, TTL: 3600, data: '5.9.1.1' }],
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const res = await lookupPtrWithCache(parsed, {
+      storage: isoStorage,
+      fetchImpl: slowHop1Fetch,
+    });
+    expect(res.ptr.status).toBe('found');
+    expect(res.ptr.hostname).toBe('static.1.1.9.5.clients.your-server.de');
+    expect(res.ptr.forwardConfirmed).toBe(true);
+    expect((await isoStorage.getPtrCache(key))?.forwardStatus).toBe('confirmed');
+  }, 10_000);
+
+  it('never caches forward DoH failures (timeout/null/SERVFAIL/REFUSED/low remainingMs) and recovers on retry', async () => {
+    const isoStorage = new StorageService();
+    const parsed = parseIp('129.250.35.250')!;
+    const ptrKey = getPtrCacheKey(parsed);
+    await isoStorage.deletePtrCache(ptrKey);
+
+    // 1. 第 2 跳 A 超时 -> forwardConfirmed=false, forwardStatus='error', 不写入 ptrCache；重试成功即恢复
+    let attempt = 0;
+    const timeoutThenRecoverFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('type=12')) {
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: [{ type: 12, TTL: 3600, data: 'x.ns.gin.ntt.net.' }],
+          }),
+          { status: 200 },
+        );
+      }
+      attempt += 1;
+      if (attempt === 1) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 2000);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          Status: 0,
+          Answer: [{ type: 1, TTL: 3600, data: '129.250.35.250' }],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const firstTimeout = await lookupPtrWithCache(parsed, {
+      storage: isoStorage,
+      timeoutMs: 120,
+      fetchImpl: timeoutThenRecoverFetch,
+    });
+    expect(firstTimeout.ptr.status).toBe('found');
+    expect(firstTimeout.ptr.hostname).toBe('x.ns.gin.ntt.net');
+    expect(firstTimeout.ptr.forwardConfirmed).toBe(false);
+    expect(firstTimeout.cacheHit).toBe(false);
+    expect(await isoStorage.getPtrCache(ptrKey)).toBeNull();
+
+    const recovered = await lookupPtrWithCache(parsed, {
+      storage: isoStorage,
+      fetchImpl: timeoutThenRecoverFetch,
+    });
+    expect(recovered.ptr.status).toBe('found');
+    expect(recovered.ptr.forwardConfirmed).toBe(true);
+    expect(recovered.cacheHit).toBe(false);
+    expect((await isoStorage.getPtrCache(ptrKey))?.forwardStatus).toBe('confirmed');
+
+    // 2. 第 2 跳返回 SERVFAIL(2) / REFUSED(5) / HTTP 500 -> forwardStatus='error', ttlSec=0, 不写入 ptrCache
+    for (const badReply of [
+      () => new Response(JSON.stringify({ Status: 2 }), { status: 200 }),
+      () => new Response(JSON.stringify({ Status: 5 }), { status: 200 }),
+      () => new Response('upstream error', { status: 500 }),
+    ]) {
+      await isoStorage.deletePtrCache(ptrKey);
+      const badFetch: typeof fetch = async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('type=12')) {
+          return new Response(
+            JSON.stringify({
+              Status: 0,
+              Answer: [{ type: 12, TTL: 3600, data: 'x.ns.gin.ntt.net.' }],
+            }),
+            { status: 200 },
+          );
+        }
+        return badReply();
+      };
+      const direct = await queryPtrViaDoh(parsed, { fetchImpl: badFetch });
+      expect(direct.status).toBe('found');
+      expect(direct.forwardConfirmed).toBe(false);
+      expect(direct.forwardStatus).toBe('error');
+      expect(direct.ttlSec).toBe(0);
+
+      const cachedAttempt = await lookupPtrWithCache(parsed, {
+        storage: isoStorage,
+        fetchImpl: badFetch,
+      });
+      expect(cachedAttempt.ptr.forwardConfirmed).toBe(false);
+      expect(await isoStorage.getPtrCache(ptrKey)).toBeNull();
+    }
+
+    // 3. 紧缩预算下第一步耗尽导致 remainingMs <= 20 未发正向请求 -> forwardStatus='error' 且不写缓存
+    await isoStorage.deletePtrCache(ptrKey);
+    let fwdCalled = 0;
+    const lowBudgetFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('type=12')) {
+        await new Promise((r) => setTimeout(r, 70));
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: [{ type: 12, TTL: 3600, data: 'x.ns.gin.ntt.net.' }],
+          }),
+          { status: 200 },
+        );
+      }
+      fwdCalled += 1;
+      return new Response(JSON.stringify({ Status: 0 }), { status: 200 });
+    };
+    const lowBudgetRes = await queryPtrViaDoh(parsed, {
+      timeoutMs: 80,
+      fetchImpl: lowBudgetFetch,
+    });
+    expect(fwdCalled).toBe(0);
+    expect(lowBudgetRes.status).toBe('found');
+    expect(lowBudgetRes.forwardConfirmed).toBe(false);
+    expect(lowBudgetRes.forwardStatus).toBe('error');
+    expect(lowBudgetRes.ttlSec).toBe(0);
+  });
+
+  it('caches authoritative forward mismatches (NXDOMAIN Status=3 or wrong A record) with forwardStatus=mismatch', async () => {
+    const isoStorage = new StorageService();
+
+    // 1. 正向 A 返回 NXDOMAIN (Status=3) -> 权威失配，写入缓存
+    const nxIp = parseIp('45.76.1.2')!;
+    const nxKey = getPtrCacheKey(nxIp);
+    await isoStorage.deletePtrCache(nxKey);
+    let nxFetchCount = 0;
+    const nxForwardFetch: typeof fetch = async (input) => {
+      nxFetchCount += 1;
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('type=12')) {
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: [{ type: 12, TTL: 1800, data: 'ghost.example.net.' }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ Status: 3 }), { status: 200 });
+    };
+
+    const nxFirst = await lookupPtrWithCache(nxIp, {
+      storage: isoStorage,
+      fetchImpl: nxForwardFetch,
+    });
+    expect(nxFirst.ptr.status).toBe('found');
+    expect(nxFirst.ptr.forwardConfirmed).toBe(false);
+    expect(nxFirst.cacheHit).toBe(false);
+    expect(nxFetchCount).toBe(2);
+
+    const nxRecord = await isoStorage.getPtrCache(nxKey);
+    expect(nxRecord?.forwardConfirmed).toBe(false);
+    expect(nxRecord?.forwardStatus).toBe('mismatch');
+
+    const nxSecond = await lookupPtrWithCache(nxIp, {
+      storage: isoStorage,
+      fetchImpl: nxForwardFetch,
+    });
+    expect(nxSecond.cacheHit).toBe(true);
+    expect(nxSecond.ptr.forwardConfirmed).toBe(false);
+    expect(nxFetchCount).toBe(2);
+
+    // 2. 正向 A 返回 Status=0 但指向无关 IP -> 权威失配，写入缓存
+    const mismatchIp = parseIp('45.76.1.3')!;
+    const mismatchKey = getPtrCacheKey(mismatchIp);
+    await isoStorage.deletePtrCache(mismatchKey);
+    let mmFetchCount = 0;
+    const mismatchFetch: typeof fetch = async (input) => {
+      mmFetchCount += 1;
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('type=12')) {
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: [{ type: 12, TTL: 1800, data: 'spoof.example.net.' }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          Status: 0,
+          Answer: [{ type: 1, TTL: 1800, data: '198.51.100.99' }],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const mmFirst = await lookupPtrWithCache(mismatchIp, {
+      storage: isoStorage,
+      fetchImpl: mismatchFetch,
+    });
+    expect(mmFirst.ptr.forwardConfirmed).toBe(false);
+    expect((await isoStorage.getPtrCache(mismatchKey))?.forwardStatus).toBe('mismatch');
+
+    const mmSecond = await lookupPtrWithCache(mismatchIp, {
+      storage: isoStorage,
+      fetchImpl: mismatchFetch,
+    });
+    expect(mmSecond.cacheHit).toBe(true);
+    expect(mmSecond.ptr.forwardConfirmed).toBe(false);
+    expect(mmFetchCount).toBe(2);
+  });
+
+  it('evicts legacy unverified ptrCache records (found + forwardConfirmed=false without forwardStatus) and re-verifies', async () => {
+    resetDnsblBackoffState();
+    resetHeavyGuardForTest();
+    const tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ipqc-ptr-legacy-'));
+    const prevCacheDir = process.env.IPQC_CACHE_DIR;
+    const prevStorage = (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage;
+    process.env.IPQC_CACHE_DIR = tmpCacheDir;
+    (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage = undefined;
+
+    try {
+      // 1. 磁盘 JSON 中存在旧版被超时污染记录（无 forwardStatus）与带 forwardStatus='mismatch' 的权威失配记录
+      fs.writeFileSync(
+        path.join(tmpCacheDir, 'ipqc-store.json'),
+        JSON.stringify({
+          networkCache: {},
+          riskCache: {},
+          ptrCache: {
+            'ptr4:73.158.20.5': {
+              value: {
+                status: 'found',
+                hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+                forwardConfirmed: false,
+                queriedAt: '2026-12-10T00:00:00.000Z',
+                ttlSec: 3600,
+              },
+              expiresAt: Date.now() + 3600_000,
+            },
+            'ptr4:45.76.1.4': {
+              value: {
+                status: 'found',
+                hostname: 'spoof.example.net',
+                forwardConfirmed: false,
+                forwardStatus: 'mismatch',
+                queriedAt: '2026-12-10T00:00:00.000Z',
+                ttlSec: 3600,
+              },
+              expiresAt: Date.now() + 3600_000,
+            },
+          },
+          feedback: [],
+        }),
+      );
+
+      const loadedStorage = getStorage();
+      expect(await loadedStorage.getPtrCache('ptr4:73.158.20.5')).toBeNull();
+      expect((await loadedStorage.getPtrCache('ptr4:45.76.1.4'))?.forwardStatus).toBe(
+        'mismatch',
+      );
+
+      // 2. 即使内存 Map 被写入旧版无状态记录，getPtrCache / lookupPtrWithCache / queryIpReport 也会淘汰并重查
+      const legacyPolluted = {
+        status: 'found',
+        hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+        forwardConfirmed: false,
+        queriedAt: '2026-12-10T00:00:00.000Z',
+        ttlSec: 3600,
+      } as PtrCacheRecord;
+      (
+        loadedStorage as unknown as {
+          ptrMem: Map<string, { value: PtrCacheRecord; expiresAt: number }>;
+        }
+      ).ptrMem.set('ptr4:73.158.20.5', {
+        value: legacyPolluted,
+        expiresAt: Date.now() + 3600_000,
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.includes('ipwho.is')) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                country_code: 'US',
+                country: 'United States',
+                connection: { asn: 7922, org: 'Comcast Cable' },
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('type=12')) {
+            return new Response(
+              JSON.stringify({
+                Status: 0,
+                Answer: [
+                  { type: 12, TTL: 3600, data: 'c-73-158-20-5.hsd1.ca.comcast.net.' },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('type=1') && url.includes('comcast.net')) {
+            return new Response(
+              JSON.stringify({
+                Status: 0,
+                Answer: [{ type: 1, TTL: 3600, data: '73.158.20.5' }],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ Status: 3 }), { status: 200 });
+        }),
+      );
+
+      const report = await queryIpReport('73.158.20.5');
+      expect(report?.ptr?.status).toBe('found');
+      expect(report?.ptr?.forwardConfirmed).toBe(true);
+      expect(report?.ptr?.ownershipVerified).toBe(true);
+      const updatedCache = await loadedStorage.getPtrCache('ptr4:73.158.20.5');
+      expect(updatedCache?.forwardConfirmed).toBe(true);
+      expect(updatedCache?.forwardStatus).toBe('confirmed');
+
+      // 3. 若自定义 storage 实现直接返回旧版无状态记录，lookupPtrWithCache 也必须淘汰并重查
+      let deletedLegacy = false;
+      let writtenRecord: PtrCacheRecord | null = null;
+      const customStorage = {
+        getPtrCache: vi.fn(async () => legacyPolluted),
+        deletePtrCache: vi.fn(async () => {
+          deletedLegacy = true;
+        }),
+        setPtrCache: vi.fn(async (_k: string, v: PtrCacheRecord) => {
+          writtenRecord = v;
+        }),
+      } as unknown as StorageService;
+      const customRes = await lookupPtrWithCache(parseIp('73.158.20.5')!, {
+        storage: customStorage,
+        asn: 7922,
+      });
+      expect(deletedLegacy).toBe(true);
+      expect(customRes.cacheHit).toBe(false);
+      expect(customRes.ptr.forwardConfirmed).toBe(true);
+      expect((writtenRecord as PtrCacheRecord | null)?.forwardStatus).toBe('confirmed');
+    } finally {
+      (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage = prevStorage;
+      if (prevCacheDir === undefined) delete process.env.IPQC_CACHE_DIR;
+      else process.env.IPQC_CACHE_DIR = prevCacheDir;
+      fs.rmSync(tmpCacheDir, { recursive: true, force: true });
+      resetDnsblBackoffState();
+      resetHeavyGuardForTest();
     }
   });
 });

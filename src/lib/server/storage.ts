@@ -70,6 +70,7 @@ export interface PtrCacheRecord {
   status: PtrStatus;
   hostname: string | null;
   forwardConfirmed: boolean;
+  forwardStatus?: 'confirmed' | 'mismatch';
   queriedAt: string;
   ttlSec: number;
 }
@@ -223,11 +224,30 @@ function isValidPtrCacheRecord(rec: unknown): rec is PtrCacheRecord {
   if (typeof r.queriedAt !== 'string' || !r.queriedAt.trim()) return false;
   if (Number.isNaN(Date.parse(r.queriedAt))) return false;
   if (typeof r.forwardConfirmed !== 'boolean') return false;
+  if (
+    r.forwardStatus !== undefined &&
+    r.forwardStatus !== 'confirmed' &&
+    r.forwardStatus !== 'mismatch'
+  ) {
+    return false;
+  }
   if (typeof r.ttlSec !== 'number' || !Number.isFinite(r.ttlSec) || r.ttlSec <= 0) {
     return false;
   }
-  if (r.status === 'found' && (typeof r.hostname !== 'string' || !r.hostname.trim())) {
-    return false;
+  if (r.status === 'found') {
+    if (typeof r.hostname !== 'string' || !r.hostname.trim()) {
+      return false;
+    }
+    // 兼容清理旧版无状态缓存：found + forwardConfirmed=false 且无权威 forwardStatus 视为疑似超时污染记录，不采信并重查
+    if (!r.forwardConfirmed && !r.forwardStatus) {
+      return false;
+    }
+    if (!r.forwardConfirmed && r.forwardStatus !== 'mismatch') {
+      return false;
+    }
+    if (r.forwardConfirmed && r.forwardStatus === 'mismatch') {
+      return false;
+    }
   }
   return true;
 }

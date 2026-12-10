@@ -15,7 +15,11 @@ import {
   DNSBL_PARSER_VERSION,
   fetchCompliantOnlineSignals,
 } from '@/lib/server/online-sources';
-import { enrichPtrMetadata, lookupPtrWithCache } from '@/lib/server/ptr';
+import {
+  enrichPtrMetadata,
+  isLegacyUnverifiedPtrCacheRecord,
+  lookupPtrWithCache,
+} from '@/lib/server/ptr';
 import { signFeedbackToken } from '@/lib/server/security';
 import {
   getStorage,
@@ -357,7 +361,7 @@ export async function queryIpReport(
     ]);
     cachedNet = netRes;
     cachedRisk = riskRes;
-    if (ptrCacheRec) {
+    if (ptrCacheRec && !isLegacyUnverifiedPtrCacheRecord(ptrCacheRec)) {
       cachedPtrHit = {
         status: ptrCacheRec.status,
         hostname: ptrCacheRec.hostname,
@@ -406,9 +410,20 @@ export async function queryIpReport(
     online = mergeCachedRecords(cachedNet, usableRisk);
     cacheStatus = options.refresh ? 'bypass' : 'hit';
   } else {
-    const baseOnlineTimeoutMs = options.onlineTimeoutMs ?? 1200;
-    const ptrTimeoutMs = Math.min(baseOnlineTimeoutMs, 900);
-    const guardTimeoutMs = Math.max(baseOnlineTimeoutMs + 350, 400);
+    const baseOnlineTimeoutMs =
+      typeof options.onlineTimeoutMs === 'number' &&
+      Number.isFinite(options.onlineTimeoutMs)
+        ? Math.max(1, options.onlineTimeoutMs)
+        : 1200;
+    // 实网 Cloudflare DoH 串行双跳（PTR + A/AAAA）约 1.3s：常规请求放宽到至少 2400ms，仅显式极小超时 (<500ms) 保留紧缩保护
+    const ptrTimeoutMs =
+      baseOnlineTimeoutMs >= 500
+        ? Math.max(baseOnlineTimeoutMs * 2, 2400)
+        : baseOnlineTimeoutMs;
+    const guardTimeoutMs =
+      baseOnlineTimeoutMs >= 500
+        ? Math.max(baseOnlineTimeoutMs + 500, ptrTimeoutMs + 400)
+        : Math.max(baseOnlineTimeoutMs + 350, 400);
 
     const guardRes = await runWithHeavyGuard(
       {
