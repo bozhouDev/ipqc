@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as getBlacklist } from '@/app/api/tools/v1/blacklist/route';
 import { GET as getPurity } from '@/app/api/tools/v1/purity/route';
 import { GET as getResidential } from '@/app/api/tools/v1/residential/route';
 import {
   getIpRiskCacheKey,
-  getNetworkCacheKey,
   getPtrCacheKey,
   parseIp,
 } from '@/lib/datasets/ip-utils';
@@ -26,6 +28,25 @@ import type {
 } from '@/types/ipqc';
 
 describe('/api/tools/v1/* endpoints, rate limits & tool_call telemetry', () => {
+  let tmpCacheDir = '';
+  let prevCacheDir: string | undefined;
+
+  beforeAll(() => {
+    tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ipqc-tools-v1-cache-'));
+    prevCacheDir = process.env.IPQC_CACHE_DIR;
+    process.env.IPQC_CACHE_DIR = tmpCacheDir;
+    (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage = undefined;
+  });
+
+  afterAll(() => {
+    (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage = undefined;
+    if (prevCacheDir === undefined) delete process.env.IPQC_CACHE_DIR;
+    else process.env.IPQC_CACHE_DIR = prevCacheDir;
+    if (tmpCacheDir) {
+      fs.rmSync(tmpCacheDir, { recursive: true, force: true });
+    }
+  });
+
   beforeEach(() => {
     clearRateLimitBuckets();
     resetHeavyGuardForTest();
@@ -141,7 +162,6 @@ describe('/api/tools/v1/* endpoints, rate limits & tool_call telemetry', () => {
     await storage.deleteIpRiskCache(getIpRiskCacheKey(parsed));
     await storage.deletePtrCache(getPtrCacheKey(parsed));
     await storage.deleteNeighborPtrCache(`nbptr4:${parsed.cidr24}`);
-    void getNetworkCacheKey(parsed);
   });
 
   it('serves /api/tools/v1/purity and /api/tools/v1/blacklist with grouped 9-zone DNSBL & offline flags', async () => {

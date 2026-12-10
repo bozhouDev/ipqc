@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as getCliText } from '@/app/api/cli-text/route';
 import { GET as getIpByParam } from '@/app/api/ip/[ip]/route';
 import { GET as getNeighborPtr } from '@/app/api/ip/neighbors/route';
@@ -6,7 +9,6 @@ import { GET as getIp } from '@/app/api/ip/route';
 import { GET as getWhoami } from '@/app/api/whoami/route';
 import {
   getIpRiskCacheKey,
-  getNetworkCacheKey,
   getPtrCacheKey,
   parseIp,
 } from '@/lib/datasets/ip-utils';
@@ -24,6 +26,25 @@ import { clearRateLimitBuckets } from '@/lib/server/security';
 import { getStorage } from '@/lib/server/storage';
 
 describe('heavy-guard semaphore, in-flight coalescing, timeout fallback & shared rate limits', () => {
+  let tmpCacheDir = '';
+  let prevCacheDir: string | undefined;
+
+  beforeAll(() => {
+    tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ipqc-heavy-guard-cache-'));
+    prevCacheDir = process.env.IPQC_CACHE_DIR;
+    process.env.IPQC_CACHE_DIR = tmpCacheDir;
+    (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage = undefined;
+  });
+
+  afterAll(() => {
+    (globalThis as { __ipqcStorage?: unknown }).__ipqcStorage = undefined;
+    if (prevCacheDir === undefined) delete process.env.IPQC_CACHE_DIR;
+    else process.env.IPQC_CACHE_DIR = prevCacheDir;
+    if (tmpCacheDir) {
+      fs.rmSync(tmpCacheDir, { recursive: true, force: true });
+    }
+  });
+
   beforeEach(() => {
     clearRateLimitBuckets();
     resetHeavyGuardForTest();
@@ -212,7 +233,6 @@ describe('heavy-guard semaphore, in-flight coalescing, timeout fallback & shared
     await storage.deleteIpRiskCache(getIpRiskCacheKey(p2));
     await storage.deletePtrCache(getPtrCacheKey(p1));
     await storage.deletePtrCache(getPtrCacheKey(p2));
-    void getNetworkCacheKey(p1);
   });
 
   it('shares rate limits across /api/ip, /api/ip/[ip], /api/ip/neighbors, /api/cli-text & refresh=1 while keeping /api/whoami lightweight', async () => {
