@@ -22,10 +22,10 @@ export async function generateMetadata({
   const extracted = rawIp ? extractIpFromUserInput(rawIp)?.ip : null;
 
   if (extracted || (rawIp && rawIp.trim())) {
-    const cleanIp = extracted || rawIp!.trim();
     return {
-      title: `Gemini IP 检测 · ${cleanIp}`,
-      description: `查看 ${cleanIp} 在 Google Gemini App / API 双轨地区名单、广播段与 9 维综合环境风控层面的诊断结果。`,
+      title: 'Gemini IP 检测 - Google 双轨地区与 IPv6 风险排查',
+      description:
+        '在线 Gemini IP 检测与双轨地区排查（仅支持本机出口实测）：核对 Gemini 网页 App 与 API 可用地区名单，排查 IPv6 双栈分流、跨区广播段滞后、多库位置分歧与终端出口一致性。',
       robots: { index: false, follow: true },
       alternates: { canonical: '/gemini' },
     };
@@ -164,7 +164,9 @@ const GEMINI_JSON_LD: Record<string, unknown> = {
 export default async function GeminiPage({ searchParams }: GeminiPageProps) {
   const params = await searchParams;
   const rawIp = Array.isArray(params.ip) ? params.ip[0] : params.ip;
-  const lookupIp = rawIp ? (extractIpFromUserInput(rawIp)?.ip ?? null) : null;
+  const rejectedLookupIp = rawIp?.trim()
+    ? (extractIpFromUserInput(rawIp)?.ip ?? rawIp.trim().slice(0, 64))
+    : null;
 
   return (
     <PageShell>
@@ -182,7 +184,7 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
         <span style={{ color: 'var(--ink-secondary)' }}>Gemini IP 检测</span>
       </nav>
 
-      <GeminiWorkbench initialLookupIp={lookupIp} />
+      <GeminiWorkbench rejectedLookupIp={rejectedLookupIp} />
 
       {/* Differentiated SSR Diagnostic Guide for Gemini */}
       <section
@@ -318,11 +320,7 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
           <FaqAccordion items={GEMINI_FAQS} />
         </div>
 
-        <SiblingPlatformLinks
-          current="gemini"
-          isLookup={Boolean(lookupIp)}
-          targetIp={lookupIp}
-        />
+        <SiblingPlatformLinks current="gemini" />
       </section>
     </PageShell>
   );

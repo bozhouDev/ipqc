@@ -26,7 +26,7 @@ const HIGHLIGHT_RULES: Array<{ pattern: RegExp; className: string }> = [
     className: 'hl-warn',
   },
   {
-    pattern: /(骨干网 · 非家宽|运营商网络 · 未确认家宽)/g,
+    pattern: /(骨干网 · 非家宽|骨干转接网络|骨干网|运营商网络 · 未确认家宽)/g,
     className: 'hl-neutral',
   },
 ];

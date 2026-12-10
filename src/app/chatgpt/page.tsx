@@ -22,10 +22,10 @@ export async function generateMetadata({
   const extracted = rawIp ? extractIpFromUserInput(rawIp)?.ip : null;
 
   if (extracted || (rawIp && rawIp.trim())) {
-    const cleanIp = extracted || rawIp!.trim();
     return {
-      title: `ChatGPT IP 检测 · ${cleanIp}`,
-      description: `查看 ${cleanIp} 在 ChatGPT / OpenAI 网络层面的地区合规性、机房敏感度与 9 维综合环境风控诊断结果。`,
+      title: 'ChatGPT IP 检测 - OpenAI 与 Codex 出口风控排查',
+      description:
+        '在线 ChatGPT IP 检测与环境风控排查（仅支持本机出口实测）：实测 chatgpt.com 与 api.openai.com 分流，识别机房 ASN、邻段污染与 Turnstile 风险，核对网页与 Codex 终端出口。',
       robots: { index: false, follow: true },
       alternates: { canonical: '/chatgpt' },
     };
@@ -164,7 +164,9 @@ const CHATGPT_JSON_LD: Record<string, unknown> = {
 export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
   const params = await searchParams;
   const rawIp = Array.isArray(params.ip) ? params.ip[0] : params.ip;
-  const lookupIp = rawIp ? (extractIpFromUserInput(rawIp)?.ip ?? null) : null;
+  const rejectedLookupIp = rawIp?.trim()
+    ? (extractIpFromUserInput(rawIp)?.ip ?? rawIp.trim().slice(0, 64))
+    : null;
 
   return (
     <PageShell>
@@ -182,7 +184,7 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
         <span style={{ color: 'var(--ink-secondary)' }}>ChatGPT IP 检测</span>
       </nav>
 
-      <ChatGptWorkbench initialLookupIp={lookupIp} />
+      <ChatGptWorkbench rejectedLookupIp={rejectedLookupIp} />
 
       {/* Differentiated SSR Diagnostic Guide for ChatGPT */}
       <section
@@ -327,11 +329,7 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
           <FaqAccordion items={CHATGPT_FAQS} />
         </div>
 
-        <SiblingPlatformLinks
-          current="chatgpt"
-          isLookup={Boolean(lookupIp)}
-          targetIp={lookupIp}
-        />
+        <SiblingPlatformLinks current="chatgpt" />
       </section>
     </PageShell>
   );

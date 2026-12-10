@@ -66,6 +66,11 @@ export function loadHistory(storage: StorageLike | null = getDefaultStorage()): 
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter(isValidHistoryEntry)
+      .map((entry) =>
+        (entry.ipTypeLabel as unknown) === '骨干网 · 非家宽'
+          ? { ...entry, ipTypeLabel: '骨干网' as const }
+          : entry,
+      )
       .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
       .slice(0, MAX_HISTORY_ENTRIES);
   } catch {

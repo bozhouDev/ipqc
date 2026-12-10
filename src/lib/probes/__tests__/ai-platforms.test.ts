@@ -593,7 +593,7 @@ describe('ai-platforms', () => {
     const backboneReport = makeReport({
       ip: '129.250.35.250',
       ipType: 'business',
-      ipTypeLabel: '骨干网 · 非家宽',
+      ipTypeLabel: '骨干网',
       ipTypeReasonCode: 'backbone_transit',
       asn: {
         asn: 2914,

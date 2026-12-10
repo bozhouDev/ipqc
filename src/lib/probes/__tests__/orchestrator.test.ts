@@ -769,22 +769,16 @@ describe('orchestrator', () => {
     expect(valid.webrtc).toBeNull();
     expect(valid.dns).toBeNull();
     expect(valid.environment).toBeNull();
-    expect(valid.platforms.claude?.evidenceBasis).toBe('ip-inferred');
-    expect(valid.platforms.claude?.riskTone).toBe('datacenter-only');
-    expect(valid.platforms.claude?.displayLabel).toBe('地区可访问 · 机房段');
-    expect(JSON.stringify(valid.platforms)).not.toContain('能用');
+    expect(valid.platforms).toEqual({
+      claude: null,
+      chatgpt: null,
+      gemini: null,
+    });
     expect(valid.suggestions).toHaveLength(0);
     expect(valid.headline).not.toContain('指定 IP 离线与在线核验完成');
     expect(valid.browserSignals).toBeNull();
     expect(valid.platformStability).toEqual({});
-    expect(valid.aiAssessments?.claude?.mode).toBe('lookup');
-    expect(valid.aiAssessments?.claude?.isPartial).toBe(true);
-    expect(valid.aiAssessments?.claude?.evaluatedIp).toBe('203.0.113.16');
-    expect(valid.aiAssessments?.chatgpt?.mode).toBe('lookup');
-    expect(valid.aiAssessments?.chatgpt?.isPartial).toBe(true);
-    expect(valid.aiAssessments?.gemini?.mode).toBe('lookup');
-    expect(valid.aiAssessments?.gemini?.isPartial).toBe(true);
-    expect(JSON.stringify(valid.aiAssessments)).not.toMatch(/能用|露馅|真实出口/);
+    expect(valid.aiAssessments).toEqual({});
   });
 
   it('wires browserSignals, platformStability, aiAssessments with zero premature flip-flop, cross-egress isolation, secondary endpoint verification, CLI linkage, and stability reset', async () => {

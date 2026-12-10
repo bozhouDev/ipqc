@@ -77,7 +77,7 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     ptr: 'x.ns.gin.ntt.net',
     ptrTrait: '命中 ns 基础设施标识',
     score: '85 分（纯净）',
-    verdict: '骨干网 · 非家宽',
+    verdict: '骨干网',
     deduction: '骨干转接 -15',
   },
   {
@@ -87,7 +87,7 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     ptr: 'a.resolvers.level3.net',
     ptrTrait: '公共递归解析器命名 resolvers',
     score: '85 分（纯净）',
-    verdict: '骨干网 · 非家宽',
+    verdict: '骨干网',
     deduction: '骨干转接 -15',
   },
   {
@@ -97,7 +97,7 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     ptr: 'be2086.ccr21.mia01.atlas.cogentco.com',
     ptrTrait: '核心路由器接口 ccr21',
     score: '85 分（纯净）',
-    verdict: '骨干网 · 非家宽',
+    verdict: '骨干网',
     deduction: '骨干转接 -15',
   },
   {
@@ -107,7 +107,7 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     ptr: 'ae11.er1.sea4.us.zip.zayo.com',
     ptrTrait: '边缘路由器接口 er1',
     score: '85 分（纯净）',
-    verdict: '骨干网 · 非家宽',
+    verdict: '骨干网',
     deduction: '骨干转接 -15',
   },
   {
@@ -117,7 +117,7 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     ptr: 'ae0-13.cr1-vce1.ip4.gtt.net',
     ptrTrait: '核心路由 cr1 · 跨区广播 US → IT',
     score: '76 分（中性）',
-    verdict: '骨干网 · 非家宽',
+    verdict: '骨干网',
     deduction: '骨干 -15 / 广播 -5 / 分歧 -4',
   },
   {
@@ -127,7 +127,7 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     ptr: '无 PTR 记录（NXDOMAIN）',
     ptrTrait: '跨区广播 SE → PL',
     score: '76 分（中性）',
-    verdict: '骨干网 · 非家宽',
+    verdict: '骨干网',
     deduction: '骨干 -15 / 广播 -5 / 分歧 -4',
   },
 ] as const;
@@ -462,7 +462,7 @@ export default function FakeResidentialBackboneIpGuidePage() {
           </h2>
           <p className="m-0 mt-1.5 text-[13px] leading-[1.7]" style={{ color: 'var(--ink-secondary)' }}>
             以下 6 个样本全部为公开路由/基础设施基准地址，不涉及任何个人隐私。实测结果显示：6/6
-            全部识别为「骨干网 · 非家宽」，<strong style={{ color: 'var(--ink-primary)' }}>0/6 误判为住宅家宽</strong>
+            全部识别为「骨干网」，<strong style={{ color: 'var(--ink-primary)' }}>0/6 误判为住宅家宽</strong>
             ；无跨区广播时固定扣 {Math.abs(SCORING_CONSTANTS.backboneTransit.delta)} 分得 85 分（纯净），存在跨区广播与国家分歧时实测 76 分（中性）。
           </p>
         </div>

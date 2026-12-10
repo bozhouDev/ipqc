@@ -106,9 +106,9 @@ const RELEASES = [
     date: '2026-12-09',
     tag: '骨干识别与误报校准',
     summary:
-      '独立识别纯骨干转接/批发 ASN 为「骨干网 · 非家宽」，收窄住宅关键字误匹配与 DNSBL 单命中豁免范围，并完善本地历史跨规则对比提示。',
+      '独立识别纯骨干转接/批发 ASN 为「骨干网」，收窄住宅关键字误匹配与 DNSBL 单命中豁免范围，并完善本地历史跨规则对比提示。',
     changes: [
-      '新增逐个核实的纯骨干/批发/IXP ASN 名单（AS2914 NTT America、AS3356 Level 3、AS174 Cogent、AS6461 Zayo、AS3257 GTT、AS1299 Arelion 等），归类为「骨干网 · 非家宽」（扣 15 分，替代商业宽带扣分），不再因 ipverse 标注 cat=isp 或机构名关键字误判为住宅家宽，同时保留 AS701/AS3320/AS7018/AS2856 等混合家宽运营商的住宅白名单。',
+      '新增逐个核实的纯骨干/批发/IXP ASN 名单（AS2914 NTT America、AS3356 Level 3、AS174 Cogent、AS6461 Zayo、AS3257 GTT、AS1299 Arelion 等），归类为「骨干网」（扣 15 分，替代商业宽带扣分），不再因 ipverse 标注 cat=isp 或机构名关键字误判为住宅家宽，同时保留 AS701/AS3320/AS7018/AS2856 等混合家宽运营商的住宅白名单。',
       '调整分类优先级为「具体 IP/云段/Relay/VPN/已知移动或机房 ASN > 骨干名单 > 住宅白名单 > ipverse 类别 > 机构关键字」，并从住宅关键字中移除泛化词 NTT、BROADBAND、CABLE、FIBER、TELECOM，消除对商业专线与托管机房的误判。',
       '实时 DNSBL 单命中豁免严格限定为接入网段（住宅家宽、移动蜂窝、未确认家宽）且命中邮件策略类名单（Barracuda / SpamCop / UCEPROTECT L1 / S5H）；攻击/扫描类名单（如 Blocklist.de）与骨干网/机房均不豁免。',
       '同段邻居文案去除「/254」伪精度分母，统一改为「同 /24 有 X 个地址被标记」；CLI Markdown 复制命令保留指定查询的 ?ip= 参数，并修复完整报告请求失败时的前端竞态。',

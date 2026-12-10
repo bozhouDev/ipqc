@@ -1184,7 +1184,7 @@ export function DetailsSection({
           }}
         >
           <span>
-            指定 IP 模式仅检验目标 IP 本身的信誉与归属属性，不读取你当前浏览器的本地设置与多站分流。
+            指定 IP 模式仅检验目标 IP 本身的信誉与归属属性，不包含本机环境、多站分流与 AI 平台实测。
           </span>
           {onBackToSelf ? (
             <button

@@ -344,17 +344,9 @@ export function InspectionWorkbench({
   // Real-time channel progress steps for ChecklistSection during Stage 0 & Stage 1
   const channelSteps = useMemo<ProbeChannelStep[]>(() => {
     if (isLookup) {
-      const platformsDone = Boolean(
-        state.platforms.claude && state.platforms.chatgpt && state.platforms.gemini,
-      );
       return [
         { id: 'ip', label: '目标 IP 信誉', state: report ? 'done' : 'active' },
-        { id: 'geo', label: '多库归属地', state: report ? 'done' : 'queued' },
-        {
-          id: 'ai',
-          label: 'AI 平台推断',
-          state: platformsDone && report ? 'done' : report ? 'active' : 'queued',
-        },
+        { id: 'geo', label: '多库归属地与黑名单', state: report ? 'done' : 'queued' },
       ];
     }
 
@@ -988,7 +980,9 @@ export function InspectionWorkbench({
                     </>
                   ) : mounted && isStageError ? (
                     <span className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                      请检查网络连接，或直接在右侧输入任意公网 IP 查询
+                      {showSearchBar
+                        ? '请检查网络连接，或直接在右侧输入任意公网 IP 查询'
+                        : '请检查本机网络连接后重试（AI 检测需使用本机出口）'}
                     </span>
                   ) : (
                     <div aria-hidden="true" className="skeleton-shimmer mt-1 h-4 w-48 rounded" />
@@ -997,12 +991,36 @@ export function InspectionWorkbench({
 
                 {isLookup ? (
                   <p className="m-0 mt-1 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                    仅评估目标 IP 的网络与信誉属性，不含你当前浏览器的本地设置
+                    仅评估目标 IP 的基础网络与信誉属性，不含本机环境与 AI 平台实测
                   </p>
                 ) : null}
               </div>
 
-              {/* Search Trigger / Expanded Inline Search */}
+              {/* Search Trigger / Expanded Inline Search (Homepage) OR Local-Only Notice (AI pages) */}
+              {!showSearchBar && focusPlatform ? (
+                <div className="flex flex-wrap items-center gap-2 shrink-0 lg:justify-end">
+                  <span
+                    className="inline-flex items-center rounded-full px-2.5 py-1 text-[11.5px] font-semibold"
+                    style={{
+                      background: 'var(--tone-neutral-bg)',
+                      color: 'var(--tone-neutral)',
+                    }}
+                  >
+                    仅支持本机出口实测
+                  </span>
+                  <Link
+                    href="/"
+                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                    style={{
+                      borderColor: 'var(--border-default)',
+                      background: 'var(--bg-elevated)',
+                      color: 'var(--ink-secondary)',
+                    }}
+                  >
+                    <span>去首页查指定 IP →</span>
+                  </Link>
+                </div>
+              ) : null}
               {showSearchBar ? (
                 <div className="shrink-0 lg:w-[370px]">
                   {!searchOpen && !isLookup ? (
@@ -1497,7 +1515,9 @@ export function InspectionWorkbench({
                             style={{ color: 'var(--ink-secondary)' }}
                           >
                             {state.error ||
-                              '当前网络环境或本地服务未能获取到公网出口地址。你可以检查网络连接后点击重试，或在上方输入框中直接查询任意指定公网 IP。'}
+                              (showSearchBar
+                                ? '当前网络环境或本地服务未能获取到公网出口地址。你可以检查网络连接后点击重试，或在上方输入框中直接查询任意指定公网 IP。'
+                                : '当前网络环境未能获取到本机公网出口地址。AI 平台检测仅支持本机出口实测，请检查网络连接后点击重试，或前往首页查询指定 IP 纯净度。')}
                           </p>
                         </div>
                       </div>
@@ -1511,22 +1531,37 @@ export function InspectionWorkbench({
                           <RefreshCw className="h-3.5 w-3.5" />
                           <span>重新识别</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSearchOpen(true);
-                            requestAnimationFrame(() => searchInputRef.current?.focus());
-                          }}
-                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
-                          style={{
-                            borderColor: 'var(--border-default)',
-                            background: 'var(--bg-paper)',
-                            color: 'var(--ink-primary)',
-                          }}
-                        >
-                          <Search className="h-3.5 w-3.5" />
-                          <span>查询指定 IP</span>
-                        </button>
+                        {showSearchBar ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchOpen(true);
+                              requestAnimationFrame(() => searchInputRef.current?.focus());
+                            }}
+                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              background: 'var(--bg-paper)',
+                              color: 'var(--ink-primary)',
+                            }}
+                          >
+                            <Search className="h-3.5 w-3.5" />
+                            <span>查询指定 IP</span>
+                          </button>
+                        ) : (
+                          <Link
+                            href="/"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              background: 'var(--bg-paper)',
+                              color: 'var(--ink-primary)',
+                            }}
+                          >
+                            <Search className="h-3.5 w-3.5" />
+                            <span>去首页查指定 IP</span>
+                          </Link>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -1557,6 +1592,7 @@ export function InspectionWorkbench({
                         isLookupMode={isLookup}
                         targetIp={state.targetIp}
                         highlightPlatform={focusPlatform}
+                        onBackToSelf={isLookup ? handleBackToSelf : undefined}
                       />
                     </>
                   )}

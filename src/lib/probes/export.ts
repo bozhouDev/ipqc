@@ -327,7 +327,7 @@ export function buildAiExportHighlights(
     maskIp?: boolean;
   } = {},
 ): AiExportHighlight | null {
-  if (!focusPlatform) return null;
+  if (!focusPlatform || state.mode === 'lookup') return null;
   const assessment: AiEnvironmentAssessment | undefined =
     state.aiAssessments?.[focusPlatform];
   if (!assessment) return null;
@@ -459,7 +459,7 @@ export function generateMarkdownCard(
     .map((id) => state.platforms[id])
     .filter((v): v is NonNullable<typeof v> => v !== null);
 
-  if (platformEntries.length > 0) {
+  if (state.mode === 'self' && platformEntries.length > 0) {
     const platSummary = platformEntries
       .map((p) => {
         const label = getPlatformExportLabel(p);
@@ -471,13 +471,11 @@ export function generateMarkdownCard(
     lines.push(`| **AI 平台（网络层）** | ${platSummary} |`);
 
     // 多域名实测耗时与出口一致性明细（自检模式下有实测端点时展示）
-    if (state.mode === 'self') {
-      const endpointSummaries = platformEntries
-        .map((p) => formatEndpointMatrixSummary(p))
-        .filter((s): s is string => Boolean(s));
-      if (endpointSummaries.length > 0) {
-        lines.push(`| **多域名实测耗时** | ${sanitize(endpointSummaries.join(' ｜ '))} |`);
-      }
+    const endpointSummaries = platformEntries
+      .map((p) => formatEndpointMatrixSummary(p))
+      .filter((s): s is string => Boolean(s));
+    if (endpointSummaries.length > 0) {
+      lines.push(`| **多域名实测耗时** | ${sanitize(endpointSummaries.join(' ｜ '))} |`);
     }
   }
 
@@ -525,19 +523,26 @@ export function generateMarkdownCard(
     lines.push(`> *说明：导出时尚有部分异步检测未完成（未完成项：${pending.join('、')}）。*`);
   }
 
-  if (focusedAi) {
+  if (state.mode === 'lookup') {
+    lines.push(
+      '> *注：指定 IP 查询仅评估基础 IP 信誉与网络属性；Claude / ChatGPT / Gemini 等 AI 平台检测仅支持本机出口实测。*',
+    );
+  } else if (focusedAi) {
     lines.push(`> *注：${focusedAi.disclaimer}*`);
   } else if (platformEntries.length > 0) {
     lines.push(`> *注：AI 平台标签${PLATFORM_DISCLAIMER}。*`);
   }
 
-  // 权威来源回链一律指向对应规范 URL，不再指向带 noindex 的 /?ip= 查询参数页
-  const targetLink = options.focusPlatform
-    ? `${siteUrl}/${options.focusPlatform}`
-    : `${siteUrl}/`;
-  const sourceLabel = options.focusPlatform
-    ? `ipqc.cc ${platformDisplayName(options.focusPlatform)} IP 检测`
-    : 'ipqc.cc 中文 IP 纯净度质检';
+  // 权威来源回链一律指向对应规范 URL，不再指向带 noindex 的 /?ip= 查询参数页；
+  // 指定 IP（lookup）模式统一回链至首页，不回链到仅支持本机实测的 AI 专页
+  const targetLink =
+    state.mode !== 'lookup' && options.focusPlatform
+      ? `${siteUrl}/${options.focusPlatform}`
+      : `${siteUrl}/`;
+  const sourceLabel =
+    state.mode !== 'lookup' && options.focusPlatform
+      ? `ipqc.cc ${platformDisplayName(options.focusPlatform)} IP 检测`
+      : 'ipqc.cc 中文 IP 纯净度质检';
 
   lines.push(
     `> 检测来源：[${sourceLabel}](${targetLink})（公开规则 · 地理数据 DB-IP · 中立无广）`,
@@ -614,9 +619,12 @@ export function renderExportCardDataUrl(
         ptrSummaryLine,
       ];
 
-  const disclaimerText = focusedAi
-    ? focusedAi.disclaimer
-    : `AI 平台标签${PLATFORM_DISCLAIMER}。`;
+  const disclaimerText =
+    state.mode === 'lookup'
+      ? '指定 IP 查询仅评估基础 IP 纯净度；AI 平台检测需使用本机出口实测。'
+      : focusedAi
+        ? focusedAi.disclaimer
+        : `AI 平台标签${PLATFORM_DISCLAIMER}。`;
 
   const height = focusedAi ? 356 : 276;
 
@@ -701,11 +709,14 @@ export function generateStructuredSummary(
     };
   };
 
-  const platforms: StructuredExportSummary['platforms'] = {
-    claude: buildStructuredPlatform(state.platforms.claude),
-    chatgpt: buildStructuredPlatform(state.platforms.chatgpt),
-    gemini: buildStructuredPlatform(state.platforms.gemini),
-  };
+  const platforms: StructuredExportSummary['platforms'] =
+    state.mode === 'lookup'
+      ? { claude: null, chatgpt: null, gemini: null }
+      : {
+          claude: buildStructuredPlatform(state.platforms.claude),
+          chatgpt: buildStructuredPlatform(state.platforms.chatgpt),
+          gemini: buildStructuredPlatform(state.platforms.gemini),
+        };
 
   return {
     reportDate: formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt),
@@ -741,6 +752,9 @@ export function generateStructuredSummary(
       maskPrimaryIp,
       maskSecondaryIps,
     }),
-    sourceUrl: options.focusPlatform ? `${siteUrl}/${options.focusPlatform}` : `${siteUrl}/`,
+    sourceUrl:
+      state.mode !== 'lookup' && options.focusPlatform
+        ? `${siteUrl}/${options.focusPlatform}`
+        : `${siteUrl}/`,
   };
 }

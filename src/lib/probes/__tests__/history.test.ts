@@ -248,7 +248,7 @@ describe('history', () => {
           modelVersion: 'v1.4',
         },
         ipType: 'business',
-        ipTypeLabel: '骨干网 · 非家宽',
+        ipTypeLabel: '骨干网',
       }),
       { timestamp: '2026-12-09T10:00:00.000Z', id: 'curr_v14' },
     );
@@ -299,6 +299,27 @@ describe('history', () => {
     };
     expect(sameVersionDiff?.modelVersionChanged).toBe(false);
     expect(sameVersionDiff?.summary).not.toContain('评分规则已更新');
+
+    const legacyBackboneStorage = createMemoryStorage();
+    legacyBackboneStorage.setItem(
+      HISTORY_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'legacy_backbone',
+          timestamp: '2026-12-09T08:00:00.000Z',
+          ip: '129.250.35.250',
+          score: 85,
+          grade: 'clean',
+          ipType: 'business',
+          ipTypeLabel: '骨干网 · 非家宽',
+          countryCode: 'US',
+          countryName: '美国',
+          asn: 2914,
+          asnOrg: 'NTT America Inc.',
+        },
+      ]),
+    );
+    expect(loadHistory(legacyBackboneStorage)[0]?.ipTypeLabel).toBe('骨干网');
   });
 
   it('handles corrupted storage JSON gracefully', () => {

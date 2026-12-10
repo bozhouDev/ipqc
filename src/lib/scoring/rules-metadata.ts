@@ -524,13 +524,13 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
   {
     id: 'backbone_transit',
     group: 'type_origin',
-    signal: '纯骨干转接 / 批发传输 / IXP 网络（非住宅家宽）',
+    signal: '纯骨干转接 / 批发传输 / IXP 网络',
     delta: `${C.backboneTransit.delta}`,
     cap: '无硬上限（干净骨干约 85 分）',
     numericDelta: C.backboneTransit.delta,
     numericCap: null,
     source: 'PeeringDB / CAIDA / IPQC 骨干 ASN 名单',
-    reason: '纯骨干转接或互联网交换中心不面向个人提供家宽接入，直接替代常规商业宽带扣分；不标为机房也不叠扣仅针对机房的污染项。',
+    reason: '纯骨干转接或互联网交换中心不面向个人提供家庭宽带接入，直接替代常规商业宽带扣分；不标为机房也不叠扣仅针对机房的污染项。',
   },
   {
     id: 'isp_unverified',

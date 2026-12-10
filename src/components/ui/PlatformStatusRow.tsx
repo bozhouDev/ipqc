@@ -1,5 +1,6 @@
 'use client';
 
+import { ArrowLeft, ArrowUpRight } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -26,6 +27,7 @@ interface PlatformStatusRowProps {
   isLookupMode?: boolean;
   targetIp?: string | null;
   highlightPlatform?: PlatformId;
+  onBackToSelf?: () => void;
 }
 
 const PLATFORM_CARDS: Array<{
@@ -136,11 +138,13 @@ export function PlatformStatusRow({
   isLoading,
   hasRealIpReport = true,
   isLookupMode = false,
-  targetIp = null,
+  targetIp: _targetIp = null,
   highlightPlatform,
+  onBackToSelf,
 }: PlatformStatusRowProps) {
   const pathname = usePathname() || '/';
   const fromPage = resolveAnalyticsPage(pathname);
+  void _targetIp;
   const prevStatusRef = useRef<Record<PlatformId, string | null>>({
     claude: null,
     chatgpt: null,
@@ -155,7 +159,7 @@ export function PlatformStatusRow({
   useEffect(() => {
     const timers: Array<ReturnType<typeof setTimeout>> = [];
     (['claude', 'chatgpt', 'gemini'] as PlatformId[]).forEach((id) => {
-      const current = hasRealIpReport ? (platforms[id]?.status ?? null) : null;
+      const current = !isLookupMode && hasRealIpReport ? (platforms[id]?.status ?? null) : null;
       const prev = prevStatusRef.current[id];
       if (current && current !== prev) {
         setFlashing((f) => ({ ...f, [id]: true }));
@@ -168,7 +172,89 @@ export function PlatformStatusRow({
       prevStatusRef.current[id] = current;
     });
     return () => timers.forEach(clearTimeout);
-  }, [platforms, hasRealIpReport]);
+  }, [platforms, hasRealIpReport, isLookupMode]);
+
+  if (isLookupMode) {
+    return (
+      <div className="my-4" id="ai-row">
+        <div
+          className="rounded-xl border px-4 py-3.5"
+          style={{
+            borderColor: 'var(--border-default)',
+            background: 'var(--bg-elevated)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span
+              className="inline-flex items-center gap-1.5 text-[14px] font-semibold"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              <span>AI 平台检测</span>
+              <InfoTip
+                align="left"
+                label="AI 平台检测说明"
+                content="Claude、ChatGPT、Gemini 等 AI 平台检测需要从本机直连目标接口并核验多域名分流、WebRTC、DNS 与浏览器环境，不支持通过输入第三方 IP 检测。"
+              />
+            </span>
+            <span
+              className="inline-flex items-center rounded-full px-2.5 py-[2px] text-[11.5px] font-semibold"
+              style={{
+                background: 'var(--tone-neutral-bg)',
+                color: 'var(--tone-neutral)',
+              }}
+            >
+              仅支持本机实测
+            </span>
+          </div>
+
+          <p
+            className="m-0 mt-2 text-[12.5px] leading-[1.6]"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            Claude、ChatGPT、Gemini 等 AI 平台检测需要从本机直连目标接口，并同步核验多域名分流、WebRTC、DNS 与浏览器环境，不支持通过输入第三方 IP 检测。
+          </p>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {onBackToSelf ? (
+              <button
+                type="button"
+                onClick={onBackToSelf}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12px] font-semibold transition-opacity hover:opacity-90"
+                style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>切回本机出口实测</span>
+              </button>
+            ) : null}
+
+            {PLATFORM_CARDS.map((card) => (
+              <Link
+                key={card.id}
+                href={card.href}
+                onClick={() =>
+                  trackEvent('ai_nav_click', {
+                    from: fromPage,
+                    to: card.id,
+                    source: 'home_card',
+                    is_lookup: true,
+                  })
+                }
+                className="inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-paper)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                <span>{card.name}</span>
+                <ArrowUpRight className="h-3 w-3" />
+              </Link>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Detect if all 3 platforms are risky solely because of datacenter IP (deduplicate repeated reason)
   const verdicts = hasRealIpReport
@@ -223,10 +309,7 @@ export function PlatformStatusRow({
               ? '核验中'
               : PLATFORM_STATUS_LABELS.unavailable;
 
-          const linkHref =
-            isLookupMode && targetIp
-              ? `${card.href}?ip=${encodeURIComponent(targetIp)}`
-              : card.href;
+          const linkHref = card.href;
 
           const pendingMeta = !hasRealIpReport ? '等待公网出口识别…' : card.loadingText;
           const compactMeta = verdict

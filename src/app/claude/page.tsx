@@ -22,10 +22,12 @@ export async function generateMetadata({
   const extracted = rawIp ? extractIpFromUserInput(rawIp)?.ip : null;
 
   if (extracted || (rawIp && rawIp.trim())) {
-    const cleanIp = extracted || rawIp!.trim();
     return {
-      title: `Claude IP 检测 · ${cleanIp}`,
-      description: `查看 ${cleanIp} 在 Claude 网络层面的地区合规性、出口信誉与 9 维综合环境风控诊断结果。`,
+      title: {
+        absolute: 'Claude IP 检测 - Claude AI IP 纯净度与封号风险排查 | IPQC',
+      },
+      description:
+        '免费在线 Claude IP 检测与环境风控排查（仅支持本机出口实测）：实测多域名出口与耗时，查清 IP 纯净度、家宽/机房、原生/广播、同 /24 污染，并对比网页与 Claude Code 终端出口。',
       robots: { index: false, follow: true },
       alternates: { canonical: '/claude' },
     };
@@ -163,7 +165,9 @@ const CLAUDE_JSON_LD: Record<string, unknown> = {
 export default async function ClaudePage({ searchParams }: ClaudePageProps) {
   const params = await searchParams;
   const rawIp = Array.isArray(params.ip) ? params.ip[0] : params.ip;
-  const lookupIp = rawIp ? (extractIpFromUserInput(rawIp)?.ip ?? null) : null;
+  const rejectedLookupIp = rawIp?.trim()
+    ? (extractIpFromUserInput(rawIp)?.ip ?? rawIp.trim().slice(0, 64))
+    : null;
 
   return (
     <PageShell>
@@ -181,7 +185,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
         <span style={{ color: 'var(--ink-secondary)' }}>Claude IP 检测</span>
       </nav>
 
-      <ClaudeWorkbench initialLookupIp={lookupIp} />
+      <ClaudeWorkbench rejectedLookupIp={rejectedLookupIp} />
 
       {/* Differentiated SSR Diagnostic Guide for Claude */}
       <section
@@ -341,11 +345,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
           </p>
         </div>
 
-        <SiblingPlatformLinks
-          current="claude"
-          isLookup={Boolean(lookupIp)}
-          targetIp={lookupIp}
-        />
+        <SiblingPlatformLinks current="claude" />
       </section>
     </PageShell>
   );

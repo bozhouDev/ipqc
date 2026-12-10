@@ -363,7 +363,7 @@ function buildRulesForPlatform(w: PlatformRiskWeights): AiRiskRuleMeta[] {
       cap: fmtCap(w.datacenterClean),
       numericDelta: w.datacenterClean.delta,
       numericCap: w.datacenterClean.cap ?? null,
-      reason: '无黑名单的机房或纯骨干转接网络 IP 仍带有非家宽属性，较住宅宽带更易触发额外校验。',
+      reason: '无黑名单的机房或纯骨干转接网络 IP 不属于住宅宽带接入段，较住宅宽带更易触发额外校验。',
     },
     {
       id: 'neighbor_asn_pollution',

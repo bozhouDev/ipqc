@@ -482,7 +482,7 @@ export function AiRiskHeroCard({
                 ) : (
                   <div className="mt-2">
                     <p className="m-0 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
-                      请检查网络后重试，或在上方直接输入任意公网 IP 查询。
+                      请检查本机网络连接后重试；AI 平台检测仅支持本机出口实测，查其他 IP 纯净度请前往首页。
                     </p>
                     <button
                       type="button"

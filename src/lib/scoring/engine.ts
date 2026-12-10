@@ -265,7 +265,7 @@ function mapBreakdownItemToConciseTag(
     case 'mobile_cgnat':
       return { group: 'network_type', tag: '移动蜂窝共享', specificity: 20 };
     case 'backbone_transit':
-      return { group: 'network_type', tag: '骨干网非家宽', specificity: 22 };
+      return { group: 'network_type', tag: '骨干网', specificity: 22 };
     case 'isp_unverified':
       return { group: 'network_type', tag: '未确认家宽', specificity: 18 };
     case 'org_network':
@@ -1298,7 +1298,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         id: 'backbone_transit',
         label: `骨干转接 / 批发网络（${backboneTransit?.provider ?? asnOrg ?? `AS${asnNum}`}）`,
         reason:
-          '所属 ASN 属于纯骨干转接或互联网交换中心（非家庭宽带接入段），按骨干网络属性扣分并替代常规商业宽带扣分。',
+          '所属 ASN 属于纯骨干转接或互联网交换中心，不直接提供家庭宽带接入，按骨干网络属性扣分并替代常规商业宽带扣分。',
         delta: C.backboneTransit.delta,
         source: ipTypeSource,
         severity: 'low',
@@ -1601,7 +1601,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         : isAnycastInfra
           ? `Anycast 基础设施 · ${cloudProvider ?? asnOrg ?? 'CDN/DNS'}`
           : isBackboneTransit
-            ? '骨干网 · 非家宽'
+            ? '骨干网'
             : cloudProvider && isDatacenter
               ? `${ipTypeLabel} · ${cloudProvider}`
               : ipTypeLabel,

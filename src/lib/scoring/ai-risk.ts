@@ -601,7 +601,7 @@ export function evaluateAiEnvironmentRisk(
           category: 'ip',
           label: `骨干转接网络（${provider}）`,
           severity: 'medium',
-          detail: `当前出口未命中黑名单，但归属于纯骨干转接网络（${provider}），非自然住宅宽带，在 ${platformName} 上较住宅家宽更易触发额外人机校验。`,
+          detail: `当前出口未命中黑名单，但归属于纯骨干转接网络（${provider}），不直接提供家庭宽带接入，在 ${platformName} 上较住宅宽带更易触发额外人机校验。`,
         },
         w.datacenterClean,
         `骨干转接网络属性，上限 ≤ ${w.datacenterClean.cap}`,
@@ -809,7 +809,7 @@ export function evaluateAiEnvironmentRisk(
   }
 
   // ===========================================================================
-  // 3–9. 本机浏览器与网络传输维度（Lookup 模式全部标 unknown 且 0 扣分）
+  // 3–9. 本机浏览器与网络传输维度（Lookup 模式纯函数兼容保留；现行页面与编排器已禁止第三方 IP 运行 AI 检测）
   // ===========================================================================
   if (mode === 'lookup') {
     const lookupChecks: Array<{

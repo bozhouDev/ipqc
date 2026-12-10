@@ -87,16 +87,17 @@ export function resolveShareCardScore(
   focusPlatform?: PlatformId,
 ): ShareCardScoreDisplay {
   const report = scanState.ipReport;
+  const activeFocus = scanState.mode !== 'lookup' ? focusPlatform : undefined;
   const platformName =
-    focusPlatform === 'claude'
+    activeFocus === 'claude'
       ? 'Claude'
-      : focusPlatform === 'chatgpt'
+      : activeFocus === 'chatgpt'
         ? 'ChatGPT'
-        : focusPlatform === 'gemini'
+        : activeFocus === 'gemini'
           ? 'Gemini'
           : null;
-  const focusedAssessment = focusPlatform
-    ? (scanState.aiAssessments?.[focusPlatform] ?? null)
+  const focusedAssessment = activeFocus
+    ? (scanState.aiAssessments?.[activeFocus] ?? null)
     : null;
 
   if (focusedAssessment && platformName) {
@@ -218,9 +219,10 @@ export function ExportActions({
   const primaryIp = report?.ip ?? scanState.targetIp ?? scanState.whoami?.ip ?? null;
   const shareDisplayIp = formatDisplayIp(primaryIp, !revealTargetIp);
   const dateLabel = formatDateOnly(scanState.completedAt ?? scanState.startedAt);
-  const focusedAssessment = focusPlatform
-    ? (scanState.aiAssessments?.[focusPlatform] ?? null)
-    : null;
+  const focusedAssessment =
+    scanState.mode !== 'lookup' && focusPlatform
+      ? (scanState.aiAssessments?.[focusPlatform] ?? null)
+      : null;
   const cardScore = useMemo(
     () => resolveShareCardScore(scanState, focusPlatform),
     [scanState, focusPlatform],
@@ -840,86 +842,94 @@ export function ExportActions({
                           ))}
                         </div>
 
-                        {/* AI Platform Network Summary */}
-                        <div className="px-4 py-3">
-                          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
-                            <span className="font-semibold" style={{ color: 'var(--ink-secondary)' }}>
-                              AI 平台 · 网络层面
-                            </span>
-                            <span style={{ color: 'var(--ink-muted)' }}>{PLATFORM_DISCLAIMER}</span>
+                        {/* AI Platform Network Summary (self mode only) */}
+                        {isLookupMode ? (
+                          <div className="px-4 py-3">
+                            <p className="m-0 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                              指定 IP 查询仅评估基础 IP 纯净度；Claude / ChatGPT / Gemini 等 AI 平台检测需使用本机出口实测。
+                            </p>
                           </div>
-                          <div className="grid grid-cols-3 gap-2">
-                            {platformSummaryList.map((p) => {
-                              const visual = getPlatformVisualStyle(p.verdict);
-                              const pill = {
-                                background: visual.bg,
-                                color: visual.color,
-                              };
-                              const webEp = p.verdict?.endpoints?.find((e) => e.role === '网页端');
-                              const apiEp = p.verdict?.endpoints?.find((e) => e.role === 'API 接口');
-                              const latParts: string[] = [];
-                              if (!isLookupMode && webEp?.reachable && webEp.latencyMs !== null) {
-                                latParts.push(`网页 ${formatEndpointLatency(webEp.latencyMs, true)}`);
-                              }
-                              if (!isLookupMode && apiEp?.reachable && apiEp.latencyMs !== null) {
-                                latParts.push(`API ${formatEndpointLatency(apiEp.latencyMs, true)}`);
-                              }
-                              const subMeta = latParts.join(' · ');
+                        ) : (
+                          <div className="px-4 py-3">
+                            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                              <span className="font-semibold" style={{ color: 'var(--ink-secondary)' }}>
+                                AI 平台 · 网络层面
+                              </span>
+                              <span style={{ color: 'var(--ink-muted)' }}>{PLATFORM_DISCLAIMER}</span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              {platformSummaryList.map((p) => {
+                                const visual = getPlatformVisualStyle(p.verdict);
+                                const pill = {
+                                  background: visual.bg,
+                                  color: visual.color,
+                                };
+                                const webEp = p.verdict?.endpoints?.find((e) => e.role === '网页端');
+                                const apiEp = p.verdict?.endpoints?.find((e) => e.role === 'API 接口');
+                                const latParts: string[] = [];
+                                if (webEp?.reachable && webEp.latencyMs !== null) {
+                                  latParts.push(`网页 ${formatEndpointLatency(webEp.latencyMs, true)}`);
+                                }
+                                if (apiEp?.reachable && apiEp.latencyMs !== null) {
+                                  latParts.push(`API ${formatEndpointLatency(apiEp.latencyMs, true)}`);
+                                }
+                                const subMeta = latParts.join(' · ');
 
-                              return (
-                                <div
-                                  key={p.id}
-                                  className="flex flex-col gap-1 rounded-lg border px-2.5 py-2"
-                                  style={{
-                                    borderColor: 'var(--border-default)',
-                                    background: 'var(--bg-elevated)',
-                                  }}
-                                >
-                                  <div className="flex items-center justify-between gap-1">
-                                    <span
-                                      className="text-[11.5px] font-semibold"
-                                      style={{ color: 'var(--ink-primary)' }}
-                                    >
-                                      {p.name}
-                                    </span>
-                                    {p.verdict?.seenCountry ? (
+                                return (
+                                  <div
+                                    key={p.id}
+                                    className="flex flex-col gap-1 rounded-lg border px-2.5 py-2"
+                                    style={{
+                                      borderColor: 'var(--border-default)',
+                                      background: 'var(--bg-elevated)',
+                                    }}
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
                                       <span
-                                        className="font-mono-qc text-[10px]"
+                                        className="text-[11.5px] font-semibold"
+                                        style={{ color: 'var(--ink-primary)' }}
+                                      >
+                                        {p.name}
+                                      </span>
+                                      {p.verdict?.seenCountry ? (
+                                        <span
+                                          className="font-mono-qc text-[10px]"
+                                          style={{ color: 'var(--ink-muted)' }}
+                                        >
+                                          {p.verdict.seenCountry}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <span
+                                      className="inline-flex w-fit rounded-full px-1.5 py-[1px] text-[10px] font-semibold"
+                                      style={pill}
+                                    >
+                                      {p.verdict
+                                        ? getPlatformDisplayLabel(p.verdict)
+                                        : PLATFORM_STATUS_LABELS.unavailable}
+                                    </span>
+                                    {subMeta ? (
+                                      <span
+                                        className="font-mono-qc truncate text-[9.5px]"
                                         style={{ color: 'var(--ink-muted)' }}
                                       >
-                                        {p.verdict.seenCountry}
+                                        {subMeta}
                                       </span>
                                     ) : null}
                                   </div>
-                                  <span
-                                    className="inline-flex w-fit rounded-full px-1.5 py-[1px] text-[10px] font-semibold"
-                                    style={pill}
-                                  >
-                                    {p.verdict
-                                      ? getPlatformDisplayLabel(p.verdict)
-                                      : PLATFORM_STATUS_LABELS.unavailable}
-                                  </span>
-                                  {subMeta ? (
-                                    <span
-                                      className="font-mono-qc truncate text-[9.5px]"
-                                      style={{ color: 'var(--ink-muted)' }}
-                                    >
-                                      {subMeta}
-                                    </span>
-                                  ) : null}
-                                </div>
-                              );
-                            })}
+                                );
+                              })}
+                            </div>
+                            {isProbingIncomplete ? (
+                              <p
+                                className="m-0 mt-2 text-[10.5px]"
+                                style={{ color: 'var(--tone-warn)' }}
+                              >
+                                注：导出时以下维度尚未完成：{pendingDimensions.join('、')}。
+                              </p>
+                            ) : null}
                           </div>
-                          {isProbingIncomplete ? (
-                            <p
-                              className="m-0 mt-2 text-[10.5px]"
-                              style={{ color: 'var(--tone-warn)' }}
-                            >
-                              注：导出时以下维度尚未完成：{pendingDimensions.join('、')}。
-                            </p>
-                          ) : null}
-                        </div>
+                        )}
 
                         {/* Attribution Footer */}
                         <div

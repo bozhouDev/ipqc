@@ -131,7 +131,7 @@ describe('backbone transit ASN rules (deterministic)', () => {
 
       expect(report.ipType).toBe('business');
       expect(report.ipTypeReasonCode).toBe('backbone_transit');
-      expect(report.ipTypeLabel).toBe('骨干网 · 非家宽');
+      expect(report.ipTypeLabel).toBe('骨干网');
       expect(report.flags.isDatacenter).toBe(false);
       // -15 骨干转接扣分直接替代 -3 常规商业宽带扣分（不可叠加成 -18）
       expect(report.score.value).toBe(85);
@@ -143,10 +143,10 @@ describe('backbone transit ASN rules (deterministic)', () => {
 
       const typeSig = report.signals.find((s) => s.id === 'sig-type');
       expect(typeSig?.status).toBe('notice');
-      expect(typeSig?.value).toBe('骨干网 · 非家宽');
+      expect(typeSig?.value).toBe('骨干网');
       expect(typeSig?.severity).toBe('low');
 
-      expect(extractConciseScoreTags(report)).toEqual(['骨干网非家宽', '未见黑名单']);
+      expect(extractConciseScoreTags(report)).toEqual(['骨干网', '未见黑名单']);
     },
   );
 
@@ -178,7 +178,7 @@ describe('backbone transit ASN rules (deterministic)', () => {
 
       expect(report.ipType).toBe('business');
       expect(report.ipTypeReasonCode).toBe('backbone_transit');
-      expect(report.ipTypeLabel).toBe('骨干网 · 非家宽');
+      expect(report.ipTypeLabel).toBe('骨干网');
       expect(report.flags.isDatacenter).toBe(false);
       expect(report.score.value).toBe(85);
     },
@@ -786,7 +786,7 @@ describe('Evidence-gated residential scoring, isp_unverified (-4), and PTR FCrDN
 
     expect(report.ipType).toBe('business');
     expect(report.ipTypeReasonCode).toBe('backbone_transit');
-    expect(report.ipTypeLabel).toBe('骨干网 · 非家宽');
+    expect(report.ipTypeLabel).toBe('骨干网');
     expect(report.ptr?.ownershipVerified).toBe(false);
     expect(report.score.value).toBe(85);
     expect(report.ipTypeEvidence).toContain('AS2914');

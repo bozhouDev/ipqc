@@ -49,7 +49,7 @@ export function resolveIpTypeLabel(
   reasonCode?: IpTypeReasonCode | null,
 ): IpTypeLabel {
   if (reasonCode === 'backbone_transit') {
-    return '骨干网 · 非家宽';
+    return '骨干网';
   }
   return IP_TYPE_LABELS[ipType];
 }

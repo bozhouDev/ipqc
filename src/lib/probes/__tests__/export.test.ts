@@ -223,12 +223,19 @@ describe('export', () => {
     expect(md).not.toContain('203.0.113.42');
     expect(md).not.toContain('198.51.100.240');
     expect(md).not.toContain('/?ip=203.0.113.42');
+    expect(md).not.toContain('AI 平台（网络层）');
+    expect(md).toContain('仅支持本机出口实测');
     expect(md).toContain('公开规则 · 地理数据 DB-IP · 中立无广');
     expect(md).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
     expect(md).toContain('DB-IP');
-    expect(md).toContain(PLATFORM_DISCLAIMER);
     expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
     expect(md).not.toContain('能用');
+
+    const selfMd = generateMarkdownCard(makeSampleState({ mode: 'self' }), {
+      siteUrl: 'https://ipqc.cc',
+    });
+    expect(selfMd).toContain('AI 平台（网络层）');
+    expect(selfMd).toContain(PLATFORM_DISCLAIMER);
   });
 
   it('keeps secondary WebRTC & IPv6 IPs strictly masked even when maskPrimaryIp=false and includeEnvironment=true', () => {
@@ -468,7 +475,7 @@ describe('export', () => {
     expect(buildAiExportHighlights(state, 'gemini')).toBeNull();
   });
 
-  it('always points Markdown source link to canonical home or AI platform URL without /?ip=', () => {
+  it('always points Markdown source link to canonical home or AI platform URL without /?ip=, and excludes AI sections in lookup mode', () => {
     const claudeSelfMd = generateMarkdownCard(makeSampleState({ mode: 'self' }), {
       siteUrl: 'https://ipqc.cc',
       focusPlatform: 'claude',
@@ -482,8 +489,16 @@ describe('export', () => {
       focusPlatform: 'chatgpt',
       maskPrimaryIp: true,
     });
-    expect(chatgptMaskedLookupMd).toContain('[ipqc.cc ChatGPT IP 检测](https://ipqc.cc/chatgpt)');
+    expect(chatgptMaskedLookupMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(chatgptMaskedLookupMd).not.toContain('/chatgpt');
     expect(chatgptMaskedLookupMd).not.toContain('/?ip=');
+    expect(chatgptMaskedLookupMd).not.toContain('AI 平台（网络层）');
+    expect(buildAiExportHighlights(makeSampleState({ mode: 'lookup' }), 'chatgpt')).toBeNull();
+    expect(generateStructuredSummary(makeSampleState({ mode: 'lookup' })).platforms).toEqual({
+      claude: null,
+      chatgpt: null,
+      gemini: null,
+    });
 
     const geminiSelfMd = generateMarkdownCard(makeSampleState({ mode: 'self' }), {
       siteUrl: 'https://ipqc.cc',
@@ -497,7 +512,8 @@ describe('export', () => {
       focusPlatform: 'claude',
       maskPrimaryIp: false,
     });
-    expect(plainLookupClaudeMd).toContain('[ipqc.cc Claude IP 检测](https://ipqc.cc/claude)');
+    expect(plainLookupClaudeMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(plainLookupClaudeMd).not.toContain('/claude');
     expect(plainLookupClaudeMd).not.toContain('/?ip=');
 
     const plainLookupHomeMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
@@ -705,12 +721,19 @@ describe('export', () => {
 
     const backboneHtml = renderToStaticMarkup(
       React.createElement(VerdictHeadline, {
-        headline: '该地址属于骨干网 · 非家宽（85 分），未发现明显露馅或 WebRTC 暴露了真实出口。',
+        headline: '该地址属于骨干网（85 分），未发现明显露馅或 WebRTC 暴露了真实出口。',
       }),
     );
-    expect(backboneHtml).toContain('<em class="hl-neutral">骨干网 · 非家宽</em>');
+    expect(backboneHtml).toContain('<em class="hl-neutral">骨干网</em>');
     expect(backboneHtml).not.toContain('<em class="hl-good">未发现明显露馅</em>');
     expect(backboneHtml).not.toContain('<em class="hl-bad">WebRTC 暴露了真实出口</em>');
+
+    const transitHtml = renderToStaticMarkup(
+      React.createElement(VerdictHeadline, {
+        headline: '该地址本身较干净，属于骨干转接网络。',
+      }),
+    );
+    expect(transitHtml).toContain('<em class="hl-neutral">骨干转接网络</em>');
 
     const unverifiedHtml = renderToStaticMarkup(
       React.createElement(VerdictHeadline, {
@@ -723,7 +746,8 @@ describe('export', () => {
       React.createElement(UiProvider, null, React.createElement(CorrectionForm, null)),
     );
     expect(formHtml).toContain('value="backbone_transit"');
-    expect(formHtml).toContain('实际应为：骨干网 · 非家宽');
+    expect(formHtml).toContain('实际应为：骨干网（骨干转接网络）');
+    expect(formHtml).not.toContain('骨干网 · 非家宽');
     expect(formHtml).toContain('value="isp_unverified"');
     expect(formHtml).toContain('实际应为：运营商网络 · 未确认家宽');
   });

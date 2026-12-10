@@ -33,7 +33,6 @@ import {
   evaluateChatGptVerdict,
   evaluateClaudeVerdict,
   evaluateGeminiVerdict,
-  evaluatePlatformsForLookupIp,
   probeChatGptRaw,
   probeClaudeRaw,
   probeGeminiRaw,
@@ -461,26 +460,14 @@ export function createScanOrchestrator(
       return failed;
     }
 
-    const platforms = evaluatePlatformsForLookupIp(report);
     const suggestions = buildPrioritySuggestions({
       ipReport: report,
-      platforms,
     });
     const headline = buildOverallHeadline({
       ipReport: report,
       mode: 'lookup',
       isComplete: true,
     });
-
-    const aiAssessments: Partial<Record<AiPlatformKey, AiEnvironmentAssessment>> = {};
-    for (const platform of AI_PLATFORMS) {
-      aiAssessments[platform] = evaluateAiEnvironmentRisk({
-        platform,
-        mode: 'lookup',
-        ipReport: report,
-        verdict: platforms[platform],
-      });
-    }
 
     const doneState: FullScanState = {
       ...state,
@@ -489,12 +476,16 @@ export function createScanOrchestrator(
       targetIp: report.ip,
       ipReport: report,
       feedbackToken: report.feedbackToken ?? null,
-      platforms,
+      platforms: {
+        claude: null,
+        chatgpt: null,
+        gemini: null,
+      },
       suggestions,
       headline,
       browserSignals: null,
       platformStability: {},
-      aiAssessments,
+      aiAssessments: {},
       completedAt: nowIso(),
       error: null,
     };
@@ -1418,7 +1409,7 @@ export function createScanOrchestrator(
       ...cliLinkageByPlatform,
       [platform]: feedback,
     };
-    if (!state.ipReport || (state.mode === 'self' && state.phase !== 'complete')) {
+    if (state.mode === 'lookup' || !state.ipReport || state.phase !== 'complete') {
       return state;
     }
     const updated = computeAssessmentForPlatform(
@@ -1440,6 +1431,7 @@ export function createScanOrchestrator(
   };
 
   const clearPlatformStability = (platform?: AiPlatformKey): FullScanState => {
+    if (state.mode === 'lookup') return state;
     clearPlatformHistory(platform, options.storage);
     const targets: readonly AiPlatformKey[] = platform ? [platform] : AI_PLATFORMS;
     const nextStability: Partial<Record<AiPlatformKey, PlatformStabilitySummary>> = {
@@ -1464,7 +1456,7 @@ export function createScanOrchestrator(
       platformStability: nextStability,
     };
 
-    if (state.ipReport && (state.mode === 'lookup' || state.phase === 'complete')) {
+    if (state.ipReport && state.phase === 'complete') {
       const nextAssessments: Partial<Record<AiPlatformKey, AiEnvironmentAssessment>> = {
         ...(state.aiAssessments ?? {}),
       };

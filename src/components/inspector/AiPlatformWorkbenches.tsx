@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Terminal,
   Wifi,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
@@ -38,6 +39,7 @@ import { InfoTip } from '@/components/ui/InfoTip';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
+  extractIpFromUserInput,
   formatDisplayIp,
   formatDisplayPtr,
   formatEndpointLatency,
@@ -546,23 +548,24 @@ function PlatformEndpointMatrix({
   );
 }
 
-/** Shared compact cross-links to sibling AI pages (preserving ?ip= in lookup mode!) */
+/** Shared compact cross-links to sibling AI pages (AI pages only support live self-check) */
 export function SiblingPlatformLinks({
   current,
-  isLookup = false,
-  targetIp = null,
+  isLookup: _isLookup = false,
+  targetIp: _targetIp = null,
 }: {
   current: PlatformId;
   isLookup?: boolean;
   targetIp?: string | null;
 }) {
+  void _isLookup;
+  void _targetIp;
   const allPlatforms: Array<{ id: PlatformId; label: string; href: string }> = [
     { id: 'claude', label: 'Claude IP 检测', href: '/claude' },
     { id: 'chatgpt', label: 'ChatGPT IP 检测', href: '/chatgpt' },
     { id: 'gemini', label: 'Gemini IP 检测', href: '/gemini' },
   ];
   const siblings = allPlatforms.filter((item) => item.id !== current);
-  const suffix = isLookup && targetIp ? `?ip=${encodeURIComponent(targetIp)}` : '';
 
   return (
     <div
@@ -573,19 +576,19 @@ export function SiblingPlatformLinks({
       }}
     >
       <span style={{ color: 'var(--ink-secondary)' }}>
-        顺便核对同一{isLookup ? '目标 IP' : '网络'}在其他平台的状态：
+        顺便核对当前网络在其他平台的状态：
       </span>
       <div className="flex flex-wrap items-center gap-2">
         {siblings.map((item) => (
           <Link
             key={item.id}
-            href={`${item.href}${suffix}`}
+            href={item.href}
             onClick={() =>
               trackEvent('ai_nav_click', {
                 from: current,
                 to: item.id,
                 source: 'sibling_link',
-                is_lookup: isLookup,
+                is_lookup: false,
               })
             }
             className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
@@ -600,7 +603,7 @@ export function SiblingPlatformLinks({
           </Link>
         ))}
         <Link
-          href={suffix ? `/${suffix}` : '/'}
+          href="/"
           className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
           style={{
             borderColor: 'var(--border-default)',
@@ -1824,28 +1827,97 @@ function AiPlatformDedicatedBody({
 }
 
 /* ============================================================================
+ * Shared Banner: AI Pages Reject Third-Party IP Lookup
+ * ============================================================================ */
+function AiLookupRejectedBanner({
+  platformName,
+  rejectedLookupIp,
+}: {
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  rejectedLookupIp?: string | null;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+
+  useEffect(() => {
+    if (!rejectedLookupIp || typeof window === 'undefined') return;
+    if (window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+    }
+  }, [rejectedLookupIp]);
+
+  if (!rejectedLookupIp || dismissed) return null;
+
+  const validIp = extractIpFromUserInput(rejectedLookupIp)?.ip ?? null;
+
+  return (
+    <div
+      role="status"
+      className="mt-3 flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3 text-[12.5px] leading-[1.6]"
+      style={{
+        borderColor: 'color-mix(in srgb, var(--tone-warn) 32%, var(--border-default))',
+        background: 'var(--tone-warn-bg)',
+        color: 'var(--ink-primary)',
+      }}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--tone-warn)' }} />
+        <div className="min-w-0">
+          <p className="m-0">
+            <strong>{platformName} IP 检测仅支持本机出口实测：</strong>
+            需要由当前设备直连目标接口并核验本机环境，不支持输入第三方 IP 检测。当前已自动为你检测本机出口。
+          </p>
+          {validIp ? (
+            <Link
+              href={`/?ip=${encodeURIComponent(validIp)}`}
+              className="mt-1 inline-flex items-center gap-1 font-semibold underline underline-offset-3"
+              style={{ color: 'var(--ink-primary)' }}
+            >
+              <span>前往首页查询 {validIp} 纯净度 →</span>
+            </Link>
+          ) : null}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => setDismissed(true)}
+        aria-label="关闭提示"
+        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
+
+/* ============================================================================
  * 1. Claude Dedicated Workbench
  * ============================================================================ */
 export function ClaudeWorkbench({
+  rejectedLookupIp = null,
   initialLookupIp = null,
 }: {
+  rejectedLookupIp?: string | null;
   initialLookupIp?: string | null;
 }) {
+  const rejectedIp = rejectedLookupIp ?? initialLookupIp ?? null;
   const renderClaudeBody = (ctx: DedicatedRenderContext) => (
     <AiPlatformDedicatedBody platform="claude" platformName="Claude" ctx={ctx} />
   );
 
   return (
-    <InspectionWorkbench
-      heading="Claude IP 检测"
-      subheading="一键排查 Claude AI IP 纯净度、家宽/机房属性、9 维环境风控与 Claude Code 终端出口一致性"
-      initialLookupIp={initialLookupIp}
-      focusPlatform="claude"
-      showSearchBar
-      collapseDetailsByDefault
-      dedicatedRendersExport
-      renderDedicatedBody={renderClaudeBody}
-    />
+    <>
+      <AiLookupRejectedBanner platformName="Claude" rejectedLookupIp={rejectedIp} />
+      <InspectionWorkbench
+        heading="Claude IP 检测"
+        subheading="一键排查 Claude AI IP 纯净度、家宽/机房属性、9 维环境风控与 Claude Code 终端出口一致性"
+        initialLookupIp={null}
+        focusPlatform="claude"
+        showSearchBar={false}
+        collapseDetailsByDefault
+        dedicatedRendersExport
+        renderDedicatedBody={renderClaudeBody}
+      />
+    </>
   );
 }
 
@@ -1853,25 +1925,31 @@ export function ClaudeWorkbench({
  * 2. ChatGPT Dedicated Workbench
  * ============================================================================ */
 export function ChatGptWorkbench({
+  rejectedLookupIp = null,
   initialLookupIp = null,
 }: {
+  rejectedLookupIp?: string | null;
   initialLookupIp?: string | null;
 }) {
+  const rejectedIp = rejectedLookupIp ?? initialLookupIp ?? null;
   const renderChatGptBody = (ctx: DedicatedRenderContext) => (
     <AiPlatformDedicatedBody platform="chatgpt" platformName="ChatGPT" ctx={ctx} />
   );
 
   return (
-    <InspectionWorkbench
-      heading="ChatGPT IP 检测"
-      subheading="一键排查 ChatGPT / OpenAI 与 Codex 的多域名分流、机房风控与终端出口一致性"
-      initialLookupIp={initialLookupIp}
-      focusPlatform="chatgpt"
-      showSearchBar
-      collapseDetailsByDefault
-      dedicatedRendersExport
-      renderDedicatedBody={renderChatGptBody}
-    />
+    <>
+      <AiLookupRejectedBanner platformName="ChatGPT" rejectedLookupIp={rejectedIp} />
+      <InspectionWorkbench
+        heading="ChatGPT IP 检测"
+        subheading="一键排查 ChatGPT / OpenAI 与 Codex 的多域名分流、机房风控与终端出口一致性"
+        initialLookupIp={null}
+        focusPlatform="chatgpt"
+        showSearchBar={false}
+        collapseDetailsByDefault
+        dedicatedRendersExport
+        renderDedicatedBody={renderChatGptBody}
+      />
+    </>
   );
 }
 
@@ -1879,24 +1957,30 @@ export function ChatGptWorkbench({
  * 3. Gemini Dedicated Workbench
  * ============================================================================ */
 export function GeminiWorkbench({
+  rejectedLookupIp = null,
   initialLookupIp = null,
 }: {
+  rejectedLookupIp?: string | null;
   initialLookupIp?: string | null;
 }) {
+  const rejectedIp = rejectedLookupIp ?? initialLookupIp ?? null;
   const renderGeminiBody = (ctx: DedicatedRenderContext) => (
     <AiPlatformDedicatedBody platform="gemini" platformName="Gemini" ctx={ctx} />
   );
 
   return (
-    <InspectionWorkbench
-      heading="Gemini IP 检测"
-      subheading="一键核对 Gemini App / API 双轨地区、IPv6 双栈优先级与跨区广播风险"
-      initialLookupIp={initialLookupIp}
-      focusPlatform="gemini"
-      showSearchBar
-      collapseDetailsByDefault
-      dedicatedRendersExport
-      renderDedicatedBody={renderGeminiBody}
-    />
+    <>
+      <AiLookupRejectedBanner platformName="Gemini" rejectedLookupIp={rejectedIp} />
+      <InspectionWorkbench
+        heading="Gemini IP 检测"
+        subheading="一键核对 Gemini App / API 双轨地区、IPv6 双栈优先级与跨区广播风险"
+        initialLookupIp={null}
+        focusPlatform="gemini"
+        showSearchBar={false}
+        collapseDetailsByDefault
+        dedicatedRendersExport
+        renderDedicatedBody={renderGeminiBody}
+      />
+    </>
   );
 }

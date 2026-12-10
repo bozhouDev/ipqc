@@ -1648,7 +1648,7 @@ export async function runAiPlatformProbes(
 }
 
 /**
- * 指定 IP（lookup）模式下的静态平台评估（严格标注 ip-inferred，不运行当前浏览器实测）
+ * 指定 IP（lookup）模式下的静态平台评估（纯函数兼容保留；现行页面与编排器已对第三方 IP 禁用 AI 检测，AI 检测仅限本机出口实测）
  */
 export function evaluatePlatformsForLookupIp(
   ipReport: IpReport,
