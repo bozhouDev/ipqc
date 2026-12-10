@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IpReport } from '@/types/ipqc';
 import {
+  buildChineseBrowserSignals,
   buildOverallHeadline,
   buildPrioritySuggestions,
   evaluateEnvironment,
@@ -337,5 +338,88 @@ describe('environment', () => {
       { ipCountry: 'US', ipTimezone: null },
     );
     expect(nyOnUsNoTz.timezoneAlignment?.status).toBe('aligned');
+  });
+
+  it('builds 4 chineseBrowserSignals strictly distinguishing unavailable / not_matched / matched without mentioning Claude or altering scores', () => {
+    // 1. unavailable（接口未读到）
+    const unavailableSnap = makeSnapshot({
+      fontProbeSupported: false,
+      simplifiedChineseFonts: [],
+      traditionalChineseFonts: [],
+      speechVoicesSupported: false,
+      speechVoiceLangs: [],
+      currencySample: { cny: null, usd: null },
+      flagEmoji: {
+        supported: false,
+        rendersAsFlagGlyph: null,
+        note: '不可用',
+      },
+    });
+    const unavailableSignals = buildChineseBrowserSignals(unavailableSnap);
+    expect(unavailableSignals).toHaveLength(4);
+    for (const sig of unavailableSignals) {
+      expect(sig.state).toBe('unavailable');
+      expect(sig.summary).toContain('接口未读到');
+      expect(sig.summary).not.toBe('无');
+    }
+
+    // 2. not_matched（读到了但候选里未发现）
+    const notMatchedSnap = makeSnapshot({
+      fontProbeSupported: true,
+      simplifiedChineseFonts: [],
+      traditionalChineseFonts: [],
+      speechVoicesSupported: true,
+      speechVoiceLangs: ['en-US', 'en-GB'],
+      currencySample: { cny: 'CN¥100.00', usd: '$100.00' },
+      flagEmoji: {
+        supported: true,
+        rendersAsFlagGlyph: true,
+        note: '可显示彩色国旗',
+      },
+    });
+    const notMatchedSignals = buildChineseBrowserSignals(notMatchedSnap);
+    expect(notMatchedSignals).toHaveLength(4);
+    for (const sig of notMatchedSignals) {
+      expect(sig.state).toBe('not_matched');
+      expect(sig.summary).not.toContain('接口未读到');
+      expect(sig.summary).not.toBe('无');
+    }
+
+    // 3. matched（读到了且发现）
+    const matchedSnap = makeSnapshot({
+      fontProbeSupported: true,
+      simplifiedChineseFonts: ['PingFang SC', 'Hiragino Sans GB'],
+      traditionalChineseFonts: ['PingFang TC'],
+      speechVoicesSupported: true,
+      speechVoiceLangs: ['zh-CN', 'en-US'],
+      currencySample: { cny: '¥100.00', usd: 'US$100.00' },
+      flagEmoji: {
+        supported: true,
+        rendersAsFlagGlyph: false,
+        note: '字母呈现',
+      },
+    });
+    const matchedSignals = buildChineseBrowserSignals(matchedSnap);
+    expect(matchedSignals).toHaveLength(4);
+    for (const sig of matchedSignals) {
+      expect(sig.state).toBe('matched');
+    }
+    expect(matchedSignals.find((s) => s.id === 'chinese_fonts')?.summary).toContain('匹配 3 项');
+    expect(matchedSignals.find((s) => s.id === 'speech_voices')?.summary).toContain('包含中文');
+    expect(matchedSignals.find((s) => s.id === 'currency_format')?.summary).toContain('¥100.00');
+    expect(matchedSignals.find((s) => s.id === 'currency_format')?.summary).toContain('US$100.00');
+    expect(matchedSignals.find((s) => s.id === 'flag_emoji')?.summary).toContain('按字形宽度推测');
+
+    // 统一检查：绝不出现 Claude、绝不写成系统事实、绝不给修改建议，且 evaluateEnvironment 附带该字段但不改变既有分数
+    const allCopy = JSON.stringify([unavailableSignals, notMatchedSignals, matchedSignals]);
+    expect(allCopy).not.toMatch(/claude/i);
+    expect(allCopy).not.toMatch(/你的系统是中文|系统货币是人民币|卸载|改成英文|中国用户评分/);
+
+    const envReport = evaluateEnvironment(matchedSnap, {
+      ipCountry: 'US',
+      ipTimezone: 'America/Los_Angeles',
+    });
+    expect(envReport.chineseBrowserSignals).toHaveLength(4);
+    expect(envReport.consistencyScore).toBe(100);
   });
 });

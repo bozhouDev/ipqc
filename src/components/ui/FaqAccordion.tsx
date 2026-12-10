@@ -2,26 +2,82 @@
 
 import { ChevronDown } from 'lucide-react';
 import { usePathname } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 
+export interface FaqSourceLink {
+  label: string;
+  url: string;
+}
+
 export interface FaqEntry {
+  id?: string;
   q: string;
   a: string;
+  sources?: FaqSourceLink[];
+  updatedAt?: string;
 }
 
 interface FaqAccordionProps {
   items: FaqEntry[];
   defaultOpenFirst?: boolean;
+  defaultOpenId?: string;
 }
 
-export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionProps) {
+export function FaqAccordion({
+  items,
+  defaultOpenFirst = false,
+  defaultOpenId,
+}: FaqAccordionProps) {
   const pathname = usePathname() || '/';
   const [openSet, setOpenSet] = useState<Record<number, boolean>>(() => {
     const initial: Record<number, boolean> = {};
     if (defaultOpenFirst) initial[0] = true;
+    if (defaultOpenId) {
+      const targetIdx = items.findIndex((item) => item.id === defaultOpenId);
+      if (targetIdx !== -1) initial[targetIdx] = true;
+    }
     return initial;
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const openById = (targetId: string, shouldScroll = false) => {
+      if (!targetId) return;
+      const idx = items.findIndex((item) => item.id === targetId);
+      if (idx === -1) return;
+      setOpenSet((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }));
+      if (shouldScroll) {
+        requestAnimationFrame(() => {
+          const el = document.getElementById(targetId);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      }
+    };
+
+    const syncFromHash = () => {
+      const hash = window.location.hash.replace(/^#/, '');
+      if (hash) {
+        openById(hash, false);
+      }
+    };
+
+    const handleCustomOpen = (event: Event) => {
+      const customEvent = event as CustomEvent<{ id?: string }>;
+      if (customEvent.detail?.id) {
+        openById(customEvent.detail.id, true);
+      }
+    };
+
+    syncFromHash();
+    window.addEventListener('hashchange', syncFromHash);
+    window.addEventListener('ipqc:open-faq', handleCustomOpen);
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash);
+      window.removeEventListener('ipqc:open-faq', handleCustomOpen);
+    };
+  }, [items]);
 
   const toggle = (idx: number) => {
     const nextOpen = !openSet[idx];
@@ -50,12 +106,13 @@ export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionPr
         const indexLabel = String(idx + 1).padStart(2, '0');
         return (
           <div
-            key={idx}
+            key={item.id ?? idx}
+            id={item.id}
             style={{
               borderColor: 'var(--border-hairline)',
               background: isOpen ? 'var(--bg-elevated)' : 'var(--bg-paper)',
             }}
-            className="transition-colors duration-150"
+            className="scroll-mt-24 transition-colors duration-150"
           >
             <h3 className="m-0 font-inherit">
               <button
@@ -104,6 +161,37 @@ export function FaqAccordion({ items, defaultOpenFirst = false }: FaqAccordionPr
                 >
                   {item.a}
                 </p>
+                {isOpen && ((item.sources && item.sources.length > 0) || item.updatedAt) ? (
+                  <div
+                    className="-mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-5 pb-5 text-[12px] leading-[1.6] sm:pr-14 sm:pl-[62px]"
+                    style={{ color: 'var(--ink-muted)' }}
+                  >
+                    {item.sources && item.sources.length > 0 ? (
+                      <>
+                        <span>参考来源：</span>
+                        {item.sources.map((src, sIdx) => (
+                          <span key={src.url} className="inline-flex items-center gap-2">
+                            <a
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="underline underline-offset-3 transition-colors hover:text-[var(--ink-primary)]"
+                              style={{ color: 'var(--ink-secondary)' }}
+                            >
+                              {src.label}
+                            </a>
+                            {sIdx < item.sources!.length - 1 ? (
+                              <span aria-hidden="true">·</span>
+                            ) : null}
+                          </span>
+                        ))}
+                      </>
+                    ) : null}
+                    {item.updatedAt ? (
+                      <span className="font-mono-qc">（更新日期：{item.updatedAt}）</span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             </div>
           </div>

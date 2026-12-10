@@ -85,7 +85,7 @@ const CLAUDE_FAQS: FaqEntry[] = [
   },
   {
     q: 'Claude 封号前，IP 与环境通常有哪些高危信号？',
-    a: '最常见的高危特征包括：命中 Tor 出口或高危黑名单（触发硬上限封顶）、出口频繁在多国或高复用脏机房段间跳变、海外 STUN 或 DNS 出现跨区泄露、浏览器存在自动化控制特征，以及网页端与 Claude Code 命令行落到不同国家出口。建议按上方核查列表逐项把严重告警项先处理干净。',
+    a: '最常见的高危特征包括：命中 Tor 出口或高危黑名单（触发硬上限封顶）、出口频繁在多国或高复用脏机房段间跳变、海外 STUN 或 DNS 出现跨区泄露、浏览器存在自动化控制特征，以及网页端与 Claude Code 命令行落到不同国家出口。可在上方核查列表中逐项查看具体观测证据与对应分类说明。',
   },
   {
     q: 'Claude Code 终端的 IP 检测和网页端有什么区别？',
@@ -93,7 +93,27 @@ const CLAUDE_FAQS: FaqEntry[] = [
   },
   {
     q: '中文系统、中文时区或国内 STUN 分流，在 Claude IP 检测里会被怎么计分？',
-    a: '在 IPQC 的公开规则里，中文浏览器语言（-2 分）与时区偏差（-3 分）合并扣分上限严格封顶为 5 分，国内 STUN 直连分流仅作客观提示（0 扣分），不会将正常双语桌面环境打成高危。工具真正重扣分并触发硬上限的，是受限地区出口、公开黑名单、商业 VPN/Tor、高污染机房网段、海外 STUN 或 DNS 跨区泄露以及浏览器自动化/时钟矛盾等客观网络信号。',
+    a: '在 IPQC 的公开规则里，首选语言和出口地区的常用语言不一致时扣 2 分，时区偏差扣 3 分，两者合并扣分上限严格封顶为 5 分，国内 STUN 直连分流仅作客观提示（0 扣分），口径说明见方法论页，不会将正常双语桌面环境打成高危。工具真正重扣分并触发硬上限的，是受限地区出口、公开黑名单、商业 VPN/Tor、高污染机房网段、海外 STUN 或 DNS 跨区泄露以及浏览器自动化/时钟矛盾等客观网络信号。',
+  },
+  {
+    id: 'faq-claude-code-timezone',
+    q: '听说 Claude Code 会根据 Asia/Shanghai 时区做特殊处理，是怎么回事？',
+    a: '2026 年 7 月，有媒体转述用户的逆向分析，称 Claude Code 命令行曾根据系统时区（Asia/Shanghai、Asia/Urumqi）改动发给模型的内容。Anthropic 的 Claude Code 团队当时回应说，这是一项防止未授权转售和模型蒸馏的实验，并表示会移除。本站无法验证这些说法，也无法确认你所用版本的实际行为；截至 2026-12，Claude Code 官方更新日志里没有找到相关记载。报道涉及的是命令行工具，不是 claude.ai 网页。本页只展示网页能读到的时区，不据此扣分。',
+    sources: [
+      {
+        label: 'the-decoder 报道（2026-07-01）',
+        url: 'https://the-decoder.com/hidden-code-in-claude-code-secretly-flagged-chinese-users/',
+      },
+      {
+        label: 'aiweekly 转述与官方回应（2026-07-01）',
+        url: 'https://aiweekly.co/node/4924',
+      },
+      {
+        label: 'Claude Code 官方更新日志（CHANGELOG）',
+        url: 'https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md',
+      },
+    ],
+    updatedAt: '2026-12',
   },
   {
     q: '怎么看我的出口 IP 是原生家宽还是机房广播 IP？',
@@ -341,7 +361,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
           </article>
         </div>
 
-        <div className="mt-6">
+        <div id="faq" className="mt-6 scroll-mt-20">
           <h2 className="font-serif-qc m-0 mb-3 text-[17px] font-bold">
             Claude IP 检测常见问题（FAQ）
           </h2>

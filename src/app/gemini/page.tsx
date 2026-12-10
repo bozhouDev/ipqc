@@ -324,7 +324,7 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
           </article>
         </div>
 
-        <div className="mt-6">
+        <div id="faq" className="mt-6 scroll-mt-20">
           <h2 className="font-serif-qc m-0 mb-3 text-[17px] font-bold">
             Gemini IP 检测常见问题（FAQ）
           </h2>

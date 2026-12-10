@@ -45,7 +45,9 @@ import type {
   PrioritySuggestion,
   ProbeResult,
   TimezoneAlignmentResult,
+  WebRtcNoticeReason,
   WebRtcReport,
+  WebRtcUnknownReason,
 } from '@/types/ipqc';
 
 export interface AiRiskEvaluationInput {
@@ -225,6 +227,43 @@ function factorSortRank(factor: AiRiskFactor): number {
   return -(Math.abs(factor.impact) + capWeight);
 }
 
+function resolveWebRtcUnknownReason(webrtc: WebRtcReport): WebRtcUnknownReason | null {
+  if (webrtc.unknownReason) return webrtc.unknownReason;
+  const text = `${webrtc.conclusion} ${webrtc.evidence}`;
+  if (/禁用|不支持/.test(text)) return 'webrtc_disabled';
+  const hasMdnsCandidate = webrtc.candidates.some((c) => c.status === 'mdns_only');
+  const hasPrivateCandidate = webrtc.candidates.some((c) => c.status === 'private_only');
+  if (hasMdnsCandidate) return 'mdns_only';
+  if (hasPrivateCandidate) return 'private_only';
+  if (webrtc.hasMdnsOnly) return 'mdns_only';
+  if (
+    (webrtc.candidates.length > 0 &&
+      webrtc.candidates.every((c) => c.status === 'timeout')) ||
+    /超时/.test(text)
+  ) {
+    return 'all_timeout';
+  }
+  if (webrtc.status === 'error' || webrtc.candidates.some((c) => c.status === 'error')) {
+    return 'error';
+  }
+  return null;
+}
+
+function resolveWebRtcNoticeReason(webrtc: WebRtcReport): WebRtcNoticeReason {
+  if (webrtc.noticeReason) return webrtc.noticeReason;
+  if (webrtc.hasDomesticLeak) {
+    return webrtc.globalStunIps.length > 0
+      ? 'domestic_stun_with_global_match'
+      : 'domestic_stun_no_global_response';
+  }
+  if (webrtc.protocolFamilyMismatch) return 'protocol_family_mismatch';
+  const text = `${webrtc.conclusion} ${webrtc.evidence}`;
+  if (/待与主出口核对|尚未获取到 HTTP|无可比对|不同公网地址/.test(text)) {
+    return 'empty_http_exit_list';
+  }
+  return 'domestic_stun_with_global_match';
+}
+
 /**
  * 评估单个 AI 平台（Claude / ChatGPT / Gemini）的综合环境与风控风险。
  */
@@ -348,7 +387,7 @@ export function evaluateAiEnvironmentRisk(
           'Google 会根据出口 IP 所在地区执行双轨地域限制，地区不合规时网络层即直接拒绝访问。',
         observed: `检测到出口地区为 ${formatCountryLabel(exitCountry)}，App 与 API 均受限。`,
         whenToCare: '每次访问都会直接拦截，属于最优先排查项。',
-        howToVerify: '更换网络出口后点击页面「重新检测」，确认 App 与 API 双轨均转为通过。',
+        howToVerify: '变更网络出口后点击页面「重新检测」，查看 App 与 API 双轨地区归属结果。',
       });
     } else if (singleTrackUnsupported) {
       const rule = w.regionSingleTrackUnsupported ?? { delta: -24, cap: 55 };
@@ -465,7 +504,7 @@ export function evaluateAiEnvironmentRisk(
         detail: `${platformName} 在边缘节点与 API 入口均执行严格的地理区域限制，命中受限地区会直接拒绝服务。`,
         observed: `检测到出口地区为 ${formatCountryLabel(exitCountry)}，命中 ${platformName} 受限名单。`,
         whenToCare: '每次访问均会被拦截，必须优先确认出口所在地区。',
-        howToVerify: '调整网络出口后点击页面「重新检测」，核实地区合规性变为通过。',
+        howToVerify: '变更网络出口后点击页面「重新检测」，查看当前出口的地区归属结果。',
       });
     } else if (verdict?.apiProbeStatus === 'blocked') {
       pushFactor(
@@ -1032,6 +1071,7 @@ export function evaluateAiEnvironmentRisk(
       key: AiEnvCheckItem['key'];
       title: string;
       recommendedValue: string;
+      recommendedLabel?: string;
       detail: string;
     }> = [
       {
@@ -1061,7 +1101,10 @@ export function evaluateAiEnvironmentRisk(
       {
         key: 'locale_timezone',
         title: '时区与语言对齐',
-        recommendedValue: '时区与出口所在地相近（仅供参考）',
+        recommendedLabel: '比对依据',
+        recommendedValue: effectiveIpReport?.geo.primary.timezone
+          ? `出口所在地常用时区 ${effectiveIpReport.geo.primary.timezone}（仅用于比对，无需修改）`
+          : '出口时区未知（仅用于比对，无需修改）',
         detail: '指定 IP 查询模式下不读取本机时区与语言偏好。',
       },
       {
@@ -1085,6 +1128,7 @@ export function evaluateAiEnvironmentRisk(
         status: 'unknown',
         currentValue: LOOKUP_UNMEASURED_TEXT,
         recommendedValue: item.recommendedValue,
+        ...(item.recommendedLabel ? { recommendedLabel: item.recommendedLabel } : {}),
         detail: item.detail,
       });
     }
@@ -1134,7 +1178,7 @@ export function evaluateAiEnvironmentRisk(
         detail: '同一会话在主站与接口域名之间跨越不同国家，容易触发登录态失效或安全风控审核。',
         observed: diag?.splitRoutingNote || `多域名回显地区不一致：${countryList}。`,
         whenToCare: '遇到登录跳转循环、OAuth 刷新报错或网页正常但接口报错时。',
-        howToVerify: '统一同平台域名出口后点击「重新检测」，确认多域名一致性显示通过。',
+        howToVerify: '核对网络路由后点击「重新检测」，查看多域名回显出口是否归属一致。',
       });
     } else if (sameCountryMultiIp) {
       pushFactor(
@@ -1306,11 +1350,11 @@ export function evaluateAiEnvironmentRisk(
           severity: 'critical',
           category: 'environment',
           title: '检测到 DNS 解析经过受限地区服务器',
-          action: '在浏览器隐私与安全设置中检查「使用安全 DNS（DoH）」配置，确保域名解析与网络出口保持同向。',
+          action: '这是网络隐私与解析一致性问题，可在浏览器隐私与安全设置中核对「使用安全 DNS（DoH）」配置。',
           detail: '本地运营商 DNS 解析会暴露与出口 IP 明显不符的地理归属。',
           observed: dnsData.conclusion,
-          whenToCare: '跨区访问时，DNS 与出口归属地背离是高敏感网络信号。',
-          howToVerify: '在浏览器设置里核对安全 DNS 状态后，刷新本页确认 DNS 解析位置转为通过。',
+          whenToCare: '出口位于海外但域名解析仍经过受限地区运营商 DNS 时，可能暴露与主出口不符的解析归属。',
+          howToVerify: '在浏览器隐私设置里核对安全 DNS（DoH）状态后刷新本页，查看 DNS 解析服务商归属是否更新。',
         });
       } else if (hasCrossRegionDnsLeak) {
         const areaText =
@@ -1355,17 +1399,67 @@ export function evaluateAiEnvironmentRisk(
     // -------------------------------------------------------------------------
     // 5. WebRTC 公网地址（webrtc_leak）
     //    关键红线：仅国外 STUN 泄露（critical）扣分；仅国内 STUN（notice）0 扣分！
+    //    按 webrtc.ts 输出的 noticeReason / unknownReason / protocolFamilyMismatch 精准分流文案。
     // -------------------------------------------------------------------------
-    if (!webrtcData || webrtcData.status === 'idle' || webrtcData.status === 'running' || webrtcData.status === 'unknown' || webrtcData.status === 'error') {
+    if (!webrtcData || webrtcData.status === 'idle' || webrtcData.status === 'running') {
       checks.push({
         key: 'webrtc_leak',
         title: 'WebRTC 公网地址',
         status: 'unknown',
-        currentValue: 'WebRTC 探测暂未返回有效结果',
+        currentValue: '尚未完成 WebRTC 探测',
         recommendedValue: '不向国外 STUN 暴露非主出口公网地址',
-        detail: '当前浏览器未返回可用的 WebRTC 探测候选地址。',
+        detail: '等待浏览器 WebRTC STUN 探测完成。',
+      });
+    } else if (webrtcData.status === 'unknown' || webrtcData.status === 'error') {
+      const unknownReason = resolveWebRtcUnknownReason(webrtcData);
+      let currentValue: string;
+      let detail: string;
+
+      switch (unknownReason) {
+        case 'webrtc_disabled':
+          currentValue = '浏览器已禁用 WebRTC';
+          detail =
+            '当前浏览器已禁用或不支持 RTCPeerConnection 接口，未通过 WebRTC 获取公网地址，本项不计分。';
+          break;
+        case 'mdns_only':
+          currentValue = '仅返回 mDNS 匿名地址';
+          detail =
+            '全部 STUN 节点仅返回浏览器隐藏后的 mDNS（.local）候选地址，未获取到公网反射地址；按口径不据此判为正常或泄露，本项不计分。';
+          break;
+        case 'private_only':
+          currentValue = '仅返回内网地址';
+          detail =
+            '全部 STUN 节点仅返回局域网或保留地址，未获取到公网反射地址；按口径不据此判为正常或泄露，本项不计分。';
+          break;
+        case 'all_timeout':
+          currentValue = 'STUN 探测全部超时';
+          detail =
+            '本次测试的国内外 STUN 节点均在超时内未返回候选地址（可能未放行 STUN UDP 流量或受网络限制），暂无法判断，本项不计分。';
+          break;
+        case 'error':
+          currentValue = 'WebRTC 探测执行异常';
+          detail =
+            webrtcData.conclusion ||
+            '本次 WebRTC 探测执行异常，暂无法获取公网反射地址，本项不计分。';
+          break;
+        default:
+          currentValue = '未获取到公网反射地址';
+          detail =
+            webrtcData.conclusion ||
+            '当前浏览器未返回可用的公网 STUN 反射候选地址，本项不计分。';
+          break;
+      }
+
+      checks.push({
+        key: 'webrtc_leak',
+        title: 'WebRTC 公网地址',
+        status: 'unknown',
+        currentValue,
+        recommendedValue: '不向国外 STUN 暴露非主出口公网地址',
+        detail,
       });
     } else if (webrtcData.status === 'critical') {
+      const hasProtoMismatch = Boolean(webrtcData.protocolFamilyMismatch);
       pushFactor(
         {
           id: 'webrtc_global_leak',
@@ -1381,42 +1475,116 @@ export function evaluateAiEnvironmentRisk(
         key: 'webrtc_leak',
         title: 'WebRTC 公网地址',
         status: 'fail',
-        currentValue: '国外 STUN 暴露额外公网地址',
+        currentValue: hasProtoMismatch
+          ? '国外 STUN 暴露额外公网地址（协议族不同，未直接比对）'
+          : '国外 STUN 暴露额外公网地址',
         recommendedValue: '仅保留 mDNS / 内网地址或与主出口一致',
-        detail: webrtcData.conclusion,
+        detail:
+          hasProtoMismatch && !webrtcData.conclusion.includes('协议族不同')
+            ? `${webrtcData.conclusion}（协议族不同，未直接比对。）`
+            : webrtcData.conclusion,
       });
       rawActions.push({
         id: 'ai_webrtc_global_leak',
         severity: 'critical',
         category: 'environment',
         title: '国外 WebRTC 探测暴露了非主出口公网地址',
-        action: '在浏览器网络与隐私设置中开启 WebRTC IP 处理策略限制（仅限默认路由或 mDNS 保护）。',
-        detail: '国外页面可通过标准 WebRTC ICE 协商获取浏览器 UDP 出口地址，若与 HTTP 出口不同会形成明显异常。',
+        action:
+          '这是浏览器层面的隐私暴露问题，可在浏览器隐私设置或官方 WebRTC 策略扩展中限制暴露非默认接口的公网地址。',
+        detail:
+          '网页可通过标准 WebRTC ICE 协商获取浏览器 UDP 反射地址，当该地址与 HTTP 出口不同时会暴露额外公网地址。',
         observed: webrtcData.conclusion,
-        whenToCare: '所有基于浏览器访问的 AI 平台页面均可能读取 WebRTC 候选地址。',
-        howToVerify: '调整浏览器 WebRTC 策略后刷新本页，确认该项转为通过。',
+        whenToCare:
+          '属于浏览器隐私保护范畴，如不希望访问的网页通过 WebRTC 读到与 HTTP 出口不同的另一个公网地址，可按需在浏览器隐私设置里限制。',
+        howToVerify:
+          '调整浏览器隐私设置后回到本页点击「重新检测」，查看同一 STUN 测试是否不再返回额外公网地址。',
       });
     } else if (webrtcData.status === 'notice') {
-      // 严守红线：仅国内 STUN 分流保持 notice 且 0 扣分！
+      // 严守红线：notice 状态下 0 扣分（K1）
+      const noticeReason = resolveWebRtcNoticeReason(webrtcData);
+      const hasProtoMismatch = Boolean(webrtcData.protocolFamilyMismatch);
+      const protoSuffix = hasProtoMismatch ? ' · 协议族不同，未直接比对' : '';
+      const protoDetailSuffix = hasProtoMismatch
+        ? ' 本次出口与 STUN 反射地址协议族不同，未直接比对。'
+        : '';
+
+      let currentValue: string;
+      let recommendedValue = '国外 STUN 未观察到非主出口公网地址';
+      let detail: string;
+
+      switch (noticeReason) {
+        case 'domestic_stun_with_global_match':
+          currentValue = `国内 STUN 观察到另一公网地址（不计分）${protoSuffix}`;
+          detail = `本次测试的国外 STUN 节点（Google、Cloudflare）看到的地址与网页出口一致，只有国内 STUN 节点看到了另一个公网地址，常见于国内网站按分流直连。网站可以自己选择 STUN 服务器，所以理论上别的网站也可能读到这个地址，这也是有的检测工具把它报为泄露的原因。本页只做提示，不计入 AI 综合分。${protoDetailSuffix}`;
+          break;
+        case 'domestic_stun_no_global_response':
+          currentValue = `国内 STUN 观察到另一公网地址；缺少国外对照${protoSuffix}`;
+          detail = `本次测试中，国内 STUN 节点看到了另一个公网地址，但国外节点无返回，无法对照国外 STUN 是否与网页出口一致。本页只做提示，不计入 AI 综合分。${protoDetailSuffix}`;
+          break;
+        case 'empty_http_exit_list':
+          currentValue = `本次尚无可比对的 HTTP 出口地址${protoSuffix}`;
+          recommendedValue = '获取到 HTTP 出口地址后再对照 STUN 反射结果';
+          detail = `STUN 返回了公网反射地址，但本次尚无可比对的 HTTP 出口地址，暂无法判断是否存在差异，不计入 AI 综合分。${protoDetailSuffix}`;
+          break;
+        case 'exit_in_cn_no_split_compare':
+          currentValue = `出口在中国大陆，不做国内外分流比对${protoSuffix}`;
+          recommendedValue = '中国大陆出口不区分国内外 STUN 分流';
+          detail = `当前网页出口位于中国大陆，不做国内外 STUN 分流比对，本项不计分。${protoDetailSuffix}`;
+          break;
+        case 'protocol_family_mismatch':
+          currentValue = '协议族不同，未直接比对';
+          recommendedValue = '同协议族出口与 STUN 反射地址一致';
+          detail =
+            'HTTP 出口地址与 STUN 返回地址的协议族不同，未直接比对。本页只做提示，不计入 AI 综合分。';
+          break;
+        case 'foreign_stun_matched_china_ip':
+          currentValue = `国外 STUN 返回已知国内公网地址；尚无可比对的 HTTP 出口${protoSuffix}`;
+          recommendedValue = '获取到 HTTP 出口地址后再对照 STUN 反射结果';
+          detail = `本次尚无可比对的 HTTP 出口地址，国外 STUN 返回了与已知国内出口相同的公网地址，本页只做提示，不计入 AI 综合分。${protoDetailSuffix}`;
+          break;
+      }
+
       checks.push({
         key: 'webrtc_leak',
         title: 'WebRTC 公网地址',
         status: 'notice',
-        currentValue: '仅国内 STUN 观察到直连地址（不扣分）',
-        recommendedValue: '国外 STUN 不暴露额外公网地址',
-        detail: '国外 STUN 未见泄露，仅国内 STUN 出现直连分流，不影响海外站点视图，不计入扣分。',
+        currentValue,
+        recommendedValue,
+        detail,
       });
     } else {
-      checks.push({
-        key: 'webrtc_leak',
-        title: 'WebRTC 公网地址',
-        status: 'pass',
-        currentValue: webrtcData.hasMdnsOnly
+      const hasProtoMismatch = Boolean(webrtcData.protocolFamilyMismatch);
+      if (webrtcData.noticeReason === 'exit_in_cn_no_split_compare') {
+        checks.push({
+          key: 'webrtc_leak',
+          title: 'WebRTC 公网地址',
+          status: 'pass',
+          currentValue: hasProtoMismatch
+            ? '出口在中国大陆，不做国内外分流比对 · 协议族不同，未直接比对'
+            : '出口在中国大陆，不做国内外分流比对',
+          recommendedValue: '中国大陆出口不区分国内外 STUN 分流',
+          detail: hasProtoMismatch
+            ? '当前网页出口位于中国大陆，不做国内外 STUN 分流比对；本次协议族不同，未直接比对，本项不计分。'
+            : '当前网页出口位于中国大陆，不做国内外 STUN 分流比对，本项不计分。',
+        });
+      } else {
+        const baseCurrent = webrtcData.hasMdnsOnly
           ? '已由 mDNS 隐藏公网地址'
-          : '未观察到额外公网地址',
-        recommendedValue: '不向国外 STUN 暴露非主出口公网地址',
-        detail: webrtcData.conclusion,
-      });
+          : '未观察到额外公网地址';
+        checks.push({
+          key: 'webrtc_leak',
+          title: 'WebRTC 公网地址',
+          status: 'pass',
+          currentValue: hasProtoMismatch
+            ? `${baseCurrent}（协议族不同，未直接比对）`
+            : baseCurrent,
+          recommendedValue: '不向国外 STUN 暴露非主出口公网地址',
+          detail:
+            hasProtoMismatch && !webrtcData.conclusion.includes('协议族不同')
+              ? `${webrtcData.conclusion}（协议族不同，未直接比对。）`
+              : webrtcData.conclusion,
+        });
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -1504,22 +1672,22 @@ export function evaluateAiEnvironmentRisk(
             title: 'IPv6 双栈暴露',
             status: 'fail',
             currentValue: `双栈跨区（IPv6：${v6AreaDesc}）`,
-            recommendedValue: '关闭非同区 IPv6 或确保 IPv4/IPv6 同区',
-            detail: '国际 IPv6 出口地区与主出口不一致，双栈优先连接时会导致平台看到另一地区地址。',
+            recommendedValue: '仅 IPv4 或 IPv4/IPv6 同区一致',
+            detail: '国际 IPv6 出口地区与主出口不一致，双栈优先连接时可能呈现另一地区地址。',
           });
           rawActions.push({
             id: 'ai_ipv6_mismatch',
             severity: platform === 'gemini' ? 'critical' : 'high',
             category: 'routing',
             title: '检测到国际 IPv6 出口与 IPv4 出口地区不一致',
-            action: '核对本机网卡或系统网络设置中的 IPv6 状态，确保国际 IPv6 与 IPv4 位于同一支持地区，或在非同区场景关闭本机 IPv6。',
+            action: '核对本机网卡或系统网络设置中的 IPv6 出口归属，确认国际 IPv6 与 IPv4 是否位于同一地区。',
             detail:
               platform === 'gemini'
-                ? 'Google 域名普遍提供 AAAA 记录且浏览器优先使用 IPv6，双栈地区不一致时极易直接触发 Gemini 地区报错。'
+                ? 'Google 域名普遍提供 AAAA 记录且浏览器优先使用 IPv6，双栈地区不一致时可能触发地区判定差异。'
                 : '现代浏览器会按 Happy Eyeballs 优先尝试 IPv6，跨区双栈容易导致请求落入非预期地区。',
             observed: `检测到国际活跃 IPv6（归属 ${v6AreaDesc}），与主出口 ${formatCountryLabel(exitCountry)} 不一致。`,
-            whenToCare: '页面显示支持地区但实际打开平台偶发地区限制或 IP 漂移时。',
-            howToVerify: '在系统网络设置核对 IPv6 状态后重新扫描，确认该项转为通过。',
+            whenToCare: '需要双栈出口地区保持一致，或发现实际出口与 IPv4 地区不一致时。',
+            howToVerify: '在系统网络设置核对 IPv6 出口状态后重新扫描，查看 IPv4 与 IPv6 出口归属是否一致。',
           });
         } else {
           pushFactor(
@@ -1543,7 +1711,7 @@ export function evaluateAiEnvironmentRisk(
             title: 'IPv6 双栈暴露',
             status: 'warn',
             currentValue: '活跃双栈（同时具备国际 IPv4 与 IPv6）',
-            recommendedValue: '确认 IPv6 归属与 IPv4 一致，或仅保留 IPv4',
+            recommendedValue: 'IPv6 归属与 IPv4 一致或仅使用 IPv4',
             detail: '已检测到国际活跃 IPv6 出口，建议同时核对 IPv6 所在地区与信誉。',
           });
         }
@@ -1552,8 +1720,8 @@ export function evaluateAiEnvironmentRisk(
 
     // -------------------------------------------------------------------------
     // 7. 时区与语言轻度对齐（locale_timezone）
-    //    关键红线：仅在支持地区非 CN 出口时评估，合并扣分严格封顶（Claude <=10 / 其他 <=7），
-    //    检查状态最多 notice，绝不标红、绝不给正常中文用户开出「改英文」的恐吓处方！
+    //    关键红线：仅在支持地区非 CN 出口时评估，合并扣分严格封顶（以 ai-risk-rules.ts 为准：
+    //    Claude ≤5 / ChatGPT 与 Gemini ≤4），检查状态最多 notice，绝不标红、绝不给修改处方！
     // -------------------------------------------------------------------------
     const tzAlign = input.timezoneAlignment ?? envData?.timezoneAlignment ?? null;
     const langAlign = input.languageAlignment ?? envData?.languageAlignment ?? null;
@@ -1569,7 +1737,10 @@ export function evaluateAiEnvironmentRisk(
         title: '时区与语言对齐',
         status: 'unknown',
         currentValue: '暂未读取本机时区与语言信息',
-        recommendedValue: '时区与出口地区相近（仅供参考，非硬性要求）',
+        recommendedLabel: '比对依据',
+        recommendedValue: effectiveIpReport?.geo.primary.timezone
+          ? `出口所在地常用时区 ${effectiveIpReport.geo.primary.timezone}（仅用于比对，无需修改）`
+          : '出口时区未知（仅用于比对，无需修改）',
         detail: '尚未采集浏览器时区与语言偏好。',
       });
     } else if (!regionSupportedForLocale) {
@@ -1578,7 +1749,8 @@ export function evaluateAiEnvironmentRisk(
         title: '时区与语言对齐',
         status: 'notice',
         currentValue: '受限或中国大陆出口（不额外扣分）',
-        recommendedValue: '出口位于支持地区后再参考时区与语言对齐',
+        recommendedLabel: '比对依据',
+        recommendedValue: '出口位于支持地区后再按出口常用时区比对（仅用于比对，无需修改）',
         detail: '当前出口并非海外支持地区，不对时区与语言偏好做额外扣分。',
       });
     } else {
@@ -1624,28 +1796,88 @@ export function evaluateAiEnvironmentRisk(
         );
       }
 
-      const currentTzText = tzAlign?.browserTimezone ?? tzEnvItem?.detectedValue ?? '已读取';
+      // 显式平台隔离（K3）：仅在 /claude、出口位于支持地区且非受限/拦截状态、
+      // 且存在结构化 tzAlign 明确判定为中国大陆 IANA 时区时标注（不含 Etc/GMT-8、港澳台、旧 items）
+      const isApiRestrictedOrBlocked =
+        verdict?.apiProbeStatus === 'restricted' || verdict?.apiProbeStatus === 'blocked';
+      const showChinaMainlandTzNote =
+        platform === 'claude' &&
+        regionSupportedForLocale &&
+        !isApiRestrictedOrBlocked &&
+        tzAlign?.isChinaMainlandTimezone === true;
+
+      const rawTzText = tzAlign?.browserTimezone ?? tzEnvItem?.detectedValue ?? '已读取';
       const currentLangText = langAlign?.primaryLanguage ?? langEnvItem?.detectedValue ?? '已读取';
-      const expectedTzText = tzAlign?.exitTimezone ?? tzEnvItem?.expectedValue ?? '与出口时区接近';
+      const tzLangPair = showChinaMainlandTzNote
+        ? `${rawTzText}（中国大陆时区）· ${currentLangText}`
+        : `${rawTzText} · ${currentLangText}`;
+
+      const actualExitTz = tzAlign
+        ? (tzAlign.exitTimezone?.trim() || null)
+        : (tzEnvItem?.expectedValue?.trim() || null);
+      const basisValue = actualExitTz
+        ? `出口所在地常用时区 ${actualExitTz}（仅用于比对，无需修改）`
+        : '出口时区未知（仅用于比对，无需修改）';
+
+      const tzStatus: TimezoneAlignmentResult['status'] = tzAlign
+        ? tzAlign.status
+        : tzMismatch
+          ? 'mismatch'
+          : tzEnvItem?.status === 'unknown'
+            ? 'unknown'
+            : 'aligned';
+
+      const passOffsetTag =
+        tzStatus === 'aligned'
+          ? '与出口时区一致'
+          : tzStatus === 'offset-match'
+            ? '时区名不同，当前 UTC 偏移相差不超过 1 小时'
+            : '出口时区未知，没有比对';
+
+      const offsetDetailPrefix =
+        tzStatus === 'aligned'
+          ? '与出口时区一致。'
+          : tzStatus === 'offset-match'
+            ? '时区名不同，当前 UTC 偏移相差不超过 1 小时。'
+            : tzStatus === 'unknown'
+              ? '出口时区未知，没有比对。'
+              : '';
+
+      const claudeMainlandDetailSuffix = showChinaMainlandTzNote
+        ? ' 当前浏览器时区属于中国大陆时区。网页可以读到这个值，本页不据此扣分。相关公开报道的背景见常见问题「Claude Code 与时区的报道」。'
+        : '';
+      const claudeFaqAnchor = showChinaMainlandTzNote
+        ? {
+            id: 'faq-claude-code-timezone',
+            label: '查看常见问题「Claude Code 与时区的报道」',
+          }
+        : null;
 
       if (tzMismatch || langMismatch) {
+        const noticeBaseDetail =
+          tzStatus === 'mismatch'
+            ? '时区或语言与出口所在地不同属于正常跨语使用场景，本模型仅作封顶轻度提示，不会据此判高危。'
+            : `${offsetDetailPrefix}首选语言与出口地区常用语言不同属于正常跨语使用场景，本模型仅作封顶轻度提示，不会据此判高危。`;
         checks.push({
           key: 'locale_timezone',
           title: '时区与语言对齐',
           status: 'notice',
-          currentValue: `${currentTzText} · ${currentLangText}（轻度参考）`,
-          recommendedValue: `${expectedTzText}（非强制，仅作高敏场景参考）`,
-          detail:
-            '时区或语言与出口所在地不同属于正常跨语使用场景，本模型仅作封顶轻度提示，不会据此判高危。',
+          currentValue: `${tzLangPair}（轻度参考）`,
+          recommendedLabel: '比对依据',
+          recommendedValue: basisValue,
+          faqAnchor: claudeFaqAnchor,
+          detail: `${noticeBaseDetail}${claudeMainlandDetailSuffix}`,
         });
       } else {
         checks.push({
           key: 'locale_timezone',
           title: '时区与语言对齐',
           status: 'pass',
-          currentValue: `${currentTzText} · ${currentLangText}（与出口协调）`,
-          recommendedValue: '时区与语言和出口地区协调一致',
-          detail: '浏览器时区及语言设置与当前出口所在地一致或时差在常规范围内。',
+          currentValue: `${tzLangPair}（${passOffsetTag}）`,
+          recommendedLabel: '比对依据',
+          recommendedValue: basisValue,
+          faqAnchor: claudeFaqAnchor,
+          detail: `${offsetDetailPrefix}${claudeMainlandDetailSuffix}`,
         });
       }
     }
@@ -1703,8 +1935,8 @@ export function evaluateAiEnvironmentRisk(
           action: '排查是否安装了仅改写部分时区 API 的浏览器扩展，建议停用冲突扩展以恢复 Date 与 Intl 一致。',
           detail: '反欺诈脚本会同时交叉核对 Date 与 Intl 偏移，两处互相打架比单纯跨时区更易触发风控。',
           observed: 'Date.getTimezoneOffset() 与 Intl 时区偏移计算结果不一致。',
-          whenToCare: '只要出现该矛盾即建议立刻排查，属于典型环境伪装破绽。',
-          howToVerify: '停用相关扩展后刷新本页，确认浏览器环境一致性变为通过。',
+          whenToCare: '只要出现该矛盾即建议立刻排查，属于典型环境自相矛盾信号。',
+          howToVerify: '停用冲突扩展后刷新本页，查看 Date 与 Intl 时区偏移是否恢复一致。',
         });
       }
 
