@@ -1,15 +1,16 @@
 import type { Metadata, Viewport } from 'next';
-import { IBM_Plex_Mono, Inter } from 'next/font/google';
+import { IBM_Plex_Mono, IBM_Plex_Sans } from 'next/font/google';
 import type { ReactNode } from 'react';
 import { UmamiAnalytics } from '@/components/analytics/UmamiAnalytics';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { SITE_ENTITY_GRAPH } from '@/lib/seo/site-schema';
 import './globals.css';
 
-const inter = Inter({
+// 正文与标题：IBM Plex Sans（可变字体，不用指定字重）；中文走系统字体回退栈
+const ibmPlexSans = IBM_Plex_Sans({
   subsets: ['latin'],
   display: 'swap',
-  variable: '--font-inter',
+  variable: '--font-ibm-plex-sans',
 });
 
 const ibmPlexMono = IBM_Plex_Mono({
@@ -81,7 +82,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="zh-CN"
-      className={`${inter.variable} ${ibmPlexMono.variable}`}
+      className={`${ibmPlexSans.variable} ${ibmPlexMono.variable}`}
       suppressHydrationWarning
     >
       <head>
