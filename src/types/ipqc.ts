@@ -111,7 +111,8 @@ export type DnsblCategory =
   | 'mail_policy'
   | 'attack'
   | 'proxy_abuse'
-  | 'tor_exit';
+  | 'tor_exit'
+  | 'policy_info';
 
 export interface DnsblZoneResult {
   zoneId: string;
@@ -164,6 +165,61 @@ export type IpTypeReasonCode =
   | 'unknown';
 
 export type NativeStatus = 'native' | 'broadcast' | 'unknown';
+
+/** 运营商子段外租与原生归属正交判定状态 */
+export type SubleaseStatus =
+  | 'native_isp'
+  | 'subleased_hosting'
+  | 'subleased_org'
+  | 'single_org'
+  | 'unknown';
+
+/** 子段外租与登记机构核验信息 */
+export interface SubleaseInfo {
+  status: SubleaseStatus;
+  label: string;
+  asnOrg: string | null;
+  registrantOrg: string | null;
+  evidence: string;
+}
+
+/** 外部单一情报源投票明细 */
+export interface ExternalSourceVote {
+  id: string;
+  label: string;
+  status: 'hit' | 'clean' | 'unavailable';
+  flags: string[];
+  scope: 'ip' | 'prefix' | 'asn';
+  observedAt: string;
+}
+
+/** 外部多源交叉共识汇总 */
+export interface ExternalConsensusInfo {
+  checkedSources: number;
+  succeededSources: number;
+  proxyVotes: number;
+  vpnVotes: number;
+  hostingVotes: number;
+  abuserVotes: number;
+  sources: ExternalSourceVote[];
+}
+
+/** ASN 人类/机器请求流量占比（如 Cloudflare Radar） */
+export interface AsnTrafficInfo {
+  humanRatio: number | null;
+  botRatio: number | null;
+  windowDays: number;
+  source: string;
+}
+
+/** 近期观测到的对外开放端口与服务标签（中性辅助信号） */
+export interface ExposedServicesInfo {
+  ports: number[];
+  tags: string[];
+  cpes: string[];
+  observedAt: string;
+  source: string;
+}
 
 // ============================================================================
 // 纯净度评分与分项明细
@@ -320,6 +376,12 @@ export interface RiskFlags {
   abuserLevel?: string | null;
   cloudProvider?: string | null;
   vpnProvider?: string | null;
+  /** 是否命中 Cloudflare WARP 消费级共享隧道出口 */
+  isWarp?: boolean;
+  /** 是否为宽带运营商子段外租（伪双 ISP / 异机构转租） */
+  isSubleased?: boolean;
+  /** 是否为真实家宽但命中住宅代理池信号 */
+  isResidentialProxy?: boolean;
 }
 
 export interface SignalItem {
@@ -367,6 +429,16 @@ export interface IpReport {
   dnsblResults?: DnsblZoneResult[];
   dnsblStats?: DnsblSummaryStats;
   bgpAdjacency?: BgpAdjacencyInfo;
+  /** 服务端直出的注册局 RDAP 网段登记信息 */
+  registry?: RegistryLookupResult | null;
+  /** 运营商子段外租与原生归属核验结果 */
+  subleaseInfo?: SubleaseInfo | null;
+  /** 外部多情报源交叉共识投票 */
+  externalConsensus?: ExternalConsensusInfo | null;
+  /** ASN 近 N 天人类/机器流量占比 */
+  asnTraffic?: AsnTrafficInfo | null;
+  /** 近期观测到的对外开放端口与服务标签（不改类型、不单独扣分） */
+  exposedServices?: ExposedServicesInfo | null;
   signals: SignalItem[];
   /** 供 /api/feedback 校验“仅允许提交当前会话测过的 IP”的签名令牌 */
   feedbackToken?: string;

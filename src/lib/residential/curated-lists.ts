@@ -246,6 +246,109 @@ export const CURATED_CLOUD_HOSTING_ORGS: readonly CuratedOrgEntry[] = [
     patterns: ['FLY.IO'],
     source: 'ARIN RDAP',
   },
+  // 商业住宅代理 / 隧道 / 高频 VPS 托管扩展（Codex P0/P1 实测校准）
+  {
+    id: 'oxylabs',
+    canonicalName: 'Oxylabs (Cloud Internet Services)',
+    patterns: ['OXYLABS', 'CLOUD-INTERNET-SERVICES', 'CLOUD INTERNET SERVICES'],
+    source: 'ARIN & RIPE RDAP / Oxylabs Infrastructure Records (AS396319)',
+  },
+  {
+    id: 'iproyal',
+    canonicalName: 'IPRoyal',
+    patterns: ['IPROYAL'],
+    source: 'RIPE & ARIN RDAP (AS209043 / AS395925)',
+  },
+  {
+    id: 'packethub',
+    canonicalName: 'PacketHub',
+    patterns: ['PACKETHUB', 'PACKET HUB'],
+    source: 'PeeringDB / RIPE & ARIN RDAP (PacketHub S.A.)',
+  },
+  {
+    id: 'eleven_holdings',
+    canonicalName: 'Eleven Holdings',
+    patterns: ['ELEVEN HOLDINGS', 'HK-ELEVEN'],
+    source: 'RIPE & APNIC RDAP (Eleven Holdings Limited / HK-ELEVEN)',
+  },
+  {
+    id: 'bright_data',
+    canonicalName: 'Bright Data (Luminati)',
+    patterns: ['BRIGHT DATA', 'BRIGHTDATA', 'LUMINATI'],
+    source: 'ARIN & RIPE RDAP / Bright Data Public Network Disclosures',
+  },
+  {
+    id: 'evoxt',
+    canonicalName: 'Evoxt',
+    patterns: ['EVOXT'],
+    source: 'APNIC & RIPE RDAP (AS149440 / AS212083 Evoxt)',
+  },
+  {
+    id: 'sharon_networks',
+    canonicalName: 'Sharon Networks',
+    patterns: ['SHARON NETWORKS', 'SHARONNET'],
+    source: 'ARIN & APNIC RDAP (AS396856 Sharon Networks)',
+  },
+  {
+    id: 'moedove',
+    canonicalName: 'MoeDove',
+    patterns: ['MOEDOVE'],
+    source: 'ARIN RDAP (AS53808 MoeDove LLC)',
+  },
+  {
+    id: 'akile',
+    canonicalName: 'Akile',
+    patterns: ['AKILE', 'AKILECLOUD'],
+    source: 'APNIC RDAP (AS61112 Akile Cloud)',
+  },
+  {
+    id: 'bage_cloud',
+    canonicalName: 'Bage Cloud',
+    patterns: ['BAGE CLOUD', 'BAGECLOUD', 'BAGE'],
+    source: 'RIPE & APNIC RDAP (AS63150 / AS152913 Bage Cloud)',
+  },
+  {
+    id: 'dmit',
+    canonicalName: 'DMIT',
+    patterns: ['DMIT', 'DMIT CLOUD'],
+    source: 'PeeringDB / ARIN RDAP (AS906 / AS54574 / AS32519 DMIT)',
+  },
+  {
+    id: 'misaka',
+    canonicalName: 'Misaka Network',
+    patterns: ['MISAKA', 'MISAKA NETWORK'],
+    source: 'PeeringDB / ARIN & RIPE RDAP (AS917 / AS969 / AS23961 / AS35487)',
+  },
+  {
+    id: 'cnservers',
+    canonicalName: 'CNSERVERS',
+    patterns: ['CNSERVERS'],
+    source: 'ARIN RDAP (AS40065 CNSERVERS LLC)',
+  },
+  {
+    id: 'hostsymbol',
+    canonicalName: 'Hostsymbol',
+    patterns: ['HOSTSYMBOL'],
+    source: 'RIPE & ARIN RDAP (Hostsymbol)',
+  },
+  {
+    id: 'estnoc',
+    canonicalName: 'EstNOC',
+    patterns: ['ESTNOC'],
+    source: 'RIPE RDAP (AS206804 EstNOC)',
+  },
+  {
+    id: 'realcloud',
+    canonicalName: 'Realcloud',
+    patterns: ['REALCLOUD'],
+    source: 'RIPE RDAP (Realcloud)',
+  },
+  {
+    id: 'tzulo',
+    canonicalName: 'Tzulo',
+    patterns: ['TZULO'],
+    source: 'ARIN RDAP (AS11878 tzulo, inc.)',
+  },
 ];
 
 // ============================================================================
@@ -630,6 +733,22 @@ export const CURATED_HOSTING_PTR_SUFFIXES: readonly CuratedHostingPtrSuffix[] = 
   { suffix: 'hostwinds.com', provider: 'Hostwinds', source: 'Hostwinds PTR Convention' },
   { suffix: 'buyvm.net', provider: 'BuyVM / FranTech', source: 'FranTech PTR Convention' },
   { suffix: 'frantech.ca', provider: 'BuyVM / FranTech', source: 'FranTech PTR Convention' },
+  { suffix: 'ip.evoxt.io', provider: 'Evoxt', source: 'Evoxt PTR Convention' },
+  { suffix: 'evoxt.io', provider: 'Evoxt', source: 'Evoxt PTR Convention' },
+  { suffix: 'cust.tzulo.com', provider: 'Tzulo', source: 'Tzulo PTR Convention' },
+  { suffix: 'tzulo.com', provider: 'Tzulo', source: 'Tzulo PTR Convention' },
+  { suffix: 'dmit.io', provider: 'DMIT', source: 'DMIT PTR Convention' },
+  { suffix: 'misaka.io', provider: 'Misaka Network', source: 'Misaka PTR Convention' },
+  { suffix: 'estnoc.ee', provider: 'EstNOC', source: 'EstNOC PTR Convention' },
+  { suffix: 'estnoc.com', provider: 'EstNOC', source: 'EstNOC PTR Convention' },
+  { suffix: 'akile.io', provider: 'Akile', source: 'Akile PTR Convention' },
+  { suffix: 'bagecloud.com', provider: 'Bage Cloud', source: 'Bage Cloud PTR Convention' },
+  { suffix: 'moedove.com', provider: 'MoeDove', source: 'MoeDove PTR Convention' },
+  { suffix: 'sharon.io', provider: 'Sharon Networks', source: 'Sharon Networks PTR Convention' },
+  { suffix: 'cnservers.com', provider: 'CNSERVERS', source: 'CNSERVERS PTR Convention' },
+  { suffix: 'hostsymbol.com', provider: 'Hostsymbol', source: 'Hostsymbol PTR Convention' },
+  { suffix: 'packethub.net', provider: 'PacketHub', source: 'PacketHub PTR Convention' },
+  { suffix: 'oxylabs.io', provider: 'Oxylabs', source: 'Oxylabs PTR Convention' },
 ];
 
 // ============================================================================

@@ -49,7 +49,7 @@ function makeIpReport(overrides: Partial<IpReport> = {}): IpReport {
       baseScore: 100,
       appliedCap: null,
       breakdown: [],
-      modelVersion: 'v1.5',
+      modelVersion: 'v1.6',
     },
     ipType: 'residential',
     ipTypeLabel: '住宅家宽',
@@ -1188,5 +1188,96 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     });
     expect(droneProxyAi.factors.some((f) => f.id === 'blacklist_active')).toBe(true);
     expect(droneProxyAi.score).toBeLessThanOrEqual(34);
+
+    // 4. Spamhaus ZEN .10 (PBL) 不触发 AI 活跃黑名单；.4 + .11 保留 XBL 进入活跃黑名单与代理出口
+    const zenPblReport = makeIpReport({
+      flags: {
+        ...makeIpReport().flags,
+        isAbuser: false,
+        effectiveDnsblHits: [],
+      },
+      dnsblResults: [
+        {
+          zoneId: 'spamhaus_zen',
+          name: 'Spamhaus ZEN',
+          category: 'policy_info',
+          status: 'listed',
+          code: '127.0.0.10',
+          codes: ['127.0.0.10'],
+        },
+      ],
+    });
+    const zenPblAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'lookup',
+      ipReport: zenPblReport,
+    });
+    expect(zenPblAi.factors.some((f) => f.id === 'blacklist_active')).toBe(false);
+    expect(zenPblAi.score).toBe(100);
+
+    const zenXblPblReport = makeIpReport({
+      flags: {
+        ...makeIpReport().flags,
+        isProxy: true,
+        isResidentialProxy: true,
+        isAbuser: true,
+        effectiveDnsblHits: ['Spamhaus ZEN'],
+        blacklistSummary: '命中 DNSBL(Spamhaus ZEN)',
+      },
+      dnsblResults: [
+        {
+          zoneId: 'spamhaus_zen',
+          name: 'Spamhaus ZEN',
+          category: 'proxy_abuse',
+          status: 'listed',
+          code: '127.0.0.4',
+          codes: ['127.0.0.4', '127.0.0.11'],
+        },
+      ],
+    });
+    const zenXblPblAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'lookup',
+      ipReport: zenXblPblReport,
+    });
+    expect(zenXblPblAi.factors.some((f) => f.id === 'blacklist_active')).toBe(true);
+    expect(zenXblPblAi.factors.some((f) => f.id === 'vpn_or_bot_proxy')).toBe(true);
+    expect(zenXblPblAi.score).toBeLessThanOrEqual(34);
+  });
+
+  it('keeps clean residential NAS (22/80/443 exposedServices) at 100 while flagging WARP and subleased hosting', () => {
+    const nasReport = makeIpReport({
+      exposedServices: {
+        ports: [22, 80, 443],
+        tags: ['ssh', 'http'],
+        cpes: [],
+        observedAt: '2026-12-10T00:00:00Z',
+        source: 'Shodan InternetDB',
+      },
+    });
+    const nasAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'lookup',
+      ipReport: nasReport,
+    });
+    expect(nasAi.score).toBe(100);
+
+    const warpAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'lookup',
+      ipReport: makeIpReport({
+        ipType: 'datacenter',
+        ipTypeLabel: '数据中心/机房',
+        flags: {
+          ...makeIpReport().flags,
+          isDatacenter: true,
+          isProxy: true,
+          isWarp: true,
+          cloudProvider: 'Cloudflare WARP',
+        },
+      }),
+    });
+    expect(warpAi.score).toBeLessThanOrEqual(44);
+    expect(warpAi.factors.some((f) => f.label.includes('WARP'))).toBe(true);
   });
 });

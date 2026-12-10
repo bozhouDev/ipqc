@@ -16,7 +16,9 @@ import {
   ATTACK_DNSBL_NAMES,
   DNSBL_RULES_TABLE,
   MAIL_POLICY_DNSBL_NAMES,
+  POLICY_INFO_DNSBL_NAMES,
   PROXY_ABUSE_DNSBL_NAMES,
+  resolveDnsblZoneRules,
   TOR_EXIT_DNSBL_NAMES,
 } from '@/lib/scoring/rules-metadata';
 
@@ -338,9 +340,17 @@ describe('scoring engine unit rules', () => {
       registeredCountry: 'SG',
     });
 
+    const singnetPtr = {
+      status: 'found' as const,
+      hostname: 'bb116-14-10-5.singnet.com.sg',
+      forwardConfirmed: true,
+      ownershipVerified: true,
+    };
+
     const mailPolicyReport = evaluateIpReport({
       parsed: parseIp('116.14.10.5')!,
       offline: singtelOffline,
+      ptr: singnetPtr,
       online: {
         source: 'Cloudflare DoH DNSBL',
         fetchedAt: '2026-12-08T00:00:00Z',
@@ -356,6 +366,7 @@ describe('scoring engine unit rules', () => {
     const attackListReport = evaluateIpReport({
       parsed: parseIp('116.14.10.5')!,
       offline: singtelOffline,
+      ptr: singnetPtr,
       online: {
         source: 'Cloudflare DoH DNSBL',
         fetchedAt: '2026-12-08T00:00:00Z',
@@ -531,7 +542,7 @@ describe('scoring engine unit rules', () => {
   });
 
   it('keeps SCORING_RULES_TABLE / SCORING_CONSTANTS strictly aligned with live engine.ts deductions', () => {
-    expect(SCORING_MODEL_VERSION).toBe('v1.5');
+    expect(SCORING_MODEL_VERSION).toBe('v1.6');
     expect(SCORING_TIERS[0].description).toBe('未见黑名单与异常记录的高信誉接入网段。');
     expect(SCORING_TIERS[0].description).not.toContain('干净住宅家宽');
     expect(SCORING_TIERS.length).toBe(6);
@@ -544,8 +555,12 @@ describe('scoring engine unit rules', () => {
     expect(MAIL_POLICY_DNSBL_NAMES.has('0spam')).toBe(true);
     expect(MAIL_POLICY_DNSBL_NAMES.has('JustSpam')).toBe(true);
     expect(ATTACK_DNSBL_NAMES.has('DroneBL')).toBe(true);
+    expect(ATTACK_DNSBL_NAMES.has('Spamhaus ZEN')).toBe(true);
+    expect(ATTACK_DNSBL_NAMES.has('SpamRATS Auth')).toBe(true);
     expect(PROXY_ABUSE_DNSBL_NAMES.has('DroneBL')).toBe(true);
+    expect(PROXY_ABUSE_DNSBL_NAMES.has('Spamhaus ZEN')).toBe(true);
     expect(TOR_EXIT_DNSBL_NAMES.has('dan.me.uk Tor Exit')).toBe(true);
+    expect(POLICY_INFO_DNSBL_NAMES.has('Spamhaus ZEN')).toBe(true);
 
     const byId = new Map(SCORING_RULES_TABLE.map((r) => [r.id, r]));
     expect(byId.get('tor_exit')?.numericDelta).toBe(SCORING_CONSTANTS.torExit.delta);
@@ -913,5 +928,617 @@ describe('scoring engine unit rules', () => {
     expect(report.ptr?.keywordHits?.access).toEqual(['hsd1']);
     expect(report.dnsblResults).toHaveLength(1);
     expect(report.dnsblStats?.succeeded).toBe(9);
+  });
+
+  // =========================================================================
+  // Codex P0/P1 核心回归与正交判型测试集 (v1.6)
+  // =========================================================================
+
+  it('handles Spamhaus ZEN exact codes: .10/.11 PBL 0 penalty, .4+.11 preserves XBL <=35, .9 DROP deduplicates, unknown zones/codes downgrade safely', () => {
+    // 1. ZEN .10 (PBL) 在住宅/机房/未确认家宽下均 0 扣分、不置 isAbuser、且不单独作为确认家宽的证据
+    const pblRes = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: makeOffline(),
+      online: {
+        source: 'Engine Unbound DNSBL',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        dnsblResults: [
+          {
+            zoneId: 'spamhaus_zen',
+            name: 'Spamhaus ZEN',
+            category: 'policy_info',
+            status: 'listed',
+            codes: ['127.0.0.10'],
+          },
+        ],
+        dnsblStats: { applicable: 10, succeeded: 10, listed: 1, failed: 0 },
+      },
+    });
+    expect(pblRes.score.value).toBe(100);
+    expect(pblRes.score.appliedCap).toBeNull();
+    expect(pblRes.flags.isAbuser).toBe(false);
+    expect(pblRes.flags.isProxy).toBe(false);
+    expect(pblRes.flags.blacklistHitCount).toBe(0);
+    expect(pblRes.flags.effectiveDnsblHits).toEqual([]);
+
+    // 未确认 ISP 仅命中 PBL .10/.11 时不得被误升为 residential
+    const pblUnverified = evaluateIpReport({
+      parsed: parseIp('1.11.20.10')!,
+      offline: makeOffline({
+        asn: {
+          asn: 38091,
+          org: 'LG HelloVision Corp.',
+          country: 'KR',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 500_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'KR', region: null, city: 'Seoul', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'KR',
+        registeredCountry: 'KR',
+      }),
+      online: {
+        source: 'Engine Unbound DNSBL',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        dnsblResults: [
+          {
+            zoneId: 'spamhaus_zen',
+            name: 'Spamhaus ZEN',
+            category: 'policy_info',
+            status: 'listed',
+            codes: ['127.0.0.10', '127.0.0.11'],
+          },
+        ],
+      },
+    });
+    expect(pblUnverified.ipType).toBe('isp_unverified');
+    expect(pblUnverified.score.value).toBe(96);
+    expect(pblUnverified.flags.isAbuser).toBe(false);
+
+    // 2. 同一查询同时返回 [127.0.0.4, 127.0.0.11]：必须保留并生效 .4 (XBL)，cap <= 35, isProxy=true, isAbuser=true
+    const xblPlusPbl = evaluateIpReport({
+      parsed: parseIp('45.33.32.44')!,
+      offline: makeOffline({
+        asn: {
+          asn: 64510,
+          org: 'Example Access Net',
+          country: 'US',
+          category: 'isp',
+          networkRole: 'stub',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 10_000,
+          inAsnDrop: false,
+        },
+      }),
+      online: {
+        source: 'Engine Unbound DNSBL',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        dnsblResults: [
+          {
+            zoneId: 'spamhaus_zen',
+            name: 'Spamhaus ZEN',
+            category: 'policy_info', // 即使上游错标为 policy_info，引擎也必须按码表识别 .4
+            status: 'listed',
+            codes: ['127.0.0.4', '127.0.0.11'],
+          },
+        ],
+      },
+    });
+    expect(xblPlusPbl.flags.isProxy).toBe(true);
+    expect(xblPlusPbl.flags.isAbuser).toBe(true);
+    expect(xblPlusPbl.flags.effectiveDnsblHits).toEqual(['Spamhaus ZEN']);
+    expect(xblPlusPbl.score.value).toBeLessThanOrEqual(35);
+    expect(xblPlusPbl.score.appliedCap?.cap).toBeLessThanOrEqual(35);
+
+    // 3. ZEN .9 (DROP) 与离线 DROP 去重不重复扣分
+    const zenDropWithOffline = evaluateIpReport({
+      parsed: parseIp('45.194.92.46')!,
+      offline: makeOffline({
+        risk: {
+          ipsumHits: 0,
+          inBitwire: false,
+          inBitwireInbound: false,
+          isTorExit: false,
+          isBotProxy: false,
+          inSpamhausDrop: true,
+        },
+      }),
+      online: {
+        source: 'Engine Unbound DNSBL',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        dnsblResults: [
+          {
+            zoneId: 'spamhaus_zen',
+            name: 'Spamhaus ZEN',
+            category: 'attack',
+            status: 'listed',
+            codes: ['127.0.0.9'],
+          },
+        ],
+      },
+    });
+    expect(zenDropWithOffline.flags.inSpamhausDrop).toBe(true);
+    expect(zenDropWithOffline.score.value).toBe(25);
+    expect(
+      zenDropWithOffline.score.breakdown.filter((b) => b.id === 'spamhaus_drop'),
+    ).toHaveLength(1);
+    expect(
+      zenDropWithOffline.score.breakdown.some((b) => b.id === 'realtime_dnsbl'),
+    ).toBe(false);
+
+    // 4. 未登记 DNSBL zone 与未知返回码一律降级为 0 扣分、canCap=false、includeInAiActiveBlacklist=false
+    const unknownZoneRule = resolveDnsblZoneRules('unknown_bl.example.org', ['127.0.0.2']);
+    expect(unknownZoneRule.deltaWeight).toBe(0);
+    expect(unknownZoneRule.canCap).toBe(false);
+    expect(unknownZoneRule.includeInAiActiveBlacklist).toBe(false);
+
+    const unknownCodeRule = resolveDnsblZoneRules('blocklist_de', ['127.0.0.99']);
+    expect(unknownCodeRule.deltaWeight).toBe(0);
+    expect(unknownCodeRule.canCap).toBe(false);
+    expect(unknownCodeRule.includeInAiActiveBlacklist).toBe(false);
+
+    const unknownDnsblReport = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: makeOffline(),
+      online: {
+        source: 'DNSBL',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        dnsblResults: [
+          {
+            zoneId: 'unknown_zone',
+            name: 'Unknown Zone',
+            category: 'attack',
+            status: 'listed',
+            codes: ['127.0.0.2'],
+          },
+          {
+            zoneId: 'blocklist_de',
+            name: 'Blocklist.de',
+            category: 'attack',
+            status: 'listed',
+            codes: ['127.0.0.99'],
+          },
+        ],
+      },
+    });
+    expect(unknownDnsblReport.score.value).toBe(100);
+    expect(unknownDnsblReport.flags.isAbuser).toBe(false);
+    expect(unknownDnsblReport.flags.blacklistHitCount).toBe(0);
+
+    // 5. offline.risk.inBlocklistDe 在 ipsumHits===0 时独立扣分并置 isAbuser，在 ipsumHits>0 时去重
+    const offlineBlocklistOnly = evaluateIpReport({
+      parsed: parseIp('73.158.20.6')!,
+      offline: {
+        ...makeOffline(),
+        risk: {
+          ...makeOffline().risk,
+          inBlocklistDe: true,
+        } as OfflineLookupResult['risk'] & { inBlocklistDe: boolean },
+      },
+    });
+    expect(offlineBlocklistOnly.flags.isAbuser).toBe(true);
+    expect(offlineBlocklistOnly.flags.blacklistHitCount).toBe(1);
+    expect(
+      offlineBlocklistOnly.score.breakdown.some((b) => b.id === 'blocklist_de'),
+    ).toBe(true);
+    expect(offlineBlocklistOnly.score.value).toBeLessThanOrEqual(62);
+
+    const offlineBlocklistDeduped = evaluateIpReport({
+      parsed: parseIp('73.158.20.7')!,
+      offline: {
+        ...makeOffline(),
+        risk: {
+          ...makeOffline().risk,
+          ipsumHits: 3,
+          inBlocklistDe: true,
+        } as OfflineLookupResult['risk'] & { inBlocklistDe: boolean },
+      },
+    });
+    expect(
+      offlineBlocklistDeduped.score.breakdown.some((b) => b.id === 'blocklist_de'),
+    ).toBe(false);
+  });
+
+  it('strips Cloudflare WARP out of Anycast exemption (isWarp/isProxy/datacenter cap<=58) while keeping 1.1.1.1 exempt', () => {
+    const warpReport = evaluateIpReport({
+      parsed: parseIp('104.28.198.10')!,
+      offline: {
+        ...makeOffline({
+          asn: {
+            asn: 13335,
+            org: 'Cloudflare, Inc.',
+            country: 'US',
+            category: 'hosting',
+            networkRole: null,
+            handle: 'CLOUDFLARENET',
+            domain: 'cloudflare.com',
+            pollutionRate: 0,
+            flaggedIps: 0,
+            totalIpv4: 5_000_000,
+            inAsnDrop: false,
+          },
+          neighbor24: { cidr24: '104.28.198.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+        }),
+        cloud: {
+          matched: true,
+          provider: 'Cloudflare WARP',
+          isDatacenter: true,
+          isCdnEdge: false,
+          isRelay: false,
+          isVpn: false,
+          isWarp: true,
+        } as OfflineLookupResult['cloud'] & { isWarp: boolean },
+      },
+    });
+    expect(warpReport.ipType).toBe('datacenter');
+    expect(warpReport.flags.isWarp).toBe(true);
+    expect(warpReport.flags.isProxy).toBe(true);
+    expect(warpReport.flags.isDatacenter).toBe(true);
+    expect(warpReport.score.value).toBe(53);
+    expect(warpReport.score.value!).toBeLessThanOrEqual(58);
+    const warpBreakdownItem = warpReport.score.breakdown.find(
+      (b) => b.id === 'cloudflare_warp',
+    );
+    expect(warpBreakdownItem?.delta).toBe(-32);
+    expect(warpBreakdownItem?.cap).toBe(58);
+    expect(extractConciseScoreTags(warpReport)).toContain('WARP 隧道');
+
+    // 1.1.1.1 公共 Anycast DNS 不受 WARP 误伤
+    const cfDnsReport = evaluateIpReport({
+      parsed: parseIp('1.1.1.1')!,
+      offline: {
+        ...makeOffline({
+          asn: {
+            asn: 13335,
+            org: 'Cloudflare, Inc.',
+            country: 'AU',
+            category: 'hosting',
+            networkRole: null,
+            handle: null,
+            domain: null,
+            pollutionRate: 0,
+            flaggedIps: 0,
+            totalIpv4: 5_000_000,
+            inAsnDrop: false,
+          },
+        }),
+        cloud: {
+          matched: true,
+          provider: 'Cloudflare',
+          isDatacenter: true,
+          isCdnEdge: true,
+          isRelay: false,
+          isVpn: false,
+          isWarp: true, // 即使误标也必须豁免公共 Anycast DNS
+        } as OfflineLookupResult['cloud'] & { isWarp: boolean },
+      },
+    });
+    expect(cfDnsReport.flags.isWarp).toBe(false);
+    expect(cfDnsReport.flags.isProxy).toBe(false);
+    expect(cfDnsReport.score.value).toBe(85);
+  });
+
+  it('vetoes subleased ISP blocks (BT AS2856 -> Eleven Holdings, Oxylabs, Evoxt) and enforces cap<=75 without relaxing proxy 50 cap', () => {
+    const btOffline = makeOffline({
+      asn: {
+        asn: 2856,
+        org: 'British Telecommunications PLC',
+        country: 'GB',
+        category: 'isp',
+        networkRole: 'access_provider',
+        handle: 'BT-UK-AS',
+        domain: null,
+        pollutionRate: 0,
+        flaggedIps: 0,
+        totalIpv4: 13_874_176,
+        inAsnDrop: false,
+      },
+      geo: { countryCode: 'GB', region: 'England', city: 'London', source: 'DB-IP Lite' },
+      secondaryGeoCountry: 'GB',
+      registeredCountry: 'GB',
+      neighbor24: { cidr24: '86.54.81.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+    });
+
+    // 1. BT AS2856 外租给 Eleven Holdings (RDAP 反证) -> 否决为 datacenter + subleased_hosting (cap 75)
+    const btSubleased = evaluateIpReport({
+      parsed: parseIp('86.54.81.10')!,
+      offline: btOffline,
+      online: {
+        source: 'Engine RDAP',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        registry: {
+          registry: 'ripe',
+          status: 'ok',
+          handle: 'NET-86-54-81-0-24',
+          name: 'HK-ELEVEN',
+          rawType: 'ASSIGNED PA',
+          rdapStatus: ['active'],
+          range: { start: '86.54.81.0', end: '86.54.81.255' },
+          directRegistrant: {
+            name: 'Eleven Holdings Limited',
+            handle: 'EHL-RIPE',
+            source: 'RIPE RDAP',
+          },
+          curatedMatch: null,
+          keywordTags: { hosting: [], access: [], static: [] },
+          rwhoisHint: false,
+          officialUrl: 'https://rdap.db.ripe.net/ip/86.54.81.10',
+        },
+      },
+    });
+    expect(btSubleased.ipType).toBe('datacenter');
+    expect(btSubleased.flags.isDatacenter).toBe(true);
+    expect(btSubleased.flags.isSubleased).toBe(true);
+    expect(btSubleased.subleaseInfo?.status).toBe('subleased_hosting');
+    expect(btSubleased.subleaseInfo?.label).toBe('运营商子段外租托管（伪双 ISP）');
+    expect(btSubleased.score.value).toBe(75);
+    expect(btSubleased.score.appliedCap?.cap).toBe(75);
+
+    // 2. BT 外租段同时命中确认代理 -> 严禁放宽确认代理的 50 分上限
+    const btSubleasedWithProxy = evaluateIpReport({
+      parsed: parseIp('86.54.81.10')!,
+      offline: btOffline,
+      online: {
+        source: 'Engine RDAP + Consensus',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        isProxy: true,
+        registry: {
+          registry: 'ripe',
+          status: 'ok',
+          handle: 'NET-86-54-81-0-24',
+          name: 'HK-ELEVEN',
+          rawType: 'ASSIGNED PA',
+          rdapStatus: ['active'],
+          range: { start: '86.54.81.0', end: '86.54.81.255' },
+          directRegistrant: {
+            name: 'Eleven Holdings Limited',
+            handle: 'EHL-RIPE',
+            source: 'RIPE RDAP',
+          },
+          curatedMatch: null,
+          keywordTags: { hosting: [], access: [], static: [] },
+          rwhoisHint: false,
+          officialUrl: 'https://rdap.db.ripe.net/ip/86.54.81.10',
+        },
+      },
+    });
+    expect(btSubleasedWithProxy.score.value).toBeLessThanOrEqual(50);
+    expect(btSubleasedWithProxy.score.appliedCap?.cap).toBe(50);
+
+    // 3. Oxylabs (CLOUD-INTERNET-SERVICES) 即使 ipverse 标为 isp/access_provider 也必须判 datacenter
+    const oxylabsReport = evaluateIpReport({
+      parsed: parseIp('23.226.40.10')!,
+      offline: makeOffline({
+        asn: {
+          asn: 396319,
+          org: 'CLOUD-INTERNET-SERVICES',
+          country: 'US',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 50_000,
+          inAsnDrop: false,
+        },
+      }),
+    });
+    expect(oxylabsReport.ipType).toBe('datacenter');
+    expect(oxylabsReport.flags.isDatacenter).toBe(true);
+
+    // 4. Evoxt：FCrDNS 已回验 PTR (.ip.evoxt.io) 否决为 datacenter，未回验 PTR 绝不否决
+    const evoxtFcrdnsConfirmed = evaluateIpReport({
+      parsed: parseIp('23.26.20.10')!,
+      offline: makeOffline({
+        asn: {
+          asn: 64900,
+          org: 'Generic ISP LLC',
+          country: 'US',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 10_000,
+          inAsnDrop: false,
+        },
+      }),
+      ptr: {
+        status: 'found',
+        hostname: 'vm10.ip.evoxt.io',
+        forwardConfirmed: true,
+        ownershipVerified: false,
+      },
+    });
+    expect(evoxtFcrdnsConfirmed.ipType).toBe('datacenter');
+    expect(evoxtFcrdnsConfirmed.flags.isDatacenter).toBe(true);
+
+    const evoxtUnconfirmedPtr = evaluateIpReport({
+      parsed: parseIp('23.26.20.11')!,
+      offline: makeOffline({
+        asn: {
+          asn: 64900,
+          org: 'Generic ISP LLC',
+          country: 'US',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 10_000,
+          inAsnDrop: false,
+        },
+      }),
+      ptr: {
+        status: 'found',
+        hostname: 'vm11.ip.evoxt.io',
+        forwardConfirmed: false, // 未正向回验，严禁一票否决
+        ownershipVerified: false,
+      },
+    });
+    expect(evoxtUnconfirmedPtr.ipType).not.toBe('datacenter');
+    expect(evoxtUnconfirmedPtr.flags.isDatacenter).toBe(false);
+  });
+
+  it('preserves residential ipType for true residential IPs in proxy pools (single deduction) and protects home NAS / high bot-ratio tolerance', () => {
+    // 1. 真家宽参与住宅代理池：保留 residential，置 isResidentialProxy=true，仅 proxy_confirmed 单次扣分（cap 50），绝不叠扣机房/外租分
+    const resProxy = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: makeOffline(),
+      ptr: {
+        status: 'found',
+        hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+        forwardConfirmed: true,
+        ownershipVerified: true,
+      },
+      online: {
+        source: 'ipapi.is + proxycheck',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        isProxy: true,
+        isDatacenter: true, // 有受控家宽 PTR 回验护城河，不误杀为机房
+        externalConsensus: {
+          checkedSources: 2,
+          succeededSources: 2,
+          proxyVotes: 2,
+          vpnVotes: 0,
+          hostingVotes: 0,
+          abuserVotes: 0,
+          sources: [],
+        },
+      },
+    });
+    expect(resProxy.ipType).toBe('residential');
+    expect(resProxy.flags.isDatacenter).toBe(false);
+    expect(resProxy.flags.isSubleased).toBe(false);
+    expect(resProxy.flags.isProxy).toBe(true);
+    expect(resProxy.flags.isResidentialProxy).toBe(true);
+    expect(resProxy.score.value).toBe(50);
+    expect(resProxy.score.appliedCap?.cap).toBe(50);
+    expect(
+      resProxy.score.breakdown.filter((b) => b.delta < 0 || typeof b.cap === 'number'),
+    ).toHaveLength(1);
+    expect(resProxy.score.breakdown[0]?.id).toBe('proxy_confirmed');
+
+    // 2. 家宽 NAS（对外开放 22/80/443）+ ASN 高机器流量比防误杀
+    const homeNas = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: makeOffline(),
+      ptr: {
+        status: 'found',
+        hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+        forwardConfirmed: true,
+        ownershipVerified: true,
+      },
+      online: {
+        source: 'Cloudflare Radar + Shodan InternetDB',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        exposedServices: {
+          ports: [22, 80, 443],
+          tags: ['ssh', 'http', 'https'],
+          cpes: [],
+          observedAt: '2026-12-10T00:00:00Z',
+          source: 'Shodan InternetDB',
+        },
+        asnTraffic: {
+          humanRatio: 0.15,
+          botRatio: 0.85,
+          windowDays: 30,
+          source: 'Cloudflare Radar',
+        },
+      },
+    });
+    expect(homeNas.ipType).toBe('residential');
+    expect(homeNas.score.value).toBe(100);
+    expect(homeNas.flags.isAbuser).toBe(false);
+    expect(homeNas.exposedServices?.ports).toEqual([22, 80, 443]);
+    expect(homeNas.signals.some((s) => s.id === 'sig-exposed-services')).toBe(true);
+
+    // 非已验证真家宽的 ASN 高机器比仅加 -8 轻度背景扣分（不封顶、不置 isAbuser）
+    const unverifiedHighBot = evaluateIpReport({
+      parsed: parseIp('1.11.20.10')!,
+      offline: makeOffline({
+        asn: {
+          asn: 38091,
+          org: 'LG HelloVision Corp.',
+          country: 'KR',
+          category: 'isp',
+          networkRole: 'stub',
+          handle: null,
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 500_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'KR', region: null, city: 'Seoul', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'KR',
+        registeredCountry: 'KR',
+      }),
+      online: {
+        source: 'Cloudflare Radar',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        asnTraffic: {
+          humanRatio: 0.12,
+          botRatio: 0.88,
+          windowDays: 30,
+          source: 'Cloudflare Radar',
+        },
+      },
+    });
+    expect(unverifiedHighBot.flags.isAbuser).toBe(false);
+    expect(unverifiedHighBot.score.appliedCap).toBeNull();
+    expect(unverifiedHighBot.score.value).toBe(88); // 100 - 4 (isp_unverified) - 8 (bot traffic)
+  });
+
+  it('respects online.isAbuser=true even when online.source contains "DNSBL", and avoids inflating IPv6 evidenceCount', () => {
+    const abuserReport = evaluateIpReport({
+      parsed: parseIp('73.158.20.88')!,
+      offline: makeOffline(),
+      online: {
+        source: 'ipapi.is + Cloudflare DoH DNSBL',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        isAbuser: true,
+      },
+    });
+    expect(abuserReport.flags.isAbuser).toBe(true);
+    expect(abuserReport.score.value).toBeLessThanOrEqual(62);
+
+    // IPv6 在无离线/在线风控覆盖且仅 0~1 条基础定位信号时，严禁虚增 +2 风控证据计数
+    const sparseV6 = evaluateIpReport({
+      parsed: parseIp('2001:db9::1')!,
+      offline: makeOffline({
+        datasetsLoaded: true,
+        asn: {
+          asn: 64512,
+          org: 'Sparse V6 Net',
+          country: null,
+          category: null,
+          networkRole: null,
+          handle: null,
+          domain: null,
+          pollutionRate: null,
+          flaggedIps: 0,
+          totalIpv4: 0,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: null, region: null, city: null, source: null },
+        secondaryGeoCountry: null,
+        registeredCountry: null,
+      }),
+    });
+    expect(sparseV6.score.evidenceCount).toBe(1);
+    expect(sparseV6.score.insufficientEvidence).toBe(true);
+    expect(sparseV6.score.value).toBeNull();
   });
 });

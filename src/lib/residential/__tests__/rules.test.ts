@@ -89,6 +89,42 @@ describe('curated residential lists & word-boundary matching', () => {
     // Google Fiber 不得被误判为 Google Cloud
     expect(matchCuratedCloudHostingOrg('Google Fiber Inc.')).toBeNull();
     expect(matchCuratedCloudHostingOrg('Google LLC')?.entry).toContain('Google Cloud');
+
+    // 新增商业住宅代理 / 高频 VPS 机房名单校验
+    const expectedNewHostingSamples: Array<[string, string]> = [
+      ['CLOUD-INTERNET-SERVICES', 'Oxylabs'],
+      ['Oxylabs UAB', 'Oxylabs'],
+      ['IPRoyal Technologies', 'IPRoyal'],
+      ['PacketHub S.A.', 'PacketHub'],
+      ['Eleven Holdings Limited', 'Eleven Holdings'],
+      ['HK-ELEVEN', 'Eleven Holdings'],
+      ['Bright Data Ltd.', 'Bright Data'],
+      ['Luminati Networks', 'Bright Data'],
+      ['Evoxt Enterprise', 'Evoxt'],
+      ['Sharon Networks LLC', 'Sharon Networks'],
+      ['MoeDove LLC', 'MoeDove'],
+      ['Akile Cloud', 'Akile'],
+      ['Bage Cloud LLC', 'Bage Cloud'],
+      ['DMIT Inc.', 'DMIT'],
+      ['Misaka Network, Inc.', 'Misaka Network'],
+      ['CNSERVERS LLC', 'CNSERVERS'],
+      ['Hostsymbol Ltd', 'Hostsymbol'],
+      ['EstNOC Oy', 'EstNOC'],
+      ['Realcloud SRL', 'Realcloud'],
+      ['tzulo, inc.', 'Tzulo'],
+    ];
+    for (const [orgInput, expectedEntry] of expectedNewHostingSamples) {
+      const matched = matchCuratedCloudHostingOrg(orgInput);
+      expect(matched?.list).toBe('cloud_hosting');
+      expect(matched?.entry).toContain(expectedEntry);
+      expect(matched?.source.trim().length).toBeGreaterThan(0);
+    }
+
+    // 新增机房 PTR 后缀校验（严格 DNS 标签边界）
+    expect(matchCuratedHostingPtrSuffix('vm1.ip.evoxt.io')?.provider).toBe('Evoxt');
+    expect(matchCuratedHostingPtrSuffix('node.cust.tzulo.com')?.provider).toBe('Tzulo');
+    expect(matchCuratedHostingPtrSuffix('evilevoxt.io')).toBeNull();
+    expect(matchCuratedHostingPtrSuffix('ip.evoxt.io.evil.com')).toBeNull();
   });
 
   it('enforces strict word-boundary keyword matching and DNS label PTR suffix matching', () => {
@@ -178,6 +214,24 @@ describe('Four-gate residential evaluation pure rule engine', () => {
         flags: { isProxy: true },
       }).status,
     ).toBe('fail');
+    expect(
+      evaluateGate1NetworkAttribution({
+        ipType: 'residential',
+        flags: { isWarp: true },
+      }).status,
+    ).toBe('fail');
+    expect(
+      evaluateGate1NetworkAttribution({
+        ipType: 'residential',
+        flags: { isResidentialProxy: true },
+      }).status,
+    ).toBe('fail');
+    expect(
+      evaluateGate1NetworkAttribution({
+        ipType: 'residential',
+        flags: { isSubleased: true },
+      }).status,
+    ).toBe('fail');
   });
 
   it('Gate 2 (prefixAttribution): fails curated cloud/hosting, passes alias match, keeps leasing & rwhoisHint & missing as unknown', () => {
@@ -247,6 +301,34 @@ describe('Four-gate residential evaluation pure rule engine', () => {
         }),
       }).status,
     ).toBe('unknown');
+
+    // 6. BT 外租给 Eleven Holdings (HK-ELEVEN) 与 Oxylabs (CLOUD-INTERNET-SERVICES) -> Gate 2 必须 fail
+    expect(
+      evaluateGate2PrefixAttribution({
+        asn: { asn: 2856, org: 'British Telecommunications PLC' },
+        registry: makeRegistry({
+          registry: 'ripe',
+          name: 'HK-ELEVEN',
+          directRegistrant: {
+            name: 'Eleven Holdings Limited',
+            handle: 'EHL-RIPE',
+            source: 'RIPE RDAP',
+          },
+        }),
+      }).status,
+    ).toBe('fail');
+    expect(
+      evaluateGate2PrefixAttribution({
+        asn: { asn: 396319, org: 'Some ISP' },
+        registry: makeRegistry({
+          directRegistrant: {
+            name: 'CLOUD-INTERNET-SERVICES',
+            handle: 'CIS',
+            source: 'ARIN RDAP',
+          },
+        }),
+      }).status,
+    ).toBe('fail');
   });
 
   it('Gate 3 (registryContent): fails hosting keywords, passes clean access keywords, marks STATIC as 固定 IP 宽带 unknown', () => {

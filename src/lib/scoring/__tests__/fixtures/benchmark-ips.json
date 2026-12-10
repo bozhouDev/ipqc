@@ -324,9 +324,10 @@
           "tor_exit": false
         }
       },
-      "notes": "东南亚华人最高频优质地区家宽：新加坡 SingNet/Singtel AS9506。",
+      "notes": "东南亚华人最高频优质地区家宽：新加坡 SingNet/Singtel AS9506（纯离线无 PTR/RDAP 时可能呈 isp_unverified）。",
       "allowed_types": [
-        "residential"
+        "residential",
+        "isp_unverified"
       ],
       "required_flags": {
         "isDatacenter": false,
@@ -1397,13 +1398,13 @@
     {
       "ip": "104.28.5.5",
       "category": "dns_cdn",
-      "label": "CDN/WARP-Cloudflare 常规段",
+      "label": "WARP-Cloudflare 消费级隧道段",
       "country_code": "US",
       "asn": 13335,
       "org": "Cloudflare, Inc.",
       "expected_score_range": [
-        65,
-        85
+        45,
+        58
       ],
       "expected_ai_claude_verdict": "ip_risk",
       "competitor_scores": {
@@ -1414,13 +1415,15 @@
           "tor_exit": false
         }
       },
-      "notes": "Cloudflare CDN / WARP 常见出口段（104.28.0.0/16），应识别为 Cloudflare 基础设施/机房，平台标签给 IP 有风险。",
+      "notes": "Cloudflare WARP 出口段（104.28.0.0/16），v1.6 起从 Anycast CDN 豁免剥离，置 isWarp=true、isProxy=true、datacenter（<=58 分）。",
       "allowed_types": [
         "datacenter"
       ],
       "required_flags": {
         "isDatacenter": true,
-        "isVpn": false
+        "isVpn": false,
+        "isWarp": true,
+        "isProxy": true
       }
     },
     {
@@ -1525,9 +1528,10 @@
           "tor_exit": false
         }
       },
-      "notes": "俄罗斯 Beeline 家宽，纯净度高但属三大 AI 全部受限的 RU 地区。",
+      "notes": "俄罗斯 Beeline 家宽，纯净度高但属三大 AI 全部受限的 RU 地区（纯离线无 PTR/RDAP 时可能呈 isp_unverified）。",
       "allowed_types": [
-        "residential"
+        "residential",
+        "isp_unverified"
       ],
       "required_flags": {
         "isDatacenter": false,
@@ -1596,7 +1600,8 @@
       "asn": 4609,
       "org": "Companhia de Telecomunicacoes de Macau",
       "allowed_types": [
-        "residential"
+        "residential",
+        "isp_unverified"
       ],
       "required_flags": {
         "isDatacenter": false,
@@ -1768,9 +1773,9 @@
       "asn": 45996,
       "org": "DAOU TECHNOLOGY",
       "allowed_types": [
-        "residential"
+        "isp_unverified"
       ],
-      "expected_reason_code": "isp_access_provider",
+      "expected_reason_code": "isp_unverified",
       "required_flags": {
         "isDatacenter": false,
         "isVpn": false,
@@ -1782,7 +1787,7 @@
         100
       ],
       "expected_ai_claude_verdict": "region_ok",
-      "notes": "ipverse cat=isp, r=access_provider 区域接入运营商，离线可直接确认接入属性。"
+      "notes": "ipverse cat=isp, r=access_provider 区域运营商，v1.6 离线无白名单/PTR/RDAP 时收紧为 isp_unverified (96 分)。"
     },
     {
       "ip": "62.147.0.10",
@@ -1816,9 +1821,9 @@
       "asn": 45528,
       "org": "Tikona Infinet Ltd.",
       "allowed_types": [
-        "residential"
+        "isp_unverified"
       ],
-      "expected_reason_code": "isp_access_provider",
+      "expected_reason_code": "isp_unverified",
       "required_flags": {
         "isDatacenter": false,
         "isVpn": false,
@@ -1830,7 +1835,7 @@
         100
       ],
       "expected_ai_claude_verdict": "region_ok",
-      "notes": "印度 Tikona Infinet (AS45528，ipverse cat=isp, r=access_provider)。"
+      "notes": "印度 Tikona Infinet (AS45528，ipverse cat=isp, r=access_provider)，v1.6 离线无白名单/PTR/RDAP 时收紧为 isp_unverified (96 分)。"
     },
     {
       "ip": "67.223.196.10",

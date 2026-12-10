@@ -529,14 +529,18 @@ export function evaluateAiEnvironmentRisk(
       });
     }
 
-    if ((f.isVpn || f.isBotProxy || f.isProxy || f.isBot) && !f.isRelay) {
-      const anonLabel = f.isVpn
-        ? f.vpnProvider
-          ? `商业 VPN 共享出口（${f.vpnProvider}）`
-          : '商业 VPN 共享出口'
-        : f.isBotProxy || f.isBot
-          ? '代理 Bot / 自动化高危出口'
-          : '开放代理 / 中继出口';
+    if ((f.isVpn || f.isBotProxy || f.isProxy || f.isBot || f.isWarp || f.isResidentialProxy) && !f.isRelay) {
+      const anonLabel = f.isWarp
+        ? 'Cloudflare WARP 共享隧道出口'
+        : f.isVpn
+          ? f.vpnProvider
+            ? `商业 VPN 共享出口（${f.vpnProvider}）`
+            : '商业 VPN 共享出口'
+          : f.isResidentialProxy
+            ? '商业住宅代理池出口'
+            : f.isBotProxy || f.isBot
+              ? '代理 Bot / 自动化高危出口'
+              : '开放代理 / 中继出口';
       pushFactor(
         {
           id: 'vpn_or_bot_proxy',
@@ -592,13 +596,18 @@ export function evaluateAiEnvironmentRisk(
       !f.isRelay
     ) {
       const provider = f.cloudProvider ?? effectiveIpReport.asn.org ?? '数据中心';
+      const dcLabel = f.isSubleased
+        ? `运营商子段外租托管（${provider}）`
+        : `云厂商 / 数据中心机房段（${provider}）`;
       pushFactor(
         {
           id: 'datacenter_clean',
           category: 'ip',
-          label: `云厂商 / 数据中心机房段（${provider}）`,
+          label: dcLabel,
           severity: 'medium',
-          detail: `当前出口未命中黑名单，但归属于数据中心机房段（${provider}），在 ${platformName} 上较住宅家宽更易触发额外人机校验。`,
+          detail: f.isSubleased
+            ? `原宽带运营商子段已外租托管给 ${provider}，在 ${platformName} 上按机房网段评估风控权重。`
+            : `当前出口未命中黑名单，但归属于数据中心机房段（${provider}），在 ${platformName} 上较住宅家宽更易触发额外人机校验。`,
         },
         w.datacenterClean,
         `数据中心机房属性，上限 ≤ ${w.datacenterClean.cap}`,

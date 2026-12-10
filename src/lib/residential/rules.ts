@@ -50,6 +50,9 @@ export interface FourGatesInput {
     isRelay?: boolean;
     isBotProxy?: boolean;
     isBogon?: boolean;
+    isWarp?: boolean;
+    isSubleased?: boolean;
+    isResidentialProxy?: boolean;
   } | null;
   ptr?: PtrInfo | null;
   neighborPtr?: NeighborPtrSummary | null;
@@ -115,15 +118,34 @@ export function evaluateGate1NetworkAttribution(
     };
   }
 
-  if (f?.isProxy || f?.isBotProxy) {
+  if (f?.isWarp) {
+    return {
+      gate,
+      gateNumber: 1,
+      name,
+      status: 'fail',
+      reasonCode: 'warp_exit',
+      summary: '命中 Cloudflare WARP 共享隧道出口，不属于真实住宅网络',
+      evidence: [asnLabel, 'Cloudflare WARP 隧道出口'],
+    };
+  }
+
+  if (f?.isProxy || f?.isResidentialProxy || f?.isBotProxy) {
     return {
       gate,
       gateNumber: 1,
       name,
       status: 'fail',
       reasonCode: 'proxy_exit',
-      summary: '命中开放代理或代理 Bot 网段，不属于真实住宅网络',
-      evidence: [asnLabel, f.isBotProxy ? '代理 Bot 网段' : '开放代理标记'],
+      summary: '命中开放代理、住宅代理池或代理 Bot 网段，不属于真实住宅网络',
+      evidence: [
+        asnLabel,
+        f.isBotProxy
+          ? '代理 Bot 网段'
+          : f.isResidentialProxy
+            ? '住宅代理池信号'
+            : '开放代理标记',
+      ],
     };
   }
 
@@ -151,15 +173,17 @@ export function evaluateGate1NetworkAttribution(
     };
   }
 
-  if (input.ipType === 'datacenter' || f?.isDatacenter) {
+  if (input.ipType === 'datacenter' || f?.isDatacenter || f?.isSubleased) {
     return {
       gate,
       gateNumber: 1,
       name,
       status: 'fail',
-      reasonCode: 'datacenter_network',
-      summary: '归属于数据中心/云厂商/CDN 机房网络，不是住宅宽带',
-      evidence: [asnLabel, '数据中心/机房网络'],
+      reasonCode: f?.isSubleased ? 'subleased_hosting_network' : 'datacenter_network',
+      summary: f?.isSubleased
+        ? '运营商子段外租给云厂商/托管机构，不是真实个人住宅宽带'
+        : '归属于数据中心/云厂商/CDN 机房网络，不是住宅宽带',
+      evidence: [asnLabel, f?.isSubleased ? '运营商子段外租托管' : '数据中心/机房网络'],
     };
   }
 

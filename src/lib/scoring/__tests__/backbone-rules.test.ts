@@ -519,6 +519,16 @@ describe('DNSBL exemption matrix by list nature and network type', () => {
     return evaluateIpReport({
       parsed: parseIp(ipByKind[netKind])!,
       offline: offlineByKind[netKind],
+      ...(netKind === 'residential'
+        ? {
+            ptr: {
+              status: 'found',
+              hostname: 'bb116-14-10-5.singnet.com.sg',
+              forwardConfirmed: true,
+              ownershipVerified: true,
+            },
+          }
+        : {}),
       online: {
         source: 'Cloudflare DoH DNSBL',
         fetchedAt: '2026-12-09T00:00:00Z',
@@ -793,5 +803,66 @@ describe('Evidence-gated residential scoring, isp_unverified (-4), and PTR FCrDN
     expect(report.ipTypeEvidence).toContain('骨干转接网络');
     expect(report.ipTypeEvidence).not.toContain('129.250.35.250');
     expect(report.ipTypeEvidence).not.toContain('comcast.net');
+  });
+
+  it('downgrades unverified ipverse access_provider without whitelist/PTR/RDAP to isp_unverified (-4), and upgrades when RDAP confirms native_isp', () => {
+    const accessProviderOffline = makeOffline({
+      asn: {
+        asn: 45996,
+        org: 'DAOU TECHNOLOGY',
+        country: 'KR',
+        category: 'isp',
+        networkRole: 'access_provider',
+        handle: 'DAOU-KR',
+        domain: null,
+        pollutionRate: 0,
+        flaggedIps: 0,
+        totalIpv4: 500_000,
+        inAsnDrop: false,
+      },
+      geo: { countryCode: 'KR', region: null, city: 'Seoul', source: 'DB-IP Lite' },
+      secondaryGeoCountry: 'KR',
+      registeredCountry: 'KR',
+      neighbor24: { cidr24: '1.11.92.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+    });
+
+    const unverified = evaluateIpReport({
+      parsed: parseIp('1.11.92.10')!,
+      offline: accessProviderOffline,
+    }) as ReportWithReasonCode;
+    expect(unverified.ipType).toBe('isp_unverified');
+    expect(unverified.ipTypeReasonCode).toBe('isp_unverified');
+    expect(unverified.score.value).toBe(96);
+
+    const rdapVerified = evaluateIpReport({
+      parsed: parseIp('1.11.92.10')!,
+      offline: accessProviderOffline,
+      online: {
+        source: 'Engine RDAP',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        registry: {
+          registry: 'apnic',
+          status: 'ok',
+          handle: 'NET-1-11-92-0-24',
+          name: 'DAOU-TECH-KR',
+          rawType: 'ASSIGNED PORTABLE',
+          rdapStatus: ['active'],
+          range: { start: '1.11.92.0', end: '1.11.92.255' },
+          directRegistrant: {
+            name: 'DAOU TECHNOLOGY Inc.',
+            handle: 'DTI-AP',
+            source: 'APNIC RDAP',
+          },
+          curatedMatch: null,
+          keywordTags: { hosting: [], access: [], static: [] },
+          rwhoisHint: false,
+          officialUrl: 'https://rdap.apnic.net/ip/1.11.92.10',
+        },
+      },
+    }) as ReportWithReasonCode;
+    expect(rdapVerified.ipType).toBe('residential');
+    expect(rdapVerified.ipTypeReasonCode).toBe('isp_access_provider');
+    expect(rdapVerified.subleaseInfo?.status).toBe('native_isp');
+    expect(rdapVerified.score.value).toBe(100);
   });
 });

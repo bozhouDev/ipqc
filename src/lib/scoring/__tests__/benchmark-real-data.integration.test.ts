@@ -56,6 +56,10 @@ const VALID_FLAG_KEYS = new Set([
   'isRelay',
   'isDatacenter',
   'isMobile',
+  'isWarp',
+  'isProxy',
+  'isSubleased',
+  'isResidentialProxy',
 ]);
 
 const VALID_REASON_CODES = new Set([
@@ -77,7 +81,20 @@ interface BenchmarkEntry {
   category: string;
   label: string;
   allowed_types: IpType[];
-  required_flags?: Partial<Record<'isVpn' | 'isTor' | 'isRelay' | 'isDatacenter' | 'isMobile', boolean>>;
+  required_flags?: Partial<
+    Record<
+      | 'isVpn'
+      | 'isTor'
+      | 'isRelay'
+      | 'isDatacenter'
+      | 'isMobile'
+      | 'isWarp'
+      | 'isProxy'
+      | 'isSubleased'
+      | 'isResidentialProxy',
+      boolean
+    >
+  >;
   expected_reason_code?: string;
   expected_score_range: [number, number];
 }

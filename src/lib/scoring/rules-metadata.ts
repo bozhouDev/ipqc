@@ -12,7 +12,7 @@ import type {
   ScoreGradeLabel,
 } from '@/types/ipqc';
 
-export const SCORING_MODEL_VERSION = 'v1.5';
+export const SCORING_MODEL_VERSION = 'v1.6';
 
 export type DnsblZoneId =
   | 'spamcop'
@@ -23,7 +23,9 @@ export type DnsblZoneId =
   | 'dronebl'
   | 'zerospam'
   | 'dan_torexit'
-  | 'justspam';
+  | 'justspam'
+  | 'spamhaus_zen'
+  | 'spamrats_auth';
 
 export interface DnsblZoneMeta {
   id: DnsblZoneId;
@@ -218,6 +220,101 @@ const DRONEBL_CODE_SPECS: ReadonlyArray<{
   },
 ];
 
+/** Spamhaus ZEN 精确返回码映射（严格区分 SBL/CSS、XBL 住宅代理肉鸡、DROP 与 0 扣分 PBL 动态段策略） */
+const SPAMHAUS_ZEN_CODE_SPECS: ReadonlyArray<{
+  code: string;
+  category: DnsblCategory;
+  label: string;
+  deltaWeight: number;
+  canCap: boolean;
+  exemptOnAccessSingle: boolean;
+  includeInAiActiveBlacklist: boolean;
+  meaning: string;
+}> = [
+  {
+    code: '127.0.0.2',
+    category: 'attack',
+    label: 'Spamhaus SBL 恶意源',
+    deltaWeight: 1.5,
+    canCap: true,
+    exemptOnAccessSingle: false,
+    includeInAiActiveBlacklist: true,
+    meaning: 'Spamhaus SBL 确认恶意发送源/基础设施（127.0.0.2）',
+  },
+  {
+    code: '127.0.0.3',
+    category: 'attack',
+    label: 'Spamhaus CSS 雪靴滥用源',
+    deltaWeight: 1.5,
+    canCap: true,
+    exemptOnAccessSingle: false,
+    includeInAiActiveBlacklist: true,
+    meaning: 'Spamhaus CSS 自动化低信誉/雪靴滥用源（127.0.0.3）',
+  },
+  ...makeCodeRange('127.0.0', 4, 7).map((code) => ({
+    code,
+    category: 'proxy_abuse' as const,
+    label: 'Spamhaus XBL 肉鸡/商业住宅代理节点',
+    deltaWeight: 2,
+    canCap: true,
+    exemptOnAccessSingle: false,
+    includeInAiActiveBlacklist: true,
+    meaning: `Spamhaus XBL 感染主机/木马肉鸡或商业住宅代理节点（${code}）`,
+  })),
+  {
+    code: '127.0.0.9',
+    category: 'attack',
+    label: 'Spamhaus DROP 极恶意网段（ZEN）',
+    deltaWeight: 2,
+    canCap: true,
+    exemptOnAccessSingle: false,
+    includeInAiActiveBlacklist: true,
+    meaning: 'Spamhaus DROP 被盗用或纯恶意网段（127.0.0.9，与离线 DROP 去重）',
+  },
+  {
+    code: '127.0.0.10',
+    category: 'policy_info',
+    label: 'Spamhaus PBL 动态拨号策略提示',
+    deltaWeight: 0,
+    canCap: false,
+    exemptOnAccessSingle: true,
+    includeInAiActiveBlacklist: false,
+    meaning: 'Spamhaus PBL 策略提示：运营商声明的动态拨号禁直发网段（127.0.0.10，非恶意黑名单）',
+  },
+  {
+    code: '127.0.0.11',
+    category: 'policy_info',
+    label: 'Spamhaus PBL 动态拨号策略提示',
+    deltaWeight: 0,
+    canCap: false,
+    exemptOnAccessSingle: true,
+    includeInAiActiveBlacklist: false,
+    meaning: 'Spamhaus PBL 策略提示：Spamhaus 维护的动态/宽带禁直发策略段（127.0.0.11，非恶意黑名单）',
+  },
+];
+
+const SPAMRATS_AUTH_CODE_SPECS: ReadonlyArray<{
+  code: string;
+  category: DnsblCategory;
+  label: string;
+  deltaWeight: number;
+  canCap: boolean;
+  exemptOnAccessSingle: boolean;
+  includeInAiActiveBlacklist: boolean;
+  meaning: string;
+}> = [
+  {
+    code: '127.0.0.43',
+    category: 'attack',
+    label: 'SpamRATS Auth 认证攻击源',
+    deltaWeight: 1,
+    canCap: true,
+    exemptOnAccessSingle: false,
+    includeInAiActiveBlacklist: true,
+    meaning: 'SpamRATS Auth 登录/认证暴力破解攻击源（127.0.0.43）',
+  },
+];
+
 export const DNSBL_ZONES_META: readonly DnsblZoneMeta[] = [
   {
     id: 'spamcop',
@@ -291,6 +388,32 @@ export const DNSBL_ZONES_META: readonly DnsblZoneMeta[] = [
     defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
     knownCodes: ['127.0.0.2'],
   },
+] as const;
+
+/** 仅由服务端独立 Unbound 递归解析器查询（严禁经公共 DoH 转发）的 DNSBL 元数据 */
+export const UNBOUND_DNSBL_ZONES_META: readonly DnsblZoneMeta[] = [
+  {
+    id: 'spamhaus_zen',
+    zone: 'zen.spamhaus.org',
+    name: 'Spamhaus ZEN',
+    defaultCategory: 'attack',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: SPAMHAUS_ZEN_CODE_SPECS.map((s) => s.code),
+  },
+  {
+    id: 'spamrats_auth',
+    zone: 'auth.spamrats.com',
+    name: 'SpamRATS Auth',
+    defaultCategory: 'attack',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: SPAMRATS_AUTH_CODE_SPECS.map((s) => s.code),
+  },
+] as const;
+
+/** 全量 DNSBL 元数据（含 DoH 合规源与 Unbound 直连源，供规则查表共用） */
+export const ALL_DNSBL_ZONES_META: readonly DnsblZoneMeta[] = [
+  ...DNSBL_ZONES_META,
+  ...UNBOUND_DNSBL_ZONES_META,
 ] as const;
 
 export const DNSBL_RULES_TABLE: readonly DnsblRuleEntry[] = [
@@ -425,13 +548,41 @@ export const DNSBL_RULES_TABLE: readonly DnsblRuleEntry[] = [
     ttlMs: DEFAULT_DNSBL_TTL_MS,
     meaning: 'JustSpam 垃圾邮件策略黑名单（127.0.0.2）',
   },
+  ...SPAMHAUS_ZEN_CODE_SPECS.map((spec): DnsblRuleEntry => ({
+    zoneId: 'spamhaus_zen',
+    zone: 'zen.spamhaus.org',
+    name: 'Spamhaus ZEN',
+    code: spec.code,
+    category: spec.category,
+    label: spec.label,
+    deltaWeight: spec.deltaWeight,
+    canCap: spec.canCap,
+    exemptOnAccessSingle: spec.exemptOnAccessSingle,
+    includeInAiActiveBlacklist: spec.includeInAiActiveBlacklist,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: spec.meaning,
+  })),
+  ...SPAMRATS_AUTH_CODE_SPECS.map((spec): DnsblRuleEntry => ({
+    zoneId: 'spamrats_auth',
+    zone: 'auth.spamrats.com',
+    name: 'SpamRATS Auth',
+    code: spec.code,
+    category: spec.category,
+    label: spec.label,
+    deltaWeight: spec.deltaWeight,
+    canCap: spec.canCap,
+    exemptOnAccessSingle: spec.exemptOnAccessSingle,
+    includeInAiActiveBlacklist: spec.includeInAiActiveBlacklist,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: spec.meaning,
+  })),
 ];
 
 const DNSBL_RULE_BY_KEY = new Map<string, DnsblRuleEntry>();
 const DNSBL_RULES_BY_ZONE_ID = new Map<DnsblZoneId, DnsblRuleEntry[]>();
 const DNSBL_META_BY_KEY = new Map<string, DnsblZoneMeta>();
 
-for (const meta of DNSBL_ZONES_META) {
+for (const meta of ALL_DNSBL_ZONES_META) {
   DNSBL_META_BY_KEY.set(meta.id.toLowerCase(), meta);
   DNSBL_META_BY_KEY.set(meta.name.toLowerCase(), meta);
   DNSBL_META_BY_KEY.set(meta.zone.toLowerCase(), meta);
@@ -473,19 +624,22 @@ const CATEGORY_SEVERITY_ORDER: readonly DnsblCategory[] = [
   'attack',
   'proxy_abuse',
   'mail_policy',
+  'policy_info',
 ];
 
 function pickDominantCategory(categories: DnsblCategory[]): DnsblCategory {
   for (const cat of CATEGORY_SEVERITY_ORDER) {
     if (categories.includes(cat)) return cat;
   }
-  return categories[0] ?? 'attack';
+  return categories[0] ?? 'policy_info';
 }
 
 /**
  * 依据 DNSBL_RULES_TABLE 统一解析某个 zone 命中的分类、权重、封顶资格、豁免资格与 AI 活跃黑名单资格。
- * - 若提供了 codes（v2 精确解析），逐码查表合并；
- * - 若未提供 codes（兼容旧缓存仅存名称的情况），按该 zone 的默认规则解析。
+ * - 若为未登记 zone 或提供了返回码但全部未知：安全降级为 policy_info（0 扣分、不封顶、不进 AI 黑名单）。
+ * - 若同一查询同时返回多个码（如 Spamhaus ZEN `[127.0.0.4, 127.0.0.11]`）：
+ *   忽略无害 policy_info 码掩盖，确保 XBL/SBL 等实质恶意码完整生效。
+ * - 若未提供 codes（兼容旧缓存仅存名称的情况）：除 Spamhaus ZEN 强制要求返回码外，其余按该 zone 默认规则解析。
  */
 export function resolveDnsblZoneRules(
   zoneIdOrName: string,
@@ -496,14 +650,14 @@ export function resolveDnsblZoneRules(
     return {
       zoneId: null,
       name: zoneIdOrName,
-      category: 'attack',
+      category: 'policy_info',
       matchedRules: [],
-      deltaWeight: 1,
-      canCap: true,
-      exemptOnAccessSingle: false,
-      includeInAiActiveBlacklist: true,
+      deltaWeight: 0,
+      canCap: false,
+      exemptOnAccessSingle: true,
+      includeInAiActiveBlacklist: false,
       ttlMs: DEFAULT_DNSBL_TTL_MS,
-      meaning: `${zoneIdOrName} 实时黑名单命中`,
+      meaning: `${zoneIdOrName} 未登记 DNSBL 信号（降级不扣分）`,
     };
   }
 
@@ -514,16 +668,34 @@ export function resolveDnsblZoneRules(
     if (r) matchedRules.push(r);
   }
 
+  // 提供了具体返回码，但没有任何一条命中已登记码表 -> 严禁按 attack 兜底，一律降级为 0 扣分
+  if (normalizedCodes.length > 0 && matchedRules.length === 0) {
+    return {
+      zoneId: meta.id,
+      name: meta.name,
+      category: 'policy_info',
+      matchedRules: [],
+      deltaWeight: 0,
+      canCap: false,
+      exemptOnAccessSingle: true,
+      includeInAiActiveBlacklist: false,
+      ttlMs: meta.defaultTtlMs,
+      meaning: `${meta.name} 返回未收录状态码（${normalizedCodes.join(', ')}，降级不扣分）`,
+    };
+  }
+
   if (matchedRules.length > 0) {
-    const category = pickDominantCategory(matchedRules.map((r) => r.category));
-    const deltaWeight = Math.max(...matchedRules.map((r) => r.deltaWeight));
-    const canCap = matchedRules.some((r) => r.canCap);
-    const exemptOnAccessSingle = matchedRules.every((r) => r.exemptOnAccessSingle);
-    const includeInAiActiveBlacklist = matchedRules.some(
+    const actionableRules = matchedRules.filter((r) => r.category !== 'policy_info');
+    const effectiveRules = actionableRules.length > 0 ? actionableRules : matchedRules;
+    const category = pickDominantCategory(effectiveRules.map((r) => r.category));
+    const deltaWeight = Math.max(...effectiveRules.map((r) => r.deltaWeight));
+    const canCap = effectiveRules.some((r) => r.canCap);
+    const exemptOnAccessSingle = effectiveRules.every((r) => r.exemptOnAccessSingle);
+    const includeInAiActiveBlacklist = effectiveRules.some(
       (r) => r.includeInAiActiveBlacklist,
     );
-    const ttlMs = Math.min(...matchedRules.map((r) => r.ttlMs));
-    const meaning = matchedRules.map((r) => r.meaning).join('；');
+    const ttlMs = Math.min(...effectiveRules.map((r) => r.ttlMs));
+    const meaning = effectiveRules.map((r) => r.meaning).join('；');
     return {
       zoneId: meta.id,
       name: meta.name,
@@ -538,6 +710,22 @@ export function resolveDnsblZoneRules(
     };
   }
 
+  // Spamhaus ZEN 同时混杂 PBL 动态提示与 SBL/XBL 恶意源，缺少返回码时绝不盲扣
+  if (meta.id === 'spamhaus_zen') {
+    return {
+      zoneId: meta.id,
+      name: meta.name,
+      category: 'policy_info',
+      matchedRules: [],
+      deltaWeight: 0,
+      canCap: false,
+      exemptOnAccessSingle: true,
+      includeInAiActiveBlacklist: false,
+      ttlMs: meta.defaultTtlMs,
+      meaning: 'Spamhaus ZEN 缺少具体返回码（降级不扣分）',
+    };
+  }
+
   // 无 code 时兼容旧格式：使用该 zone 的主规则属性
   const zoneRules = DNSBL_RULES_BY_ZONE_ID.get(meta.id) ?? [];
   const strictRules = zoneRules.filter((r) => r.canCap);
@@ -547,10 +735,10 @@ export function resolveDnsblZoneRules(
     name: meta.name,
     category: meta.defaultCategory,
     matchedRules: [],
-    deltaWeight: sampleRules.length > 0 ? Math.max(...sampleRules.map((r) => r.deltaWeight)) : 1,
+    deltaWeight: sampleRules.length > 0 ? Math.max(...sampleRules.map((r) => r.deltaWeight)) : 0,
     canCap: sampleRules.some((r) => r.canCap),
     exemptOnAccessSingle:
-      sampleRules.length > 0 && sampleRules.every((r) => r.exemptOnAccessSingle),
+      sampleRules.length === 0 || sampleRules.every((r) => r.exemptOnAccessSingle),
     includeInAiActiveBlacklist: sampleRules.some((r) => r.includeInAiActiveBlacklist),
     ttlMs: meta.defaultTtlMs,
     meaning:
@@ -574,6 +762,10 @@ export const PROXY_ABUSE_DNSBL_NAMES: ReadonlySet<string> = new Set(
 
 export const TOR_EXIT_DNSBL_NAMES: ReadonlySet<string> = new Set(
   DNSBL_RULES_TABLE.filter((r) => r.category === 'tor_exit').map((r) => r.name),
+);
+
+export const POLICY_INFO_DNSBL_NAMES: ReadonlySet<string> = new Set(
+  DNSBL_RULES_TABLE.filter((r) => r.category === 'policy_info').map((r) => r.name),
 );
 
 export const SCORING_CONSTANTS = {
@@ -614,6 +806,16 @@ export const SCORING_CONSTANTS = {
     delta: -8,
   },
 
+  blocklistDe: {
+    delta: -12,
+    cap: 62,
+  },
+
+  externalAbuser: {
+    delta: -16,
+    cap: 62,
+  },
+
   dnsbl: {
     perHit: 9,
     maxDelta: 22,
@@ -623,10 +825,16 @@ export const SCORING_CONSTANTS = {
     capSingleOverlapped: 48,
     capMulti: 48,
     capMultiOverlapped: 42,
+    capXbl: 35,
   },
 
   vpnConfirmed: {
     delta: -26,
+    cap: 58,
+  },
+
+  cloudflareWarp: {
+    delta: -32,
     cap: 58,
   },
 
@@ -638,6 +846,16 @@ export const SCORING_CONSTANTS = {
   proxyConfirmed: {
     delta: -22,
     cap: 50,
+  },
+
+  subleasedHosting: {
+    delta: 0,
+    cap: 75,
+  },
+
+  asnHighBotTraffic: {
+    minBotRatio: 0.75,
+    delta: -8,
   },
 
   applePrivateRelay: {
@@ -920,15 +1138,26 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     reason: '出现在公开入站扫描日志中，仅作轻度扣分，且不计入同 /24 邻居污染。',
   },
   {
+    id: 'blocklist_de',
+    group: 'reputation',
+    signal: 'Blocklist.de 实时攻击源（离线精确库，与 IPsum 去重）',
+    delta: `${C.blocklistDe.delta}`,
+    cap: `≤ ${C.blocklistDe.cap}`,
+    numericDelta: C.blocklistDe.delta,
+    numericCap: C.blocklistDe.cap,
+    source: 'Blocklist.de all.txt',
+    reason: '命中全量实时攻击源（SSH/Web/暴力破解等）；若已命中 IPsum 则去重不重复扣分。',
+  },
+  {
     id: 'realtime_dnsbl',
     group: 'reputation',
-    signal: '实时 DNSBL 黑名单（9 源并发）',
+    signal: '实时 DNSBL 黑名单（DoH + Unbound 精确返回码）',
     delta: `-${C.dnsbl.perHit}/家（上限 -${C.dnsbl.maxDelta}；叠 IPsum≥3 为 -${C.dnsbl.overlappedPerHit}/家 上限 -${C.dnsbl.overlappedMaxDelta}）`,
-    cap: `单家 ≤ ${C.dnsbl.capSingle} / 多家 ≤ ${C.dnsbl.capMulti}`,
+    cap: `单家 ≤ ${C.dnsbl.capSingle} / 多家 ≤ ${C.dnsbl.capMulti} / XBL ≤ ${C.dnsbl.capXbl}`,
     numericDelta: -C.dnsbl.perHit,
     numericCap: C.dnsbl.capSingle,
-    source: 'Cloudflare DoH 实时 DNSBL',
-    reason: '实时核验 SpamCop、Barracuda、Blocklist.de、UCEPROTECT L1、S5H、DroneBL、0spam、dan.me.uk Tor Exit 与 JustSpam；严格区分 NXDOMAIN、已知列入码、服务拒绝与错误，按返回码区分开放代理/攻击/低置信信号（DroneBL 开放解析器、受损网关与实验性标记不触发重度封顶，dan.me.uk Tor 命中与离线 Tor 去重），与 IPsum≥3 重叠时边际衰减。',
+    source: 'Cloudflare DoH + Unbound 实时 DNSBL',
+    reason: '实时核验 SpamCop、Barracuda、Blocklist.de、UCEPROTECT L1、S5H、DroneBL、0spam、dan.me.uk Tor Exit、JustSpam 及 Unbound 通道 Spamhaus ZEN / SpamRATS Auth；ZEN 127.0.0.10/11 (PBL) 为策略提示计 0 分，127.0.0.4..7 (XBL) 触发 ≤ 35 封顶并标代理滥用，127.0.0.9 与离线 DROP 去重；未收录码与未知列表一律降级不扣分。',
   },
   {
     id: 'dnsbl_residential_exempt',
@@ -962,6 +1191,17 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     numericCap: C.vpnConfirmed.cap,
     source: 'Joe12387 VPN Lists (CC0)',
     reason: '已知主流商业 VPN 共享出口节点（Mullvad / NordVPN / ProtonVPN 等）。',
+  },
+  {
+    id: 'cloudflare_warp',
+    group: 'hard_cap',
+    signal: 'Cloudflare WARP 共享隧道出口',
+    delta: `${C.cloudflareWarp.delta}`,
+    cap: `≤ ${C.cloudflareWarp.cap}`,
+    numericDelta: C.cloudflareWarp.delta,
+    numericCap: C.cloudflareWarp.cap,
+    source: 'Cloudflare WARP Egress Ranges',
+    reason: '属于 Cloudflare WARP 消费级共享隧道出口，从常规 CDN Anycast 豁免中剥离并按隧道代理口径扣分封顶。',
   },
   {
     id: 'vpn_backbone_asn',
@@ -1064,6 +1304,28 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     numericCap: C.dirtyVps.cap,
     source: 'IPQC 机房风控特征库',
     reason: '高复用公共 VPS 厂商段（如 Vultr / DO / 搬瓦工 / Contabo 等）历史代理与自动化触发率高于常规企业云。',
+  },
+  {
+    id: 'subleased_hosting',
+    group: 'type_origin',
+    signal: '运营商子段外租托管（伪双 ISP）',
+    delta: `${C.subleasedHosting.delta}`,
+    cap: `≤ ${C.subleasedHosting.cap}`,
+    numericDelta: C.subleasedHosting.delta,
+    numericCap: C.subleasedHosting.cap,
+    source: 'RDAP 直接登记 / FCrDNS PTR / 外部多源交叉反证',
+    reason: '原 BGP ASN 属于宽带运营商，但实际子段通过 RDAP/PTR/多源实证外租给了云厂商或托管机房，撤销宽带白名单并施加上限。',
+  },
+  {
+    id: 'asn_high_bot_traffic',
+    group: 'reputation',
+    signal: `ASN 近 30 天机器流量占比 ≥ ${Math.round(C.asnHighBotTraffic.minBotRatio * 100)}%`,
+    delta: `${C.asnHighBotTraffic.delta}`,
+    cap: '无硬上限（已验证真家宽与 Anycast 豁免）',
+    numericDelta: C.asnHighBotTraffic.delta,
+    numericCap: null,
+    source: 'Cloudflare Radar HTTP Bot Class',
+    reason: '所属 ASN 近 30 天自动化请求比例显著偏高；仅作轻度背景扣分，不设硬封顶且不标单 IP 滥用，已验证真家宽与 Anycast 免疫。',
   },
   {
     id: 'mobile_cgnat',
