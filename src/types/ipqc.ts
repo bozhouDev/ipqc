@@ -55,6 +55,8 @@ export type IpType =
 export type IpTypeLabel =
   | '住宅家宽'
   | '运营商网络 · 未确认家宽'
+  | '运营商网络 · 疑似转租'
+  | 'ISP 代理段'
   | '移动蜂窝'
   | '数据中心/机房'
   | '商业宽带'
@@ -160,6 +162,9 @@ export type IpTypeReasonCode =
   | 'isp_access_provider'
   | 'ptr_verified_residential'
   | 'isp_unverified'
+  | 'asn_drop_unverified'
+  | 'curated_leasing_entity'
+  | 'curated_isp_proxy_asn'
   | 'ipverse_category'
   | 'asn_keyword'
   | 'unknown';
@@ -183,14 +188,47 @@ export interface SubleaseInfo {
   evidence: string;
 }
 
+/** 调用类别：用于外部情报额度优先级控制（本机自查 > 指定 IP 查询 > 工具接口） */
+export type InspectCallClass = 'self_check' | 'ip_lookup' | 'tools_api';
+
+/** 外部源不可用的细分原因（区分超时、熔断、额度耗尽、接口异常、未配置） */
+export type ExternalSourceUnavailableReason =
+  | 'timeout'
+  | 'circuit_open'
+  | 'quota_exhausted'
+  | 'http_error'
+  | 'invalid_response'
+  | 'not_configured';
+
+/** VPN 标注口径分类（区分外部标注、服务器入口、已验证出口） */
+export type VpnLabelKind = 'external_labeled' | 'server_entry' | 'verified_exit';
+
 /** 外部单一情报源投票明细 */
 export interface ExternalSourceVote {
   id: string;
   label: string;
-  status: 'hit' | 'clean' | 'unavailable';
+  status: 'hit' | 'clean' | 'skipped' | 'unavailable';
   flags: string[];
   scope: 'ip' | 'prefix' | 'asn';
   observedAt: string;
+  /** 不可用时的细分原因（只有明确额度耗尽才标 quota_exhausted） */
+  unavailableReason?: ExternalSourceUnavailableReason;
+  /** 本条结果是否来自缓存 */
+  cached?: boolean;
+  /** 缓存写入或上游观测时间（供展示“用了缓存（某时间）”） */
+  cachedAt?: string | null;
+  /** 按策略跳过的原因（如 own_list_concluded / private_ip / shadow_mode） */
+  skipReason?: string | null;
+  /** 不参与计分但需在来源详情中保留的中性说明（如 VPN/机房泛标、未知 type 原文） */
+  detail?: string | null;
+  /** 带厂商名的 VPN 名称（如 TunnelBear） */
+  vpnService?: string | null;
+  /** VPN 标注语义类别 */
+  vpnRole?: VpnLabelKind | null;
+  /** 仅作提示、不计分的外部代理类型（如 SOCKS5 / HTTP / Compromised Server） */
+  proxyHintType?: string | null;
+  /** 外部源原始 type 字段（用于 WireGuard/OpenVPN/未知类型原文展示） */
+  rawType?: string | null;
 }
 
 /** 外部多源交叉共识汇总 */
@@ -199,9 +237,60 @@ export interface ExternalConsensusInfo {
   succeededSources: number;
   proxyVotes: number;
   vpnVotes: number;
+  torVotes?: number;
   hostingVotes: number;
   abuserVotes: number;
+  skippedSources?: number;
   sources: ExternalSourceVote[];
+}
+
+/** avastel 1 天名单独立提示字段（不复用 5 天名单的 BOT_PROXY 标记，不计分） */
+export interface Avastel1dHint {
+  matched: boolean;
+  source: 'avastel_1d';
+  /** 按上游快照日期记录（YYYY-MM-DD），重复下载同一快照不续期 */
+  lastObserved: string;
+}
+
+/** 外部源判为代理（SOCKS/HTTP/被控服务器等）的独立提示字段（首月不计分） */
+export interface ExternalProxyHint {
+  source: string;
+  type: string;
+  observedAt: string;
+}
+
+/** 匿名网络来源行状态（四种查询态 + 命中态） */
+export type AnonymousSourceQueryState =
+  | 'hit'
+  | 'clean'
+  | 'cached'
+  | 'skipped'
+  | 'unavailable';
+
+/** 匿名网络按来源分行的统一展示模型（首页、AI 页、工具接口、导出卡、Markdown、CLI 共用） */
+export interface AnonymousNetworkSourceRow {
+  group: 'own_list' | 'external';
+  groupLabel: '本站名单' | '外部来源';
+  sourceId: string;
+  sourceLabel: string;
+  state: AnonymousSourceQueryState;
+  summary: string;
+  detail?: string | null;
+  observedAt?: string | null;
+  cachedAt?: string | null;
+  unavailableReason?: ExternalSourceUnavailableReason;
+  /** 是否为住宅/动态代理观测提示（展示最后观测时间及“住宅代理出口可能同时有正常家庭用户”） */
+  isDynamicHint?: boolean;
+  /** 是否计入纯净度/AI 评分 */
+  scored: boolean;
+}
+
+export interface AnonymousNetworkSummary {
+  /** 仅当所有已启用且适用来源均查完未命中时才为 'clean' */
+  overallState: 'hit' | 'hint_only' | 'clean' | 'partial_unavailable';
+  headline: string;
+  rows: AnonymousNetworkSourceRow[];
+  allApplicableCheckedClean: boolean;
 }
 
 /** ASN 人类/机器请求流量占比（如 Cloudflare Radar） */
@@ -376,6 +465,17 @@ export interface RiskFlags {
   abuserLevel?: string | null;
   cloudProvider?: string | null;
   vpnProvider?: string | null;
+  /** VPN 厂商名来源（如 proxycheck / own_list / x4bnet） */
+  vpnProviderSource?: string | null;
+  /** 区分外部标注 VPN / 服务器入口 / 已验证出口 */
+  vpnLabelKind?: VpnLabelKind | null;
+  /** avastel 1 天名单独立提示（绝不复用 BOT_PROXY，不计分） */
+  avastel1d?: Avastel1dHint | null;
+  /** 外部源代理提示（SOCKS/HTTP/Compromised Server，首月只提示不计分） */
+  proxyHint?: ExternalProxyHint | null;
+  /** 直属登记主体命中已核验租赁名单（D3 ②，显示“运营商网络 · 疑似转租”，首月不额外扣分） */
+  inCuratedLeasingEntity?: boolean;
+  curatedLeasingEntityName?: string | null;
   /** 是否命中 Cloudflare WARP 消费级共享隧道出口 */
   isWarp?: boolean;
   /** 是否为宽带运营商子段外租（伪双 ISP / 异机构转租） */
@@ -403,6 +503,10 @@ export interface IpDataFreshness {
   onlineSource: string | null;
   degraded: boolean;
   degradeReason?: string | null;
+  /** 上游商业源最早观测时间（用于与引擎共享 ≤72 小时到期时间） */
+  upstreamObservedAt?: string | null;
+  /** 两层共享的绝对缓存过期时间（ISO 8601） */
+  cacheExpiresAt?: string | null;
 }
 
 export interface IpReport {
@@ -439,6 +543,8 @@ export interface IpReport {
   asnTraffic?: AsnTrafficInfo | null;
   /** 近期观测到的对外开放端口与服务标签（不改类型、不单独扣分） */
   exposedServices?: ExposedServicesInfo | null;
+  /** 匿名网络按来源分行的统一结论（本站名单 / 外部来源，区分四种查询状态） */
+  anonymousNetwork?: AnonymousNetworkSummary | null;
   signals: SignalItem[];
   /** 供 /api/feedback 校验“仅允许提交当前会话测过的 IP”的签名令牌 */
   feedbackToken?: string;
@@ -654,6 +760,21 @@ export interface WebRtcCandidateResult {
   latencyMs: number;
 }
 
+export type WebRtcNoticeReason =
+  | 'domestic_stun_with_global_match'
+  | 'domestic_stun_no_global_response'
+  | 'empty_http_exit_list'
+  | 'exit_in_cn_no_split_compare'
+  | 'protocol_family_mismatch'
+  | 'foreign_stun_matched_china_ip';
+
+export type WebRtcUnknownReason =
+  | 'webrtc_disabled'
+  | 'mdns_only'
+  | 'private_only'
+  | 'all_timeout'
+  | 'error';
+
 export interface WebRtcReport {
   status: ProbeStatus;
   leakedIps: string[];
@@ -661,6 +782,12 @@ export interface WebRtcReport {
   chinaStunIps: string[];
   hasDomesticLeak: boolean;
   hasMdnsOnly: boolean;
+  /** 供各展示面统一生成文案的细分原因（缺失时回退兼容旧数据） */
+  noticeReason?: WebRtcNoticeReason | null;
+  /** unknown 状态下的具体原因（区分禁用 / 纯 mDNS / 纯内网 / 超时 / 异常） */
+  unknownReason?: WebRtcUnknownReason | null;
+  /** 是否因出口与 STUN 协议族不同（如仅 IPv4 出口但 STUN 返回 IPv6）而未同族比对 */
+  protocolFamilyMismatch?: boolean;
   candidates: WebRtcCandidateResult[];
   conclusion: string;
   evidence: string;
@@ -734,6 +861,18 @@ export interface FixSuggestion {
 /** 别名：供 AI 环境风控评估与 UI 统一引用 */
 export type PrioritySuggestion = FixSuggestion;
 
+/** 网页可读中文环境信号的三档探测状态（绝不把未读到和未发现混写为“无”） */
+export type BrowserSignalProbeState = 'unavailable' | 'not_matched' | 'matched';
+
+export interface ChineseBrowserSignalItem {
+  id: 'chinese_fonts' | 'speech_voices' | 'currency_format' | 'flag_emoji';
+  label: string;
+  state: BrowserSignalProbeState;
+  summary: string;
+  detail: string;
+  method: string;
+}
+
 export interface EnvironmentReport {
   status: ProbeStatus;
   consistencyScore: number;
@@ -743,6 +882,8 @@ export interface EnvironmentReport {
   suggestions: FixSuggestion[];
   timezoneAlignment?: TimezoneAlignmentResult | null;
   languageAlignment?: LanguageAlignmentResult | null;
+  /** 网页通过标准浏览器接口推测出的本机中文环境信号（仅展示、不计分） */
+  chineseBrowserSignals?: ChineseBrowserSignalItem[];
   latencyMs: number;
 }
 
@@ -863,7 +1004,56 @@ export interface AiEnvCheckItem {
   status: 'pass' | 'notice' | 'warn' | 'fail' | 'unknown';
   currentValue: string;
   recommendedValue: string;
+  /** 展开区参考行标签，缺省显示“建议”；时区与语言卡改为“比对依据” */
+  recommendedLabel?: string;
+  /** 可选：展开详情中指向本页 FAQ 锚点的链接（如 Claude Code 与时区报道） */
+  faqAnchor?: { id: string; label: string } | null;
   detail: string;
+}
+
+/** Claude 官方服务状态（仅 /claude 客户端挂载后请求本站 /api/claude-status，不进 SSR/评分） */
+export interface ClaudeStatusComponent {
+  id: string;
+  name: string;
+  status: string;
+  statusLabel: string;
+  knownStatus: boolean;
+  updatedAt: string | null;
+  group: boolean;
+}
+
+export interface ClaudeStatusIncident {
+  id: string;
+  name: string | null;
+  status: string;
+  impact: string;
+  shortlink: string | null;
+  updatedAt: string | null;
+  startedAt: string | null;
+}
+
+export interface ClaudeStatusMaintenance {
+  id: string;
+  name: string | null;
+  status: string;
+  shortlink: string | null;
+  scheduledFor: string | null;
+  scheduledUntil: string | null;
+  updatedAt: string | null;
+}
+
+export interface ClaudeServiceStatusPayload {
+  ok: boolean;
+  sourceUrl: string;
+  fetchedAt: string;
+  officialUpdatedAt: string | null;
+  indicator: string | null;
+  description: string | null;
+  components: ClaudeStatusComponent[];
+  incidents: ClaudeStatusIncident[];
+  maintenances: ClaudeStatusMaintenance[];
+  cached: boolean;
+  error?: string | null;
 }
 
 export interface AiEnvironmentAssessment {
@@ -1223,6 +1413,7 @@ export interface ToolPurityResponse {
   nativeCheck: NativeCheck;
   neighbor: NeighborPollution;
   flags: RiskFlags;
+  anonymousNetwork?: AnonymousNetworkSummary | null;
   reportUrl: string;
   disclaimer?: string;
 }
