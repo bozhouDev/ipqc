@@ -484,7 +484,8 @@ export function ClaudeStatusCard({
     >
       {/* Top summary bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-5">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        {/* 左侧标题区至少占 240px：手机上右侧按钮整体换到下一行，不把标题挤成一字一行 */}
+        <div className="flex min-w-[240px] flex-1 items-center gap-2.5">
           <span
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
             style={{ background: toneStyle.bg, color: toneStyle.color }}
