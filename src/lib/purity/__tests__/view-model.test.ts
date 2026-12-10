@@ -86,7 +86,7 @@ describe('purity view model', () => {
     expect(shown).not.toContain('203.0.113.16');
     expect(shown).not.toContain('198.51.100.240');
     expect(shown).not.toContain('75d0');
-    expect(view.mrz).toBe('IPQC<<45.78.XXX.16<<US<<AS25820<<DC<BCAST<CA<<BL0/11<<072<<<<<<20261210');
+    expect(view.mrz).toBe('IPQC<<203.0.XXX.16<<US<<AS25820<<DC<BCAST<CA<<BL0/11<<072<<<<<<20261210');
     // 原始地址仍保留给复制 / 查这个地址
     expect(view.exits[1]?.ip).toBe('198.51.100.240');
   });
@@ -108,7 +108,7 @@ describe('purity view model', () => {
   it('formats helpers', () => {
     expect(shortOrg('IT7 Networks Inc')).toBe('IT7 Networks');
     expect(shortOrg('Google LLC')).toBe('Google');
-    expect(compactIpv6(V6)).toBe('2408:8000:abc:d4f1:1111:2222:3333:4444:…:75d0');
+    expect(compactIpv6(V6)).toBe('2408:8000:…:4444');
     expect(buildMrz(makeReport({ score: { ...makeReport().score, value: null } }), '1.1.1.1', new Date())).toBeNull();
   });
 });

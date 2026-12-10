@@ -84,7 +84,7 @@ describe('purity home rendering', () => {
     const report = makeReport();
     const html = render(makeSplitState(report), report, {
       maskIp: true,
-      displayIpText: '45.78.***.16',
+      displayIpText: '203.0.***.16',
     });
     expect(html).not.toContain('203.0.113.16');
     expect(html).not.toContain('198.51.100.240');

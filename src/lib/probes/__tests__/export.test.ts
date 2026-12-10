@@ -119,7 +119,7 @@ function makeSampleState(overrides: Partial<FullScanState> = {}): FullScanState 
       updatedAt: '2026-12-09T01:00:01Z',
       data: {
         ipv4: '203.0.113.42',
-        ipv6: '2408:8000:abc:d4f1:1111:2222:3333:4444',
+        ipv6: '2408:8000:abc:d4f0::1',
         hasIpv6: true,
         chinaIp: '198.51.100.240',
         endpoints: [],
@@ -252,8 +252,8 @@ describe('export', () => {
     // WebRTC 国内公网 IP 与 IPv6 必须仍然被脱敏，绝不明文泄漏！
     expect(md).not.toContain('198.51.100.240');
     expect(md).toContain('198.51.100.***');
-    expect(md).not.toContain('2408:8000:abc:d4f1:1111:2222:3333:4444');
-    expect(md).toContain('2408:8000:abc:d4f1:1111:2222:3333:4444:****');
+    expect(md).not.toContain('2408:8000:abc:d4f0::1');
+    expect(md).toContain('2408:8000:abc:****');
   });
 
   it('explicitly lists pending async dimensions when exported mid-scan', () => {

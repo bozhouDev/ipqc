@@ -541,7 +541,7 @@
       }
     },
     {
-      "ip": "203.0.113.16",
+      "ip": "45.78.72.10",
       "category": "datacenter_clean",
       "label": "云-搬瓦工 IT7 洛杉矶",
       "country_code": "US",
@@ -552,16 +552,8 @@
         80
       ],
       "expected_ai_claude_verdict": "ip_risk",
-      "competitor_scores": {
-        "net_coffee": 79,
-        "net_coffee_abuser_score": "0.001 (Low)",
-        "live_signals_20261208": {
-          "ipsum_hits": 0,
-          "ipsum_slash24_neighbors": 0,
-          "tor_exit": false
-        }
-      },
-      "notes": "中文圈极高知名度的搬瓦工 IT7（AS25820），net.coffee 给 79；本身属机房，平台风险应标 IP 有风险。",
+      "competitor_scores": {},
+      "notes": "中文圈极高知名度的搬瓦工 IT7（AS25820）洛杉矶段样本；本身属机房，平台风险应标 IP 有风险。",
       "allowed_types": [
         "datacenter"
       ],

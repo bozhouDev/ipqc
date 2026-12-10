@@ -434,7 +434,7 @@ describe('scoring engine unit rules', () => {
 
     // 同城括号差异不应判分歧
     const sameCityReport = evaluateIpReport({
-      parsed: parseIp('203.0.113.16')!,
+      parsed: parseIp('45.78.72.10')!,
       offline: makeOffline({
         geo: {
           countryCode: 'US',
@@ -686,7 +686,7 @@ describe('scoring engine unit rules', () => {
   it('deduplicates and compresses gauge summary tags to <= 2 items, each <= 10 chars', () => {
     // BandwagonHost (AS25820, dirty VPS + broadcast): score 72 (100 - 15 - 8 - 5)
     const bwhReport = evaluateIpReport({
-      parsed: parseIp('203.0.113.16')!,
+      parsed: parseIp('45.78.72.10')!,
       offline: makeOffline({
         asn: {
           asn: 25820,

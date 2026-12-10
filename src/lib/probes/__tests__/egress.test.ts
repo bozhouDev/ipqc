@@ -63,7 +63,7 @@ describe('egress', () => {
         );
       }
       if (url.includes('www.cloudflare-cn.com/cdn-cgi/trace')) {
-        return makeResponse('ip=2408:8000:abc:d4f1:1111:2222:3333:4444\nloc=CN\ncolo=JXG\n');
+        return makeResponse('ip=2408:8000:abc:d4f0::1\nloc=CN\ncolo=JXG\n');
       }
       throw new Error(`Unexpected URL: ${url}`);
     };
@@ -81,7 +81,7 @@ describe('egress', () => {
     const data = bundle.probe.data!;
     expect(data.ipv4).toBe('203.0.113.16');
     expect(data.chinaIp).toBe('198.51.100.240');
-    expect(bundle.domesticDirectIpv6).toBe('2408:8000:abc:d4f1:1111:2222:3333:4444');
+    expect(bundle.domesticDirectIpv6).toBe('2408:8000:abc:d4f0::1');
 
     // 验证 IPv6 来源归属绝不张冠李戴为 api6.ipify.org
     const v6Detail = getObservedIpv6Detail(data, 'US');
