@@ -2,7 +2,7 @@ name: Update Offline Datasets
 
 on:
   schedule:
-    # 每日 UTC 02:00（北京时间 10:00）在 7GB 内存 Runner 上构建全部离线二进制索引
+    # 每日 UTC 02:00（北京时间 10:00）在 7GB 内存 Runner 上分 job 构建 BGP 邻接与全量离线二进制索引
     - cron: '0 2 * * *'
   workflow_dispatch:
 
@@ -14,7 +14,184 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  build-bgp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      bgp_ready: ${{ steps.bgp_finalize.outputs.bgp_ready }}
+      bgp_source: ${{ steps.bgp_finalize.outputs.bgp_source }}
+      artifact_name: ${{ steps.bgp_finalize.outputs.artifact_name }}
+      snapshot_date: ${{ steps.bgp_finalize.outputs.snapshot_date }}
+      origin_asn_count: ${{ steps.bgp_finalize.outputs.origin_asn_count }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Ensure bzip2 is available
+        run: |
+          if ! command -v bzip2 >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y bzip2
+          fi
+          bzip2 --help >/dev/null 2>&1 || true
+
+      - name: Build RouteViews BGP adjacency index
+        id: build_bgp_live
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p bgp-dist
+          pnpm exec tsx scripts/build-bgp-adjacency.mjs --max-collectors 3 --out-dir bgp-dist
+          (cd bgp-dist && sha256sum -c bgp-adj.bin.sha256 && sha256sum -c bgp-meta.json.sha256)
+
+      - name: Fallback to previous valid BGP package on build failure
+        id: bgp_fallback
+        if: steps.build_bgp_live.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::warning::Live RouteViews BGP build failed; checking previous datasets-latest release for valid fallback BGP package..."
+          mkdir -p bgp-prev bgp-dist
+          rm -rf bgp-dist/*
+          if gh release download datasets-latest -p ipqc-data-latest.tar.gz -D bgp-prev >/dev/null 2>&1; then
+            tar -xzf bgp-prev/ipqc-data-latest.tar.gz -C bgp-prev || true
+            if [ -s bgp-prev/bgp-adj.bin ] && [ -s bgp-prev/bgp-meta.json ]; then
+              node -e '
+                const fs = require("node:fs");
+                const bin = fs.readFileSync("bgp-prev/bgp-adj.bin");
+                const meta = JSON.parse(fs.readFileSync("bgp-prev/bgp-meta.json", "utf8"));
+                if (bin.byteLength < 32 || bin.byteLength > 5 * 1024 * 1024 || bin.toString("ascii", 0, 4) !== "IPQB") {
+                  throw new Error("Invalid previous bgp-adj.bin header or size");
+                }
+                const originCount = bin.readUInt32LE(8);
+                if (originCount < 50000 || meta.originAsnCount !== originCount) {
+                  throw new Error(`Insufficient previous BGP coverage: ${originCount}`);
+                }
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(String(meta.snapshotDate || ""))) {
+                  throw new Error(`Invalid snapshotDate: ${meta.snapshotDate}`);
+                }
+                const ageDays = (Date.now() - Date.parse(meta.snapshotDate + "T00:00:00Z")) / 86400000;
+                if (!Number.isFinite(ageDays) || ageDays > 14) {
+                  throw new Error(`Previous BGP snapshot too stale (${ageDays.toFixed(1)}d > 14d)`);
+                }
+              '
+              cp bgp-prev/bgp-adj.bin bgp-dist/bgp-adj.bin
+              cp bgp-prev/bgp-meta.json bgp-dist/bgp-meta.json
+              (cd bgp-dist && sha256sum bgp-adj.bin > bgp-adj.bin.sha256 && sha256sum bgp-meta.json > bgp-meta.json.sha256)
+              echo "fallback_ok=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "::warning::No valid fallback BGP package found; main dataset build will continue safely without BGP data."
+          echo "fallback_ok=false" >> "$GITHUB_OUTPUT"
+
+      - name: Verify BGP artifact & record telemetry
+        id: bgp_finalize
+        run: |
+          set -euo pipefail
+          ARTIFACT="ipqc-bgp-adjacency-run-${GITHUB_RUN_NUMBER}"
+          echo "artifact_name=${ARTIFACT}" >> "$GITHUB_OUTPUT"
+
+          if [ ! -s bgp-dist/bgp-adj.bin ] || [ ! -s bgp-dist/bgp-meta.json ]; then
+            echo "bgp_ready=false" >> "$GITHUB_OUTPUT"
+            echo "bgp_source=none" >> "$GITHUB_OUTPUT"
+            echo "snapshot_date=" >> "$GITHUB_OUTPUT"
+            echo "origin_asn_count=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          (cd bgp-dist && sha256sum -c bgp-adj.bin.sha256 && sha256sum -c bgp-meta.json.sha256)
+          node -e '
+            const fs = require("node:fs");
+            const bin = fs.readFileSync("bgp-dist/bgp-adj.bin");
+            const meta = JSON.parse(fs.readFileSync("bgp-dist/bgp-meta.json", "utf8"));
+            if (bin.byteLength < 32 || bin.byteLength > 5 * 1024 * 1024 || bin.toString("ascii", 0, 4) !== "IPQB") {
+              throw new Error(`Invalid bgp-adj.bin header or size (${bin.byteLength} bytes)`);
+            }
+            const originCount = bin.readUInt32LE(8);
+            const nbTotal = bin.readUInt32LE(12);
+            const shTotal = bin.readUInt32LE(16);
+            const blockSize = bin.readUInt32LE(20);
+            if (blockSize !== 16 || originCount < 50000) {
+              throw new Error(`Invalid IPQB structure or insufficient coverage: originCount=${originCount}`);
+            }
+            const blockCount = Math.ceil(originCount / 16) + 1;
+            const expectedMin = 32 + originCount * 4 + blockCount * 8 + nbTotal * 8 + shTotal * 4 + originCount + shTotal;
+            if (bin.byteLength < expectedMin) {
+              throw new Error(`Truncated bgp-adj.bin: ${bin.byteLength} < ${expectedMin}`);
+            }
+            if (meta.scope !== "origin_asn" || meta.originAsnCount !== originCount) {
+              throw new Error("bgp-meta.json mismatch with bgp-adj.bin");
+            }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(meta.snapshotDate || "")) {
+              throw new Error(`Invalid snapshotDate: ${meta.snapshotDate}`);
+            }
+            console.log(JSON.stringify({
+              originAsnCount: meta.originAsnCount,
+              snapshotDate: meta.snapshotDate,
+              collectors: meta.collectors,
+              inputBytes: meta.inputBytes,
+              parseMs: meta.parseMs,
+              rssPeakMb: meta.rssPeakMb,
+              fileSizeBytes: meta.fileSizeBytes
+            }));
+          '
+
+          SRC="live"
+          if [ "${{ steps.build_bgp_live.outcome }}" != "success" ]; then
+            SRC="fallback-previous"
+          fi
+          SNAP="$(node -p 'JSON.parse(require("node:fs").readFileSync("bgp-dist/bgp-meta.json","utf8")).snapshotDate')"
+          ORIGINS="$(node -p 'JSON.parse(require("node:fs").readFileSync("bgp-dist/bgp-meta.json","utf8")).originAsnCount')"
+
+          echo "bgp_ready=true" >> "$GITHUB_OUTPUT"
+          echo "bgp_source=${SRC}" >> "$GITHUB_OUTPUT"
+          echo "snapshot_date=${SNAP}" >> "$GITHUB_OUTPUT"
+          echo "origin_asn_count=${ORIGINS}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### BGP Adjacency Build (${SRC})"
+            node -e '
+              const m = JSON.parse(require("node:fs").readFileSync("bgp-dist/bgp-meta.json","utf8"));
+              console.log(`- Collectors: ${m.collectors.join(", ")}`);
+              console.log(`- Snapshot Date: ${m.snapshotDate}`);
+              console.log(`- Origin ASNs: ${m.originAsnCount}`);
+              console.log(`- Input Bytes: ${m.inputBytes}`);
+              console.log(`- Parse Time: ${m.parseMs} ms`);
+              console.log(`- Runner RSS Peak: ${m.rssPeakMb} MB`);
+              console.log(`- File Size: ${m.fileSizeBytes} bytes (${(m.fileSizeBytes / 1048576).toFixed(2)} MB)`);
+              console.log(`- SHA-256: \`${m.sha256 || ""}\``);
+            '
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload versioned BGP artifact
+        if: steps.bgp_finalize.outputs.bgp_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.bgp_finalize.outputs.artifact_name }}
+          path: |
+            bgp-dist/bgp-adj.bin
+            bgp-dist/bgp-adj.bin.sha256
+            bgp-dist/bgp-meta.json
+            bgp-dist/bgp-meta.json.sha256
+          retention-days: 7
+          if-no-files-found: error
+
   build-datasets:
+    needs: [build-bgp]
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -36,6 +213,36 @@ jobs:
 
       - name: Build 15-source compact binary indexes
         run: node scripts/build-datasets.mjs
+
+      - name: Download & verify BGP artifact
+        if: needs.build-bgp.outputs.bgp_ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-bgp.outputs.artifact_name }}
+          path: bgp-artifact
+
+      - name: Integrate verified BGP dataset into data/
+        if: needs.build-bgp.outputs.bgp_ready == 'true'
+        run: |
+          set -euo pipefail
+          (cd bgp-artifact && sha256sum -c bgp-adj.bin.sha256 && sha256sum -c bgp-meta.json.sha256)
+          node -e '
+            const fs = require("node:fs");
+            const bin = fs.readFileSync("bgp-artifact/bgp-adj.bin");
+            const meta = JSON.parse(fs.readFileSync("bgp-artifact/bgp-meta.json", "utf8"));
+            if (bin.byteLength < 32 || bin.byteLength > 5 * 1024 * 1024 || bin.toString("ascii", 0, 4) !== "IPQB") {
+              throw new Error("Invalid BGP artifact magic or size");
+            }
+            const originCount = bin.readUInt32LE(8);
+            if (originCount < 50000 || meta.originAsnCount !== originCount) {
+              throw new Error(`BGP coverage gate failed: originCount=${originCount}`);
+            }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(meta.snapshotDate || "")) {
+              throw new Error(`Invalid BGP snapshotDate: ${meta.snapshotDate}`);
+            }
+          '
+          cp bgp-artifact/bgp-adj.bin data/bgp-adj.bin
+          cp bgp-artifact/bgp-meta.json data/bgp-meta.json
 
       - name: Verify dataset integrity & quality gate
         id: verify
@@ -95,7 +302,7 @@ jobs:
               process.exit(1);
             }
 
-            // ipverse cat / r 覆盖率强校验
+            // ipverse cat / r / 全量 tv / RIR ad 覆盖率强校验
             const asnMeta = JSON.parse(fs.readFileSync("data/asn-meta.json", "utf8"));
             const metaEntries = Object.values(asnMeta);
             const totalMeta = metaEntries.length;
@@ -105,9 +312,13 @@ jobs:
             }
             let catCnt = 0;
             let rCnt = 0;
+            let tvCnt = 0;
+            let adCnt = 0;
             for (const entry of metaEntries) {
               if (typeof entry?.cat === "string" && entry.cat.length > 0) catCnt++;
               if (typeof entry?.r === "string" && entry.r.length > 0) rCnt++;
+              if (typeof entry?.tv === "number" && entry.tv > 0) tvCnt++;
+              if (typeof entry?.ad === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.ad)) adCnt++;
             }
             const catRatio = catCnt / totalMeta;
             const rRatio = rCnt / totalMeta;
@@ -118,6 +329,38 @@ jobs:
             if (rCnt < 50000 || rRatio < 0.5) {
               console.error(`::error::Quality gate failed: asn-meta.json r coverage ${rCnt}/${totalMeta} (${(rRatio * 100).toFixed(2)}%) < 50% or < 50000`);
               process.exit(1);
+            }
+            if (tvCnt < 70000) {
+              console.error(`::error::Quality gate failed: asn-meta.json tv coverage ${tvCnt} < 70000`);
+              process.exit(1);
+            }
+            if (adCnt < 50000) {
+              console.error(`::error::Quality gate failed: asn-meta.json ad coverage ${adCnt} < 50000`);
+              process.exit(1);
+            }
+
+            // 可选 BGP 数据包完整性门禁
+            if (fs.existsSync("data/bgp-adj.bin")) {
+              const bb = fs.readFileSync("data/bgp-adj.bin");
+              if (bb.byteLength < 32 || bb.byteLength > 5 * 1024 * 1024 || bb.toString("ascii", 0, 4) !== "IPQB") {
+                console.error("::error::Bad binary header or size in data/bgp-adj.bin");
+                process.exit(1);
+              }
+              const bgpOrigins = bb.readUInt32LE(8);
+              const bgpNb = bb.readUInt32LE(12);
+              const bgpSh = bb.readUInt32LE(16);
+              const bgpBlk = bb.readUInt32LE(20);
+              const bgpBlockCnt = Math.ceil(bgpOrigins / 16) + 1;
+              const bgpMin = 32 + bgpOrigins * 4 + bgpBlockCnt * 8 + bgpNb * 8 + bgpSh * 4 + bgpOrigins + bgpSh;
+              if (bgpBlk !== 16 || bgpOrigins < 50000 || bb.byteLength < bgpMin) {
+                console.error(`::error::Corrupted or insufficient data/bgp-adj.bin (origins=${bgpOrigins}, bytes=${bb.byteLength})`);
+                process.exit(1);
+              }
+              const bm = JSON.parse(fs.readFileSync("data/bgp-meta.json", "utf8"));
+              if (bm.originAsnCount !== bgpOrigins || !/^\d{4}-\d{2}-\d{2}$/.test(bm.snapshotDate || "")) {
+                console.error("::error::Invalid data/bgp-meta.json");
+                process.exit(1);
+              }
             }
 
             // asn-v4.bin / asn-v6.bin / asn-meta.json 代表样本二分查找强校验
@@ -185,18 +428,18 @@ jobs:
             const asnV4Buf = fs.readFileSync("data/asn-v4.bin");
             const asnV6Buf = fs.readFileSync("data/asn-v6.bin");
             const a2914 = lookupV4(asnV4Buf, "129.250.35.250");
-            if (a2914 !== 2914 || asnMeta["2914"]?.cat !== "isp" || asnMeta["2914"]?.r !== "tier1_transit") {
-              console.error(`::error::Sample probe failed for 129.250.35.250: asn=${a2914}, cat=${asnMeta["2914"]?.cat}, r=${asnMeta["2914"]?.r}`);
+            if (a2914 !== 2914 || asnMeta["2914"]?.cat !== "isp" || asnMeta["2914"]?.r !== "tier1_transit" || !(asnMeta["2914"]?.tv > 0)) {
+              console.error(`::error::Sample probe failed for 129.250.35.250: asn=${a2914}, cat=${asnMeta["2914"]?.cat}, r=${asnMeta["2914"]?.r}, tv=${asnMeta["2914"]?.tv}`);
               process.exit(1);
             }
             const a9506 = lookupV4(asnV4Buf, "116.14.10.5");
-            if (a9506 !== 9506 || asnMeta["9506"]?.cat !== "isp" || asnMeta["9506"]?.r !== "access_provider") {
-              console.error(`::error::Sample probe failed for 116.14.10.5: asn=${a9506}, cat=${asnMeta["9506"]?.cat}, r=${asnMeta["9506"]?.r}`);
+            if (a9506 !== 9506 || asnMeta["9506"]?.cat !== "isp" || asnMeta["9506"]?.r !== "access_provider" || !(asnMeta["9506"]?.tv > 0)) {
+              console.error(`::error::Sample probe failed for 116.14.10.5: asn=${a9506}, cat=${asnMeta["9506"]?.cat}, r=${asnMeta["9506"]?.r}, tv=${asnMeta["9506"]?.tv}`);
               process.exit(1);
             }
             const a13335 = lookupV6(asnV6Buf, "2606:4700:4700::1111");
-            if (a13335 !== 13335 || asnMeta["13335"]?.cat !== "hosting") {
-              console.error(`::error::Sample probe failed for 2606:4700:4700::1111: asn=${a13335}, cat=${asnMeta["13335"]?.cat}`);
+            if (a13335 !== 13335 || asnMeta["13335"]?.cat !== "hosting" || !(asnMeta["13335"]?.tv > 0)) {
+              console.error(`::error::Sample probe failed for 2606:4700:4700::1111: asn=${a13335}, cat=${asnMeta["13335"]?.cat}, tv=${asnMeta["13335"]?.tv}`);
               process.exit(1);
             }
 
@@ -205,15 +448,18 @@ jobs:
               m.builtAt,
               Object.keys(m.sources).length,
               "sources;",
-              `cat=${(catRatio * 100).toFixed(2)}% (${catCnt}), r=${(rRatio * 100).toFixed(2)}% (${rCnt})`
+              `cat=${(catRatio * 100).toFixed(2)}% (${catCnt}), r=${(rRatio * 100).toFixed(2)}% (${rCnt}), tv=${tvCnt}, ad=${adCnt}`
             );
           '
 
           BUILT_AT="$(node -p 'JSON.parse(require("node:fs").readFileSync("data/manifest.json","utf8")).builtAt')"
           echo "built_at=${BUILT_AT}" >> "$GITHUB_OUTPUT"
 
-      - name: Run real-data benchmark redlines
-        run: pnpm test:benchmark
+      - name: Run unit tests & real-data benchmark redlines
+        run: |
+          pnpm typecheck
+          pnpm test
+          pnpm test:benchmark
 
       - name: Package datasets tarball + sha256
         run: |
@@ -236,8 +482,13 @@ jobs:
           git push -f origin refs/tags/datasets-latest
 
           SUMMARY="$(node -e '
-            const m = JSON.parse(require("node:fs").readFileSync("data/manifest.json", "utf8"));
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync("data/manifest.json", "utf8"));
             const rows = Object.entries(m.sources).map(([k, v]) => `- \`${k}\`: **${v.records.toLocaleString()}** (${v.license})`);
+            if (fs.existsSync("data/bgp-meta.json")) {
+              const bm = JSON.parse(fs.readFileSync("data/bgp-meta.json", "utf8"));
+              rows.push(`- \`routeviews-bgp\`: **${bm.originAsnCount.toLocaleString()}** origin ASNs (${bm.collectors.join(", ")}, snapshot ${bm.snapshotDate}, CC BY 4.0)`);
+            }
             console.log(rows.join("\n"));
           ')"
 

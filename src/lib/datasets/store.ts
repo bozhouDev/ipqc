@@ -2,13 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatasetSourceMeta } from '@/types/ipqc';
 import {
+  type BgpAdjacencyIndex,
   CLOUD_KIND_CDN_EDGE,
   CLOUD_KIND_DATACENTER,
   CLOUD_KIND_RELAY,
   CLOUD_KIND_VPN,
+  decodeBgpAdjacencyIndex,
   decodeRangeIndexV4,
   decodeRangeIndexV6Hi,
   decodeRiskIndexV4,
+  lookupBgpAdjacency,
   lookupNeighbor24V4,
   lookupRangeIndexV4,
   lookupRangeIndexV6Hi,
@@ -18,6 +21,7 @@ import {
   type RiskIndexV4,
 } from './binary-format';
 import { parseIp, type ParsedIp } from './ip-utils';
+import { isTier1Asn } from './tier1-asns';
 
 export interface CompactAsnMeta {
   /** organization name */
@@ -38,8 +42,21 @@ export interface CompactAsnMeta {
   fc?: number;
   /** 该 ASN 宣告 IPv4 总数 */
   tv?: number;
+  /** RIR 登记的 ASN 分配日期（YYYY-MM-DD） */
+  ad?: string;
   /** 是否在 Spamhaus ASN-DROP 中 */
   drop?: boolean;
+}
+
+export interface BgpAdjacencyMeta {
+  scope: 'prefix' | 'origin_asn';
+  collectors: string[];
+  snapshotDate: string;
+  originAsnCount?: number;
+  inputBytes?: number;
+  parseMs?: number;
+  rssPeakMb?: number;
+  fileSizeBytes?: number;
 }
 
 export interface DatasetManifest {
@@ -64,6 +81,32 @@ export interface OfflineLookupResult {
     flaggedIps: number;
     totalIpv4: number;
     inAsnDrop: boolean;
+    /** RIR 登记的 ASN 分配日期（YYYY-MM-DD） */
+    allocatedDate?: string | null;
+    /** 是否为国际无 transit 费 Tier 1 骨干网络 */
+    isTier1?: boolean;
+  };
+  /** 第一关 ASN 规模与骨干标识（仅作展示，不单独改类型或分数） */
+  asnScale?: {
+    ipv4Announced: number | null;
+    allocatedDate: string | null;
+    isTier1: boolean;
+  };
+  /** 批次 7：RouteViews BGP 观测邻接（仅作展示，不标商业上游、不改分） */
+  bgpAdjacency?: {
+    scope: 'prefix' | 'origin_asn';
+    neighbors: Array<{
+      asn: number;
+      name: string;
+      observedPaths: number;
+      tier1: boolean;
+    }>;
+    secondHop: Array<{
+      asn: number;
+      via: number;
+    }>;
+    collectors: string[];
+    snapshotDate: string;
   };
   geo: {
     countryCode: string | null;
@@ -118,6 +161,8 @@ interface DatasetBundle {
   cloudV6: RangeIndexV6Hi | null;
   cloudProviders: string[];
   torV6: Set<string>;
+  bgpAdj: BgpAdjacencyIndex | null;
+  bgpMeta: BgpAdjacencyMeta | null;
 }
 
 /** 正常热重载检测节流间隔（仅 1 次 statSync，可靠感知目录软链切换） */
@@ -229,6 +274,7 @@ export class DatasetStore {
       const dropV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'drop-v4.bin'));
       const cloudV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'cloud-v4.bin'));
       const cloudV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'cloud-v6.bin'));
+      const bgpAdjBuf = readBufferStrictIfExists(path.join(resolvedDir, 'bgp-adj.bin'));
 
       const asnV4 = asnV4Buf ? decodeRangeIndexV4(asnV4Buf) : null;
       const asnV6 = asnV6Buf ? decodeRangeIndexV6Hi(asnV6Buf) : null;
@@ -242,6 +288,23 @@ export class DatasetStore {
       const dropV4 = dropV4Buf ? decodeRangeIndexV4(dropV4Buf) : null;
       const cloudV4 = cloudV4Buf ? decodeRangeIndexV4(cloudV4Buf) : null;
       const cloudV6 = cloudV6Buf ? decodeRangeIndexV6Hi(cloudV6Buf) : null;
+      const bgpAdj = bgpAdjBuf ? decodeBgpAdjacencyIndex(bgpAdjBuf) : null;
+
+      const bgpMeta = readJsonStrictIfExists<BgpAdjacencyMeta | null>(
+        path.join(resolvedDir, 'bgp-meta.json'),
+        null
+      );
+      if (bgpMeta !== null) {
+        if (
+          typeof bgpMeta !== 'object' ||
+          Array.isArray(bgpMeta) ||
+          (bgpMeta.scope !== 'origin_asn' && bgpMeta.scope !== 'prefix') ||
+          !Array.isArray(bgpMeta.collectors) ||
+          typeof bgpMeta.snapshotDate !== 'string'
+        ) {
+          throw new Error('Invalid bgp-meta.json structure');
+        }
+      }
 
       // 完整性硬校验：若 manifest 声明了核心数据源或旧版已加载核心表，则新版绝不能缺失或为空
       const prev = this.bundle;
@@ -303,6 +366,8 @@ export class DatasetStore {
         cloudV6,
         cloudProviders,
         torV6: new Set(torV6List),
+        bgpAdj,
+        bgpMeta,
       };
 
       // 全部校验通过，原子替换内存引用并清空失败冷却态
@@ -364,6 +429,8 @@ export class DatasetStore {
         flaggedIps: 0,
         totalIpv4: 0,
         inAsnDrop: false,
+        allocatedDate: null,
+        isTier1: false,
       },
       geo: {
         countryCode: null,
@@ -401,9 +468,15 @@ export class DatasetStore {
     const fillAsn = (asnNum: number | null) => {
       if (asnNum !== null && asnNum > 0) {
         const meta = b.asnMeta[String(asnNum)];
+        const tv =
+          typeof meta?.tv === 'number' && meta.tv > 0 ? meta.tv : null;
+        const ad =
+          typeof meta?.ad === 'string' && meta.ad.length > 0 ? meta.ad : null;
+        const tier1 = isTier1Asn(asnNum);
+
         empty.asn = {
           asn: asnNum,
-          org: meta?.o ?? null,
+          org: meta?.o ? meta.o : null,
           country: meta?.c ?? null,
           category: meta?.cat ?? null,
           networkRole: meta?.r ?? null,
@@ -412,9 +485,38 @@ export class DatasetStore {
           pollutionRate:
             typeof meta?.pd === 'number' ? Number((meta.pd / 10000).toFixed(5)) : null,
           flaggedIps: meta?.fc ?? 0,
-          totalIpv4: meta?.tv ?? 0,
+          totalIpv4: tv ?? 0,
           inAsnDrop: Boolean(meta?.drop),
+          allocatedDate: ad,
+          isTier1: tier1,
         };
+        empty.asnScale = {
+          ipv4Announced: tv,
+          allocatedDate: ad,
+          isTier1: tier1,
+        };
+
+        if (b.bgpAdj) {
+          const adj = lookupBgpAdjacency(b.bgpAdj, asnNum);
+          if (adj) {
+            empty.bgpAdjacency = {
+              scope: b.bgpMeta?.scope ?? 'origin_asn',
+              neighbors: adj.neighbors.map((n) => ({
+                asn: n.asn,
+                name: b.asnMeta[String(n.asn)]?.o || `AS${n.asn}`,
+                observedPaths: n.observedPaths,
+                tier1: isTier1Asn(n.asn),
+              })),
+              secondHop: adj.secondHop.map((s) => ({
+                asn: s.asn,
+                via: s.via,
+              })),
+              collectors: b.bgpMeta?.collectors ? [...b.bgpMeta.collectors] : [],
+              snapshotDate:
+                b.bgpMeta?.snapshotDate ?? b.manifest.builtAt.slice(0, 10),
+            };
+          }
+        }
       }
     };
 

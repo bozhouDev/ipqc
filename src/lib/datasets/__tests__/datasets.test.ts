@@ -3,12 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  decodeBgpAdjacencyIndex,
   decodeRangeIndexV4,
   decodeRangeIndexV6Hi,
   decodeRiskIndexV4,
+  encodeBgpAdjacencyIndex,
   encodeRangeIndexV4,
   encodeRangeIndexV6Hi,
   encodeRiskIndexV4,
+  lookupBgpAdjacency,
   lookupNeighbor24V4,
   lookupRangeIndexV4,
   lookupRangeIndexV6Hi,
@@ -23,7 +26,13 @@ import {
   ipv4ToInt,
   parseIp,
 } from '@/lib/datasets/ip-utils';
+import {
+  buildOfficialRegistryUrl,
+  RDAP_BOOTSTRAP_VERSION,
+  resolveRdapRegistry,
+} from '@/lib/datasets/rdap-bootstrap';
 import { DatasetStore } from '@/lib/datasets/store';
+import { getTier1AsnInfo, isTier1Asn, TIER1_ASNS } from '@/lib/datasets/tier1-asns';
 import { evaluateIpReport } from '@/lib/scoring';
 
 describe('ip-utils', () => {
@@ -144,7 +153,15 @@ describe('binary-format indexes', () => {
       );
       fs.writeFileSync(
         path.join(tmpDir, 'asn-meta.json'),
-        JSON.stringify({ '7922': { o: 'Comcast Cable', c: 'US', cat: 'isp' } })
+        JSON.stringify({
+          '7922': {
+            o: 'Comcast Cable',
+            c: 'US',
+            cat: 'isp',
+            tv: 42193664,
+            ad: '1997-02-14',
+          },
+        })
       );
       fs.writeFileSync(
         path.join(tmpDir, 'manifest.json'),
@@ -156,9 +173,179 @@ describe('binary-format indexes', () => {
       expect(res.datasetsLoaded).toBe(true);
       expect(res.asn.asn).toBe(7922);
       expect(res.asn.category).toBe('isp');
+      expect(res.asn.totalIpv4).toBe(42193664);
+      expect(res.asn.allocatedDate).toBe('1997-02-14');
+      expect(res.asn.isTier1).toBe(false);
+      expect(res.asnScale).toEqual({
+        ipv4Announced: 42193664,
+        allocatedDate: '1997-02-14',
+        isTier1: false,
+      });
+      expect(res.bgpAdjacency).toBeUndefined();
+
+      // 验证 Tier 1 ASN 与缺少 BGP 文件时的安全降级
+      const s2 = ipv4ToInt('129.250.35.0')!;
+      const e2 = ipv4ToInt('129.250.35.255')!;
+      fs.writeFileSync(
+        path.join(tmpDir, 'asn-v4.bin'),
+        encodeRangeIndexV4(
+          Uint32Array.from([s, s2]),
+          Uint32Array.from([e, e2]),
+          Uint32Array.from([7922, 2914])
+        )
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'asn-meta.json'),
+        JSON.stringify({
+          '7922': { o: 'Comcast Cable', c: 'US', cat: 'isp', tv: 42193664, ad: '1997-02-14' },
+          '2914': { o: 'NTT America Inc.', c: 'US', cat: 'isp', r: 'tier1_transit', tv: 4854528, ad: '1993-08-18' },
+        })
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'manifest.json'),
+        JSON.stringify({ version: 2, builtAt: '2026-12-08T01:00:00Z', sources: {} })
+      );
+      store.forceReload();
+      const tier1Res = store.lookup('129.250.35.250');
+      expect(tier1Res.asn.isTier1).toBe(true);
+      expect(tier1Res.asn.allocatedDate).toBe('1993-08-18');
+      expect(tier1Res.asnScale).toEqual({
+        ipv4Announced: 4854528,
+        allocatedDate: '1993-08-18',
+        isTier1: true,
+      });
+      expect(tier1Res.bgpAdjacency).toBeUndefined();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('encodes, decodes, and looks up BgpAdjacencyIndex (IPQB)', () => {
+    const buf = encodeBgpAdjacencyIndex([
+      {
+        originAsn: 13335,
+        neighbors: [
+          { asn: 174, observedPaths: 120 },
+          { asn: 2914, observedPaths: 90 },
+        ],
+        secondHop: [{ asn: 3356, via: 174 }],
+      },
+      {
+        originAsn: 7922,
+        neighbors: [{ asn: 3356, observedPaths: 50 }],
+        secondHop: [],
+      },
+    ]);
+    expect(buf.toString('ascii', 0, 4)).toBe('IPQB');
+    const decoded = decodeBgpAdjacencyIndex(buf);
+    expect(decoded.originCount).toBe(2);
+    expect(lookupBgpAdjacency(decoded, 13335)).toEqual({
+      neighbors: [
+        { asn: 174, observedPaths: 120 },
+        { asn: 2914, observedPaths: 90 },
+      ],
+      secondHop: [{ asn: 3356, via: 174 }],
+    });
+    expect(lookupBgpAdjacency(decoded, 7922)?.secondHop).toEqual([]);
+    expect(lookupBgpAdjacency(decoded, 999999)).toBeNull();
+  });
+});
+
+describe('tier1-asns', () => {
+  it('contains 16+ Tier 1 networks with Wikipedia and PeeringDB citations', () => {
+    const asns = Object.keys(TIER1_ASNS).map(Number);
+    expect(asns.length).toBeGreaterThanOrEqual(16);
+    for (const asn of [
+      174, 209, 701, 1299, 2914, 3257, 3320, 3356, 3491, 5511, 6453, 6461,
+      6762, 6830, 7018, 12956,
+    ]) {
+      expect(isTier1Asn(asn)).toBe(true);
+      const info = getTier1AsnInfo(asn);
+      expect(info?.wikipediaSource).toContain('Tier_1_network');
+      expect(info?.peeringDbSource).toContain(`peeringdb.com/asn/${asn}`);
+    }
+    expect(isTier1Asn(7922)).toBe(false);
+    expect(isTier1Asn(13335)).toBe(false);
+    expect(isTier1Asn(null)).toBe(false);
+    expect(isTier1Asn(0)).toBe(false);
+    expect(isTier1Asn(-1)).toBe(false);
+  });
+});
+
+describe('IANA RDAP Bootstrap (pure zero-Node module)', () => {
+  it('resolves all 5 RIRs for IPv4 and IPv6 using longest-prefix match', () => {
+    expect(RDAP_BOOTSTRAP_VERSION).toMatch(/^iana-cc0:/);
+
+    expect(resolveRdapRegistry('73.158.20.5')?.registry).toBe('arin');
+    expect(resolveRdapRegistry('5.9.1.1')?.registry).toBe('ripe');
+    expect(resolveRdapRegistry('95.31.18.119')?.registry).toBe('ripe');
+    expect(resolveRdapRegistry('116.14.10.5')?.registry).toBe('apnic');
+    expect(resolveRdapRegistry('200.160.2.3')?.registry).toBe('lacnic');
+    expect(resolveRdapRegistry('196.216.2.1')?.registry).toBe('afrinic');
+
+    expect(resolveRdapRegistry('::ffff:73.158.20.5')?.registry).toBe('arin');
+
+    expect(resolveRdapRegistry('2606:4700:4700::1111')?.registry).toBe('arin');
+    expect(resolveRdapRegistry('2a00:1450:4001::1')?.registry).toBe('ripe');
+    expect(resolveRdapRegistry('2400:3200::1')?.registry).toBe('apnic');
+    expect(resolveRdapRegistry('2800:3f0:4001::1')?.registry).toBe('lacnic');
+    expect(resolveRdapRegistry('2c0f:f248::1')?.registry).toBe('afrinic');
+  });
+
+  it('excludes RFC private, loopback, CGNAT, link-local, documentation, and multicast IPs', () => {
+    const blocked = [
+      '0.0.0.1',
+      '10.0.0.1',
+      '100.64.0.1',
+      '100.127.255.254',
+      '127.0.0.1',
+      '169.254.10.20',
+      '172.16.0.1',
+      '172.31.255.254',
+      '192.0.0.1',
+      '192.0.2.1',
+      '192.88.99.1',
+      '192.168.1.1',
+      '198.18.0.1',
+      '198.51.100.1',
+      '203.0.113.1',
+      '224.0.0.1',
+      '255.255.255.255',
+      '::ffff:192.168.1.1',
+      '::',
+      '::1',
+      'fc00::1',
+      'fd12:3456::1',
+      'fe80::1',
+      'ff02::1',
+      '2001:db8::1',
+      '100::1',
+      'not-an-ip',
+      '',
+    ];
+    for (const ip of blocked) {
+      expect(resolveRdapRegistry(ip)).toBeNull();
+    }
+  });
+
+  it('builds official web query URLs and rdapBaseUrls for all 5 RIRs', () => {
+    const arin = resolveRdapRegistry('73.158.20.5')!;
+    expect(arin.rdapBaseUrls[0]).toBe('https://rdap.arin.net/registry/');
+    expect(arin.officialUrl).toContain('search.arin.net/rdap');
+
+    expect(buildOfficialRegistryUrl('ripe', '5.9.1.1')).toContain('apps.db.ripe.net');
+    expect(buildOfficialRegistryUrl('apnic', '116.14.10.5')).toContain('wq.apnic.net');
+    expect(buildOfficialRegistryUrl('lacnic', '200.7.84.0')).toContain('rdap.lacnic.net');
+    expect(buildOfficialRegistryUrl('afrinic', '196.216.2.1')).toContain('afrinic.net/whois');
+    expect(buildOfficialRegistryUrl('registro_br', '200.160.2.3')).toContain('rdap.registro.br');
+
+    // 确保纯 TS 模块零 Node.js 内置依赖（可供浏览器与 toolkit 直接复用）
+    const rdapSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/lib/datasets/rdap-bootstrap.ts'),
+      'utf8'
+    );
+    expect(rdapSrc).not.toMatch(/from\s+['"]node:/);
+    expect(rdapSrc).not.toMatch(/\brequire\s*\(/);
   });
 });
 

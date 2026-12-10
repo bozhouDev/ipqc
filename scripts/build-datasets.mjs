@@ -532,8 +532,6 @@ async function buildAsnDatasets(manifestSources) {
     let org = line.slice(c3 + 1).trim();
     if (org.startsWith('"') && org.endsWith('"')) org = org.slice(1, -1);
 
-    asnTotalV4.set(asn, (asnTotalV4.get(asn) || 0) + (end - start + 1));
-
     if (
       v4Starts.length > 0 &&
       v4Asns[v4Asns.length - 1] === asn &&
@@ -632,6 +630,13 @@ async function buildAsnDatasets(manifestSources) {
   const startsU32 = Uint32Array.from(v4Starts);
   const endsU32 = Uint32Array.from(v4Ends);
   const asnsU32 = Uint32Array.from(v4Asns);
+
+  // 基于去重合并后的 v4Starts/v4Ends/v4Asns 区间精确累加各 ASN 全量宣告 IPv4 总数
+  for (let i = 0; i < startsU32.length; i++) {
+    const asn = asnsU32[i];
+    const span = endsU32[i] - startsU32[i] + 1;
+    asnTotalV4.set(asn, (asnTotalV4.get(asn) || 0) + span);
+  }
 
   fs.writeFileSync(
     path.join(STAGING_DIR, 'asn-v4.bin'),
@@ -819,8 +824,36 @@ async function buildGeoDatasets(manifestSources, countryMap, countryCodes) {
   );
 }
 
+function parseRirDate(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const m = /^(\d{4})(\d{2})(\d{2})$/.exec(raw.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (
+    year < 1970 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${m[1]}-${m[2]}-${m[3]}`;
+}
+
 async function buildRirDelegatedDatasets(manifestSources, countryMap, countryCodes) {
-  console.log('[3/5] 构建 RIR 登记国索引 (ARIN/RIPE/APNIC/LACNIC/AFRINIC)...');
+  console.log('[3/5] 构建 RIR 登记国索引与 ASN 分配日期 (ARIN/RIPE/APNIC/LACNIC/AFRINIC)...');
 
   function internCountry(cc) {
     const u = (cc || '').trim().toUpperCase();
@@ -836,6 +869,7 @@ async function buildRirDelegatedDatasets(manifestSources, countryMap, countryCod
 
   const v4Intervals = [];
   const v6Intervals = [];
+  const asnAllocDates = new Map();
 
   await Promise.all(
     URLS.rirDelegated.map(async ([rir, url]) => {
@@ -848,8 +882,33 @@ async function buildRirDelegatedDatasets(manifestSources, countryMap, countryCod
           const type = parts[2];
           const startStr = parts[3];
           const valueStr = parts[4];
+          const dateStr = parts[5];
           const status = parts[6];
           if (status !== 'allocated' && status !== 'assigned') return;
+
+          if (type === 'asn') {
+            const startAsn = Number(startStr);
+            const count = Number(valueStr);
+            const allocDate = parseRirDate(dateStr);
+            if (
+              allocDate &&
+              Number.isInteger(startAsn) &&
+              startAsn > 0 &&
+              Number.isInteger(count) &&
+              count >= 1 &&
+              count <= 100000
+            ) {
+              for (let i = 0; i < count; i++) {
+                const asn = startAsn + i;
+                const prev = asnAllocDates.get(asn);
+                if (!prev || allocDate < prev) {
+                  asnAllocDates.set(asn, allocDate);
+                }
+              }
+            }
+            return;
+          }
+
           const ccId = internCountry(cc);
           if (ccId === null) return;
 
@@ -889,7 +948,10 @@ async function buildRirDelegatedDatasets(manifestSources, countryMap, countryCod
     license: 'Public RIR Delegated Stats',
     url: 'https://www.nro.net/about/rirs/statistics/',
   };
-  console.log(`  ✓ RIR Registered Country v4=${v4Flat.starts.length}, v6=${v6Flat.startHi.length}`);
+  console.log(
+    `  ✓ RIR Registered Country v4=${v4Flat.starts.length}, v6=${v6Flat.startHi.length}, asnDates=${asnAllocDates.size}`
+  );
+  return asnAllocDates;
 }
 
 async function buildRiskDatasets(manifestSources, asnLookup) {
@@ -1321,9 +1383,13 @@ function verifyStagedDatasets(stagingDir, asnMeta) {
 
   let catCount = 0;
   let rCount = 0;
+  let tvCount = 0;
+  let adCount = 0;
   for (const entry of metaEntries) {
     if (typeof entry?.cat === 'string' && entry.cat.length > 0) catCount++;
     if (typeof entry?.r === 'string' && entry.r.length > 0) rCount++;
+    if (typeof entry?.tv === 'number' && entry.tv > 0) tvCount++;
+    if (typeof entry?.ad === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.ad)) adCount++;
   }
   const catRatio = catCount / totalMeta;
   const rRatio = rCount / totalMeta;
@@ -1336,6 +1402,16 @@ function verifyStagedDatasets(stagingDir, asnMeta) {
   if (rCount < 50000 || rRatio < 0.5) {
     throw new Error(
       `质量门禁失败: asnMeta.r 覆盖不足 (${rCount}/${totalMeta} = ${(rRatio * 100).toFixed(2)}%, 要求 >= 50,000 且 >= 50%)`
+    );
+  }
+  if (tvCount < 70000) {
+    throw new Error(
+      `质量门禁失败: asnMeta.tv 全量宣告 IPv4 覆盖不足 (${tvCount}, 要求 >= 70,000)`
+    );
+  }
+  if (adCount < 50000) {
+    throw new Error(
+      `质量门禁失败: asnMeta.ad RIR ASN 分配日期覆盖不足 (${adCount}, 要求 >= 50,000)`
     );
   }
 
@@ -1356,10 +1432,11 @@ function verifyStagedDatasets(stagingDir, asnMeta) {
   if (
     probe2914 !== 2914 ||
     meta2914?.cat !== 'isp' ||
-    meta2914?.r !== 'tier1_transit'
+    meta2914?.r !== 'tier1_transit' ||
+    !(meta2914?.tv > 0)
   ) {
     throw new Error(
-      `质量门禁失败: 骨干样本 129.250.35.250 校验异常 (asn=${probe2914}, cat=${meta2914?.cat}, r=${meta2914?.r})`
+      `质量门禁失败: 骨干样本 129.250.35.250 校验异常 (asn=${probe2914}, cat=${meta2914?.cat}, r=${meta2914?.r}, tv=${meta2914?.tv})`
     );
   }
 
@@ -1373,10 +1450,11 @@ function verifyStagedDatasets(stagingDir, asnMeta) {
   if (
     probe9506 !== 9506 ||
     meta9506?.cat !== 'isp' ||
-    meta9506?.r !== 'access_provider'
+    meta9506?.r !== 'access_provider' ||
+    !(meta9506?.tv > 0)
   ) {
     throw new Error(
-      `质量门禁失败: 接入运营商样本 116.14.10.5 校验异常 (asn=${probe9506}, cat=${meta9506?.cat}, r=${meta9506?.r})`
+      `质量门禁失败: 接入运营商样本 116.14.10.5 校验异常 (asn=${probe9506}, cat=${meta9506?.cat}, r=${meta9506?.r}, tv=${meta9506?.tv})`
     );
   }
 
@@ -1387,14 +1465,14 @@ function verifyStagedDatasets(stagingDir, asnMeta) {
     ipv6ToHi('2606:4700:4700::1111')
   );
   const meta13335 = asnMeta[13335];
-  if (probe13335 !== 13335 || meta13335?.cat !== 'hosting') {
+  if (probe13335 !== 13335 || meta13335?.cat !== 'hosting' || !(meta13335?.tv > 0)) {
     throw new Error(
-      `质量门禁失败: IPv6 样本 2606:4700:4700::1111 校验异常 (asn=${probe13335}, cat=${meta13335?.cat})`
+      `质量门禁失败: IPv6 样本 2606:4700:4700::1111 校验异常 (asn=${probe13335}, cat=${meta13335?.cat}, tv=${meta13335?.tv})`
     );
   }
 
   console.log(
-    `  ✓ 离线质量门禁通过: asnMeta=${totalMeta}, cat=${catCount} (${(catRatio * 100).toFixed(2)}%), r=${rCount} (${(rRatio * 100).toFixed(2)}%)`
+    `  ✓ 离线质量门禁通过: asnMeta=${totalMeta}, cat=${catCount} (${(catRatio * 100).toFixed(2)}%), r=${rCount} (${(rRatio * 100).toFixed(2)}%), tv=${tvCount}, ad=${adCount}`
   );
   console.log(
     `  ✓ 代表样本校验通过: 129.250.35.250->AS2914(${meta2914.cat}/${meta2914.r}), 116.14.10.5->AS9506(${meta9506.cat}/${meta9506.r}), 2606:4700:4700::1111->AS13335(${meta13335.cat})`
@@ -1413,7 +1491,11 @@ async function main() {
   try {
     const asnBundle = await buildAsnDatasets(manifestSources);
     await buildGeoDatasets(manifestSources, countryMap, countryCodes);
-    await buildRirDelegatedDatasets(manifestSources, countryMap, countryCodes);
+    const asnAllocDates = await buildRirDelegatedDatasets(
+      manifestSources,
+      countryMap,
+      countryCodes
+    );
 
     fs.writeFileSync(
       path.join(STAGING_DIR, 'country-codes.json'),
@@ -1422,6 +1504,25 @@ async function main() {
 
     const asnFlaggedCounts = await buildRiskDatasets(manifestSources, asnBundle);
     await buildCloudAndVpnDatasets(manifestSources, asnBundle, asnFlaggedCounts);
+
+    // 写入所有有宣告 IPv4 的 ASN 全量去重总数 (tv) 与 RIR 分配日期 (ad)
+    let totalV4Asns = 0;
+    for (const [asn, totalV4] of asnBundle.asnTotalV4.entries()) {
+      if (totalV4 <= 0) continue;
+      if (!asnBundle.asnMeta[asn]) {
+        asnBundle.asnMeta[asn] = { o: '' };
+      }
+      asnBundle.asnMeta[asn].tv = totalV4;
+      totalV4Asns++;
+    }
+
+    let allocDateAsns = 0;
+    for (const [asn, ad] of asnAllocDates.entries()) {
+      if (asnBundle.asnMeta[asn]) {
+        asnBundle.asnMeta[asn].ad = ad;
+        allocDateAsns++;
+      }
+    }
 
     // 写入自研 ASN 污染密度指标到 asn-meta.json
     let scoredAsns = 0;
@@ -1433,7 +1534,6 @@ async function main() {
       const pd = Math.min(10000, Math.round((flagged / totalV4) * 10000));
       if (pd > 0 || flagged >= 5) {
         meta.fc = flagged;
-        meta.tv = totalV4;
         meta.pd = pd;
         scoredAsns++;
       }
@@ -1442,7 +1542,9 @@ async function main() {
       path.join(STAGING_DIR, 'asn-meta.json'),
       JSON.stringify(asnBundle.asnMeta)
     );
-    console.log(`  ✓ 自研 ASN 污染指数已写入 ${scoredAsns} 个活跃异常 ASN`);
+    console.log(
+      `  ✓ ASN 元数据扩展完成: tv=${totalV4Asns}, ad=${allocDateAsns}, 自研污染指数=${scoredAsns}`
+    );
 
     const manifest = {
       version: 2,

@@ -147,6 +147,48 @@ if command -v node >/dev/null 2>&1; then
     }
     const gs = JSON.parse(fs.readFileSync(path.join(dir, "geo-strings.json"), "utf8"));
     if (!Array.isArray(gs) || gs.length === 0) throw new Error("geo-strings.json empty");
+
+    // 可选 BGP 观测邻接包校验（存在时强制校验 IPQB 魔数、长度、哨兵与元数据；缺失时安全降级）
+    const bgpBinPath = path.join(dir, "bgp-adj.bin");
+    if (fs.existsSync(bgpBinPath)) {
+      const bb = fs.readFileSync(bgpBinPath);
+      if (bb.byteLength < 32 || bb.byteLength > 5 * 1024 * 1024 || bb.toString("ascii", 0, 4) !== "IPQB") {
+        throw new Error(`bgp-adj.bin bad magic or size (${bb.byteLength} bytes)`);
+      }
+      const version = bb.readUInt32LE(4);
+      const originCount = bb.readUInt32LE(8);
+      const nbTotal = bb.readUInt32LE(12);
+      const shTotal = bb.readUInt32LE(16);
+      const blockSize = bb.readUInt32LE(20);
+      if (version !== 1 || blockSize !== 16 || originCount === 0) {
+        throw new Error(`bgp-adj.bin invalid header (v=${version}, block=${blockSize}, origins=${originCount})`);
+      }
+      const blockCount = Math.ceil(originCount / 16) + 1;
+      const offNbBlock = 32 + originCount * 4;
+      const offShBlock = offNbBlock + blockCount * 4;
+      const offNbAsns = offShBlock + blockCount * 4;
+      const offNbPaths = offNbAsns + nbTotal * 4;
+      const offShAsns = offNbPaths + nbTotal * 4;
+      const offCounts = offShAsns + shTotal * 4;
+      const offShViaIdx = offCounts + originCount;
+      const expectedMin = offShViaIdx + shTotal;
+      if (bb.byteLength < expectedMin) {
+        throw new Error(`bgp-adj.bin truncated (${bb.byteLength} < ${expectedMin})`);
+      }
+      const ab = bb.buffer.slice(bb.byteOffset, bb.byteOffset + bb.byteLength);
+      const nbBlk = new Uint32Array(ab, offNbBlock, blockCount);
+      const shBlk = new Uint32Array(ab, offShBlock, blockCount);
+      if (nbBlk[blockCount - 1] !== nbTotal || shBlk[blockCount - 1] !== shTotal) {
+        throw new Error("bgp-adj.bin corrupted CSR sentinel");
+      }
+      const bgpMetaPath = path.join(dir, "bgp-meta.json");
+      if (fs.existsSync(bgpMetaPath)) {
+        const bm = JSON.parse(fs.readFileSync(bgpMetaPath, "utf8"));
+        if (!bm || (bm.scope !== "origin_asn" && bm.scope !== "prefix") || !Array.isArray(bm.collectors) || typeof bm.snapshotDate !== "string") {
+          throw new Error("bgp-meta.json invalid");
+        }
+      }
+    }
     process.stdout.write(m.builtAt);
   ' "${RELEASE_DIR}")"; then
     echo "[ERROR] 预校验未通过，放弃切换并清理 ${RELEASE_DIR}" >&2
@@ -201,6 +243,30 @@ if [ "${SERVICE_RUNNING}" -eq 1 ]; then
   VER_JSON="$(curl -fsS --max-time 10 "${API_BASE}/api/version?reload=1" 2>/dev/null || true)"
   IP_JSON="$(curl -fsS --max-time 10 "${API_BASE}/api/ip/73.158.20.5?offline=1" 2>/dev/null || true)"
   BACKBONE_JSON="$(curl -fsS --max-time 10 "${API_BASE}/api/ip/129.250.35.250?offline=1" 2>/dev/null || true)"
+
+  systemctl_mem_mb=""
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}"; then
+    mem_bytes="$(systemctl show "${SERVICE_NAME}" -p MemoryCurrent --value 2>/dev/null || true)"
+    if [[ "${mem_bytes}" =~ ^[0-9]+$ ]] && [ "${mem_bytes}" -gt 0 ]; then
+      systemctl_mem_mb="$(( (mem_bytes + 1048575) / 1048576 ))"
+    fi
+  fi
+  if [ -z "${systemctl_mem_mb}" ] && command -v pgrep >/dev/null 2>&1; then
+    pid="$(pgrep -f "${APP_ROOT}/current/server.js" | head -n 1 || true)"
+    if [ -n "${pid}" ] && command -v ps >/dev/null 2>&1; then
+      rss_kb="$(ps -o rss= -p "${pid}" 2>/dev/null | tr -d ' ' || true)"
+      if [[ "${rss_kb}" =~ ^[0-9]+$ ]] && [ "${rss_kb}" -gt 0 ]; then
+        systemctl_mem_mb="$(( (rss_kb + 1023) / 1024 ))"
+      fi
+    fi
+  fi
+  if [ -n "${systemctl_mem_mb}" ]; then
+    echo "  - 热重载后服务内存观察: ${systemctl_mem_mb}MB (MemoryHigh=360M / MemoryMax=440M)"
+    if [ "${systemctl_mem_mb}" -gt 420 ]; then
+      echo "[ROLLBACK] 热重载后内存 ${systemctl_mem_mb}MB 逼近 MemoryMax=440M，触发回滚保护" >&2
+      rollback_data
+    fi
+  fi
 
   if [ -z "${VER_JSON}" ] || [ -z "${IP_JSON}" ] || [ -z "${BACKBONE_JSON}" ]; then
     rollback_data

@@ -23,6 +23,19 @@
  *    [pad to 4B]
  *    [net24Keys:   Uint32Array(net24Count)]    升序 /24 前缀 (ip >>> 8)
  *    [net24Counts: Uint16Array(net24Count)]    low byte = flaggedCount, high byte = highConfidenceCount
+ *
+ * 4. BgpAdjacencyIndex（magic = 'IPQB'）：
+ *    基于排序 Uint32Array Block-CSR（blockSize=16）存储每个 originAsn 的 top-8 观测相邻 AS 与 top-6 再上一跳：
+ *    [Header 32B: magic(4), version(u32), originCount(u32), nbTotal(u32), shTotal(u32), blockSize(u32=16), rsv1(u32), rsv2(u32)]
+ *    [originAsns:     Uint32Array(originCount)]     严格升序 originAsn
+ *    [nbBlockOffsets: Uint32Array(blockCount)]      每 16 个 ASN 的邻居起始偏移 + 末尾总计
+ *    [shBlockOffsets: Uint32Array(blockCount)]      每 16 个 ASN 的二跳起始偏移 + 末尾总计
+ *    [nbAsns:         Uint32Array(nbTotal)]         相邻 AS 号
+ *    [nbPaths:        Uint32Array(nbTotal)]         观测到的去重路径数 (observedPaths)
+ *    [shAsns:         Uint32Array(shTotal)]         再上一跳 AS 号 (secondHopAsn)
+ *    [counts:         Uint8Array(originCount)]      高 4 位 = nbCount(0..8)，低 4 位 = shCount(0..6)
+ *    [shViaIdx:       Uint8Array(shTotal)]          对应 via 在当前 origin neighbors 切片中的下标 (0..7)
+ *    [pad to 4B]
  */
 
 export const RISK_FLAG_IPSUM_MASK = 0x0f;
@@ -60,6 +73,36 @@ export interface RiskIndexV4 {
   net24Count: number;
   net24Keys: Uint32Array;
   net24Counts: Uint16Array;
+}
+
+export const BGP_ADJ_BLOCK_SIZE = 16;
+export const BGP_ADJ_MAX_NEIGHBORS = 8;
+export const BGP_ADJ_MAX_SECOND_HOP = 6;
+
+export interface BgpAdjacencyEntryInput {
+  originAsn: number;
+  neighbors: ReadonlyArray<{ asn: number; observedPaths: number }>;
+  secondHop: ReadonlyArray<{ asn: number; via: number }>;
+}
+
+export interface BgpAdjacencyIndex {
+  originCount: number;
+  nbTotal: number;
+  shTotal: number;
+  blockCount: number;
+  originAsns: Uint32Array;
+  nbBlockOffsets: Uint32Array;
+  shBlockOffsets: Uint32Array;
+  nbAsns: Uint32Array;
+  nbPaths: Uint32Array;
+  shAsns: Uint32Array;
+  counts: Uint8Array;
+  shViaIdx: Uint8Array;
+}
+
+export interface BgpAdjacencyLookup {
+  neighbors: Array<{ asn: number; observedPaths: number }>;
+  secondHop: Array<{ asn: number; via: number }>;
 }
 
 function align4(n: number): number {
@@ -321,4 +364,250 @@ export function lookupNeighbor24V4(
     }
   }
   return { flaggedCount: 0, highConfidenceCount: 0 };
+}
+
+export function encodeBgpAdjacencyIndex(
+  rawEntries: ReadonlyArray<BgpAdjacencyEntryInput>
+): Buffer {
+  const sorted = [...rawEntries].sort((a, b) => a.originAsn - b.originAsn);
+  const originCount = sorted.length;
+  const blockCount = Math.ceil(originCount / BGP_ADJ_BLOCK_SIZE) + 1;
+
+  const prepared: Array<{
+    originAsn: number;
+    nb: Array<{ asn: number; observedPaths: number }>;
+    sh: Array<{ asn: number; viaIdx: number }>;
+  }> = new Array(originCount);
+
+  let nbTotal = 0;
+  let shTotal = 0;
+
+  for (let i = 0; i < originCount; i++) {
+    const item = sorted[i];
+    if (i > 0 && item.originAsn === sorted[i - 1].originAsn) {
+      throw new Error(`Duplicate originAsn in BGP adjacency input: ${item.originAsn}`);
+    }
+    const nb = item.neighbors.slice(0, BGP_ADJ_MAX_NEIGHBORS).map((n) => ({
+      asn: n.asn >>> 0,
+      observedPaths: Math.max(1, n.observedPaths >>> 0),
+    }));
+    const viaIdxByAsn = new Map<number, number>();
+    for (let j = 0; j < nb.length; j++) {
+      viaIdxByAsn.set(nb[j].asn, j);
+    }
+
+    const sh: Array<{ asn: number; viaIdx: number }> = [];
+    for (let j = 0; j < item.secondHop.length && sh.length < BGP_ADJ_MAX_SECOND_HOP; j++) {
+      const s = item.secondHop[j];
+      const viaIdx = viaIdxByAsn.get(s.via >>> 0);
+      if (viaIdx !== undefined) {
+        sh.push({ asn: s.asn >>> 0, viaIdx });
+      }
+    }
+
+    prepared[i] = { originAsn: item.originAsn >>> 0, nb, sh };
+    nbTotal += nb.length;
+    shTotal += sh.length;
+  }
+
+  const offOriginAsns = 32;
+  const offNbBlock = offOriginAsns + originCount * 4;
+  const offShBlock = offNbBlock + blockCount * 4;
+  const offNbAsns = offShBlock + blockCount * 4;
+  const offNbPaths = offNbAsns + nbTotal * 4;
+  const offShAsns = offNbPaths + nbTotal * 4;
+  const offCounts = offShAsns + shTotal * 4;
+  const offShViaIdx = offCounts + originCount;
+  const totalBytes = align4(offShViaIdx + shTotal);
+
+  const buf = Buffer.alloc(totalBytes);
+  buf.write('IPQB', 0, 4, 'ascii');
+  buf.writeUInt32LE(1, 4);
+  buf.writeUInt32LE(originCount, 8);
+  buf.writeUInt32LE(nbTotal, 12);
+  buf.writeUInt32LE(shTotal, 16);
+  buf.writeUInt32LE(BGP_ADJ_BLOCK_SIZE, 20);
+  buf.writeUInt32LE(0, 24);
+  buf.writeUInt32LE(0, 28);
+
+  const ab = buf.buffer;
+  const base = buf.byteOffset;
+  const originAsns = new Uint32Array(ab, base + offOriginAsns, originCount);
+  const nbBlockOffsets = new Uint32Array(ab, base + offNbBlock, blockCount);
+  const shBlockOffsets = new Uint32Array(ab, base + offShBlock, blockCount);
+  const nbAsns = new Uint32Array(ab, base + offNbAsns, nbTotal);
+  const nbPaths = new Uint32Array(ab, base + offNbPaths, nbTotal);
+  const shAsns = new Uint32Array(ab, base + offShAsns, shTotal);
+  const counts = new Uint8Array(ab, base + offCounts, originCount);
+  const shViaIdx = new Uint8Array(ab, base + offShViaIdx, shTotal);
+
+  let nbCursor = 0;
+  let shCursor = 0;
+  for (let i = 0; i < originCount; i++) {
+    if (i % BGP_ADJ_BLOCK_SIZE === 0) {
+      const bIdx = i / BGP_ADJ_BLOCK_SIZE;
+      nbBlockOffsets[bIdx] = nbCursor;
+      shBlockOffsets[bIdx] = shCursor;
+    }
+    const row = prepared[i];
+    originAsns[i] = row.originAsn;
+    counts[i] = ((row.nb.length & 0x0f) << 4) | (row.sh.length & 0x0f);
+
+    for (let j = 0; j < row.nb.length; j++) {
+      nbAsns[nbCursor] = row.nb[j].asn;
+      nbPaths[nbCursor] = row.nb[j].observedPaths;
+      nbCursor++;
+    }
+    for (let j = 0; j < row.sh.length; j++) {
+      shAsns[shCursor] = row.sh[j].asn;
+      shViaIdx[shCursor] = row.sh[j].viaIdx;
+      shCursor++;
+    }
+  }
+  nbBlockOffsets[blockCount - 1] = nbCursor;
+  shBlockOffsets[blockCount - 1] = shCursor;
+
+  return buf;
+}
+
+export function decodeBgpAdjacencyIndex(raw: Buffer): BgpAdjacencyIndex {
+  if (raw.byteLength < 32 || raw.toString('ascii', 0, 4) !== 'IPQB') {
+    throw new Error('Invalid BgpAdjacencyIndex binary header');
+  }
+  const version = raw.readUInt32LE(4);
+  if (version !== 1) {
+    throw new Error(`Unsupported BgpAdjacencyIndex version: ${version}`);
+  }
+  const originCount = raw.readUInt32LE(8);
+  const nbTotal = raw.readUInt32LE(12);
+  const shTotal = raw.readUInt32LE(16);
+  const blockSize = raw.readUInt32LE(20);
+  if (blockSize !== BGP_ADJ_BLOCK_SIZE) {
+    throw new Error(`Unsupported BgpAdjacencyIndex blockSize: ${blockSize}`);
+  }
+  const blockCount = Math.ceil(originCount / BGP_ADJ_BLOCK_SIZE) + 1;
+
+  const offOriginAsns = 32;
+  const offNbBlock = offOriginAsns + originCount * 4;
+  const offShBlock = offNbBlock + blockCount * 4;
+  const offNbAsns = offShBlock + blockCount * 4;
+  const offNbPaths = offNbAsns + nbTotal * 4;
+  const offShAsns = offNbPaths + nbTotal * 4;
+  const offCounts = offShAsns + shTotal * 4;
+  const offShViaIdx = offCounts + originCount;
+  const expectedMin = offShViaIdx + shTotal;
+
+  if (raw.byteLength < expectedMin) {
+    throw new Error(
+      `Truncated BgpAdjacencyIndex: got ${raw.byteLength}, need >= ${expectedMin}`
+    );
+  }
+
+  const { buffer: ab, byteOffset: base } = getAlignedView(raw);
+  const originAsns = new Uint32Array(ab, base + offOriginAsns, originCount);
+  const nbBlockOffsets = new Uint32Array(ab, base + offNbBlock, blockCount);
+  const shBlockOffsets = new Uint32Array(ab, base + offShBlock, blockCount);
+  const nbAsns = new Uint32Array(ab, base + offNbAsns, nbTotal);
+  const nbPaths = new Uint32Array(ab, base + offNbPaths, nbTotal);
+  const shAsns = new Uint32Array(ab, base + offShAsns, shTotal);
+  const counts = new Uint8Array(ab, base + offCounts, originCount);
+  const shViaIdx = new Uint8Array(ab, base + offShViaIdx, shTotal);
+
+  if (
+    nbBlockOffsets[blockCount - 1] !== nbTotal ||
+    shBlockOffsets[blockCount - 1] !== shTotal
+  ) {
+    throw new Error('Corrupted BgpAdjacencyIndex block offset sentinel');
+  }
+
+  return {
+    originCount,
+    nbTotal,
+    shTotal,
+    blockCount,
+    originAsns,
+    nbBlockOffsets,
+    shBlockOffsets,
+    nbAsns,
+    nbPaths,
+    shAsns,
+    counts,
+    shViaIdx,
+  };
+}
+
+export function lookupBgpAdjacency(
+  index: BgpAdjacencyIndex,
+  originAsn: number
+): BgpAdjacencyLookup | null {
+  const {
+    originCount,
+    nbTotal,
+    shTotal,
+    originAsns,
+    nbBlockOffsets,
+    shBlockOffsets,
+    nbAsns,
+    nbPaths,
+    shAsns,
+    counts,
+    shViaIdx,
+  } = index;
+  if (originCount === 0 || !Number.isInteger(originAsn) || originAsn <= 0) {
+    return null;
+  }
+
+  const target = originAsn >>> 0;
+  let lo = 0;
+  let hi = originCount - 1;
+  let foundIdx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const v = originAsns[mid];
+    if (target < v) hi = mid - 1;
+    else if (target > v) lo = mid + 1;
+    else {
+      foundIdx = mid;
+      break;
+    }
+  }
+  if (foundIdx === -1) return null;
+
+  const block = foundIdx >>> 4;
+  const blockStart = block << 4;
+  let nbStart = nbBlockOffsets[block];
+  let shStart = shBlockOffsets[block];
+  for (let i = blockStart; i < foundIdx; i++) {
+    const c = counts[i];
+    nbStart += (c >>> 4) & 0x0f;
+    shStart += c & 0x0f;
+  }
+
+  const cur = counts[foundIdx];
+  const nbCount = (cur >>> 4) & 0x0f;
+  const shCount = cur & 0x0f;
+  if (nbStart + nbCount > nbTotal || shStart + shCount > shTotal) {
+    return null;
+  }
+
+  const neighbors: Array<{ asn: number; observedPaths: number }> = new Array(nbCount);
+  for (let i = 0; i < nbCount; i++) {
+    neighbors[i] = {
+      asn: nbAsns[nbStart + i],
+      observedPaths: nbPaths[nbStart + i],
+    };
+  }
+
+  const secondHop: Array<{ asn: number; via: number }> = [];
+  for (let i = 0; i < shCount; i++) {
+    const viaIdx = shViaIdx[shStart + i];
+    if (viaIdx < nbCount) {
+      secondHop.push({
+        asn: shAsns[shStart + i],
+        via: nbAsns[nbStart + viaIdx],
+      });
+    }
+  }
+
+  return { neighbors, secondHop };
 }
