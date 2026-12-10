@@ -312,6 +312,16 @@ export default function MethodologyPage() {
                 风控值 = 100 − 纯净度（越低越安全）
               </span>
             </div>
+            <p className="m-0 mb-3 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
+              想看通俗版：
+              <Link
+                href="/guides/ip-purity-score-levels"
+                className="underline underline-offset-3"
+                style={{ color: 'var(--tone-tier5)' }}
+              >
+                IP 纯净度多少分算干净？分档说明与 7 类 IP 实测
+              </Link>
+            </p>
             <div className="space-y-2">
               {SCORING_TIERS.map((tier) => {
                 const visual = getTierMeta(tier.grade);

@@ -64,7 +64,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(13);
+    expect(entries).toHaveLength(14);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -75,6 +75,11 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { url: 'https://ipqc.cc/card', priority: 0.7, changeFrequency: 'weekly' },
       {
         url: 'https://ipqc.cc/guides/fake-residential-backbone-ip',
+        priority: 0.7,
+        changeFrequency: 'monthly',
+      },
+      {
+        url: 'https://ipqc.cc/guides/ip-purity-score-levels',
         priority: 0.7,
         changeFrequency: 'monthly',
       },
@@ -90,7 +95,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
 
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
-      expect(entry.lastModified).toBe('2026-12-10');
+      expect(entry.lastModified).toBe('2026-12-11');
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
       expect(entry.url).not.toContain('?ip=');

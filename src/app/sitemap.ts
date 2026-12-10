@@ -1,6 +1,6 @@
 import type { MetadataRoute } from 'next';
 
-const LAST_MODIFIED = '2026-12-10';
+const LAST_MODIFIED = '2026-12-11';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   return [
@@ -42,6 +42,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/guides/fake-residential-backbone-ip',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.7,
+    },
+    {
+      url: 'https://ipqc.cc/guides/ip-purity-score-levels',
       lastModified: LAST_MODIFIED,
       changeFrequency: 'monthly',
       priority: 0.7,
