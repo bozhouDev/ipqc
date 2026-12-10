@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>首页状态原型 · 身份页 + 仪表盘</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* =====================================================================
+   外层（说明文字 + 控制条）：跟随 Orca 主题
+   ===================================================================== */
+body{margin:0;background:var(--background,#fff);color:var(--foreground,#171717);font-family:var(--font-sans,-apple-system,"PingFang SC",sans-serif);font-size:14px;line-height:1.6}
+.cap{margin:0 0 10px;color:var(--muted-foreground,#666);font-size:13px}
+.ctrl{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-bottom:14px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:calc(var(--radius,8px) + 2px);background:var(--muted,#f4f4f5)}
+.seg button{font:inherit;font-size:12.5px;border:0;background:transparent;color:var(--muted-foreground,#555);padding:5px 10px;border-radius:var(--radius,8px);cursor:pointer}
+.seg button:hover{background:var(--accent,#e4e4e7);color:var(--accent-foreground,#111)}
+.seg button.on{background:var(--background,#fff);color:var(--foreground,#111);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.replay{font:inherit;font-size:12.5px;border:1px solid var(--border,#e5e5e5);background:var(--background,#fff);color:var(--foreground,#111);padding:5px 12px;border-radius:var(--radius,8px);cursor:pointer}
+.replay:hover{background:var(--accent,#f4f4f5);color:var(--accent-foreground,#111)}
+.flabel{margin:18px 0 8px;font-size:12px;font-weight:600;color:var(--muted-foreground,#666);letter-spacing:.04em}
+.frame{container-type:inline-size}
+.row2{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+.row2 .frame.m{width:375px;max-width:100%;flex:none}
+.row2 .sharewrap{flex:1;min-width:300px}
+.note{color:var(--muted-foreground,#666);font-size:12.5px;margin:6px 0 0}
+
+/* 主题切换的圆形揭幕（View Transitions） */
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
+::view-transition-new(root){animation:reveal .65s cubic-bezier(.22,1,.36,1)}
+@keyframes reveal{from{clip-path:circle(0 at var(--vx,50%) var(--vy,50%))}to{clip-path:circle(160vmax at var(--vx,50%) var(--vy,50%))}}
+
+/* =====================================================================
+   模拟页面主题变量：浅色（默认） / 深色
+   --tier 由脚本按当前档位写入，驱动书脊底色、档位字色等
+   ===================================================================== */
+.qb{--canvas:#eef1f5;--card:#fff;--sub:#f8fafc;--chip:#f1f5f9;--ink:#0f172a;--ink2:#475569;--ink3:#94a3b8;--line:#e2e8f0;
+  --ok:#059669;--warn:#c2410c;--bad:#dc2626;--neu:#94a3b8;--mrz:#a3b1c2;--btn:#0f172a;--btnink:#fff;--tier:#94a3b8;--tierink:#475569;
+  --shadow:0 1px 0 rgba(15,23,42,.04),0 18px 40px -24px rgba(15,23,42,.25);--glowdot:none;--sheen:linear-gradient(160deg,rgba(255,255,255,.0),rgba(255,255,255,.75) 75%)}
+.qb[data-theme="dark"]{--canvas:#0a0c10;--card:#11151b;--sub:#151a22;--chip:#1a2029;--ink:#e8ebf0;--ink2:#9aa4b2;--ink3:#5f6b7a;--line:#1f2630;
+  --ok:#34d399;--warn:#fbbf24;--bad:#f87171;--neu:#7b8794;--mrz:#3b4656;--btn:#e8ebf0;--btnink:#0a0c10;--tier:#5f6b7a;--tierink:#9aa4b2;
+  --shadow:0 0 0 1px rgba(255,255,255,.02) inset,0 24px 48px -28px rgba(0,0,0,.8);--glowdot:0 0 8px currentColor;--sheen:radial-gradient(240px 200px at 50% 38%,rgba(255,255,255,.05),transparent 70%)}
+
+.qb{font-family:"IBM Plex Sans",-apple-system,"PingFang SC","Hiragino Sans GB",sans-serif;color:var(--ink);background:var(--canvas);
+  border-radius:var(--radius,12px);padding:16px;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.qb .mono{font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+.qb button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+
+/* 顶栏 */
+.qb .top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.qb .brand{display:flex;align-items:center;gap:8px;font-weight:700}
+.qb .logo{width:22px;height:22px;border-radius:6px;background:var(--ink);color:var(--canvas);display:grid;place-items:center;font-size:12px}
+.qb .nav{display:none;gap:4px;font-size:13px;color:var(--ink2)}
+.qb .nav span{padding:4px 10px;border-radius:7px}
+.qb .nav .cur{background:var(--card);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(15,23,42,.06)}
+.qb .right{display:flex;align-items:center;gap:8px}
+.qb .search{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:7px 12px;color:var(--ink3);font-size:12.5px;display:none}
+.qb .theme{width:32px;height:32px;border-radius:9px;border:1px solid var(--line);background:var(--card);display:grid;place-items:center;font-size:14px;transition:transform .3s}
+.qb .theme:hover{transform:rotate(-20deg)}
+
+/* 查指定 IP 时的顶部提示条 */
+.qb .lookbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding:9px 14px;border-radius:12px;background:var(--card);border:1px solid var(--line);font-size:12.5px;color:var(--ink2)}
+.qb .lookbar b{color:var(--ink)}
+.qb .back{color:var(--ink);font-weight:600}
+.qb .back:hover{text-decoration:underline;text-underline-offset:3px}
+
+/* 主卡 */
+.qb .card{position:relative;background:var(--card);border-radius:18px;box-shadow:var(--shadow);overflow:hidden;display:grid;border:1px solid var(--line)}
+.qb .spine{position:relative;background-color:color-mix(in srgb,var(--tier) 13%,var(--card));transition:background-color .7s ease;padding:14px 16px;display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line)}
+.qb .spine::before{content:"";position:absolute;inset:0;background:var(--sheen);pointer-events:none}
+.qb .spine>*{position:relative}
+.qb .gauge{position:relative;width:150px;height:126px;flex:none}
+.qb .gauge svg{width:100%;height:100%;overflow:visible}
+.qb .gnum{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-top:12px}
+.qb .gnum b{font-size:44px;font-weight:600;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
+.qb .gnum .tname{font-size:12.5px;color:var(--tierink);font-weight:700;margin-top:3px;min-height:1.2em}
+.qb .gends{position:absolute;left:0;right:0;bottom:2px;display:flex;justify-content:space-between;font-size:10px;color:var(--ink3);padding:0 6px}
+.qb .sside{font-size:12px;color:var(--ink2)}
+.qb .sside .why{display:inline-block;margin-top:6px;color:var(--tierink);text-decoration:underline;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,var(--tier) 45%,transparent)}
+.qb .body{padding:18px 20px 0}
+.qb .kicker{display:flex;justify-content:space-between;gap:10px;font-size:11px;letter-spacing:.04em;color:var(--ink3)}
+.qb .kicker b{font-weight:600;color:var(--ink2);font-variant-numeric:tabular-nums}
+.qb .iprow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+.qb .ip{font-family:"IBM Plex Mono",monospace;font-size:clamp(22px,7.2cqw,30px);font-weight:600;letter-spacing:-.02em;line-height:1.1}
+.qb .mini{font-size:11.5px;color:var(--ink2);background:var(--chip);border-radius:6px;padding:2px 8px;transition:background .2s,color .2s}
+.qb .mini.on{background:var(--btn);color:var(--btnink)}
+.qb .loc{margin-top:4px;color:var(--ink2);font-size:13.5px}
+.qb .verdict{margin:14px 0 0;font-size:16.5px;font-weight:600;line-height:1.5}
+
+/* 固定字段 */
+.qb .fields{display:grid;grid-template-columns:1fr 1fr;margin:16px 0 0;border-top:1px solid var(--line)}
+.qb .f{padding:11px 20px;border-bottom:1px solid var(--line);transition:background .2s}
+.qb .f:hover{background:var(--sub)}
+.qb .f:nth-child(2n){border-left:1px solid var(--line)}
+.qb .f .l{font-size:11.5px;color:var(--ink3)}
+.qb .f .v{font-size:13.5px;font-weight:600;margin-top:2px}
+.qb .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px;box-shadow:var(--glowdot)}
+.qb .ok{color:var(--ok)}.qb .ok .dot{background:var(--ok)}
+.qb .warn{color:var(--warn)}.qb .warn .dot{background:var(--warn)}
+.qb .bad{color:var(--bad)}.qb .bad .dot{background:var(--bad)}
+.qb .neu{color:var(--ink2)}.qb .neu .dot{background:var(--neu);box-shadow:none}
+.qb .mrz{font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.14em;color:var(--mrz);padding:10px 20px;background:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.6em}
+.qb .mrz.typing::after{content:"▌";color:var(--tier);animation:blink .7s steps(1) infinite}
+
+/* 检测中：骨架 + 扫描光带 */
+.qb .sk{display:block;height:11px;border-radius:6px;background:linear-gradient(90deg,var(--chip) 25%,var(--sub) 50%,var(--chip) 75%);background-size:200% 100%;animation:shimmer 1.2s linear infinite}
+.qb .skv{margin-top:16px;height:15px;width:88%}.qb .skv2{margin-top:8px;height:15px;width:56%}
+.qb .f .sk{width:70%;margin-top:6px}
+.qb .scan{position:absolute;left:0;right:0;top:0;height:46%;pointer-events:none;display:none;z-index:2;
+  background:linear-gradient(180deg,transparent,color-mix(in srgb,#38bdf8 10%,transparent) 85%,color-mix(in srgb,#38bdf8 55%,transparent) 99%,transparent);animation:scan 1.9s cubic-bezier(.45,0,.55,1) infinite}
+.qb .card.loading .scan{display:block}
+.qb .card.loading .needle{opacity:0}
+.qb .card.loading .seg{animation:chase 1.3s ease-in-out infinite;animation-delay:calc(var(--k) * .13s)}
+.qb .card.done{animation:done .9s ease-out}
+
+/* 出口一览：手机紧凑单行；桌面横排副券 */
+.qb .stub{margin-top:10px;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.qb .stub .h{padding:9px 14px 3px;font-size:11px;color:var(--ink3)}
+.qb .stub .r{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:10px;align-items:baseline;padding:7px 14px;border-top:1px dashed var(--line);font-size:12px}
+.qb .stub .h+.r{border-top:0}
+.qb .stub .r .k{color:var(--ink3);white-space:nowrap}
+.qb .stub .r b{font-family:"IBM Plex Mono",monospace;font-size:13px;color:var(--ink);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qb .stub .r i{font-style:normal;color:var(--ink3);font-size:11.5px;white-space:nowrap;text-align:right}
+.qb .stub .r.bad b{color:var(--bad)}
+.qb .stub .r.bad i{color:#fff;background:var(--bad);border-radius:5px;padding:0 6px;font-weight:600}
+.qb .stub .r.load b{color:var(--ink3)}
+
+/* 本机环境 */
+.qb .envcard{margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.qb .envh{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--ink3)}
+.qb .envh b{font-size:14px;color:var(--ink)}
+.qb .env{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.qb .ec{background:var(--sub);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--ink2);border:1px solid transparent;transition:transform .2s,border-color .2s}
+.qb .ec:hover{transform:translateY(-2px);border-color:var(--line)}
+.qb .ec.isbad{border-color:color-mix(in srgb,var(--bad) 35%,transparent);background:color-mix(in srgb,var(--bad) 7%,var(--sub))}
+.qb .ec .t{display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px;color:var(--ink);margin-bottom:2px}
+.qb .ic{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;font-size:10px;color:var(--card);flex:none}
+.qb .ic.ok{background:var(--ok)}.qb .ic.neu{background:var(--neu)}.qb .ic.bad{background:var(--bad)}.qb .ic.warn{background:var(--warn)}
+.qb .ic.spin{background:none;border:2px solid var(--line);border-top-color:var(--ink2);animation:spin .8s linear infinite}
+.qb .foot{display:flex;flex-direction:column;gap:12px;margin-top:14px}
+.qb .sum{font-size:12.5px;color:var(--ink2)}
+.qb .sum.ok{color:var(--ok)}.qb .sum.bad{color:var(--bad);font-weight:600}
+.qb .acts{display:flex;gap:8px;flex-wrap:wrap}
+.qb .btn{border-radius:9px;padding:7px 14px;font-size:13px;background:var(--chip);transition:transform .15s}
+.qb .btn:active{transform:scale(.96)}
+.qb .btn.pri{background:var(--btn);color:var(--btnink)}
+
+/* 需要处理 */
+.qb .todo{margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.qb .todo h4{margin:0 0 8px;font-size:14px}
+.qb .todo .it{display:grid;grid-template-columns:22px 1fr;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+.qb .todo .it:first-of-type{border-top:0}
+.qb .todo .n{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff;background:var(--bad)}
+.qb .todo .tt{font-weight:600;font-size:13.5px}
+.qb .todo .dd{font-size:12.5px;color:var(--ink2);margin-top:2px}
+
+/* 查指定 IP 的说明卡 */
+.qb .lknote{margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+
+.qb .fold{display:none;align-items:center;gap:10px;margin:14px 0 2px;color:#f97316;font-size:11.5px;font-weight:600}
+.qb .fold::before,.qb .fold::after{content:"";flex:1;border-top:1.5px dashed #fdba74}
+
+/* 证据区 */
+.qb .evid{margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:6px 16px 10px}
+.qb .bill h3{margin:10px 0 6px;font-size:14px}
+.qb .bill .row{display:flex;justify-content:space-between;padding:5px 0;font-size:13px;color:var(--ink2);border-bottom:1px dashed var(--line)}
+.qb .bill .row:last-child{border:0;font-weight:700;color:var(--ink)}
+.qb .bill{padding-bottom:6px}
+.qb details{border-top:1px solid var(--line)}
+.qb summary{list-style:none;display:flex;justify-content:space-between;gap:12px;padding:12px 0;cursor:pointer;font-size:13.5px}
+.qb summary::-webkit-details-marker{display:none}
+.qb summary span{color:var(--ink3);font-size:12.5px;text-align:right}
+.qb summary span::after{content:" ›";display:inline-block;transition:transform .25s}
+.qb details[open] summary span::after{transform:rotate(90deg)}
+.qb details p{margin:0 0 12px;color:var(--ink2);font-size:12.5px;animation:rise .35s ease both}
+
+/* 仪表的庆祝光环与星点（极净时） */
+.qb .ring{position:absolute;left:50%;top:59%;width:120px;height:120px;margin:-60px 0 0 -60px;border-radius:50%;border:2px solid var(--tier);opacity:0;pointer-events:none}
+.qb .sp{position:absolute;left:50%;top:55%;width:10px;height:10px;margin:-5px;opacity:0;pointer-events:none;color:var(--tier)}
+.qb .sp::before{content:"";position:absolute;inset:0;background:currentColor;clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%)}
+.qb .celebrate .ring{animation:ring 1.3s cubic-bezier(.22,1,.36,1) 2}
+.qb .celebrate .sp{animation:sparkle 1.1s cubic-bezier(.22,1,.36,1) both;animation-delay:var(--d)}
+.qb .celebrate .tname{background:linear-gradient(90deg,var(--tierink) 30%,#fff 50%,var(--tierink) 70%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 1.6s .1s 2}
+.qb .danger .seg.on{animation:breathe 1.7s ease-in-out infinite}
+.qb .danger .gnum b{animation:jolt .45s ease-out}
+
+/* ---------- 入场编排：.in 加上后依次出现 ---------- */
+.qb .rv{opacity:0;transform:translateY(8px)}
+.qb.in .rv{animation:rise .55s cubic-bezier(.22,1,.36,1) forwards;animation-delay:var(--dl,0ms)}
+.qb .f{opacity:0;transform:translateY(6px)}
+.qb.in .f{animation:rise .45s cubic-bezier(.22,1,.36,1) forwards;animation-delay:calc(var(--i) * 70ms + 650ms)}
+.qb.in .f .dot{animation:pop .5s cubic-bezier(.34,1.56,.64,1) both;animation-delay:calc(var(--i) * 70ms + 800ms)}
+.qb.in .verdict{animation:wipe .8s cubic-bezier(.22,1,.36,1) .45s both}
+.qb.in .bad-pulse .dot{animation:pop .5s cubic-bezier(.34,1.56,.64,1) both,pulse 1.4s ease-out 1.6s 2}
+.qb .seg{stroke-dasharray:1;stroke-dashoffset:1}
+.qb.drawn .seg{stroke-dashoffset:0;transition:stroke-dashoffset .5s cubic-bezier(.22,1,.36,1);transition-delay:calc(var(--k) * 55ms)}
+
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes pop{0%{transform:scale(0)}60%{transform:scale(1.5)}100%{transform:scale(1)}}
+@keyframes wipe{from{clip-path:inset(0 100% 0 0);opacity:.2}to{clip-path:inset(0 0 0 0);opacity:1}}
+@keyframes shimmer{to{background-position:-200% 0}}
+@keyframes scan{from{transform:translateY(-100%)}to{transform:translateY(230%)}}
+@keyframes chase{0%,100%{stroke-opacity:.16}45%{stroke-opacity:.95}}
+@keyframes done{0%{box-shadow:var(--shadow),0 0 0 0 color-mix(in srgb,var(--tier) 55%,transparent)}100%{box-shadow:var(--shadow),0 0 0 14px transparent}}
+@keyframes blink{50%{opacity:0}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes ring{0%{transform:scale(.55);opacity:.7}100%{transform:scale(1.45);opacity:0}}
+@keyframes sparkle{0%{opacity:0;transform:translate(0,0) scale(0) rotate(0)}35%{opacity:1}100%{opacity:0;transform:translate(var(--x),var(--y)) scale(1) rotate(120deg)}}
+@keyframes shine{from{background-position:120% 0}to{background-position:-120% 0}}
+@keyframes breathe{0%,100%{stroke-width:11}50%{stroke-width:14.5}}
+@keyframes jolt{0%{transform:translateX(0)}25%{transform:translateX(-3px)}50%{transform:translateX(3px)}75%{transform:translateX(-2px)}100%{transform:none}}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--bad) 60%,transparent)}100%{box-shadow:0 0 0 8px transparent}}
+@keyframes nudge{0%,100%{transform:none}30%{transform:translateX(-3px)}60%{transform:translateX(3px)}}
+.qb.in .stub .r.bad i{animation:nudge .5s ease 1.4s 2}
+
+/* ===== 桌面布局 ===== */
+@container (min-width:720px){
+  .qb{padding:22px 32px 28px}
+  .qb .nav{display:flex}
+  .qb .search{display:block}
+  .qb .card{grid-template-columns:230px 1fr}
+  .qb .spine{flex-direction:column;justify-content:center;border-bottom:0;border-right:1px solid var(--line);padding:22px 18px;text-align:center}
+  .qb .gauge{width:196px;height:166px}
+  .qb .gnum b{font-size:60px}
+  .qb .ring{width:160px;height:160px;margin:-80px 0 0 -80px}
+  .qb .body{padding:24px 28px 0}
+  .qb .ip{font-size:38px}
+  .qb .verdict{font-size:19px}
+  .qb .fields{grid-template-columns:repeat(3,1fr);margin:18px 0 0}
+  .qb .f{padding:12px 28px;border-left:1px solid var(--line)}
+  .qb .f:nth-child(3n+1){border-left:0}
+  .qb .f:nth-child(n+4){border-bottom:0}
+  .qb .mrz{grid-column:1 / -1;padding:10px 28px}
+  .qb .stub{display:grid;grid-template-columns:auto repeat(var(--n),1fr);align-items:stretch}
+  .qb .stub .h{padding:14px 20px;display:flex;align-items:center}
+  .qb .stub .r{display:block;border-top:0;border-left:1px dashed var(--line);padding:11px 20px;font-size:12.5px}
+  .qb .stub .h+.r{border-left:1px dashed var(--line)}
+  .qb .stub .r .k{display:block}
+  .qb .stub .r b{display:block;font-size:13.5px;margin:1px 0}
+  .qb .stub .r i{display:inline-block;text-align:left}
+  .qb .env{grid-template-columns:repeat(4,1fr)}
+  .qb .envcard{padding:18px 20px}
+  .qb .foot{flex-direction:row;justify-content:space-between;align-items:center}
+  .qb .lknote{flex-direction:row;justify-content:space-between;align-items:center}
+  .qb .fold{display:flex}
+  .qb .evid{padding:6px 20px 10px}
+}
+
+/* =====================================================================
+   分享图预览（1200×630 比例，随容器缩放）
+   ===================================================================== */
+.share{container-type:inline-size}
+.sc{aspect-ratio:1200/630;border-radius:var(--radius,12px);overflow:hidden;position:relative;font-family:"IBM Plex Sans",-apple-system,"PingFang SC",sans-serif;color:var(--ink);background:var(--card);display:grid;grid-template-columns:31% 1fr;border:1px solid var(--line)}
+.sc .sl{background-color:color-mix(in srgb,var(--tier) 14%,var(--card));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1cqw;position:relative}
+.sc .sl::before{content:"";position:absolute;inset:0;background:var(--sheen)}
+.sc .sl>*{position:relative}
+.sc .sg{width:24cqw;position:relative}
+.sc .sg svg{width:100%;display:block;overflow:visible}
+.sc .sg .gn{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-top:2.2cqw}
+.sc .sg b{font-size:7.4cqw;font-weight:600;letter-spacing:-.04em;line-height:1}
+.sc .sg span{font-size:1.8cqw;font-weight:700;color:var(--tierink)}
+.sc .sr{padding:3.6cqw 3.6cqw 0;display:flex;flex-direction:column;min-width:0}
+.sc .k{font-size:1.45cqw;color:var(--ink3);display:flex;justify-content:space-between}
+.sc .sip{font-family:"IBM Plex Mono",monospace;font-size:4.6cqw;font-weight:600;letter-spacing:-.02em;margin-top:.8cqw;line-height:1.1}
+.sc .sloc{font-size:1.7cqw;color:var(--ink2);margin-top:.5cqw}
+.sc .sv{font-size:2.15cqw;font-weight:600;line-height:1.45;margin-top:1.6cqw}
+.sc .sfs{display:grid;grid-template-columns:repeat(3,1fr);gap:.8cqw;margin-top:auto;margin-bottom:1.6cqw}
+.sc .sfs div{background:var(--sub);border-radius:.8cqw;padding:.8cqw 1.1cqw;font-size:1.35cqw;color:var(--ink3)}
+.sc .sfs div b{display:block;font-size:1.55cqw;margin-top:.2cqw}
+.sc .sfs .dot{display:inline-block;width:.9cqw;height:.9cqw;border-radius:50%;margin-right:.6cqw}
+.sc .sm{grid-column:1 / -1;font-family:"IBM Plex Mono",monospace;font-size:1.35cqw;letter-spacing:.14em;color:var(--mrz);background:var(--sub);padding:1.1cqw 3.6cqw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;justify-content:space-between;gap:2cqw}
+.sc .sm span:last-child{letter-spacing:.04em;color:var(--ink3)}
+.sc{grid-template-rows:1fr auto}
+
+@media (prefers-reduced-motion:reduce){
+  .qb *,.qb{animation:none!important;transition:none!important}
+  .qb .rv,.qb .f{opacity:1!important;transform:none!important}
+  .qb .seg{stroke-dashoffset:0!important}
+}
+</style>
+</head>
+<body>
+<p class="cap"><b>首页状态原型</b>：B 身份页结构 + 弧形仪表盘，浅色 / 深色两套。上面切状态，桌面、手机和分享图会一起变；"重播动效"把当前状态的入场重放一遍。页面右上角 ☾ / ☀ 是单个框的主题切换，"打码"和"复制"都能点。除"开梯子分流"和"本机有泄露"沿用你的真实数据外，其他状态是示例数据。</p>
+
+<div class="ctrl">
+  <div class="seg" id="stateSeg">
+    <button data-s="loading">检测中</button>
+    <button data-s="split">开梯子 · 分流正常</button>
+    <button data-s="home">家宽 · 单出口</button>
+    <button data-s="leak">本机有泄露</button>
+    <button data-s="risk">高风险 IP</button>
+    <button data-s="lookup">查指定 IP</button>
+  </div>
+  <div class="seg" id="themeSeg"><button data-t="light">浅色</button><button data-t="dark">深色</button></div>
+  <button class="replay" id="replay">↻ 重播动效</button>
+</div>
+
+<div class="flabel">桌面</div>
+<div class="frame" id="fd"></div>
+
+<div class="row2">
+  <div>
+    <div class="flabel">手机 375</div>
+    <div class="frame m" id="fm"></div>
+  </div>
+  <div class="sharewrap">
+    <div class="flabel">分享图预览（导出 PNG，默认打码）</div>
+    <div class="share" id="share"></div>
+    <p class="note">分享图字段位置固定，两个人的图放在一起就能直接对比；底部机读行是这张图的"指纹"。</p>
+  </div>
+</div>
+
+<script>
+/* =====================================================================
+   数据：六个状态
+   facts: [标签, 值, 级别]；exits: [标签, 完整 IP, 打码 IP, 短注, 级别]
+   env: [名称, 级别, 说明]；todos: [标题, 说明]；bill: [项目, 分值]
+   ===================================================================== */
+const SPLIT={
+  mode:'self',ip:'203.0.113.16',mask:'203.0.*.*',flag:'🇺🇸',loc:'美国 · 洛杉矶',asn:'AS25820 IT7 Networks（搬瓦工）',score:72,checked:50,sources:8,
+  verdict:'美国机房 IP（搬瓦工公共 VPS 段），黑名单干净，登记在加拿大、定位在美国。',
+  facts:[['网络类型','机房 · 公共 VPS 段','warn'],['原生 / 广播','广播 · CA → US','warn'],['黑名单','11 家 · 0 命中','ok'],['多库定位','3 库一致','ok'],['代理 / VPN / Tor 标记','1 源 · 未发现','neu'],['同网段邻居','0 / 256 被标记','ok']],
+  exits:[['国外网站','203.0.113.16','203.0.*.*','本页评分',''],['国内网站','198.51.100.240','124.90.*.*','杭州联通',''],['IPv6','2408:8000:abc:d4f1:1111:2222:3333:4444','2408:8000:abc:d4f1:1111:2222:3333:4444:*','仅国内站','']],
+  env:[['WebRTC','ok','国外站看到 203.0.113.16；国内 STUN 走直连，符合分流'],['DNS','ok','美国 · Google / Cloudflare'],['IPv6','ok','仅国内站使用，国外站走 IPv4'],['时区与语言','neu','Asia/Taipei · zh-CN，与出口地区不同']],
+  envSum:['neu','本机未见跨界泄露 · IP 本身的情况见身份页'],todos:[],
+  bill:[['起始','100'],['数据中心 / 云机房段（IT7）','−15'],['高频公共 VPS 段 · 封顶 78','−8'],['广播 IP · 登记 CA → 定位 US','−5']],
+  acc:[['黑名单明细','11 家 · 0 命中'],['网段登记与路由','ARIN · 段登记与 BGP 同属 IT7'],['谁看到了你哪个地址','38 站 · 国内站走直连，其余一致'],['本机环境详情','WebRTC · DNS · IPv6 · 时区 · 渲染'],['PTR 与对外端口','16clouds.com · 22, 443, 2087'],['评分方法与常见问题','']],
+  mrz:['US<LAX','AS25820','DC<BCAST<CA','BL0/11']
+};
+const STATES={
+  loading:Object.assign({},SPLIT,{loading:true}),
+  split:SPLIT,
+  home:{
+    mode:'self',ip:'198.51.100.240',mask:'124.90.*.*',flag:'🇨🇳',loc:'中国 · 浙江杭州',asn:'AS4837 中国联通',score:96,checked:50,sources:8,
+    verdict:'中国联通杭州家宽 IP，原生登记，黑名单和同网段都很干净。',
+    facts:[['网络类型','家宽 · 中国联通','ok'],['原生 / 广播','原生 · CN','ok'],['黑名单','11 家 · 0 命中','ok'],['多库定位','3 库一致','ok'],['代理 / VPN / Tor 标记','2 源 · 未发现','ok'],['同网段邻居','0 / 256 被标记','ok']],
+    exits:[['所有网站','198.51.100.240','124.90.*.*','未分流',''],['IPv6','2408:8000:abc:d4f1:1111:2222:3333:4444','2408:8000:abc:d4f1:1111:2222:3333:4444:*','同为联通','']],
+    env:[['WebRTC','ok','所有 STUN 看到的都是 198.51.100.240'],['DNS','ok','中国 · 浙江联通'],['IPv6','ok','与 IPv4 同为中国联通'],['时区与语言','ok','Asia/Shanghai · zh-CN，与出口一致']],
+    envSum:['ok','本机环境与出口一致'],todos:[],
+    bill:[['起始','100'],['动态地址池 · 反向解析为通用模板','−4']],
+    acc:[['黑名单明细','11 家 · 0 命中'],['网段登记与路由','APNIC · 段登记与 BGP 同属中国联通'],['谁看到了你哪个地址','38 站 · 全部一致'],['本机环境详情','WebRTC · DNS · IPv6 · 时区 · 渲染'],['PTR 与对外端口','未开放常见服务端口'],['评分方法与常见问题','']],
+    mrz:['CN<HGH','AS4837','ISP<NATIVE<CN','BL0/11']
+  },
+  leak:Object.assign({},SPLIT,{
+    exits:[['国外 IPv4','203.0.113.16','203.0.*.*','本页评分',''],['国外 IPv6','2408:8000:abc:d4f1:1111:2222:3333:4444','2408:8000:abc:d4f1:1111:2222:3333:4444:*','跨界','bad'],['国内网站','198.51.100.240','124.90.*.*','杭州联通','']],
+    env:[['WebRTC','bad','国外 STUN（Google）看到 198.51.100.240'],['DNS','ok','美国 · Google / Cloudflare'],['IPv6','bad','国外双栈站看到 2408:8000:abc:d4f1:1111:2222:3333:4444:…（中国联通）'],['时区与语言','neu','Asia/Taipei · zh-CN，与出口地区不同']],
+    envSum:['bad','发现 2 处跨界泄露，见下方'],
+    todos:[['国外网站能通过 WebRTC 读到你的国内地址','Google STUN 返回了 198.51.100.240。检查浏览器的 WebRTC 隐私设置，或确认代理是否接管 UDP，调整后点「重新检测」。'],['国外双栈网站会走你的国内 IPv6','ipify 双栈回显为 2408:8000:abc:d4f1:1111:2222:3333:4444:…（中国联通）。核对代理是否接管 IPv6，调整后点「重新检测」。']],
+    acc:[['黑名单明细','11 家 · 0 命中'],['网段登记与路由','ARIN · 段登记与 BGP 同属 IT7'],['谁看到了你哪个地址','38 站 · 3 站看到国内 IPv6'],['本机环境详情','WebRTC · DNS · IPv6 · 时区 · 渲染'],['PTR 与对外端口','16clouds.com · 22, 443, 2087'],['评分方法与常见问题','']]
+  }),
+  risk:{
+    mode:'self',ip:'203.0.113.47',mask:'203.0.*.*',flag:'🇩🇪',loc:'德国 · 法兰克福',asn:'AS64500 示例托管（示例数据）',score:18,checked:50,sources:8,
+    verdict:'德国机房 IP，命中公开 Tor 出口名单和 3 家黑名单，风险极高。',
+    facts:[['网络类型','机房 · 托管','warn'],['原生 / 广播','原生 · DE','ok'],['黑名单','11 家 · 3 命中','bad'],['多库定位','3 库一致','ok'],['代理 / VPN / Tor 标记','Tor 出口 · 2 源','bad'],['同网段邻居','41 / 256 被标记','bad']],
+    exits:[['国外网站','203.0.113.47','203.0.*.*','本页评分',''],['国内网站','198.51.100.240','124.90.*.*','杭州联通','']],
+    env:[['WebRTC','ok','国外站看到 203.0.113.47；国内 STUN 走直连，符合分流'],['DNS','ok','德国 · Cloudflare'],['IPv6','neu','未测到 IPv6 出口'],['时区与语言','neu','Asia/Taipei · zh-CN，与出口地区不同']],
+    envSum:['neu','本机未见跨界泄露 · 问题出在 IP 本身'],
+    todos:[['当前出口命中 Tor 出口名单和 3 家黑名单','登录、注册、支付类网站很可能直接拦截或要求验证。如需访问这类网站，换一个未命中名单的出口后点「重新检测」。']],
+    bill:[['起始','100'],['数据中心段','−15'],['黑名单命中 3 家','−24'],['同网段污染 41 / 256','−13'],['Tor 出口 · 封顶 18','封顶']],
+    acc:[['黑名单明细','11 家 · 3 命中'],['网段登记与路由','RIPE · 段登记与 BGP 同属示例托管'],['谁看到了你哪个地址','38 站 · 国内站走直连，其余一致'],['本机环境详情','WebRTC · DNS · IPv6 · 时区 · 渲染'],['PTR 与对外端口','tor-exit 模板 · 9001, 443'],['评分方法与常见问题','']],
+    mrz:['DE<FRA','AS64500','DC<NATIVE<DE','BL3/11<TOR']
+  },
+  lookup:{
+    mode:'lookup',ip:'8.8.8.8',mask:'8.8.*.*',flag:'🇺🇸',loc:'美国',asn:'AS15169 Google LLC',score:84,checked:31,sources:8,
+    verdict:'美国 Google 机房地址（公共 DNS 服务），原生登记，黑名单干净。',
+    facts:[['网络类型','机房 · Google','warn'],['原生 / 广播','原生 · US','ok'],['黑名单','11 家 · 0 命中','ok'],['多库定位','2 库一致 · 1 库缺','neu'],['代理 / VPN / Tor 标记','2 源 · 未发现','ok'],['同网段邻居','0 / 256 被标记','ok']],
+    bill:[['起始','100'],['数据中心 / 云机房段（Google）','−15'],['任播地址 · 定位不唯一','−1']],
+    acc:[['黑名单明细','11 家 · 0 命中'],['网段登记与路由','ARIN · 段登记与 BGP 同属 Google'],['多库定位','2 库一致 · 1 库缺失'],['PTR 与对外端口','dns.google · 53, 443'],['评分方法与常见问题','']],
+    mrz:['US','AS15169','DC<NATIVE<US','BL0/11']
+  }
+};
+
+/* =====================================================================
+   仪表盘几何与档位
+   ===================================================================== */
+const TIER_NAMES=['极高','较高','偏杂','中性','纯净','极净'];
+const TIER_LO=[0,30,50,65,80,90],TIER_HI=[30,50,65,80,90,100],TIER_TXT=['0–29','30–49','50–64','65–79','80–89','90–100'];
+const COLS={light:['#ef4444','#f97316','#f59e0b','#0ea5e9','#14b8a6','#10b981'],dark:['#f87171','#fb923c','#fbbf24','#38bdf8','#2dd4bf','#34d399']};
+const INKS={light:['#b91c1c','#c2410c','#b45309','#075985','#0f766e','#047857'],dark:['#fca5a5','#fdba74','#fcd34d','#7dd3fc','#5eead4','#6ee7b7']};
+const G={start:-120,span:240,gap:4};G.seg=(G.span-G.gap*5)/6;
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* 分数 → 档位下标 */
+function tierIdx(s){for(let i=5;i>=0;i--){if(s>=TIER_LO[i])return i;}return 0;}
+/* 分数 → 仪表上的角度（0 度朝上，顺时针） */
+function angleOf(s){s=Math.max(0,Math.min(100,s));const i=tierIdx(s);const f=Math.min(1,(s-TIER_LO[i])/(TIER_HI[i]-TIER_LO[i]));return G.start+i*(G.seg+G.gap)+G.seg*f;}
+/* 角度 → 圆上的点 */
+function pt(a,r=78){const t=(a-90)*Math.PI/180;return [100+r*Math.cos(t),100+r*Math.sin(t)];}
+/* 生成一段圆弧路径 */
+function arc(a0,a1,r=78){const [x0,y0]=pt(a0,r),[x1,y1]=pt(a1,r);return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;}
+/* 仪表 SVG：六段弧 + 指针，uid 用于区分发光滤镜 */
+function gaugeSVG(uid){
+  let s=`<svg viewBox="0 0 200 170"><defs><filter id="gl-${uid}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
+  for(let i=0;i<6;i++){const a0=G.start+i*(G.seg+G.gap);s+=`<path class="seg" style="--k:${i}" pathLength="1" d="${arc(a0,a0+G.seg)}" fill="none" stroke-linecap="round" stroke-width="9"/>`;}
+  return s+`<circle class="needle" r="5" stroke-width="2.5" cx="${pt(G.start)[0]}" cy="${pt(G.start)[1]}"/></svg>`;
+}
+/* 按主题和当前值给仪表上色：当前档实色（深色加发光），其余淡显；v 为 null 时只画底色 */
+function paintGauge(scope,theme,v,uid){
+  const cols=COLS[theme],ti=v==null?-1:tierIdx(v);
+  scope.querySelectorAll('.seg').forEach((p,i)=>{
+    p.setAttribute('stroke',cols[i]);
+    p.classList.toggle('on',i===ti);
+    p.style.strokeOpacity=v==null?'':(i===ti?1:(theme==='dark'?.2:.26));
+    p.setAttribute('stroke-width',i===ti?11:9);
+    if(i===ti&&theme==='dark')p.setAttribute('filter',`url(#gl-${uid})`);else p.removeAttribute('filter');
+  });
+  const n=scope.querySelector('.needle');
+  if(n&&v!=null){const [x,y]=pt(angleOf(v));n.setAttribute('cx',x.toFixed(2));n.setAttribute('cy',y.toFixed(2));n.setAttribute('fill',theme==='dark'?'#e8ebf0':'#fff');n.setAttribute('stroke',cols[ti]);}
+}
+/* 把档位色写进 CSS 变量，驱动书脊底色、档位字色 */
+function setTierVars(el,theme,v){
+  if(v==null){el.style.removeProperty('--tier');el.style.removeProperty('--tierink');return;}
+  const i=tierIdx(v);el.style.setProperty('--tier',COLS[theme][i]);el.style.setProperty('--tierink',INKS[theme][i]);
+}
+
+/* =====================================================================
+   HTML 片段
+   ===================================================================== */
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const ipv=(full,mask,cls='')=>`<span class="ipv ${cls}" data-full="${full}" data-mask="${mask}">${full}</span>`;
+const mrzText=(st,masked)=>`IPQC<<${masked?st.mask.replace(/\*/g,'X'):st.ip}<<${st.mrz[0]}<<${st.mrz[1]}<<${st.mrz[2]}<<${st.mrz[3]}<<${String(st.score).padStart(3,'0')}<<<<<<20261210`;
+const icon={ok:'✓',bad:'!',warn:'!',neu:'i'};
+
+/* 整页：顶栏 + 身份页主卡 + 出口一览 + 本机环境 + 待处理 + 证据 */
+function pageHTML(st,uid){
+  const L=!!st.loading,self=st.mode==='self';
+  const facts=st.facts.map((f,i)=>`<div class="f ${L?'':f[2]} ${f[2]==='bad'?'bad-pulse':''}" style="--i:${i}"><div class="l">${f[0]}</div>${L?'<span class="sk"></span>':`<div class="v"><span class="dot"></span>${f[1]}</div>`}</div>`).join('');
+  const exits=self?`<div class="stub rv" style="--dl:180ms;--n:${st.exits.length}"><div class="h">出口一览</div>${st.exits.map((e,i)=>
+    `<div class="r ${L&&i>0?'load':e[4]}"><span class="k">${e[0]}</span><b>${L&&i>0?'探测中…':ipv(e[1].length>20?e[1].slice(0,9)+'…'+e[1].slice(-4):e[1],e[2])}</b><i>${L&&i>0?'':e[3]}</i></div>`).join('')}</div>`:'';
+  const env=self?`<div class="envcard rv" style="--dl:260ms"><div class="envh"><b>本机环境</b><span>只在你的浏览器里计算，不上传</span></div><div class="env">${st.env.map(e=>
+    `<div class="ec ${!L&&e[1]==='bad'?'isbad':''}"><div class="t"><span class="ic ${L?'spin':e[1]}">${L?'':icon[e[1]]}</span>${e[0]}</div>${L?'检测中…':e[2]}</div>`).join('')}</div>
+    <div class="foot"><span class="sum ${L?'':st.envSum[0]}">${L?'正在核验网络通道…':st.envSum[1]}</span><span class="acts"><button class="btn pri" type="button">分享身份页</button><button class="btn" type="button">复制 Markdown</button><button class="btn" type="button">网页 vs 终端</button></span></div></div>`:'';
+  const todos=!L&&st.todos&&st.todos.length?`<div class="todo rv" style="--dl:340ms"><h4>需要处理（${st.todos.length} 项）</h4>${st.todos.map((t,i)=>`<div class="it"><span class="n">${i+1}</span><div><div class="tt">${t[0]}</div><div class="dd">${t[1]}</div></div></div>`).join('')}</div>`:'';
+  const lk=!self?`<div class="lknote rv" style="--dl:200ms"><span class="sum">查指定 IP 只看 IP 本身；你的本机环境要回到自查才会检测。</span><span class="acts"><button class="btn pri" type="button">分享身份页</button><button class="btn" type="button">复制 Markdown</button></span></div>`:'';
+  const total=st.score;
+  const bill=L?`<div class="bill"><h3>72 分是怎么来的</h3><span class="sk" style="width:60%;margin:8px 0"></span><span class="sk" style="width:80%;margin:8px 0"></span><span class="sk" style="width:50%;margin:8px 0 12px"></span></div>`:
+    `<div class="bill"><h3>${total} 分是怎么来的</h3>${st.bill.map(b=>`<div class="row"><span>${b[0]}</span><span class="mono">${b[1]}</span></div>`).join('')}<div class="row"><span>结果</span><span class="mono">${total}</span></div></div>`;
+  const acc=st.acc.map(a=>`<details><summary>${a[0]}<span>${L?'整理中':a[1]}</span></summary><p>（这里展开逐项原始证据。）</p></details>`).join('');
+  return `<div class="qb">
+  <div class="top"><div class="brand"><span class="logo">Q</span>ipqc.cc</div>
+    <div class="nav"><span class="cur">纯净度</span><span>Claude</span><span>ChatGPT</span><span>Gemini</span><span>终端对比</span></div>
+    <div class="right"><div class="search">查其他 IP / VPS 地址</div><button class="theme" type="button" data-theme-toggle>☾</button></div></div>
+  ${!self?`<div class="lookbar rv"><span>正在查看指定 IP <b class="mono">${st.ip}</b></span><button class="back" type="button" data-back>← 回到检测我的 IP</button></div>`:''}
+  <div class="card ${L?'loading':''}"><div class="scan"></div>
+    <div class="spine">
+      <div class="gauge">${gaugeSVG(uid)}<div class="gnum"><b class="num">${L?'—':'0'}</b><span class="tname">${L?'检测中':''}</span></div><div class="gends"><span>极高</span><span>极净</span></div>
+        <div class="ring"></div>${[[-70,-48,0],[64,-56,80],[-84,8,140],[86,10,60],[-34,-78,200],[40,-82,120]].map(s=>`<span class="sp" style="--x:${s[0]}px;--y:${s[1]}px;--d:${s[2]}ms"></span>`).join('')}</div>
+      <div class="sside">满分 100 · ${L?'正在打分':'当前档 '+TIER_TXT[tierIdx(st.score)]}<br><span class="why">为什么是 ${L?'…':st.score} 分 ↓</span></div>
+    </div>
+    <div>
+      <div class="body">
+        <div class="kicker"><span>IP 质检身份页 · ${self?'你的出口':'指定查询'}</span><span>已核验 <b class="cnt">0</b> 项 · ${st.sources} 个独立源</span></div>
+        <div class="iprow">${`<span class="ip">${ipv(st.ip,st.mask)}</span>`}<button class="mini" type="button" data-copy>复制</button><button class="mini" type="button" data-mask-toggle>打码</button></div>
+        <div class="loc">${st.flag} ${st.loc} · ${st.asn}</div>
+        ${L?'<span class="sk skv"></span><span class="sk skv2"></span>':`<p class="verdict">${st.verdict}</p>`}
+      </div>
+      <div class="fields">${facts}</div>
+    </div>
+    <div class="mrz">${L?'IPQC&lt;&lt; 正在核验 …':''}</div>
+  </div>
+  ${exits}${env}${todos}${lk}
+  <div class="fold">桌面首屏到此</div>
+  <div class="evid rv" style="--dl:420ms">${bill}${acc}</div>
+</div>`;
+}
+
+/* 分享图（静态终态，默认打码） */
+function shareHTML(st,theme){
+  const i=tierIdx(st.score);
+  return `<div class="qb sc" data-theme="${theme}" style="--tier:${COLS[theme][i]};--tierink:${INKS[theme][i]};padding:0">
+    <div class="sl"><div class="sg">${gaugeSVG('share')}<div class="gn"><b>${st.score}</b><span>${TIER_NAMES[i]}</span></div></div></div>
+    <div class="sr"><div class="k"><span>IP 质检身份页</span><span>已核验 ${st.checked} 项</span></div>
+      <div class="sip">${st.mask}</div><div class="sloc">${st.flag} ${st.loc} · ${st.asn}</div>
+      <div class="sv">${st.verdict}</div>
+      <div class="sfs">${st.facts.map(f=>`<div>${f[0]}<b class="${f[2]}"><span class="dot" style="background:currentColor"></span>${f[1]}</b></div>`).join('')}</div></div>
+    <div class="sm"><span>${esc(mrzText(st,true))}</span><span>ipqc.cc</span></div></div>`;
+}
+
+/* =====================================================================
+   交互与动效
+   ===================================================================== */
+let STATE='loading',THEME='light',timers=[];
+const frames=[{id:'fd',uid:'d'},{id:'fm',uid:'m'}];
+const later=(fn,ms)=>{const t=setTimeout(fn,ms);timers.push(t);return t;};
+
+/* IP 文字"解码"动画：字符先乱跳再逐位落定 */
+function scramble(el,target){
+  if(RM){el.textContent=target;return;}
+  const pool='0123456789abcdef*';const len=Math.max(target.length,el.textContent.length);const t0=performance.now(),D=480;
+  (function step(now){const p=Math.min(1,(now-t0)/D);let s='';
+    for(let i=0;i<target.length;i++){const ch=target[i];s+=(i/len<p||ch==='.'||ch===':')?ch:pool[(Math.random()*pool.length)|0];}
+    el.textContent=s;if(p<1)requestAnimationFrame(step);})(t0);
+}
+/* 机读行打字机效果 */
+function typeMRZ(el,text){
+  if(RM){el.textContent=text;return;}
+  el.classList.add('typing');let i=0;
+  const tick=()=>{i+=2;el.textContent=text.slice(0,i);if(i<text.length)later(tick,16);else el.classList.remove('typing');};tick();
+}
+/* 数字滚动：在 ms 内从 a 滚到 b */
+function countTo(el,a,b,ms){
+  if(RM){el.textContent=b;return;}
+  const t0=performance.now();(function step(now){const p=Math.min(1,(now-t0)/ms);el.textContent=Math.round(a+(b-a)*(1-Math.pow(1-p,3)));if(p<1)requestAnimationFrame(step);})(t0);
+}
+/* 指针扫动：带一点回弹，路过的档位依次点亮，书脊颜色最后落到终档 */
+function sweep(fr,st,done){
+  const root=fr.root,num=root.querySelector('.num'),theme=root.dataset.theme,target=st.score,tok=fr.tok;
+  if(RM){paintGauge(root,theme,target,fr.uid);num.textContent=target;done();return;}
+  const t0=performance.now(),D=1500;
+  const back=t=>{const c1=1.25,c3=c1+1;return 1+c3*Math.pow(t-1,3)+c1*Math.pow(t-1,2);};
+  (function step(now){
+    // 中途切了状态（框被重新渲染）就停下，避免旧动画把旧状态写进新框
+    if(fr.tok!==tok)return;
+    const p=Math.min(1,(now-t0)/D),v=Math.max(0,Math.min(100,target*back(p)));
+    paintGauge(root,root.dataset.theme,v,fr.uid);num.textContent=Math.round(v);
+    if(p<1)requestAnimationFrame(step);else{paintGauge(root,root.dataset.theme,target,fr.uid);num.textContent=target;done();}
+  })(t0);
+}
+/* 落定后：档位名、书脊上色、庆祝或警示、机读行打字 */
+function settle(fr,st){
+  const root=fr.root,theme=root.dataset.theme,i=tierIdx(st.score);
+  setTierVars(root,theme,st.score);
+  root.querySelector('.tname').textContent=TIER_NAMES[i];
+  const card=root.querySelector('.card');
+  if(i===5)card.classList.add('celebrate');
+  if(i===0)card.classList.add('danger');
+  const masked=root.querySelector('[data-mask-toggle]').classList.contains('on');
+  later(()=>typeMRZ(root.querySelector('.mrz'),mrzText(st,masked)),RM?0:150);
+}
+/* 渲染一个框并编排入场 */
+function mountFrame(fr,st,theme){
+  fr.tok={}; // 每次渲染换一个新令牌，旧的扫动动画看到令牌变了就自行退出
+  const host=document.getElementById(fr.id);
+  host.innerHTML=pageHTML(st,fr.uid);
+  fr.root=host.querySelector('.qb');
+  applyTheme(fr,theme,false);
+  wire(fr,st);
+  const cnt=fr.root.querySelector('.cnt');
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{fr.root.classList.add('drawn','in');}));
+  if(st.loading){countTo(cnt,0,46,4000);return;}
+  countTo(cnt,0,st.checked,1400);
+  later(()=>sweep(fr,st,()=>settle(fr,st)),RM?0:380);
+}
+/* 应用主题：写 data-theme、切图标、按当前进度重画仪表 */
+function applyTheme(fr,theme,repaintFinal=true){
+  const root=fr.root;root.dataset.theme=theme;
+  root.querySelector('[data-theme-toggle]').textContent=theme==='dark'?'☀':'☾';
+  const st=STATES[STATE];
+  if(st.loading){paintGauge(root,theme,null,fr.uid);root.querySelectorAll('.seg').forEach((p,i)=>p.setAttribute('stroke',COLS[theme][i]));return;}
+  if(repaintFinal){paintGauge(root,theme,st.score,fr.uid);setTierVars(root,theme,st.score);}
+  else paintGauge(root,theme,0,fr.uid);
+}
+/* 带圆形揭幕的主题切换（浏览器支持 View Transitions 时） */
+function withReveal(e,fn){
+  if(!document.startViewTransition||RM){fn();return;}
+  const r=e.currentTarget.getBoundingClientRect();
+  document.documentElement.style.setProperty('--vx',(r.left+r.width/2)+'px');
+  document.documentElement.style.setProperty('--vy',(r.top+r.height/2)+'px');
+  document.startViewTransition(fn);
+}
+/* 接上单个框里的按钮 */
+function wire(fr,st){
+  const root=fr.root;
+  root.querySelector('[data-theme-toggle]').addEventListener('click',e=>withReveal(e,()=>applyTheme(fr,root.dataset.theme==='dark'?'light':'dark')));
+  const mb=root.querySelector('[data-mask-toggle]');
+  mb.addEventListener('click',()=>{
+    const m=mb.classList.toggle('on');mb.textContent=m?'已打码':'打码';
+    root.querySelectorAll('.ipv').forEach(el=>scramble(el,m?el.dataset.mask:(el.dataset.full.length>20?el.dataset.full.slice(0,9)+'…'+el.dataset.full.slice(-4):el.dataset.full)));
+    const z=root.querySelector('.mrz');if(!st.loading&&z.textContent)z.textContent=mrzText(st,m);
+  });
+  const cb=root.querySelector('[data-copy]');
+  cb.addEventListener('click',()=>{cb.textContent='已复制 ✓';cb.classList.add('on');setTimeout(()=>{cb.textContent='复制';cb.classList.remove('on');},1300);});
+  const bk=root.querySelector('[data-back]');
+  if(bk)bk.addEventListener('click',()=>setState('split'));
+}
+/* 渲染全部：两个框 + 分享图；"检测中"约 4 秒后自动出结果 */
+function renderAll(){
+  timers.forEach(clearTimeout);timers=[];
+  const st=STATES[STATE];
+  frames.forEach(fr=>mountFrame(fr,st,THEME));
+  const shareSt=st.loading?STATES.split:st;
+  const sh=document.getElementById('share');sh.innerHTML=shareHTML(shareSt,THEME);
+  paintGauge(sh,THEME,shareSt.score,'share');sh.querySelectorAll('.seg').forEach(p=>p.style.strokeDashoffset=0);
+  document.querySelectorAll('#stateSeg button').forEach(b=>b.classList.toggle('on',b.dataset.s===STATE));
+  document.querySelectorAll('#themeSeg button').forEach(b=>b.classList.toggle('on',b.dataset.t===THEME));
+  if(st.loading)later(()=>{STATE='split';renderAll();frames.forEach(fr=>fr.root.querySelector('.card').classList.add('done'));},RM?800:4300);
+}
+function setState(s){STATE=s;renderAll();}
+document.querySelectorAll('#stateSeg button').forEach(b=>b.addEventListener('click',()=>setState(b.dataset.s)));
+document.querySelectorAll('#themeSeg button').forEach(b=>b.addEventListener('click',e=>withReveal(e,()=>{THEME=b.dataset.t;frames.forEach(fr=>applyTheme(fr,THEME));
+  const sh=document.getElementById('share');const st=STATES[STATE].loading?STATES.split:STATES[STATE];sh.innerHTML=shareHTML(st,THEME);paintGauge(sh,THEME,st.score,'share');sh.querySelectorAll('.seg').forEach(p=>p.style.strokeDashoffset=0);
+  document.querySelectorAll('#themeSeg button').forEach(x=>x.classList.toggle('on',x.dataset.t===THEME));})));
+document.getElementById('replay').addEventListener('click',()=>renderAll());
+renderAll();
+</script>
+</body>
+</html>
