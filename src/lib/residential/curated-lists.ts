@@ -392,6 +392,12 @@ export const CURATED_IP_LEASING_ORGS: readonly CuratedOrgEntry[] = [
     patterns: ['VELOXMEDIA'],
     source: 'APNIC & ARIN RDAP (VeloxMedia)',
   },
+  {
+    id: 'internet_utilities_na',
+    canonicalName: 'Internet Utilities NA LLC',
+    patterns: ['INTERNET UTILITIES NA LLC', 'INTERNET UTILITIES NA'],
+    source: 'ARIN RDAP (16.221.x block verified 2026-12-10)',
+  },
 ];
 
 // ============================================================================

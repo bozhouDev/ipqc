@@ -1,7 +1,7 @@
 import { parseIp } from '@/lib/datasets/ip-utils';
 import { checkHeavyHttpAccess } from '@/lib/server/heavy-guard';
 import { queryIpReport } from '@/lib/server/ip-service';
-import { jsonNoStore } from '@/lib/server/security';
+import { extractClientIp, jsonNoStore } from '@/lib/server/security';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -38,10 +38,19 @@ export async function GET(
     );
   }
 
+  const clientIp = extractClientIp(request.headers).parsed;
+  const modeParam = url.searchParams.get('mode')?.trim().toLowerCase();
+  const callClass =
+    (!clientIp.isPrivate && clientIp.normalized === parsed.normalized) ||
+    (clientIp.isPrivate && modeParam === 'self')
+      ? 'self_check'
+      : 'ip_lookup';
+
   const report = await queryIpReport(parsed, {
     refresh,
     offlineOnly,
     includeFeedbackToken: true,
+    callClass,
     signal: request.signal,
   });
 

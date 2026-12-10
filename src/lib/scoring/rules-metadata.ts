@@ -12,7 +12,7 @@ import type {
   ScoreGradeLabel,
 } from '@/types/ipqc';
 
-export const SCORING_MODEL_VERSION = 'v1.6';
+export const SCORING_MODEL_VERSION = 'v1.7';
 
 export type DnsblZoneId =
   | 'spamcop'
@@ -1046,8 +1046,8 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     cap: `≤ ${C.torExit.cap}`,
     numericDelta: C.torExit.delta,
     numericCap: C.torExit.cap,
-    source: 'SecOps Tor Exit List (MIT) + dan.me.uk Tor Exit',
-    reason: '公开 Tor 出口节点（含离线名单与 dan.me.uk 实时列表，两者去重不重复扣分）在几乎所有主流网站与 AI 平台都会触发拦截或高强度验证。',
+    source: 'SecOps Tor Exit List (MIT) + dan.me.uk Tor Exit + 合规外部情报源',
+    reason: '公开 Tor 出口节点（含离线名单、dan.me.uk 实时列表与外部合规源 Tor 判定，三者去重不重复扣分，保留 Anycast 保护）在几乎所有主流网站与 AI 平台都会触发拦截或高强度验证。',
   },
   {
     id: 'spamhaus_drop',
@@ -1069,7 +1069,7 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     numericDelta: C.spamhausAsnDrop.delta,
     numericCap: C.spamhausAsnDrop.cap,
     source: 'Spamhaus ASN-DROP',
-    reason: '所属整个自治系统被 Spamhaus ASN-DROP 收录，整网信誉极差。',
+    reason: '所属整个自治系统被 Spamhaus ASN-DROP 收录，整网信誉极差；若原判为住宅家宽，同步降为“运营商网络 · 未确认家宽”，不改判为机房或代理。',
   },
   {
     id: 'ipsum_extreme',
@@ -1184,13 +1184,13 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
   {
     id: 'vpn_confirmed',
     group: 'hard_cap',
-    signal: '确认商业 VPN 出口',
+    signal: '商业 VPN（区分外部标注 / 服务器入口 / 已验证出口）',
     delta: `${C.vpnConfirmed.delta}`,
     cap: `≤ ${C.vpnConfirmed.cap}`,
     numericDelta: C.vpnConfirmed.delta,
     numericCap: C.vpnConfirmed.cap,
-    source: 'Joe12387 VPN Lists (CC0)',
-    reason: '已知主流商业 VPN 共享出口节点（Mullvad / NordVPN / ProtonVPN 等）。',
+    source: 'Joe12387 VPN Lists (CC0) + 自有库 VPN 主机名解析 + proxycheck（带厂商名）',
+    reason: '已知主流商业 VPN 共享节点（区分已验证的 VPN 出口、VPN 服务器入口与外部来源标注的 VPN）；外部源无厂商名的 VPN/机房类泛标不参与判型与计分。',
   },
   {
     id: 'cloudflare_warp',
@@ -1352,13 +1352,13 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
   {
     id: 'isp_unverified',
     group: 'type_origin',
-    signal: '运营商网络 · 未确认家宽',
+    signal: '运营商网络 · 未确认家宽 / 疑似转租',
     delta: `${C.ispUnverified.delta}`,
     cap: '无硬上限（干净时约 96 分）',
     numericDelta: C.ispUnverified.delta,
     numericCap: null,
-    source: 'ipverse/as-metadata + Cloudflare DoH PTR',
-    reason: '所属 ASN 登记为运营商（ISP），但暂缺家庭宽带接入段（access_provider）、白名单或正向回验 PTR 归属证据，仅作轻微区分扣分；仍享单家邮件策略 DNSBL 豁免。',
+    source: 'ipverse/as-metadata + Cloudflare DoH PTR + RDAP 已核验租赁名单',
+    reason: '所属 ASN 登记为运营商（ISP），但暂缺家庭宽带接入段（access_provider）、白名单或正向回验 PTR 归属证据，仅作轻微区分扣分；直属登记主体命中已核验 IP 租赁名单时标为“运营商网络 · 疑似转租”（首月不额外扣分）；仍享单家邮件策略 DNSBL 豁免。',
   },
   {
     id: 'org_network',
@@ -1466,8 +1466,13 @@ export const SCORING_DATA_SOURCES: readonly ScoringDataSourceMeta[] = [
   },
   {
     name: 'antoinevastel/avastel-bot-ips-lists',
-    purpose: '高频代理 Bot 活跃段清单',
+    purpose: '5 天高置信代理 Bot 活跃段清单（参与代理计分）；1 天代理名单作为独立非计分提示字段（保留最近 7 天并集，按上游快照日期记录最后观测时间）',
     license: 'MIT',
+  },
+  {
+    name: 'proxycheck.io（合规多源之一）',
+    purpose: '仅展示类型与厂商名：带厂商名 VPN 计分、Tor 接入 Tor 规则、SOCKS/HTTP 等代理标记首月仅提示不计分、无厂商名 VPN/机房泛标不参与判型与计分、risk 分值不展示不映射；缓存自上游观测起最长 72 小时',
+    license: 'proxycheck.io 服务条款合规使用',
   },
   {
     name: 'SecOps-Institute/Tor-IP-Addresses',

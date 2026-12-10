@@ -17,16 +17,21 @@
 import type {
   AiEnvironmentAssessment,
   AiPlatformKey,
+  AsnTrafficInfo,
   BrowserAuthenticitySignals,
   CliLinkageFeedback,
+  ExposedServicesInfo,
+  ExternalConsensusInfo,
+  ExternalSourceVote,
   FullScanState,
   HistoryEntry,
   IpReport,
   PlatformStabilitySummary,
   PlatformVerdict,
   ProbeResult,
-  RegistryLookupResult,
   ScanMode,
+  SubleaseInfo,
+  SubleaseStatus,
   WhoamiResponse,
 } from '@/types/ipqc';
 import { PLATFORM_STATUS_LABELS } from '@/types/ipqc';
@@ -89,69 +94,18 @@ import {
 const AI_PLATFORMS: readonly AiPlatformKey[] = ['claude', 'chatgpt', 'gemini'];
 
 /**
- * 并行分支扩展类型契约（确保在独立 worktree 中也能安全读取新增可选字段）
+ * 复用 @/types/ipqc 中的共享扩展类型契约（保留向后兼容重导出，避免本地定义漂移）
  */
-export type SubleaseStatus =
-  | 'native_isp'
-  | 'subleased_hosting'
-  | 'subleased_org'
-  | 'single_org'
-  | 'unknown';
-
-export interface SubleaseInfo {
-  status: SubleaseStatus;
-  label: string;
-  asnOrg: string | null;
-  registrantOrg: string | null;
-  evidence: string;
-}
-
-export interface ExternalSourceVote {
-  id: string;
-  label: string;
-  status: 'hit' | 'clean' | 'unavailable';
-  flags: string[];
-  scope: 'ip' | 'prefix' | 'asn';
-  observedAt: string;
-}
-
-export interface ExternalConsensusInfo {
-  checkedSources: number;
-  succeededSources: number;
-  proxyVotes: number;
-  vpnVotes: number;
-  hostingVotes: number;
-  abuserVotes: number;
-  sources: ExternalSourceVote[];
-}
-
-export interface AsnTrafficInfo {
-  humanRatio: number | null;
-  botRatio: number | null;
-  windowDays: number;
-  source: string;
-}
-
-export interface ExposedServicesInfo {
-  ports: number[];
-  tags: string[];
-  cpes: string[];
-  observedAt: string;
-  source: string;
-}
-
-export type ExtendedIpReport = IpReport & {
-  flags: IpReport['flags'] & {
-    isWarp?: boolean;
-    isSubleased?: boolean;
-    isResidentialProxy?: boolean;
-  };
-  registry?: RegistryLookupResult | null;
-  subleaseInfo?: SubleaseInfo | null;
-  externalConsensus?: ExternalConsensusInfo | null;
-  asnTraffic?: AsnTrafficInfo | null;
-  exposedServices?: ExposedServicesInfo | null;
+export type {
+  AsnTrafficInfo,
+  ExposedServicesInfo,
+  ExternalConsensusInfo,
+  ExternalSourceVote,
+  SubleaseInfo,
+  SubleaseStatus,
 };
+
+export type ExtendedIpReport = IpReport;
 
 export interface SecondaryStackInfo {
   ip: string;
@@ -1497,6 +1451,7 @@ export function createScanOrchestrator(
     };
 
     const refreshSuffix = runOpts.refresh ? '?refresh=1' : '';
+    const selfFullSuffix = runOpts.refresh ? '?refresh=1&mode=self' : '?mode=self';
 
     /**
      * 仅针对已验证的真实公网 IP 启动两阶段加载：
@@ -1531,7 +1486,7 @@ export function createScanOrchestrator(
       });
 
       const fullTask = fetchJsonApi<IpReport>(
-        `/api/ip/${encoded}${refreshSuffix}`,
+        `/api/ip/${encoded}${selfFullSuffix}`,
         controller.signal,
       )
         .then(async (rep) => {

@@ -25,6 +25,7 @@ import type { WebGpuBasicInfo } from '@/lib/probes/browser-signals';
 import type { ExtendedIpReport } from '@/lib/probes/orchestrator';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
 import type {
+  AnonymousNetworkSourceRow,
   BrowserAuthenticitySignals,
   DnsResolverInfo,
   DnsblCategory,
@@ -32,6 +33,7 @@ import type {
   EgressEndpointGroup,
   EgressEndpointResult,
   EgressReport,
+  ExternalSourceVote,
   FeedbackPlatform,
   FullScanState,
   NeighborPtrSummary,
@@ -64,6 +66,54 @@ function severityTone(
   if (sev === 'medium' || sev === 'low') return 'warn';
   if (typeof delta === 'number' && delta < 0) return 'neutral';
   return 'ok';
+}
+
+function getAnonymousRowBadge(row: AnonymousNetworkSourceRow): {
+  label: string;
+  tone: 'ok' | 'warn' | 'bad' | 'neutral';
+} {
+  if (row.state === 'hit') {
+    return row.scored
+      ? { label: '命中（计分）', tone: 'bad' }
+      : { label: '提示（不计分）', tone: 'warn' };
+  }
+  if (row.state === 'cached') {
+    return { label: '已缓存未命中', tone: 'ok' };
+  }
+  if (row.state === 'clean') {
+    return { label: '查完未命中', tone: 'ok' };
+  }
+  if (row.state === 'skipped') {
+    return { label: '按策略跳过', tone: 'neutral' };
+  }
+  return {
+    label:
+      row.unavailableReason === 'quota_exhausted' ? '今日额度已用完' : '本次不可用',
+    tone: 'neutral',
+  };
+}
+
+function getExternalVoteBadge(src: ExternalSourceVote): {
+  label: string;
+  tone: 'ok' | 'warn' | 'bad' | 'neutral';
+} {
+  if (src.status === 'hit') {
+    if (src.proxyHintType && src.flags.length === 0) {
+      return { label: '代理提示（不计分）', tone: 'warn' };
+    }
+    return { label: '命中', tone: 'bad' };
+  }
+  if (src.status === 'clean') {
+    return { label: src.cached ? '缓存未命中' : '未见异常', tone: 'ok' };
+  }
+  if (src.status === 'skipped') {
+    return { label: '按策略跳过', tone: 'neutral' };
+  }
+  return {
+    label:
+      src.unavailableReason === 'quota_exhausted' ? '今日额度已用完' : '本次不可用',
+    tone: 'neutral',
+  };
 }
 
 function formatCacheLabel(cacheStatus?: string): string {
@@ -740,30 +790,68 @@ export function DetailsSection({
 
     // 1. WebRTC channel
     const webrtc = scanState.webrtc;
+    const wrData = webrtc?.data ?? null;
+    const webrtcStatusLabel = !webrtc
+      ? '检测中'
+      : wrData?.noticeReason === 'exit_in_cn_no_split_compare'
+        ? '不做分流比对'
+        : wrData?.noticeReason === 'empty_http_exit_list'
+          ? '待比对'
+          : wrData?.noticeReason === 'domestic_stun_no_global_response'
+            ? '缺少国外对照'
+            : wrData?.noticeReason === 'protocol_family_mismatch'
+              ? '协议族不同'
+              : webrtc.status === 'ok'
+                ? '一致'
+                : webrtc.status === 'unknown'
+                  ? '无法判定'
+                  : webrtc.status === 'critical' || webrtc.status === 'risk'
+                    ? '见额外 IP'
+                    : '留意';
+    const webrtcVal = (() => {
+      if (!wrData) return '正在探测 STUN 候选地址…';
+      if (wrData.noticeReason === 'empty_http_exit_list') {
+        return '本次尚无可比对的 HTTP 出口地址';
+      }
+      if (wrData.noticeReason === 'exit_in_cn_no_split_compare') {
+        return wrData.protocolFamilyMismatch
+          ? '出口在中国大陆，不做国内外分流比对（协议族不同，未直接比对）'
+          : '出口在中国大陆，不做国内外分流比对';
+      }
+      if (wrData.status === 'unknown') {
+        if (wrData.unknownReason === 'webrtc_disabled') return '浏览器已禁用或不支持 WebRTC';
+        if (wrData.unknownReason === 'mdns_only') return '仅检测到 mDNS 隐藏候选地址';
+        if (wrData.unknownReason === 'private_only') return '仅检测到内网候选地址';
+        if (wrData.unknownReason === 'all_timeout') return 'STUN 探测全部超时';
+        if (wrData.unknownReason === 'error') return 'WebRTC 探测异常';
+        return wrData.hasMdnsOnly ? '仅本地 mDNS 候选' : '未获取到公网反射地址';
+      }
+      if (wrData.leakedIps.length > 0) {
+        const ipsText = wrData.leakedIps.map((ip) => formatDisplayIp(ip, maskIp)).join(' · ');
+        if (wrData.protocolFamilyMismatch) return `${ipsText}（协议族不同，未直接比对）`;
+        if (wrData.noticeReason === 'domestic_stun_no_global_response') {
+          return `${ipsText}（国外节点无返回）`;
+        }
+        return ipsText;
+      }
+      return wrData.hasMdnsOnly ? '仅本地 mDNS 候选' : '未暴露额外公网 IP';
+    })();
     const webrtcCard = {
       id: 'webrtc',
       k: 'WebRTC 通道',
       ready: Boolean(webrtc),
-      tone: webrtc ? getProbeTone(webrtc.status) : ('neutral' as const),
-      statusLabel: !webrtc
-        ? '检测中'
-        : webrtc.status === 'ok'
-          ? '一致'
-          : webrtc.status === 'unknown'
-            ? '无法判定'
-            : webrtc.status === 'critical' || webrtc.status === 'risk'
-              ? '见额外 IP'
-              : '留意',
-      val: webrtc?.data
-        ? webrtc.data.leakedIps.length > 0
-          ? webrtc.data.leakedIps.map((ip) => formatDisplayIp(ip, maskIp)).join(' · ')
-          : webrtc.data.hasMdnsOnly
-            ? '仅本地 mDNS 候选'
-            : '未暴露额外公网 IP'
-        : '正在探测 STUN 候选地址…',
-      why:
-        webrtc?.evidence ||
-        '对比海外与国内 STUN 返回的公网候选地址；仅国内 STUN 返回国内 IP 通常与分流直连有关。',
+      tone:
+        wrData?.noticeReason === 'exit_in_cn_no_split_compare' ||
+        wrData?.noticeReason === 'empty_http_exit_list'
+          ? ('neutral' as const)
+          : webrtc
+            ? getProbeTone(webrtc.status)
+            : ('neutral' as const),
+      statusLabel: webrtcStatusLabel,
+      val: webrtcVal,
+      why: webrtc?.evidence
+        ? maskIpsInText(webrtc.evidence, maskIp)
+        : '对比海外与国内 STUN 返回的公网候选地址；仅国内 STUN 返回国内 IP 通常与分流直连有关。',
       src: webrtc?.source || '多路 STUN 对比',
     };
 
@@ -2001,6 +2089,99 @@ export function DetailsSection({
             </div>
           </div>
 
+          {/* 匿名网络按来源核验（本站名单 / 外部来源分行，四态透明展示） */}
+          {report.anonymousNetwork &&
+          (filter !== 'issues' ||
+            report.anonymousNetwork.overallState === 'hit' ||
+            report.anonymousNetwork.overallState === 'hint_only' ||
+            report.anonymousNetwork.overallState === 'partial_unavailable') ? (
+            <div className="panel-surface overflow-hidden">
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="m-0 text-[13.5px] font-semibold">匿名网络核验（按来源分行）</h3>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                    style={getToneColors(
+                      report.anonymousNetwork.overallState === 'hit'
+                        ? 'bad'
+                        : report.anonymousNetwork.overallState === 'hint_only'
+                          ? 'warn'
+                          : report.anonymousNetwork.overallState === 'clean' &&
+                              report.anonymousNetwork.allApplicableCheckedClean
+                            ? 'ok'
+                            : 'neutral',
+                    )}
+                  >
+                    {maskIpsInText(report.anonymousNetwork.headline, maskIp)}
+                  </span>
+                </div>
+                <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  按本站名单与外部来源分别列出四态（查完未命中 / 已缓存 / 按策略跳过 / 本次不可用）
+                </span>
+              </div>
+              <div className="divide-y px-4 py-1 text-[12px]" style={{ borderColor: 'var(--border-hairline)' }}>
+                {report.anonymousNetwork.rows
+                  .filter(
+                    (row) =>
+                      filter !== 'issues' ||
+                      row.state === 'hit' ||
+                      row.state === 'unavailable',
+                  )
+                  .map((row, idx) => {
+                    const badge = getAnonymousRowBadge(row);
+                    return (
+                      <div
+                        key={`anon-row-${row.group}-${row.sourceId}-${idx}`}
+                        className="flex flex-col gap-1 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+                        style={
+                          idx > 0
+                            ? { borderTop: '1px solid var(--border-hairline)' }
+                            : undefined
+                        }
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="rounded px-1.5 py-[1px] text-[10px] font-semibold"
+                              style={getToneColors('neutral')}
+                            >
+                              {row.groupLabel}
+                            </span>
+                            <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                              {row.sourceLabel}
+                            </span>
+                            <span style={{ color: 'var(--ink-secondary)' }}>
+                              · {maskIpsInText(row.summary, maskIp)}
+                            </span>
+                          </div>
+                          {row.detail ? (
+                            <div
+                              className="mt-1 text-[11px] leading-[1.45]"
+                              style={{ color: 'var(--ink-muted)' }}
+                            >
+                              {maskIpsInText(row.detail, maskIp)}
+                            </div>
+                          ) : null}
+                        </div>
+                        <span
+                          className="shrink-0 self-start rounded-full px-2 py-[2px] text-[10.5px] font-semibold whitespace-nowrap"
+                          style={getToneColors(badge.tone)}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          ) : null}
+
           {/* 外部情报多源交叉验证面板（按需展示） */}
           {extReport?.externalConsensus &&
           (filter !== 'issues' ||
@@ -2026,10 +2207,16 @@ export function DetailsSection({
                 </div>
                 <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                   探测 {extReport.externalConsensus.checkedSources} 源 · 成功{' '}
-                  {extReport.externalConsensus.succeededSources} 源 · 代理{' '}
-                  {extReport.externalConsensus.proxyVotes} / VPN{' '}
-                  {extReport.externalConsensus.vpnVotes} / 机房{' '}
-                  {extReport.externalConsensus.hostingVotes} / 滥用{' '}
+                  {extReport.externalConsensus.succeededSources} 源
+                  {(extReport.externalConsensus.skippedSources ?? 0) > 0
+                    ? ` · 跳过 ${extReport.externalConsensus.skippedSources} 源`
+                    : ''}{' '}
+                  · 代理 {extReport.externalConsensus.proxyVotes} / VPN{' '}
+                  {extReport.externalConsensus.vpnVotes}
+                  {(extReport.externalConsensus.torVotes ?? 0) > 0
+                    ? ` / Tor ${extReport.externalConsensus.torVotes}`
+                    : ''}{' '}
+                  / 机房 {extReport.externalConsensus.hostingVotes} / 滥用{' '}
                   {extReport.externalConsensus.abuserVotes}
                 </span>
               </div>
@@ -2037,18 +2224,7 @@ export function DetailsSection({
                 {extReport.externalConsensus.sources
                   .filter((src) => filter !== 'issues' || src.status === 'hit')
                   .map((src) => {
-                    const badgeStyle =
-                      src.status === 'hit'
-                        ? getToneColors('bad')
-                        : src.status === 'clean'
-                          ? getToneColors('ok')
-                          : getToneColors('neutral');
-                    const statusText =
-                      src.status === 'hit'
-                        ? '命中'
-                        : src.status === 'clean'
-                          ? '未见异常'
-                          : '暂不可用';
+                    const badge = getExternalVoteBadge(src);
                     const scopeLabel =
                       src.scope === 'ip' ? '单 IP' : src.scope === 'prefix' ? '网段前缀' : 'ASN';
                     return (
@@ -2065,10 +2241,10 @@ export function DetailsSection({
                             {src.label}
                           </span>
                           <span
-                            className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
-                            style={badgeStyle}
+                            className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold whitespace-nowrap"
+                            style={getToneColors(badge.tone)}
                           >
-                            {statusText}
+                            {badge.label}
                           </span>
                         </div>
                         <div className="font-mono-qc mt-1 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
@@ -2076,7 +2252,17 @@ export function DetailsSection({
                           {src.flags.length > 0
                             ? ` · 标记：${maskIpsInText(src.flags.join(', '), maskIp)}`
                             : ''}
+                          {src.vpnService ? ` · 厂商：${src.vpnService}` : ''}
+                          {src.proxyHintType ? ` · 代理提示：${src.proxyHintType}` : ''}
+                          {src.cached && (src.cachedAt || src.observedAt)
+                            ? ` · 缓存：${(src.cachedAt ?? src.observedAt).slice(0, 16).replace('T', ' ')}`
+                            : ''}
                         </div>
+                        {src.detail ? (
+                          <div className="mt-1 text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
+                            {maskIpsInText(src.detail, maskIp)}
+                          </div>
+                        ) : null}
                       </div>
                     );
                   })}

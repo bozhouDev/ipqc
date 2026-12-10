@@ -14,6 +14,7 @@ import {
   extractRdapKeywordBreakdown,
   matchCuratedCloudHostingOrg,
   matchCuratedHostingPtrSuffix,
+  matchCuratedIpLeasingOrg,
   mergeRegistryKeywordTags,
 } from '@/lib/residential/curated-lists';
 import {
@@ -43,15 +44,21 @@ const FIXED_BROADBAND_ACCESS_TAGS = new Set([
   'HSD',
 ]);
 import type {
+  AnonymousNetworkSourceRow,
+  AnonymousNetworkSummary,
   AsnInfo,
   AsnScaleInfo,
   AsnTrafficInfo,
+  Avastel1dHint,
   BgpAdjacencyInfo,
   DnsblCategory,
   DnsblSummaryStats,
   DnsblZoneResult,
   ExposedServicesInfo,
   ExternalConsensusInfo,
+  ExternalProxyHint,
+  ExternalSourceUnavailableReason,
+  ExternalSourceVote,
   GeoComparison,
   GeoDiscrepancyLevel,
   GeoLocation,
@@ -72,6 +79,7 @@ import type {
   ScoreSummary,
   SignalItem,
   SubleaseInfo,
+  VpnLabelKind,
 } from '@/types/ipqc';
 
 export {
@@ -102,6 +110,11 @@ export interface OnlineEnrichment {
   abuserLevel?: string | null;
   riskScore?: number | null;
   vpnService?: string | null;
+  vpnServiceSource?: string | null;
+  vpnRole?: VpnLabelKind | null;
+  proxyHint?: ExternalProxyHint | null;
+  upstreamObservedAt?: string | null;
+  cacheExpiresAt?: string | null;
   datacenterName?: string | null;
   /** 实时 DNSBL 命中列表（如 SpamCop / Barracuda / Blocklist.de / DroneBL / 0spam / dan.me.uk / JustSpam / Spamhaus ZEN / SpamRATS） */
   dnsblHits?: string[];
@@ -463,6 +476,83 @@ function normalizeProviderName(raw: string | null | undefined): string | null {
   return trimmed;
 }
 
+function isProxycheckVote(src: ExternalSourceVote): boolean {
+  const id = src.id.trim().toLowerCase();
+  const label = src.label.trim().toLowerCase();
+  return id === 'proxycheck' || label.includes('proxycheck');
+}
+
+function formatObservedShort(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) return '未知时间';
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return trimmed;
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+
+function formatUnavailableReasonSummary(
+  reason?: ExternalSourceUnavailableReason,
+): string {
+  switch (reason) {
+    case 'quota_exhausted':
+      return '本次不可用（今日额度已用完）';
+    case 'timeout':
+      return '本次不可用（查询超时）';
+    case 'circuit_open':
+      return '本次不可用（熔断保护中）';
+    case 'http_error':
+      return '本次不可用（上游接口异常）';
+    case 'invalid_response':
+      return '本次不可用（响应结构无效）';
+    case 'not_configured':
+      return '本次不可用（未配置）';
+    default:
+      return '本次不可用';
+  }
+}
+
+function formatSkipReasonSummary(
+  skipReason?: string | null,
+  detail?: string | null,
+): string {
+  switch (skipReason) {
+    case 'own_list_concluded':
+      return '按策略跳过（自有名单已下结论）';
+    case 'private_ip':
+      return '按策略跳过（内网/保留地址）';
+    case 'shadow_mode':
+      return '按策略跳过（当前处于计数观测模式）';
+    case 'quota_priority':
+    case 'call_class_throttled':
+      return '按策略跳过（低优先级额度保护）';
+    default:
+      return detail?.trim() || '按策略跳过';
+  }
+}
+
+function formatVpnLabelByKind(
+  kind: VpnLabelKind | null,
+  provider: string | null,
+  providerSource: string | null,
+): string {
+  if (kind === 'external_labeled') {
+    const src = providerSource?.trim() || '外部来源';
+    return provider
+      ? `外部来源标注的 VPN（${src}：${provider}）`
+      : `外部来源标注的 VPN（${src}）`;
+  }
+  if (kind === 'server_entry') {
+    return provider ? `VPN 服务器入口（${provider}）` : 'VPN 服务器入口';
+  }
+  if (kind === 'verified_exit') {
+    return provider ? `已验证的 VPN 出口（${provider}）` : '已验证的 VPN 出口';
+  }
+  return provider ? `商业 VPN（${provider}）` : '商业 VPN';
+}
+
 export function evaluateIpReport(input: ScoringInput): IpReport {
   const {
     parsed,
@@ -808,13 +898,95 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     !isAnycastInfra && !isRelay && nonTorDnsblHits.some((h) => h.hasZenXbl);
 
   const kw = matchAsnOrgKeywords(asnOrg);
-  const isTor = Boolean(
-    offline.risk.isTorExit || (!isAnycastInfra && online?.isTor) || hasOnlineTorDnsbl,
+  const externalSources = online?.externalConsensus?.sources ?? [];
+
+  // 1) Tor 链路（打通外部源 torVotes / flags.includes('tor')，保留 Anycast 保护）
+  const externalTorVotes = externalSources.filter(
+    (s) => s.status === 'hit' && s.flags.includes('tor'),
   );
+  const hasExternalTorVote =
+    (online?.externalConsensus?.torVotes ?? 0) >= 1 || externalTorVotes.length > 0;
+  const isTor = Boolean(
+    offline.risk.isTorExit ||
+      (!isAnycastInfra && (online?.isTor || hasExternalTorVote)) ||
+      hasOnlineTorDnsbl,
+  );
+
+  // 2) VPN 链路：对 proxycheck 严格要求带厂商名，防泛标 VPN/66 经任何途径进入判型/计分
   const isOfflineVpn = Boolean(offlineCloud.isVpn);
-  const hasExternalVpnVote = (online?.externalConsensus?.vpnVotes ?? 0) >= 1;
-  const hasExternalProxyVote = (online?.externalConsensus?.proxyVotes ?? 0) >= 1;
+  const ownVpnEntry = offline.ownLibrary?.vpnEntry?.matched
+    ? offline.ownLibrary.vpnEntry
+    : null;
+  const isOwnVpnEntry = Boolean(ownVpnEntry);
+
+  const validExternalVpnVotes = externalSources.filter((s) => {
+    if (s.status !== 'hit' || !s.flags.includes('vpn')) return false;
+    if (isProxycheckVote(s)) {
+      return Boolean(s.vpnService?.trim() || online?.vpnService?.trim());
+    }
+    return true;
+  });
+  const hasExternalVpnVote =
+    externalSources.length > 0
+      ? validExternalVpnVotes.length > 0
+      : (online?.externalConsensus?.vpnVotes ?? 0) >= 1;
+
+  // 若 online.isVpn 仅来自无厂商名的 proxycheck 泛标，主站侧同样防御屏蔽
+  const onlyProxycheckWithoutVendor =
+    externalSources.length > 0 &&
+    externalSources.every((s) => isProxycheckVote(s) || s.status !== 'hit') &&
+    validExternalVpnVotes.length === 0 &&
+    !online?.vpnService?.trim();
+  const effectiveOnlineVpn = Boolean(online?.isVpn && !onlyProxycheckWithoutVendor);
+
+  // 3) 外部代理提示（SOCKS / HTTP / Compromised Server）：首月只提示不计分，绝不进入 isProxy / proxyVotes
+  const voteProxyHintSource = externalSources.find(
+    (s) => typeof s.proxyHintType === 'string' && s.proxyHintType.trim().length > 0,
+  );
+  const proxyHint: ExternalProxyHint | null = online?.proxyHint
+    ? {
+        source: online.proxyHint.source,
+        type: online.proxyHint.type,
+        observedAt: online.proxyHint.observedAt,
+      }
+    : voteProxyHintSource
+      ? {
+          source: voteProxyHintSource.id || voteProxyHintSource.label,
+          type: voteProxyHintSource.proxyHintType!.trim(),
+          observedAt: voteProxyHintSource.observedAt,
+        }
+      : null;
+
+  const validExternalProxyVotes = externalSources.filter((s) => {
+    if (s.status !== 'hit' || !s.flags.includes('proxy')) return false;
+    // proxycheck 代理标记首月不进计分 proxyVotes
+    if (isProxycheckVote(s) || Boolean(s.proxyHintType?.trim())) return false;
+    return true;
+  });
+  const hasExternalProxyVote =
+    externalSources.length > 0
+      ? validExternalProxyVotes.length > 0
+      : (online?.externalConsensus?.proxyVotes ?? 0) >= 1;
+
+  const onlyProxycheckProxyHint =
+    Boolean(proxyHint) &&
+    proxyHint!.source.toLowerCase().includes('proxycheck') &&
+    validExternalProxyVotes.length === 0 &&
+    (externalSources.length > 0 ||
+      Boolean(online?.source?.toLowerCase().includes('proxycheck')));
+  const effectiveOnlineProxy = Boolean(online?.isProxy && !onlyProxycheckProxyHint);
+
   const hasExternalAbuserVote = (online?.externalConsensus?.abuserVotes ?? 0) >= 2;
+
+  // 4) avastel 1 天名单：独立非计分提示字段，绝不复用 isBotProxy / isProxy
+  const avastel1d: Avastel1dHint | null =
+    offline.risk.avastel1d && offline.risk.avastel1d.matched
+      ? {
+          matched: true,
+          source: 'avastel_1d',
+          lastObserved: offline.risk.avastel1d.lastObserved,
+        }
+      : null;
 
   const isCommercialProxyAsn =
     !isAnycastInfra &&
@@ -830,14 +1002,18 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const isVpn =
     !isAnycastInfra &&
     !isRelay &&
-    Boolean(isOfflineVpn || (!isWarp && (online?.isVpn || hasExternalVpnVote)));
+    Boolean(
+      isOfflineVpn ||
+        isOwnVpnEntry ||
+        (!isWarp && (effectiveOnlineVpn || hasExternalVpnVote)),
+    );
   const hasNonWarpNonXblProxySignal =
     !isAnycastInfra &&
     !isRelay &&
     !isWarp &&
     Boolean(
       isCommercialProxyAsn ||
-        online?.isProxy ||
+        effectiveOnlineProxy ||
         offline.risk.isBotProxy ||
         hasExternalProxyVote,
     );
@@ -891,7 +1067,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         ownershipVerified: false,
       };
 
-  // 正交识别：强托管反证（一票否决伪家宽）与子段外租（subleaseInfo）
+  // 正交识别：强托管反证（一票否决伪家宽）、已核验租赁主体（D3 ②）与子段外租（subleaseInfo）
   const registry = online?.registry ?? null;
   const regDirectName = registry?.directRegistrant?.name ?? null;
   const regCloudMatch =
@@ -900,6 +1076,14 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         ? registry.curatedMatch
         : matchCuratedCloudHostingOrg(regDirectName)
       : null;
+  const regLeasingMatch =
+    registry?.status === 'ok'
+      ? registry.curatedMatch?.list === 'ip_leasing'
+        ? registry.curatedMatch
+        : matchCuratedIpLeasingOrg(regDirectName)
+      : null;
+  const inCuratedLeasingEntity = Boolean(regLeasingMatch);
+  const curatedLeasingEntityName = regLeasingMatch?.entry ?? null;
   const netnameBreakdown =
     registry?.status === 'ok'
       ? extractRdapKeywordBreakdown(registry.name, [])
@@ -1081,11 +1265,35 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
               (offlineCloud.matched && !isOfflineVpn ? offlineCloud.provider : null),
           );
 
-  const vpnProvider =
-    online?.vpnService ??
-    (isOfflineVpn ? offlineCloud.provider : null) ??
-    (isRelay ? 'Apple iCloud Private Relay' : null) ??
-    (knownAsn?.kind === 'vpn' ? knownAsn.provider : null);
+  const primaryExternalVpnVote = validExternalVpnVotes[0] ?? null;
+  let vpnLabelKind: VpnLabelKind | null = null;
+  let vpnProviderSource: string | null = null;
+  let vpnProvider: string | null = null;
+
+  if (isOfflineVpn) {
+    vpnLabelKind = 'verified_exit';
+    vpnProviderSource = 'own_list';
+    vpnProvider = offlineCloud.provider ?? online?.vpnService ?? null;
+  } else if (isOwnVpnEntry) {
+    vpnLabelKind = 'server_entry';
+    vpnProviderSource = 'own_library';
+    vpnProvider = ownVpnEntry?.provider ?? online?.vpnService ?? null;
+  } else if (isVpn) {
+    vpnLabelKind =
+      primaryExternalVpnVote?.vpnRole ?? online?.vpnRole ?? 'external_labeled';
+    vpnProvider =
+      primaryExternalVpnVote?.vpnService?.trim() ||
+      online?.vpnService?.trim() ||
+      null;
+    vpnProviderSource =
+      online?.vpnServiceSource?.trim() ||
+      primaryExternalVpnVote?.id ||
+      (online?.source || 'external');
+  } else if (isRelay) {
+    vpnProvider = 'Apple iCloud Private Relay';
+  } else if (knownAsn?.kind === 'vpn') {
+    vpnProvider = knownAsn.provider;
+  }
 
   let ipType: IpType = 'unknown';
   let ipTypeReasonCode: IpTypeReasonCode = 'unknown';
@@ -1233,6 +1441,36 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipTypeSource = 'ASN 机构特征（未确认家庭接入）';
   }
 
+  // 记录进入 D3 判型微调前的原始类型，确保“首月不额外扣分”在所有路径上严格成立
+  const ipTypeBeforeD3 = ipType;
+
+  // 自有库人工确认 ISP 代理段（仅在明确入库时触发）
+  if (
+    offline.ownLibrary?.curatedIspProxyAsn?.matched &&
+    (ipType === 'residential' || ipType === 'isp_unverified')
+  ) {
+    ipType = 'isp_unverified';
+    ipTypeReasonCode = 'curated_isp_proxy_asn';
+    ipTypeSource = `自有库人工确认 ISP 代理段 (${offline.ownLibrary.curatedIspProxyAsn.source})`;
+  }
+
+  // D3 ②：RDAP 直属登记主体命中已核验 IP 租赁名单 -> 运营商网络 · 疑似转租（首月不额外扣分）
+  if (
+    inCuratedLeasingEntity &&
+    (ipType === 'residential' || ipType === 'isp_unverified')
+  ) {
+    ipType = 'isp_unverified';
+    ipTypeReasonCode = 'curated_leasing_entity';
+    ipTypeSource = `RDAP 直属登记主体命中已核验租赁名单（${curatedLeasingEntityName ?? 'IP 租赁商'}）`;
+  }
+
+  // D3 ①：本应判为住宅家宽但命中 Spamhaus ASN-DROP -> 降为运营商网络 · 未确认家宽（不改判机房或代理）
+  if (ipType === 'residential' && offline.asn.inAsnDrop) {
+    ipType = 'isp_unverified';
+    ipTypeReasonCode = 'asn_drop_unverified';
+    ipTypeSource = '所属 ASN 在 Spamhaus 高风险名单上（降为未确认家宽）';
+  }
+
   const ipTypeLabel = resolveIpTypeLabel(ipType, ipTypeReasonCode);
   const isBackboneTransit = ipTypeReasonCode === 'backbone_transit';
   const isDatacenter = ipType === 'datacenter';
@@ -1378,6 +1616,12 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     abuserLevel: effectiveAbuserLevel,
     cloudProvider,
     vpnProvider,
+    vpnProviderSource,
+    vpnLabelKind,
+    avastel1d,
+    proxyHint,
+    inCuratedLeasingEntity,
+    curatedLeasingEntityName,
   };
 
   // -------------------------------------------------------------------------
@@ -1549,11 +1793,16 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       breakdown,
     };
   } else {
-    // 6.1 Tor 出口（离线 Tor 名单与 dan.me.uk 实时列表去重，不重复扣分）
+    // 6.1 Tor 出口（离线 Tor 名单、dan.me.uk 实时列表与外部合规源去重，不重复扣分）
     if (isTor) {
       const torSources: string[] = [];
       if (offline.risk.isTorExit) torSources.push('SecOps Tor Exit List (MIT)');
       if (hasOnlineTorDnsbl) torSources.push('dan.me.uk Tor Exit (实时 DNSBL)');
+      for (const tv of externalTorVotes) {
+        if (tv.label && !torSources.includes(tv.label)) {
+          torSources.push(tv.label);
+        }
+      }
       if (torSources.length === 0 && online?.isTor) {
         torSources.push(online.source || '风控情报源');
       }
@@ -1826,15 +2075,32 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     }
 
     if (isVpn) {
+      const vpnLabel = formatVpnLabelByKind(
+        vpnLabelKind,
+        vpnProvider,
+        vpnProviderSource,
+      );
+      const vpnReason =
+        vpnLabelKind === 'external_labeled'
+          ? '外部情报源将该 IP 标注为商业 VPN 节点，按站方规则计入共享匿名网络扣分与封顶（厂商名来自外部来源标注）。'
+          : vpnLabelKind === 'server_entry'
+            ? '该 IP 由 VPN 厂商公开服务器主机名解析收录，属于 VPN 服务器入口地址。'
+            : '该 IP 属于已验证的商业 VPN 共享出口节点，大量用户共用且极易被风控系统标记。';
+      const vpnSource =
+        vpnLabelKind === 'verified_exit'
+          ? 'Joe12387 VPN Lists (CC0)'
+          : vpnLabelKind === 'server_entry'
+            ? '本站自有库（VPN 主机名解析）'
+            : vpnProviderSource === 'proxycheck'
+              ? 'proxycheck'
+              : online?.source || '外部风控源';
       addItem({
         id: 'vpn_confirmed',
-        label: vpnProvider ? `确认商业 VPN 出口（${vpnProvider}）` : '确认商业 VPN 出口',
-        reason: '该 IP 属于已知商业 VPN 共享出口节点，大量用户共用且极易被风控系统标记。',
+        label: vpnLabel,
+        reason: vpnReason,
         delta: C.vpnConfirmed.delta,
         cap: C.vpnConfirmed.cap,
-        source: isOfflineVpn
-          ? 'Joe12387 VPN Lists (CC0)'
-          : online?.source || '在线风控源',
+        source: vpnSource,
         severity: 'high',
         category: 'anonymizer',
       });
@@ -1959,16 +2225,44 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         category: 'type',
       });
     } else if (ipType === 'isp_unverified') {
-      addItem({
-        id: 'isp_unverified',
-        label: '运营商网络 · 未确认家宽',
-        reason:
-          '所属 ASN 登记为运营商（ISP），但暂缺家庭宽带接入段（access_provider）、白名单或有效反向解析归属证据，仅作轻微区分扣分。',
-        delta: C.ispUnverified.delta,
-        source: ipTypeSource,
-        severity: 'info',
-        category: 'type',
-      });
+      if (ipTypeReasonCode === 'curated_leasing_entity') {
+        // D3 ②：首月不额外扣分——若原本已是未确认家宽保留原有 -4，原本是家宽则计 0 分信息项
+        const wasAlreadyUnverified = ipTypeBeforeD3 === 'isp_unverified';
+        addItem({
+          id: 'isp_unverified',
+          label: '运营商网络 · 疑似转租',
+          reason: wasAlreadyUnverified
+            ? `RDAP 直属登记主体（${curatedLeasingEntityName ?? 'IP 租赁商'}）命中已核验租赁名单，显示为疑似转租；首月不额外扣分，仅保留未确认家宽基础区分。`
+            : `RDAP 直属登记主体（${curatedLeasingEntityName ?? 'IP 租赁商'}）命中已核验租赁名单，显示为疑似转租；首月仅提示展示，不额外扣分。`,
+          delta: wasAlreadyUnverified ? C.ispUnverified.delta : 0,
+          source: ipTypeSource,
+          severity: 'info',
+          category: 'type',
+        });
+      } else if (ipTypeReasonCode === 'asn_drop_unverified') {
+        // D3 ①：ASN-DROP 自身已扣 -25 并封顶 <=40，此处降为未确认家宽不再重复加扣类型分
+        addItem({
+          id: 'isp_unverified',
+          label: '运营商网络 · 未确认家宽',
+          reason:
+            '所属 ASN 在 Spamhaus 高风险名单上，不单独确认家宽属性，已降为运营商网络 · 未确认家宽（不改判成机房或代理）。',
+          delta: 0,
+          source: ipTypeSource,
+          severity: 'info',
+          category: 'type',
+        });
+      } else {
+        addItem({
+          id: 'isp_unverified',
+          label: ipTypeLabel,
+          reason:
+            '所属 ASN 登记为运营商（ISP），但暂缺家庭宽带接入段（access_provider）、白名单或有效反向解析归属证据，仅作轻微区分扣分。',
+          delta: C.ispUnverified.delta,
+          source: ipTypeSource,
+          severity: 'info',
+          category: 'type',
+        });
+      }
     } else if (ipType === 'business' || ipType === 'education' || ipType === 'government') {
       addItem({
         id: 'org_network',
@@ -2220,6 +2514,15 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     case 'isp_unverified':
       evidenceTypeDesc = '运营商未确认家庭接入';
       break;
+    case 'asn_drop_unverified':
+      evidenceTypeDesc = '所属 ASN 在 Spamhaus 高风险名单上（降为未确认家宽）';
+      break;
+    case 'curated_leasing_entity':
+      evidenceTypeDesc = `直属登记主体命中已核验租赁名单（${curatedLeasingEntityName ?? 'IP 租赁商'}）`;
+      break;
+    case 'curated_isp_proxy_asn':
+      evidenceTypeDesc = '人工确认 ISP 代理段';
+      break;
     case 'ipverse_category':
       evidenceTypeDesc =
         ipType === 'datacenter'
@@ -2255,7 +2558,348 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         : ptrInfo.status === 'error'
           ? '反向解析查询超时/失败'
           : '未查反向解析';
-  const ipTypeEvidence = `${evidenceNetworkLabel} · ${evidenceTypeDesc} · ${evidencePtrDesc}`;
+  const asnDropEvidenceSuffix =
+    offline.asn.inAsnDrop && !evidenceTypeDesc.includes('Spamhaus 高风险名单')
+      ? ' · 所属 ASN 在 Spamhaus 高风险名单上'
+      : '';
+  const ipTypeEvidence = `${evidenceNetworkLabel} · ${evidenceTypeDesc}${asnDropEvidenceSuffix} · ${evidencePtrDesc}`;
+
+  // -------------------------------------------------------------------------
+  // 7B. 匿名网络按来源分行统一模型（Plan B 1.1：本站名单 + 外部来源，不含暂缓的“本站观测”）
+  // -------------------------------------------------------------------------
+  const anonymousRows: AnonymousNetworkSourceRow[] = [];
+
+  // 行 1：本站名单（现有离线名单 + 自有库 VPN 入口 / 公开代理）
+  if (parsed.isPrivate || isBogon) {
+    anonymousRows.push({
+      group: 'own_list',
+      groupLabel: '本站名单',
+      sourceId: 'own_list',
+      sourceLabel: '离线与自有名单',
+      state: 'skipped',
+      summary: '内网或保留地址，按策略跳过',
+      scored: false,
+    });
+  } else if (!offline.datasetsLoaded) {
+    anonymousRows.push({
+      group: 'own_list',
+      groupLabel: '本站名单',
+      sourceId: 'own_list',
+      sourceLabel: '离线与自有名单',
+      state: 'unavailable',
+      summary: '本站离线名单未加载',
+      scored: false,
+    });
+  } else {
+    const ownHits: string[] = [];
+    let ownScored = false;
+    if (offline.risk.isTorExit || hasOnlineTorDnsbl) {
+      ownHits.push('Tor 出口');
+      ownScored = true;
+    }
+    if (isWarp) {
+      ownHits.push('Cloudflare WARP 共享隧道');
+      ownScored = true;
+    }
+    if (isOfflineVpn) {
+      ownHits.push(
+        formatVpnLabelByKind('verified_exit', offlineCloud.provider, 'own_list'),
+      );
+      ownScored = true;
+    }
+    if (isOwnVpnEntry && !isOfflineVpn) {
+      ownHits.push(
+        formatVpnLabelByKind('server_entry', ownVpnEntry?.provider ?? null, 'own_library'),
+      );
+      ownScored = true;
+    }
+    if (offline.risk.isBotProxy) {
+      ownHits.push('高频代理 Bot 网段（avastel 5 天名单）');
+      ownScored = true;
+    }
+    if (isCommercialProxyAsn) {
+      ownHits.push(`商业代理网络（${knownAsn?.provider ?? asnOrg ?? `AS${asnNum}`}）`);
+      ownScored = true;
+    }
+    if (offline.ownLibrary?.openProxy?.matched) {
+      ownHits.push(
+        `公开代理（自有库已验证，最后观测 ${formatObservedShort(offline.ownLibrary.openProxy.observedAt)}）`,
+      );
+    }
+    if (isRelay) {
+      ownHits.push('Apple iCloud 私密转发');
+      ownScored = true;
+    }
+    if (isVpnBackboneAsn && !isOfflineVpn && !isOwnVpnEntry) {
+      ownHits.push(`高频 VPN 承载网（${knownAsn?.provider ?? asnOrg ?? `AS${asnNum}`}）`);
+      ownScored = true;
+    }
+
+    if (ownHits.length > 0) {
+      anonymousRows.push({
+        group: 'own_list',
+        groupLabel: '本站名单',
+        sourceId: 'own_list',
+        sourceLabel: '离线与自有名单',
+        state: 'hit',
+        summary: ownHits.join(' / '),
+        observedAt: offline.builtAt,
+        scored: ownScored,
+      });
+    } else {
+      anonymousRows.push({
+        group: 'own_list',
+        groupLabel: '本站名单',
+        sourceId: 'own_list',
+        sourceLabel: '离线与自有名单',
+        state: 'clean',
+        summary: '未命中',
+        detail: 'Tor / 商业 VPN / 公开代理 / 中继离线名单均未命中',
+        observedAt: offline.builtAt,
+        scored: false,
+      });
+    }
+  }
+
+  // 行 2..N：外部来源（proxycheck / ipquery 等实时多源投票 + avastel 1 天名单）
+  const representedProxyHintSources = new Set<string>();
+  for (const src of externalSources) {
+    if (src.status === 'skipped') {
+      anonymousRows.push({
+        group: 'external',
+        groupLabel: '外部来源',
+        sourceId: src.id,
+        sourceLabel: src.label,
+        state: 'skipped',
+        summary: formatSkipReasonSummary(src.skipReason, src.detail),
+        detail: src.detail ?? null,
+        observedAt: src.observedAt,
+        scored: false,
+      });
+      continue;
+    }
+
+    if (src.status === 'unavailable') {
+      anonymousRows.push({
+        group: 'external',
+        groupLabel: '外部来源',
+        sourceId: src.id,
+        sourceLabel: src.label,
+        state: 'unavailable',
+        summary: formatUnavailableReasonSummary(src.unavailableReason),
+        detail: src.detail ?? null,
+        observedAt: src.observedAt,
+        unavailableReason: src.unavailableReason,
+        scored: false,
+      });
+      continue;
+    }
+
+    const cacheNote = src.cached
+      ? `使用了缓存（${formatObservedShort(src.cachedAt ?? src.observedAt)}）`
+      : null;
+
+    if (src.status === 'hit' && src.flags.includes('tor')) {
+      anonymousRows.push({
+        group: 'external',
+        groupLabel: '外部来源',
+        sourceId: src.id,
+        sourceLabel: src.label,
+        state: 'hit',
+        summary: `${src.label} 标为 Tor 出口`,
+        detail: [src.detail, cacheNote].filter(Boolean).join(' · ') || null,
+        observedAt: src.observedAt,
+        cachedAt: src.cached ? (src.cachedAt ?? src.observedAt) : null,
+        scored: !isAnycastInfra,
+      });
+      continue;
+    }
+
+    const isValidVpnForRow =
+      src.status === 'hit' &&
+      src.flags.includes('vpn') &&
+      (!isProxycheckVote(src) || Boolean(src.vpnService?.trim() || online?.vpnService?.trim()));
+
+    if (isValidVpnForRow) {
+      const vendor = src.vpnService?.trim() || online?.vpnService?.trim() || null;
+      anonymousRows.push({
+        group: 'external',
+        groupLabel: '外部来源',
+        sourceId: src.id,
+        sourceLabel: src.label,
+        state: 'hit',
+        summary: vendor ? `${src.label} 标为 VPN（${vendor}）` : `${src.label} 标为 VPN`,
+        detail: [src.detail, cacheNote].filter(Boolean).join(' · ') || null,
+        observedAt: src.observedAt,
+        cachedAt: src.cached ? (src.cachedAt ?? src.observedAt) : null,
+        scored: !isAnycastInfra && !isRelay && !isWarp,
+      });
+      continue;
+    }
+
+    if (src.proxyHintType && src.proxyHintType.trim()) {
+      representedProxyHintSources.add(src.id.toLowerCase());
+      representedProxyHintSources.add(src.label.toLowerCase());
+      const obsLabel = formatObservedShort(src.observedAt);
+      const dynamicNote = isAccessNetwork
+        ? `最后观测 ${obsLabel}；住宅代理的出口可能同时有正常家庭用户（首月不计分）`
+        : `最后观测 ${obsLabel}（首月仅提示，不计分）`;
+      anonymousRows.push({
+        group: 'external',
+        groupLabel: '外部来源',
+        sourceId: src.id,
+        sourceLabel: src.label,
+        state: 'hit',
+        summary: `${src.label} 标为代理（${src.proxyHintType.trim()}，仅提示）`,
+        detail: [dynamicNote, cacheNote].filter(Boolean).join(' · '),
+        observedAt: src.observedAt,
+        cachedAt: src.cached ? (src.cachedAt ?? src.observedAt) : null,
+        isDynamicHint: isAccessNetwork,
+        scored: false,
+      });
+      continue;
+    }
+
+    if (
+      src.status === 'hit' &&
+      src.flags.includes('proxy') &&
+      !isProxycheckVote(src)
+    ) {
+      anonymousRows.push({
+        group: 'external',
+        groupLabel: '外部来源',
+        sourceId: src.id,
+        sourceLabel: src.label,
+        state: 'hit',
+        summary: `${src.label} 标为代理`,
+        detail: [src.detail, cacheNote].filter(Boolean).join(' · ') || null,
+        observedAt: src.observedAt,
+        cachedAt: src.cached ? (src.cachedAt ?? src.observedAt) : null,
+        scored: !isAnycastInfra && !isRelay && !isWarp,
+      });
+      continue;
+    }
+
+    // 查完未命中 / 使用缓存未命中（含无厂商名 VPN/66 泛标、WireGuard/OpenVPN/未知 type）
+    const neutralDetail =
+      src.detail?.trim() ||
+      (src.rawType?.trim()
+        ? `${src.label}：原始类型 ${src.rawType.trim()}（不参与判型与计分）`
+        : null);
+    anonymousRows.push({
+      group: 'external',
+      groupLabel: '外部来源',
+      sourceId: src.id,
+      sourceLabel: src.label,
+      state: src.cached ? 'cached' : 'clean',
+      summary: src.cached
+        ? `用了缓存（${formatObservedShort(src.cachedAt ?? src.observedAt)}）· 未命中`
+        : '查完未命中',
+      detail: neutralDetail,
+      observedAt: src.observedAt,
+      cachedAt: src.cached ? (src.cachedAt ?? src.observedAt) : null,
+      scored: false,
+    });
+  }
+
+  if (
+    proxyHint &&
+    !representedProxyHintSources.has(proxyHint.source.toLowerCase())
+  ) {
+    const obsLabel = formatObservedShort(proxyHint.observedAt);
+    anonymousRows.push({
+      group: 'external',
+      groupLabel: '外部来源',
+      sourceId: proxyHint.source,
+      sourceLabel: proxyHint.source,
+      state: 'hit',
+      summary: `${proxyHint.source} 标为代理（${proxyHint.type}，仅提示）`,
+      detail: isAccessNetwork
+        ? `最后观测 ${obsLabel}；住宅代理的出口可能同时有正常家庭用户（首月不计分）`
+        : `最后观测 ${obsLabel}（首月仅提示，不计分）`,
+      observedAt: proxyHint.observedAt,
+      isDynamicHint: isAccessNetwork,
+      scored: false,
+    });
+  }
+
+  if (avastel1d?.matched) {
+    anonymousRows.push({
+      group: 'external',
+      groupLabel: '外部来源',
+      sourceId: 'avastel_1d',
+      sourceLabel: 'avastel 1 天代理名单',
+      state: 'hit',
+      summary: `公开代理名单：近期出现过（avastel，最后观测 ${avastel1d.lastObserved}）`,
+      detail: '住宅代理的出口可能同时有正常家庭用户；仅作提示，不计入纯净度与 AI 评分。',
+      observedAt: avastel1d.lastObserved,
+      isDynamicHint: true,
+      scored: false,
+    });
+  }
+
+  if (degraded && externalSources.length === 0 && !parsed.isPrivate && !isBogon) {
+    anonymousRows.push({
+      group: 'external',
+      groupLabel: '外部来源',
+      sourceId: 'external_online',
+      sourceLabel: '外部在线情报源',
+      state: 'unavailable',
+      summary: '本次不可用（离线模式或查询超时）',
+      scored: false,
+    });
+  }
+
+  const hasScoredAnonHit = anonymousRows.some((r) => r.state === 'hit' && r.scored);
+  const hasHintOnlyAnon = anonymousRows.some((r) => r.state === 'hit' && !r.scored);
+  const hasUnavailableAnon = anonymousRows.some((r) => r.state === 'unavailable');
+  const applicableAnonRows = anonymousRows.filter((r) => r.state !== 'skipped');
+  const allApplicableCheckedClean =
+    applicableAnonRows.length > 0 &&
+    !hasScoredAnonHit &&
+    !hasHintOnlyAnon &&
+    !hasUnavailableAnon &&
+    applicableAnonRows.every((r) => r.state === 'clean' || r.state === 'cached');
+
+  let anonOverallState: AnonymousNetworkSummary['overallState'];
+  let anonHeadline: string;
+  if (hasScoredAnonHit) {
+    anonOverallState = 'hit';
+    const hitSummaries = Array.from(
+      new Set(
+        anonymousRows
+          .filter((r) => r.state === 'hit' && r.scored)
+          .map((r) => r.summary),
+      ),
+    );
+    anonHeadline = hitSummaries.join(' / ');
+  } else if (hasHintOnlyAnon) {
+    anonOverallState = 'hint_only';
+    const hintSummaries = Array.from(
+      new Set(
+        anonymousRows
+          .filter((r) => r.state === 'hit' && !r.scored)
+          .map((r) => r.summary),
+      ),
+    );
+    anonHeadline = hintSummaries.join(' / ');
+  } else if (hasUnavailableAnon || !allApplicableCheckedClean) {
+    anonOverallState = 'partial_unavailable';
+    anonHeadline =
+      parsed.isPrivate || isBogon
+        ? '内网或保留地址，未适用查询'
+        : '部分来源本次未查询';
+  } else {
+    anonOverallState = 'clean';
+    anonHeadline = '未发现 Tor / VPN / 代理';
+  }
+
+  const anonymousNetwork: AnonymousNetworkSummary = {
+    overallState: anonOverallState,
+    headline: anonHeadline,
+    rows: anonymousRows,
+    allApplicableCheckedClean,
+  };
 
   const signals: SignalItem[] = [
     {
@@ -2295,7 +2939,11 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
               : ipType === 'residential'
                 ? '归属于常规宽带运营商（ISP）并具备接入证据，属于自然用户出口类型。'
                 : ipType === 'isp_unverified'
-                  ? '所属 ASN 登记为运营商（ISP），但暂缺家庭接入段、白名单或有效反向解析归属证据。'
+                  ? ipTypeReasonCode === 'asn_drop_unverified'
+                    ? '所属 ASN 在 Spamhaus 高风险名单上，不单独确认家宽属性，已降为运营商网络 · 未确认家宽（不改判成机房或代理）。'
+                    : ipTypeReasonCode === 'curated_leasing_entity'
+                      ? `RDAP 直属登记主体（${curatedLeasingEntityName ?? 'IP 租赁商'}）命中已核验租赁名单，显示为运营商网络 · 疑似转租（首月不额外扣分）。`
+                      : '所属 ASN 登记为运营商（ISP），但暂缺家庭接入段、白名单或有效反向解析归属证据。'
                   : ipType === 'mobile'
                     ? '归属于移动蜂窝运营商，常见为 CGNAT 多人共享出口。'
                     : ipType === 'datacenter'
@@ -2391,17 +3039,17 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         ? 'critical'
         : isVpn || isProxy || isWarp
           ? 'risk'
-          : isVpnBackboneAsn || isRelay
+          : isVpnBackboneAsn || isRelay || anonymousNetwork.overallState === 'hint_only'
             ? 'notice'
-            : 'clean',
+            : anonymousNetwork.overallState === 'partial_unavailable'
+              ? 'unknown'
+              : 'clean',
       value: isTor
         ? 'Tor 出口节点'
         : isWarp
           ? 'Cloudflare WARP 共享隧道'
           : isVpn
-            ? vpnProvider
-              ? `商业 VPN（${vpnProvider}）`
-              : '商业 VPN'
+            ? formatVpnLabelByKind(vpnLabelKind, vpnProvider, vpnProviderSource)
             : isResidentialProxy
               ? '商业住宅代理池信号'
               : isProxy
@@ -2410,35 +3058,49 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
                   ? 'Apple iCloud 私密转发'
                   : isVpnBackboneAsn
                     ? `高频 VPN 承载网（${knownAsn?.provider ?? ''}）`
-                    : '未发现匿名出口标记',
+                    : anonymousNetwork.headline,
       reason: isTor
-        ? '命中 Tor 出口节点库，属于最高级别风控拦截特征。'
+        ? '命中 Tor 出口节点库或外部合规情报源确认，属于最高级别风控拦截特征。'
         : isWarp
           ? '命中 Cloudflare WARP 共享隧道出口段，高复用匿名隧道特征明显。'
           : isResidentialProxy
             ? '属于真实宽带接入段但命中代理池信号，存在多人共享代理复用风险。'
             : isVpn || isProxy
-              ? '命中公开商业 VPN 出口库或代理情报，属于高共享匿名出口。'
+              ? vpnLabelKind === 'external_labeled'
+                ? '外部情报源将该 IP 标注为商业 VPN，按站方规则计入匿名网络扣分与封顶。'
+                : vpnLabelKind === 'server_entry'
+                  ? '命中本站自有库 VPN 服务器主机名解析入口记录。'
+                  : '命中已验证的商业 VPN 出口库或代理情报，属于高共享匿名出口。'
               : isRelay
                 ? '命中 Apple Private Relay 官方出口段（合规隐私中继）。'
-                : '离线 Tor / VPN / 中继库均未标记为匿名代理出口。',
+                : anonymousNetwork.overallState === 'hint_only'
+                  ? '外部来源存在代理提示或近期公开代理名单记录（首月仅提示不计分；住宅代理出口可能同时存在正常家庭用户）。'
+                  : anonymousNetwork.overallState === 'partial_unavailable'
+                    ? '部分启用且适用的匿名网络情报源本次未查询成功，按透明口径不下“未发现”结论。'
+                    : '本次所有已启用且适用的匿名网络来源均查完未命中。',
       source: isTor
-        ? offline.risk.isTorExit && hasOnlineTorDnsbl
-          ? 'SecOps Tor Exit List + dan.me.uk Tor Exit'
-          : hasOnlineTorDnsbl
-            ? 'dan.me.uk Tor Exit (实时 DNSBL)'
-            : 'SecOps Tor Exit List'
+        ? [
+            offline.risk.isTorExit ? 'SecOps Tor Exit List' : null,
+            hasOnlineTorDnsbl ? 'dan.me.uk Tor Exit (实时 DNSBL)' : null,
+            ...externalTorVotes.map((v) => v.label),
+          ]
+            .filter((x, i, arr): x is string => Boolean(x) && arr.indexOf(x) === i)
+            .join(' + ') || 'Tor 情报源'
         : isOfflineVpn
           ? 'Joe12387 VPN Lists (CC0)'
-          : isRelay
-            ? 'Apple Private Relay CSV'
-            : '离线匿名网络库',
+          : isOwnVpnEntry
+            ? '本站自有库（VPN 主机名解析）'
+            : isVpn && vpnProviderSource
+              ? vpnProviderSource
+              : isRelay
+                ? 'Apple Private Relay CSV'
+                : '本站名单 + 外部来源',
       category: 'anonymizer',
       severity: isTor
         ? 'critical'
         : isVpn || isProxy
           ? 'high'
-          : isVpnBackboneAsn || isRelay
+          : isVpnBackboneAsn || isRelay || anonymousNetwork.overallState === 'hint_only'
             ? 'low'
             : 'info',
     },
@@ -2531,6 +3193,12 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     onlineSource: online?.source ?? null,
     degraded,
     degradeReason,
+    ...(online?.upstreamObservedAt !== undefined
+      ? { upstreamObservedAt: online.upstreamObservedAt }
+      : {}),
+    ...(online?.cacheExpiresAt !== undefined
+      ? { cacheExpiresAt: online.cacheExpiresAt }
+      : {}),
   };
 
   const offlineNeighborPtr = (
@@ -2579,6 +3247,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ...(online?.externalConsensus ? { externalConsensus: online.externalConsensus } : {}),
     ...(online?.asnTraffic ? { asnTraffic: online.asnTraffic } : {}),
     ...(online?.exposedServices ? { exposedServices: online.exposedServices } : {}),
+    anonymousNetwork,
     signals,
     latencyMs,
   };

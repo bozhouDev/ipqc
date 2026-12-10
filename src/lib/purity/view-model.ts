@@ -156,6 +156,23 @@ function orgHint(report: IpReport): string {
 
 /** 网络类型事实 */
 function networkFact(report: IpReport): PurityFact {
+  if (report.ipTypeReasonCode === 'curated_leasing_entity') {
+    const entity = shortOrg(report.flags.curatedLeasingEntityName || orgHint(report));
+    return {
+      key: 'network',
+      label: '网络类型',
+      value: entity ? `运营商网络 · 疑似转租（${entity}）` : '运营商网络 · 疑似转租',
+      tone: 'warn',
+    };
+  }
+  if (report.ipTypeReasonCode === 'asn_drop_unverified') {
+    return {
+      key: 'network',
+      label: '网络类型',
+      value: '运营商网络 · 未确认家宽',
+      tone: 'warn',
+    };
+  }
   const noun = typeNoun(report) || '未知类型';
   const isVps = Boolean(hasItem(report, ['high_turnover_vps']));
   const isSublease = Boolean(hasItem(report, ['subleased_hosting'])) || report.flags.isSubleased;
@@ -212,16 +229,51 @@ function geoFact(report: IpReport): PurityFact {
   return { key: 'geo', label: '多库定位', value: `${count} 库一致`, tone: 'ok' };
 }
 
-/** 代理 / VPN / Tor 标记事实：外部情报源少于 2 个时不标绿 */
+/** 代理 / VPN / Tor 标记事实：优先复用 report.anonymousNetwork 统一口径，外部源少于 2 个时不标绿 */
 function anonymizerFact(report: IpReport): PurityFact {
   const f = report.flags;
   const n = report.externalConsensus?.succeededSources ?? 0;
   const label = '代理 / VPN / Tor 标记';
   const cover = n > 0 ? `${n} 源 · ` : '';
+
+  if (report.anonymousNetwork) {
+    const anon = report.anonymousNetwork;
+    if (anon.overallState === 'hit') {
+      if (f.isTor) return { key: 'anonymizer', label, value: `${cover}Tor 出口`, tone: 'bad' };
+      if (f.isProxy || f.isBotProxy) {
+        return { key: 'anonymizer', label, value: `${cover}${anon.headline}`, tone: 'bad' };
+      }
+      if (f.isVpn || f.isWarp) {
+        return { key: 'anonymizer', label, value: anon.headline, tone: 'warn' };
+      }
+      return { key: 'anonymizer', label, value: anon.headline, tone: 'warn' };
+    }
+    if (anon.overallState === 'hint_only') {
+      return { key: 'anonymizer', label, value: anon.headline, tone: 'warn' };
+    }
+    if (anon.overallState === 'partial_unavailable') {
+      return { key: 'anonymizer', label, value: anon.headline || '部分来源本次未查询', tone: 'neutral' };
+    }
+    // clean：所有启用且适用来源均查完未命中；仍遵守外部源 < 2 不标绿
+    if (n === 0) return { key: 'anonymizer', label, value: '未发现 Tor / VPN / 代理', tone: 'neutral' };
+    return {
+      key: 'anonymizer',
+      label,
+      value: `${n} 源 · 未发现 Tor / VPN / 代理`,
+      tone: n >= 2 ? 'ok' : 'neutral',
+    };
+  }
+
   if (f.isTor) return { key: 'anonymizer', label, value: `${cover}Tor 出口`, tone: 'bad' };
   if (f.isProxy || f.isBotProxy) return { key: 'anonymizer', label, value: `${cover}代理标记`, tone: 'bad' };
   if (f.isVpn || f.isWarp) return { key: 'anonymizer', label, value: `${cover}${f.isWarp ? 'WARP 隧道' : 'VPN 标记'}`, tone: 'warn' };
   if (f.isResidentialProxy) return { key: 'anonymizer', label, value: `${cover}住宅代理池信号`, tone: 'warn' };
+  if (
+    report.dataFreshness.degraded ||
+    report.externalConsensus?.sources.some((s) => s.status === 'unavailable')
+  ) {
+    return { key: 'anonymizer', label, value: '部分来源本次未查询', tone: 'neutral' };
+  }
   if (n === 0) return { key: 'anonymizer', label, value: '离线名单 · 未发现', tone: 'neutral' };
   return { key: 'anonymizer', label, value: `${n} 源 · 未发现`, tone: n >= 2 ? 'ok' : 'neutral' };
 }
@@ -431,15 +483,49 @@ function buildEnv(
     cells.push(waiting('webrtc', 'WebRTC'));
   } else if (!wr) {
     cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'neutral', text: '浏览器没有返回结果' });
-  } else if (split?.webrtc === 'cross_border') {
+  } else if (split?.webrtc === 'cross_border' || wr.status === 'critical') {
     const seen = (wr.globalStunIps.filter((a) => a !== mainIp).length > 0 ? wr.globalStunIps.filter((a) => a !== mainIp) : wr.leakedIps).map(ip).join('、');
-    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'bad', text: `国外 STUN 看到 ${seen}` });
-  } else if (split?.webrtc === 'expected_split') {
-    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'ok', text: `国外站看到 ${ip(mainIp)}；国内 STUN 走直连，符合分流` });
+    const familySuffix = wr.protocolFamilyMismatch ? '（协议族不同，未直接比对）' : '';
+    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'bad', text: `国外 STUN 看到 ${seen}${familySuffix}` });
+  } else if (wr.noticeReason === 'empty_http_exit_list') {
+    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'neutral', text: '本次尚无可比对的 HTTP 出口地址' });
+  } else if (wr.noticeReason === 'exit_in_cn_no_split_compare') {
+    cells.push({
+      key: 'webrtc',
+      label: 'WebRTC',
+      tone: 'neutral',
+      text: wr.protocolFamilyMismatch
+        ? '出口在中国大陆，不做国内外分流比对（协议族不同，未直接比对）'
+        : '出口在中国大陆，不做国内外分流比对',
+    });
+  } else if (wr.noticeReason === 'protocol_family_mismatch') {
+    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'warn', text: 'STUN 与 HTTP 出口协议族不同，未直接比对' });
+  } else if (wr.noticeReason === 'domestic_stun_no_global_response') {
+    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'warn', text: '国内 STUN 看到另一公网地址；国外节点无返回，无法对照' });
+  } else if (wr.noticeReason === 'domestic_stun_with_global_match' || split?.webrtc === 'expected_split') {
+    const mainHint = mainIp ? `本次测的国外节点看到 ${ip(mainIp)}` : '本次测的国外节点与出口一致';
+    const familySuffix = wr.protocolFamilyMismatch ? '（含协议族不同地址，未直接比对）' : '';
+    cells.push({
+      key: 'webrtc',
+      label: 'WebRTC',
+      tone: 'ok',
+      text: `${mainHint}；国内 STUN 走直连，符合分流${familySuffix}`,
+    });
   } else if (split?.webrtc === 'unproven') {
-    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'warn', text: '国内 STUN 看到另一个地址，国外 STUN 没有对照结果' });
+    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'warn', text: '国内 STUN 看到另一公网地址；国外节点无返回，无法对照' });
+  } else if (wr.status === 'unknown' && wr.unknownReason) {
+    const unknownTextMap: Record<NonNullable<typeof wr.unknownReason>, string> = {
+      webrtc_disabled: '浏览器已禁用或不支持 WebRTC，无法判定',
+      mdns_only: '仅检测到 mDNS 隐藏候选地址，无法判定',
+      private_only: '仅检测到内网候选地址，无法判定',
+      all_timeout: 'STUN 探测全部超时，无法判定',
+      error: 'WebRTC 探测异常，无法判定',
+    };
+    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'neutral', text: unknownTextMap[wr.unknownReason] });
   } else if (wr.hasMdnsOnly) {
     cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'ok', text: '只暴露 mDNS 主机名，未暴露公网地址' });
+  } else if (wr.protocolFamilyMismatch) {
+    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'warn', text: '协议族不同，未直接比对' });
   } else {
     cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'ok', text: '没有暴露额外公网地址' });
   }

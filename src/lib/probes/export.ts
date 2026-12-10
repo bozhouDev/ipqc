@@ -91,6 +91,7 @@ export interface StructuredExportSummary {
   asn: string;
   location: string;
   neighborSummary: string;
+  anonymousNetworkSummary?: string;
   subleaseSummary?: string;
   asnTrafficSummary?: string;
   externalConsensusSummary?: string;
@@ -214,8 +215,46 @@ function formatAsn(state: FullScanState): string {
   return parts.join(' ');
 }
 
+function formatVpnRiskLabel(flags: ExtendedIpReport['flags']): string {
+  const provider = flags.vpnProvider?.trim() || null;
+  if (flags.vpnLabelKind === 'external_labeled') {
+    const src = flags.vpnProviderSource?.trim() || '外部来源';
+    return provider ? `外部来源标注的 VPN（${src}：${provider}）` : `外部来源标注的 VPN（${src}）`;
+  }
+  if (flags.vpnLabelKind === 'server_entry') {
+    return provider ? `VPN 服务器入口（${provider}）` : 'VPN 服务器入口';
+  }
+  if (flags.vpnLabelKind === 'verified_exit') {
+    return provider ? `已验证的 VPN 出口（${provider}）` : '已验证的 VPN 出口';
+  }
+  return provider ? `商业 VPN (${provider})` : 'VPN';
+}
+
+function formatAnonymousNetworkLine(
+  report: ExtendedIpReport | null | undefined,
+): string | null {
+  const anon = report?.anonymousNetwork;
+  if (!anon) return null;
+  if (anon.overallState === 'clean') {
+    return anon.headline;
+  }
+  if (anon.overallState === 'partial_unavailable') {
+    const unavailableParts = anon.rows
+      .filter((r) => r.state === 'unavailable')
+      .map((r) => `${r.sourceLabel}：${r.summary}`);
+    return unavailableParts.length > 0
+      ? `${anon.headline}（${unavailableParts.join('；')}）`
+      : anon.headline;
+  }
+  const hasDynamic = anon.rows.some((r) => r.state === 'hit' && r.isDynamicHint);
+  return hasDynamic
+    ? `${anon.headline}（住宅代理的出口可能同时有正常家庭用户）`
+    : anon.headline;
+}
+
 function formatRiskSummary(state: FullScanState): string {
-  const flags = (state.ipReport as ExtendedIpReport | null | undefined)?.flags;
+  const report = state.ipReport as ExtendedIpReport | null | undefined;
+  const flags = report?.flags;
   if (!flags) return '暂无数据';
   const hits: string[] = [];
   if (flags.isTor) hits.push('Tor 出口');
@@ -230,14 +269,27 @@ function formatRiskSummary(state: FullScanState): string {
   if (flags.isWarp) hits.push('Cloudflare WARP 出口');
   if (flags.isResidentialProxy) hits.push('商业住宅代理信号');
   if (flags.isSubleased) hits.push('子段外租托管');
-  if (flags.isVpn) hits.push(flags.vpnProvider ? `商业 VPN (${flags.vpnProvider})` : 'VPN');
+  if (flags.isVpn) hits.push(formatVpnRiskLabel(flags));
   if (flags.isProxy && !flags.isWarp && !flags.isResidentialProxy) hits.push('代理/中继');
   if (flags.isRelay) hits.push('Apple 私密转发');
+  if (flags.proxyHint) {
+    hits.push(`外部代理提示 (${flags.proxyHint.type}，不计分)`);
+  }
+  if (flags.avastel1d?.matched) {
+    hits.push(`avastel 近期代理观测 (${flags.avastel1d.lastObserved}，不计分)`);
+  }
   if (flags.isAbuser && hits.length === 0) hits.push('近期滥用记录');
   if (flags.isDatacenter) {
     hits.push(flags.cloudProvider ? `机房 (${flags.cloudProvider})` : '数据中心/机房');
   }
-  return hits.length > 0 ? hits.join(' / ') : '本次查询名单未见命中';
+  if (hits.length > 0) return hits.join(' / ');
+  if (
+    report?.anonymousNetwork?.overallState === 'partial_unavailable' ||
+    report?.dataFreshness.degraded
+  ) {
+    return '本次已查询名单未见命中（部分来源本次未查询）';
+  }
+  return '本次查询名单未见命中';
 }
 
 function formatSubleaseLine(report: ExtendedIpReport | null | undefined): string | null {
@@ -264,15 +316,33 @@ function formatAsnTrafficLine(report: ExtendedIpReport | null | undefined): stri
 
 function formatExternalConsensusLine(report: ExtendedIpReport | null | undefined): string | null {
   const ec = report?.externalConsensus;
-  if (!ec || ec.checkedSources <= 0) return null;
+  if (!ec || (ec.checkedSources <= 0 && (ec.skippedSources ?? 0) <= 0)) return null;
   const votes: string[] = [];
+  if ((ec.torVotes ?? 0) > 0) votes.push(`Tor ${ec.torVotes}`);
   if (ec.proxyVotes > 0) votes.push(`代理 ${ec.proxyVotes}`);
   if (ec.vpnVotes > 0) votes.push(`VPN ${ec.vpnVotes}`);
   if (ec.hostingVotes > 0) votes.push(`机房 ${ec.hostingVotes}`);
   if (ec.abuserVotes > 0) votes.push(`滥用 ${ec.abuserVotes}`);
-  return votes.length > 0
-    ? `${ec.succeededSources}/${ec.checkedSources} 源（${votes.join(' / ')}）`
-    : `${ec.succeededSources}/${ec.checkedSources} 源未见异常标记`;
+  if (
+    votes.length === 0 &&
+    ec.sources.some((s) => Boolean(s.proxyHintType))
+  ) {
+    votes.push('代理提示（不计分）');
+  }
+  const skipNote = (ec.skippedSources ?? 0) > 0 ? `，按策略跳过 ${ec.skippedSources} 源` : '';
+  const hasUnavailable =
+    ec.succeededSources < ec.checkedSources ||
+    ec.sources.some((s) => s.status === 'unavailable');
+  if (votes.length > 0) {
+    return `${ec.succeededSources}/${ec.checkedSources} 源（${votes.join(' / ')}）${skipNote}`;
+  }
+  if (hasUnavailable) {
+    return `${ec.succeededSources}/${ec.checkedSources} 源（部分来源本次未查询）${skipNote}`;
+  }
+  if (ec.checkedSources === 0 && (ec.skippedSources ?? 0) > 0) {
+    return `外部来源按策略跳过（${ec.skippedSources} 源）`;
+  }
+  return `${ec.succeededSources}/${ec.checkedSources} 源未见异常标记${skipNote}`;
 }
 
 function formatExposedServicesLine(report: ExtendedIpReport | null | undefined): string | null {
@@ -495,6 +565,7 @@ export function generateMarkdownCard(
   });
 
   const extReport = report as ExtendedIpReport | null;
+  const anonymousNetworkText = formatAnonymousNetworkLine(extReport);
   const subleaseText = formatSubleaseLine(extReport);
   const asnTrafficText = formatAsnTrafficLine(extReport);
   const consensusText = formatExternalConsensusLine(extReport);
@@ -532,6 +603,7 @@ export function generateMarkdownCard(
     ...(asnTrafficText ? [`| **ASN 流量结构** | ${sanitize(asnTrafficText)} |`] : []),
     `| **归属地** | ${sanitize(formatLocation(state))}${geoDiscrepancyNote} |`,
     `| **风险信号** | ${sanitize(formatRiskSummary(state))} |`,
+    ...(anonymousNetworkText ? [`| **匿名网络** | ${sanitize(anonymousNetworkText)} |`] : []),
     ...(consensusText ? [`| **多源情报交叉** | ${sanitize(consensusText)} |`] : []),
     ...(exposedServicesText ? [`| **对外服务端口** | ${sanitize(exposedServicesText)} |`] : []),
     `| **同网段邻居** | ${sanitize(report?.neighbor.summary ?? '暂无数据')} |`,
@@ -694,6 +766,7 @@ export function renderExportCardDataUrl(
     : 'IP 纯净度质检报告';
 
   const extReport = report as ExtendedIpReport | null;
+  const anonymousNetworkText = formatAnonymousNetworkLine(extReport);
   const subleaseText = formatSubleaseLine(extReport);
   const locationText = sanitize(formatLocation(state));
   const asnText = sanitize(formatAsn(state));
@@ -702,12 +775,16 @@ export function renderExportCardDataUrl(
     ? `判定依据：${sanitize(report.ipTypeEvidence)}`
     : null;
   const subleaseSummaryLine = subleaseText ? `子段核验：${sanitize(subleaseText)}` : null;
+  const anonSummaryLine = anonymousNetworkText
+    ? `匿名网络：${sanitize(anonymousNetworkText)}`
+    : null;
   const factorLines = focusedAi
     ? focusedAi.topRiskFactors.map((f) =>
         f.impact < 0 ? `${f.label} (${f.impact})` : f.label,
       )
     : [
         sanitize(formatRiskSummary(state)),
+        ...(anonSummaryLine ? [anonSummaryLine] : []),
         ...(subleaseSummaryLine ? [subleaseSummaryLine] : []),
         ...(evidenceLine ? [evidenceLine] : []),
         ptrSummaryLine,
@@ -821,6 +898,7 @@ export function generateStructuredSummary(
         };
 
   const extReport = report as ExtendedIpReport | null;
+  const anonymousNetworkText = formatAnonymousNetworkLine(extReport);
   const subleaseText = formatSubleaseLine(extReport);
   const asnTrafficText = formatAsnTrafficLine(extReport);
   const consensusText = formatExternalConsensusLine(extReport);
@@ -840,6 +918,7 @@ export function generateStructuredSummary(
     asn: sanitize(formatAsn(state)),
     location: sanitize(formatLocation(state)),
     neighborSummary: sanitize(report?.neighbor.summary ?? '暂无数据'),
+    ...(anonymousNetworkText ? { anonymousNetworkSummary: sanitize(anonymousNetworkText) } : {}),
     ...(subleaseText ? { subleaseSummary: sanitize(subleaseText) } : {}),
     ...(asnTrafficText ? { asnTrafficSummary: sanitize(asnTrafficText) } : {}),
     ...(consensusText ? { externalConsensusSummary: sanitize(consensusText) } : {}),

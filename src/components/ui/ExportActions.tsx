@@ -295,7 +295,10 @@ export function ExportActions({
       .slice(0, 2)
       .map((b) => (typeof b.cap === 'number' ? `${b.label}（上限 ≤ ${b.cap}）` : b.label));
     if (items.length === 0) {
-      return ['未命中公开黑名单与匿名代理库'];
+      return report.anonymousNetwork?.overallState === 'partial_unavailable' ||
+        report.dataFreshness.degraded
+        ? ['本次已查询名单未见命中（部分在线来源本次未查询）']
+        : ['未命中公开黑名单与匿名代理库'];
     }
     return items;
   }, [report, focusedAssessment, primaryIp, revealTargetIp]);
@@ -320,15 +323,19 @@ export function ExportActions({
         ? report.flags.blacklistSummary || `命中 ${blHitCount} 项黑名单`
         : '本次查询名单未见命中';
 
-    const anonText = report.flags.isTor
-      ? 'Tor 出口节点'
-      : report.flags.isVpn
-        ? report.flags.vpnProvider
-          ? `商业 VPN (${report.flags.vpnProvider})`
-          : '商业 VPN'
-        : report.flags.isProxy
-          ? '确认代理'
-          : '未发现 Tor / VPN';
+    const anonText = report.anonymousNetwork
+      ? report.anonymousNetwork.headline
+      : report.flags.isTor
+        ? 'Tor 出口节点'
+        : report.flags.isVpn
+          ? report.flags.vpnProvider
+            ? `商业 VPN (${report.flags.vpnProvider})`
+            : '商业 VPN'
+          : report.flags.isProxy
+            ? '确认代理'
+            : report.dataFreshness.degraded
+              ? '部分来源本次未查询'
+              : '未发现 Tor / VPN / 代理';
 
     const srcCount = report.geo.sourceCount ?? report.geo.sources.length;
     const geoText =

@@ -435,8 +435,14 @@ export function InspectionWorkbench({
       if (state.error && report) {
         return { text: '已展示离线库保底结果（在线复核未完成）', tone: 'warn' as Tone };
       }
+      if (report?.dataFreshness.degraded) {
+        return { text: '检测完成 · 离线库模式', tone: 'neutral' as Tone };
+      }
+      if (report?.anonymousNetwork?.overallState === 'partial_unavailable') {
+        return { text: '检测完成 · 部分来源未查询', tone: 'neutral' as Tone };
+      }
       return {
-        text: report?.dataFreshness.degraded ? '检测完成 · 离线库模式' : '检测完成',
+        text: '检测完成',
         tone: 'ok' as Tone,
       };
     }

@@ -16,7 +16,9 @@ import type {
   ProbeResult,
   ProbeStatus,
   WebRtcCandidateResult,
+  WebRtcNoticeReason,
   WebRtcReport,
+  WebRtcUnknownReason,
 } from '@/types/ipqc';
 import { getIpFamily, isPublicIp, isValidIp, nowIso, perfNow } from './utils';
 
@@ -130,6 +132,9 @@ export function evaluateWebRtcCandidates(
       chinaStunIps: [],
       hasDomesticLeak: false,
       hasMdnsOnly: false,
+      noticeReason: null,
+      unknownReason: 'webrtc_disabled',
+      protocolFamilyMismatch: false,
       candidates,
       conclusion: '无法判定（浏览器已禁用或不支持 WebRTC）',
       evidence:
@@ -166,27 +171,57 @@ export function evaluateWebRtcCandidates(
   const globalObserverText = [...globalObserverNames].join(' / ') || '国外 STUN';
   const chinaObserverText = [...chinaObserverNames].join(' / ') || '国内 STUN';
 
-  const hasMdnsOrPrivate = candidates.some(
-    (c) => c.status === 'mdns_only' || c.status === 'private_only',
-  );
-
-  // 若全部候选只有内网 / mDNS（没有任何公网 srflx），判“无法判定”，绝不误报安全或泄露
+  // 若全部候选没有任何公网 srflx，严格区分 mDNS / 内网 / 全部超时 / 异常，绝不合并成一句
   if (allPublicIps.length === 0) {
-    const hasMdnsOnly =
-      hasMdnsOrPrivate && candidates.every((c) => c.ips.length === 0);
+    const hasMdns = candidates.some((c) => c.status === 'mdns_only');
+    const hasPrivate = candidates.some((c) => c.status === 'private_only');
     const allTimedOut =
+      candidates.length > 0 && candidates.every((c) => c.status === 'timeout');
+    const allTimedOutOrError =
       candidates.length > 0 &&
       candidates.every((c) => c.status === 'timeout' || c.status === 'error');
+    const hasAnyTimeout = candidates.some((c) => c.status === 'timeout');
+    const hasAnyError = candidates.some((c) => c.status === 'error');
 
-    const conclusion = hasMdnsOnly
-      ? '无法判定（仅检测到内网或 mDNS 候选地址）'
-      : allTimedOut
-        ? '无法判定（STUN 探测超时，UDP 可能未放行）'
+    let unknownReason: WebRtcUnknownReason;
+    let hasMdnsOnly = false;
+    let conclusion: string;
+    let evidence: string;
+
+    if (hasMdns && !hasPrivate) {
+      unknownReason = 'mdns_only';
+      hasMdnsOnly = true;
+      conclusion = '无法判定（仅检测到 mDNS 隐藏候选地址）';
+      evidence =
+        '全部 STUN 服务器均未返回公网 srflx 地址，仅采集到浏览器隐藏后的 mDNS (.local) 主机名候选；按严谨口径不据此判为安全或泄露。';
+    } else if (hasPrivate && hasMdns) {
+      unknownReason = 'private_only';
+      hasMdnsOnly = true;
+      conclusion = '无法判定（仅检测到内网及 mDNS 候选地址）';
+      evidence =
+        '全部 STUN 服务器均未返回公网 srflx 地址，仅采集到局域网内网地址与浏览器 mDNS (.local) 候选；按严谨口径不据此判为安全或泄露。';
+    } else if (hasPrivate) {
+      unknownReason = 'private_only';
+      hasMdnsOnly = false;
+      conclusion = '无法判定（仅检测到内网候选地址）';
+      evidence =
+        '全部 STUN 服务器均未返回公网 srflx 地址，仅采集到局域网/私网候选地址；按严谨口径不据此判为安全或泄露。';
+    } else if (allTimedOut || (allTimedOutOrError && hasAnyTimeout)) {
+      unknownReason = 'all_timeout';
+      hasMdnsOnly = false;
+      conclusion = '无法判定（STUN 探测全部超时，UDP 可能未放行）';
+      evidence =
+        '全部 STUN 节点在设定超时内均未返回反射地址，可能是当前网络或代理未放行 STUN UDP 流量；按无法判定处理。';
+    } else {
+      unknownReason = 'error';
+      hasMdnsOnly = false;
+      conclusion = hasAnyError
+        ? '无法判定（STUN 探测发生异常）'
         : '无法判定（未获取到公网反射地址）';
-
-    const evidence = hasMdnsOnly
-      ? '全部 STUN 服务器均未返回公网 srflx 地址，仅采集到浏览器隐藏后的 mDNS (.local) 或内网地址；按严谨口径不据此判为安全或泄露。'
-      : '在设定超时内未收到公网 STUN 反射候选，可能是浏览器限制了 WebRTC 或当前网络未放行 STUN UDP 流量。';
+      evidence = hasAnyError
+        ? '向 STUN 服务器采集候选时发生连接或接口异常，未获取到可用反射地址。'
+        : '在设定超时内未收到公网 STUN 反射候选，可能是浏览器限制了 WebRTC 或当前网络未返回候选。';
+    }
 
     return {
       status: 'unknown',
@@ -195,6 +230,9 @@ export function evaluateWebRtcCandidates(
       chinaStunIps: [],
       hasDomesticLeak: false,
       hasMdnsOnly,
+      noticeReason: null,
+      unknownReason,
+      protocolFamilyMismatch: false,
       candidates,
       conclusion,
       evidence,
@@ -205,6 +243,33 @@ export function evaluateWebRtcCandidates(
   }
 
   const exitIps = [...new Set(context.httpExitIps.filter((ip) => isPublicIp(ip)))];
+  const globalAndChinaDiverge =
+    globalStunIps.length > 0 &&
+    chinaStunIps.length > 0 &&
+    chinaStunIps.some((ip) => !globalSet.has(ip));
+
+  // 情形 3：HTTP 出口列表为空（必须先于 hasDomesticLeak 判断，绝不出现“国内 STUN 直连”等误导措辞）
+  if (exitIps.length === 0) {
+    return {
+      status: 'notice',
+      leakedIps: [],
+      globalStunIps,
+      chinaStunIps,
+      hasDomesticLeak: false,
+      hasMdnsOnly: false,
+      noticeReason: 'empty_http_exit_list',
+      unknownReason: null,
+      protocolFamilyMismatch: false,
+      candidates,
+      conclusion: '本次尚无可比对的 HTTP 出口地址',
+      evidence: globalAndChinaDiverge
+        ? `本次尚无可比对的 HTTP 出口地址，暂无法判断 STUN 返回地址是否与主出口一致（${globalObserverText} 看到 ${globalStunIps.join('、')}，${chinaObserverText} 看到 ${chinaStunIps.join('、')}）。`
+        : `STUN 返回了公网地址 ${allPublicIps.join('、')}，但本次尚无可比对的 HTTP 出口地址，暂无法判断是否存在差异。`,
+      suggestion: null,
+      latencyMs,
+    };
+  }
+
   const exitByFamily: Record<4 | 6, Set<string>> = {
     4: new Set(),
     6: new Set(),
@@ -214,9 +279,14 @@ export function evaluateWebRtcCandidates(
     if (fam) exitByFamily[fam].add(ip);
   }
 
-  // 同协议族比较：避免双栈下拿 IPv6 与 IPv4 对比产生误报
+  const isProtocolFamilyMismatchIp = (ip: string): boolean => {
+    const fam = getIpFamily(ip);
+    if (!fam) return false;
+    return exitByFamily[fam].size === 0;
+  };
+
+  // 同协议族比较：同族按集合精确比对；若出口中缺少该协议族地址则维持“不同”判断但显式标出 protocolFamilyMismatch
   const isDifferentFromExit = (ip: string): boolean => {
-    if (exitIps.length === 0) return false;
     const fam = getIpFamily(ip);
     if (!fam) return false;
     if (exitByFamily[fam].size > 0) {
@@ -229,56 +299,101 @@ export function evaluateWebRtcCandidates(
   const leakedChinaIps = chinaStunIps.filter(isDifferentFromExit);
   const leakedIps = [...new Set([...leakedGlobalIps, ...leakedChinaIps])];
 
+  const familyMismatchIps = allPublicIps.filter(isProtocolFamilyMismatchIp);
+  const protocolFamilyMismatch = familyMismatchIps.length > 0;
+  const onlyProtocolFamilyMismatch =
+    protocolFamilyMismatch &&
+    leakedIps.length > 0 &&
+    leakedIps.every((ip) => isProtocolFamilyMismatchIp(ip));
+
   const primaryCountry = (context.primaryCountry ?? '').toUpperCase();
   const chinaIpKnown = context.chinaIp && isPublicIp(context.chinaIp) ? context.chinaIp : null;
 
+  const hasGlobalLeak = leakedGlobalIps.length > 0;
   const hasDomesticLeak =
     primaryCountry !== 'CN' &&
     (leakedChinaIps.length > 0 ||
       (chinaIpKnown !== null &&
-        allPublicIps.includes(chinaIpKnown) &&
+        chinaStunIps.includes(chinaIpKnown) &&
         !exitIps.includes(chinaIpKnown)));
 
-  const hasGlobalLeak = leakedGlobalIps.length > 0;
-  const globalAndChinaDiverge =
-    globalStunIps.length > 0 &&
-    chinaStunIps.length > 0 &&
-    chinaStunIps.some((ip) => !globalSet.has(ip));
+  const okObserverLabel =
+    globalStunIps.length > 0 && chinaStunIps.length > 0
+      ? '国内外 STUN'
+      : globalStunIps.length > 0
+        ? globalObserverText
+        : chinaObserverText;
 
   let status: ProbeStatus = 'ok';
+  let noticeReason: WebRtcNoticeReason | null = null;
   let conclusion = '未观察到与主出口不一致的 WebRTC 公网地址';
-  let evidence = `国内外 STUN 观察到的公网反射地址（${allPublicIps.join('、')}）与当前 HTTP 主出口一致。`;
+  let evidence = `${okObserverLabel} 观察到的公网反射地址（${allPublicIps.join('、')}）与当前 HTTP 出口一致。`;
   let suggestion: string | null = null;
 
   if (hasGlobalLeak && hasDomesticLeak) {
     status = 'critical';
-    conclusion = `国外 STUN 与国内 STUN 均观察到非主出口公网地址（共 ${leakedIps.length} 个）`;
-    evidence = `${globalObserverText} 观察到 ${globalStunIps.join('、')}，${chinaObserverText} 观察到 ${chinaStunIps.join('、')}，均与当前网页主出口（${exitIps.join('、')}）不一致。国外 STUN 返回不同地址说明海外站点也能通过 WebRTC 读到非预期公网地址。`;
+    noticeReason = onlyProtocolFamilyMismatch
+      ? 'protocol_family_mismatch'
+      : chinaIpKnown !== null && leakedGlobalIps.includes(chinaIpKnown)
+        ? 'foreign_stun_matched_china_ip'
+        : null;
+    const familySuffix = protocolFamilyMismatch ? '（含协议族不同地址，未直接比对）' : '';
+    conclusion = `国外 STUN 与国内 STUN 均观察到非主出口公网地址（共 ${leakedIps.length} 个）${familySuffix}`;
+    evidence = `${globalObserverText} 观察到 ${globalStunIps.join('、')}，${chinaObserverText} 观察到 ${chinaStunIps.join('、')}，与当前 HTTP 出口（${exitIps.join('、')}）不同。${protocolFamilyMismatch ? '其中包含与 HTTP 出口协议族不同的地址，协议族不同，未直接比对同族出口。' : ''}国外 STUN 返回非出口公网地址，说明海外站点也可能通过 WebRTC 读到额外公网地址。`;
     suggestion =
-      '建议核对当前浏览器的 WebRTC 隐私设置（如 Chrome/Edge 可安装官方 WebRTC Network Limiter 扩展，Firefox 可调整 about:config 的 default_address_only），调整后点击「重新检测」复核。';
+      '若在意网页通过 WebRTC 读取额外公网地址，可在浏览器隐私设置中限制 WebRTC 地址暴露，调整后点击「重新检测」复核。';
   } else if (hasGlobalLeak) {
     status = 'critical';
-    conclusion = `国外 STUN（${globalObserverText}）观察到非主出口公网地址（${leakedGlobalIps.join('、')}）`;
-    evidence = `${globalObserverText} 反射出的公网地址 ${leakedGlobalIps.join('、')} 与当前网页主出口（${exitIps.join('、') || '未知'}）不一致，海外站点可能经由 WebRTC 读到该额外公网地址。`;
+    noticeReason = onlyProtocolFamilyMismatch
+      ? 'protocol_family_mismatch'
+      : chinaIpKnown !== null && leakedGlobalIps.includes(chinaIpKnown)
+        ? 'foreign_stun_matched_china_ip'
+        : null;
+    if (onlyProtocolFamilyMismatch) {
+      conclusion = `国外 STUN（${globalObserverText}）观察到不同协议族公网地址（${leakedGlobalIps.join('、')}，协议族不同，未直接比对）`;
+      evidence = `${globalObserverText} 反射出的公网地址 ${leakedGlobalIps.join('、')} 与当前 HTTP 出口（${exitIps.join('、')}）协议族不同，未直接比对同族出口；海外站点仍可能经由 WebRTC 读到该额外公网地址。`;
+    } else {
+      const familySuffix = protocolFamilyMismatch ? '（含协议族不同地址，未直接比对）' : '';
+      conclusion = `国外 STUN（${globalObserverText}）观察到非主出口公网地址（${leakedGlobalIps.join('、')}）${familySuffix}`;
+      evidence = `${globalObserverText} 反射出的公网地址 ${leakedGlobalIps.join('、')} 与当前 HTTP 出口（${exitIps.join('、')}）不一致${protocolFamilyMismatch ? '（部分地址协议族不同，未直接比对）' : ''}，海外站点可能经由 WebRTC 读到该额外公网地址。`;
+    }
     suggestion =
-      '建议查看当前浏览器的 WebRTC 隐私设置说明，限制暴露非默认接口的公网地址后点击「重新检测」确认。';
-  } else if (hasDomesticLeak) {
-    // 重要分级修正：国外 STUN 正常、仅国内 STUN 观察到另一地址 -> notice（温和分流提示，绝不与国外真泄露混为一谈）
-    status = 'notice';
-    conclusion = `国内 STUN（${chinaObserverText}）观察到另一公网地址（${leakedChinaIps.join('、')}）`;
-    evidence = `${globalObserverText} 观察到的地址（${globalStunIps.join('、') || '未返回'}）与网页主出口一致，仅 ${chinaObserverText} 观察到额外公网地址 ${leakedChinaIps.join('、')}。这常见于国内域名按分流直连的场景；若属于预期网络分流可保留现状，若在意网页读到额外地址可查看浏览器隐私设置。`;
-    suggestion =
-      '若属于预期网络分流可保留现状；若在意网页通过国内 STUN 读到额外地址，可查看当前浏览器的 WebRTC 隐私设置后重新检测。';
-  } else if (globalAndChinaDiverge && exitIps.length === 0) {
-    status = 'notice';
-    conclusion = '国内外 STUN 观察到不同公网地址';
-    evidence = `${globalObserverText} 观察到 ${globalStunIps.join('、')}，${chinaObserverText} 观察到 ${chinaStunIps.join('、')}。常见于国内域名直连分流；待主出口加载完成后可进一步对照。`;
-    suggestion = '可在页面完成主出口检测后对照各路观察结果。';
-  } else if (exitIps.length === 0) {
-    status = 'notice';
-    conclusion = `STUN 观察到公网地址（${allPublicIps.join('、')}），待与主出口核对`;
-    evidence = `STUN 返回了公网地址 ${allPublicIps.join('、')}，但当前尚未获取到 HTTP 主出口，暂无法比对是否存在差异。`;
+      '若在意网页通过 WebRTC 读到额外公网地址，可在浏览器隐私设置中限制 WebRTC 地址暴露后点击「重新检测」确认。';
+  } else if (primaryCountry === 'CN' && leakedChinaIps.length > 0) {
+    // 情形 4：出口在中国大陆且国内节点看到另一地址 -> ok（不计分），绝不写“一致”
+    status = 'ok';
+    noticeReason = 'exit_in_cn_no_split_compare';
+    conclusion = protocolFamilyMismatch
+      ? '出口在中国大陆，不做国内外分流比对（协议族不同，未直接比对）'
+      : '出口在中国大陆，不做国内外分流比对';
+    evidence = `当前 HTTP 出口位于中国大陆（${exitIps.join('、')}），${chinaObserverText} 返回了另一公网地址（${leakedChinaIps.join('、')}）。出口在中国大陆，不做国内外分流比对${protocolFamilyMismatch ? '；其中包含与 HTTP 出口协议族不同的地址，协议族不同，未直接比对' : ''}。`;
     suggestion = null;
+  } else if (hasDomesticLeak) {
+    status = 'notice';
+    if (onlyProtocolFamilyMismatch) {
+      // 情形 5：仅协议族不同
+      noticeReason = 'protocol_family_mismatch';
+      conclusion = `国内 STUN（${chinaObserverText}）观察到不同协议族公网地址（${leakedChinaIps.join('、')}，协议族不同，未直接比对）`;
+      evidence = `${chinaObserverText} 返回了公网地址 ${leakedChinaIps.join('、')}，与当前 HTTP 出口（${exitIps.join('、')}）协议族不同，未直接比对同族出口。${globalStunIps.length > 0 ? `本次测试的国外 STUN 节点（${globalObserverText}）看到的地址与当前 HTTP 出口一致。` : '本次测试的国外节点无返回，无法对照。'}若在意网页读到额外地址，可在浏览器隐私设置中限制 WebRTC。`;
+      suggestion =
+        '当前 STUN 返回地址与 HTTP 出口协议族不同，未直接比对；若在意网页读到额外地址，可在浏览器隐私设置中限制 WebRTC。';
+    } else if (globalStunIps.length > 0) {
+      // 情形 1：出口已知，国外节点有返回且均与出口一致，国内节点有另一公网地址
+      noticeReason = 'domestic_stun_with_global_match';
+      const familySuffix = protocolFamilyMismatch ? '（含协议族不同地址，未直接比对）' : '';
+      conclusion = `国内 STUN（${chinaObserverText}）观察到另一公网地址（${leakedChinaIps.join('、')}）${familySuffix}`;
+      evidence = `本次测试的国外 STUN 节点（${globalObserverText}，看到 ${globalStunIps.join('、')}）与当前 HTTP 出口一致，仅 ${chinaObserverText} 观察到另一公网地址 ${leakedChinaIps.join('、')}，常见于国内网站按分流直连。网站可以自己选择 STUN 服务器，理论上其他网站也可能读到这个地址，这也是有的检测工具把它报为泄露的原因。若属于预期网络分流可保留现状，若在意网页读到额外地址可在浏览器隐私设置中限制 WebRTC。${protocolFamilyMismatch ? '其中包含与 HTTP 出口协议族不同的地址，协议族不同，未直接比对。' : ''}`;
+      suggestion =
+        '若属于预期网络分流可保留现状；若在意网页通过国内 STUN 读到额外地址，可在浏览器隐私设置中限制 WebRTC 后重新检测。';
+    } else {
+      // 情形 2：出口已知，国内节点有另一公网地址，国外节点无返回（绝不自相矛盾写“国外 STUN（未返回）与主出口一致”）
+      noticeReason = 'domestic_stun_no_global_response';
+      const familySuffix = protocolFamilyMismatch ? '（含协议族不同地址，未直接比对）' : '';
+      conclusion = `国内 STUN（${chinaObserverText}）观察到另一公网地址（${leakedChinaIps.join('、')}）；缺少国外对照${familySuffix}`;
+      evidence = `${chinaObserverText} 观察到另一公网地址 ${leakedChinaIps.join('、')}（与当前 HTTP 出口 ${exitIps.join('、')} 不同），但本次测试的国外节点无返回，无法对照海外节点看到的地址。若属于预期网络分流可先留意，若在意网页读到额外地址可在浏览器隐私设置中限制 WebRTC。${protocolFamilyMismatch ? '其中包含与 HTTP 出口协议族不同的地址，协议族不同，未直接比对。' : ''}`;
+      suggestion =
+        '本次国外节点无返回，无法对照海外节点看到的地址；若在意网页读到额外地址，可在浏览器隐私设置中限制 WebRTC 后重新检测。';
+    }
   }
 
   return {
@@ -288,6 +403,9 @@ export function evaluateWebRtcCandidates(
     chinaStunIps,
     hasDomesticLeak,
     hasMdnsOnly: false,
+    noticeReason,
+    unknownReason: null,
+    protocolFamilyMismatch,
     candidates,
     conclusion,
     evidence,
@@ -485,8 +603,9 @@ export function reevaluateWebRtcProbe(
 ): ProbeResult<WebRtcReport> {
   if (!previous.data) return previous;
   const supported =
-    previous.data.candidates.length > 0 ||
-    !previous.data.conclusion.includes('禁用或不支持');
+    previous.data.unknownReason !== 'webrtc_disabled' &&
+    (previous.data.candidates.length > 0 ||
+      !previous.data.conclusion.includes('禁用或不支持'));
 
   const report = evaluateWebRtcCandidates(previous.data.candidates, {
     ...context,

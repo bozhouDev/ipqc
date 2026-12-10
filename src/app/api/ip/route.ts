@@ -23,7 +23,8 @@ export async function GET(request: Request) {
     );
   }
 
-  const parsed = ipParam ? parseIp(ipParam) : extractClientIp(request.headers).parsed;
+  const clientIp = extractClientIp(request.headers).parsed;
+  const parsed = ipParam ? parseIp(ipParam) : clientIp;
   if (!parsed) {
     return jsonNoStore(
       { error: 'IP 地址格式无效，请输入合法的 IPv4 或 IPv6 地址' },
@@ -31,10 +32,16 @@ export async function GET(request: Request) {
     );
   }
 
+  const callClass =
+    !ipParam || (!clientIp.isPrivate && clientIp.normalized === parsed.normalized)
+      ? 'self_check'
+      : 'ip_lookup';
+
   const report = await queryIpReport(parsed, {
     refresh,
     offlineOnly,
     includeFeedbackToken: true,
+    callClass,
     signal: request.signal,
   });
 
