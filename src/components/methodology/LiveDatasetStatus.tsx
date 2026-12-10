@@ -40,12 +40,17 @@ export function LiveDatasetStatus() {
           background: 'var(--bg-elevated)',
         }}
       >
-        <div className="flex items-center gap-2 text-[13.5px] font-bold">
-          <Database className="h-4 w-4" style={{ color: 'var(--tone-ok)' }} />
-          <span>当前线上离线引擎实时快照</span>
+        <div>
+          <div className="flex items-center gap-2 text-[13.5px] font-bold">
+            <Database className="h-4 w-4" style={{ color: 'var(--tone-ok)' }} />
+            <span>当前线上离线引擎实时快照</span>
+          </div>
+          <p className="m-0 mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            仅展示公开离线数据集与自有库公开派生索引，不含商业在线接口短期缓存与用户查询记录
+          </p>
         </div>
         <div className="font-mono-qc flex items-center gap-3 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-          <span>版本 v{info.version} ({info.commit.slice(0, 7)})</span>
+          <span>版本 v{info.version} ({(info.commit || 'unknown').slice(0, 7)})</span>
           {info.datasets.builtAt ? (
             <span className="inline-flex items-center gap-1">
               <RefreshCw className="h-3 w-3" />
