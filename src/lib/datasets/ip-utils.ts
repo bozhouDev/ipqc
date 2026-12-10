@@ -154,15 +154,44 @@ function formatIpv6(groups: number[]): string {
   return `${head}::${tail}`;
 }
 
+/**
+ * 判定 IPv6 地址（高/低 64 位）是否属于内网、回环、组播、文档、丢弃或 NAT64 等 RFC 保留段。
+ */
 export function isPrivateIpv6(hi: bigint, lo: bigint): boolean {
-  if (hi === 0n && lo === 0n) return true; // ::
-  if (hi === 0n && lo === 1n) return true; // ::1
+  if (hi === 0n && lo === 0n) return true; // ::/128 未指定地址
+  if (hi === 0n && lo === 1n) return true; // ::1/128 回环地址
+  if (hi === 0n && (lo >> 32n) === 0n) return true; // ::/96 已废弃 IPv4 兼容保留段
+  if (hi === 0n && (lo >> 32n) === 0xffffn) {
+    // ::ffff:0:0/96 IPv4 映射段，复用 IPv4 私网/保留判定
+    return isPrivateIpv4(Number(lo & 0xffffffffn) >>> 0);
+  }
+  if (hi === 0x0100000000000000n) return true; // 100::/64 RFC 6666 丢弃段 (Discard-Only)
+  if (hi === 0x0064ff9b00000000n && (lo >> 32n) === 0n) {
+    return true; // 64:ff9b::/96 RFC 6052 Well-Known NAT64 翻译段
+  }
+  if ((hi >> 16n) === 0x0064ff9b0001n) {
+    return true; // 64:ff9b:1::/48 RFC 8215 本地 NAT64 翻译段
+  }
+
   const first16 = Number((hi >> 48n) & 0xffffn);
-  if ((first16 & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
-  if ((first16 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((first16 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-  if (first16 === 0x2001 && Number((hi >> 32n) & 0xffffn) === 0x0db8) {
-    return true; // 2001:db8::/32 documentation
+  const second16 = Number((hi >> 32n) & 0xffffn);
+  const third16 = Number((hi >> 16n) & 0xffffn);
+
+  if ((first16 & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA 唯一本地地址
+  if ((first16 & 0xffc0) === 0xfe80) return true; // fe80::/10 链路本地地址
+  if ((first16 & 0xffc0) === 0xfec0) return true; // fec0::/10 已废弃站点本地地址
+  if ((first16 & 0xff00) === 0xff00) return true; // ff00::/8 组播地址
+  if (first16 === 0x2001 && second16 === 0x0db8) {
+    return true; // 2001:db8::/32 RFC 3849 文档地址
+  }
+  if (first16 === 0x2001 && second16 === 0x0002 && third16 === 0x0000) {
+    return true; // 2001:2::/48 RFC 5180 基准测试段
+  }
+  if (first16 === 0x2001 && (second16 & 0xfff0) === 0x0010) {
+    return true; // 2001:10::/28 RFC 4843 ORCHID 保留段
+  }
+  if (first16 === 0x2001 && (second16 & 0xfff0) === 0x0020) {
+    return true; // 2001:20::/28 RFC 7343 ORCHIDv2 非全球可路由保留段
   }
   return false;
 }
@@ -246,9 +275,14 @@ export function getNetworkCacheKey(parsed: ParsedIp): string {
   return `net:${parsed.normalized}`;
 }
 
+/**
+ * 获取单 IP 风险缓存键：
+ * - IPv4 使用精确 `/32` 规范地址 `ip4:<normalized>`
+ * - IPv6 使用精确 128 位规范地址 `ip6v2:<normalized>`（新前缀彻底隔离旧 `/64` 缓存，防止同 `/64` 内不同主机风控串号）
+ */
 export function getIpRiskCacheKey(parsed: ParsedIp): string {
   if (parsed.version === 4) return `ip4:${parsed.normalized}`;
-  if (parsed.version === 6 && parsed.cidr64) return `ip6:${parsed.cidr64}`;
+  if (parsed.version === 6) return `ip6v2:${parsed.normalized}`;
   return `ip:${parsed.normalized}`;
 }
 

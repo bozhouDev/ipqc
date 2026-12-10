@@ -33,6 +33,15 @@ const CLOUD_KIND_DATACENTER = 0x01;
 const CLOUD_KIND_CDN_EDGE = 0x02;
 const CLOUD_KIND_RELAY = 0x04;
 const CLOUD_KIND_VPN = 0x08;
+const CLOUD_KIND_WARP = 0x10;
+
+const RISK_V6_FLAG_BLOCKLIST_DE = 0x01;
+const DROP_FLAG_SPAMHAUS = 0x01;
+const DROP_FLAG_BOT_PROXY = 0x02;
+
+/** Cloudflare WARP 官方消费端出口段（剥离普通 CDN Anycast 豁免，严禁包含 1.1.1.1/1.0.0.1 等公共 DNS） */
+const CLOUDFLARE_WARP_CIDRS_V4 = ['104.28.0.0/16'];
+const CLOUDFLARE_WARP_CIDRS_V6 = ['2a09:bac0::/29'];
 
 const CDN_PROVIDERS = new Set([
   'cloudflare',
@@ -82,9 +91,13 @@ const URLS = {
   torExit: 'https://raw.githubusercontent.com/SecOps-Institute/Tor-IP-Addresses/master/tor-exit-nodes.lst',
   avastelBot: 'https://raw.githubusercontent.com/antoinevastel/avastel-bot-ips-lists/master/avastel-proxy-bot-ips-blocklist-5days.txt',
   spamhausDrop: 'https://www.spamhaus.org/drop/drop.txt',
+  spamhausDropV6: 'https://www.spamhaus.org/drop/dropv6.txt',
   spamhausAsnDrop: 'https://www.spamhaus.org/drop/asndrop.json',
+  blocklistDe: 'https://lists.blocklist.de/lists/all.txt',
   detectRadarCloud: 'https://github.com/harrisonwang/detect-radar/releases/download/dataset-latest/cloud-ip.csv.gz',
   rezmossCloud: 'https://raw.githubusercontent.com/rezmoss/cloud-provider-ip-addresses/main/all_providers/all_providers.csv',
+  x4bnetVpnV4: 'https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv4.txt',
+  x4bnetDatacenterV4: 'https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/datacenter/ipv4.txt',
   appleRelay: 'https://mask-api.icloud.com/egress-ip-ranges.csv',
   appleRelayFallback: 'https://raw.githubusercontent.com/rezmoss/cloud-provider-ip-addresses/main/apple_private_relay/apple_private_relay_ips_v4.txt',
   joeVpnBase: 'https://raw.githubusercontent.com/Joe12387/open-source-vpn-ip-lists/master/',
@@ -132,8 +145,14 @@ function cidrV4ToRange(cidr) {
   return [start, end];
 }
 
-function ipv6ToHi(raw) {
+const U64_MASK = 0xffffffffffffffffn;
+const U128_MASK = (1n << 128n) - 1n;
+
+function ipv6ToFull(raw) {
   let s = raw.trim().toLowerCase();
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  const zoneIdx = s.indexOf('%');
+  if (zoneIdx !== -1) s = s.slice(0, zoneIdx);
   if (!s.includes(':')) return null;
   if (s.includes('.')) {
     const lastColon = s.lastIndexOf(':');
@@ -151,13 +170,18 @@ function ipv6ToHi(raw) {
   const missing = parts.length === 2 ? 8 - total : 0;
   const groups = [...left, ...Array(missing).fill('0'), ...right];
   if (groups.length !== 8) return null;
-  let hi = 0n;
-  for (let i = 0; i < 4; i++) {
+  let val = 0n;
+  for (let i = 0; i < 8; i++) {
+    if (!/^[0-9a-f]{1,4}$/.test(groups[i])) return null;
     const v = Number.parseInt(groups[i], 16);
-    if (Number.isNaN(v) || v < 0 || v > 0xffff) return null;
-    hi = (hi << 16n) | BigInt(v);
+    val = (val << 16n) | BigInt(v);
   }
-  return hi;
+  return val;
+}
+
+function ipv6ToHi(raw) {
+  const full = ipv6ToFull(raw);
+  return full === null ? null : full >> 64n;
 }
 
 function cidrV6ToHiRange(cidr) {
@@ -168,11 +192,30 @@ function cidrV6ToHiRange(cidr) {
   const hi = ipv6ToHi(addrStr);
   if (hi === null) return null;
   if (prefix >= 64) return [hi, hi];
-  if (prefix === 0) return [0n, 0xffffffffffffffffn];
+  if (prefix === 0) return [0n, U64_MASK];
   const shift = BigInt(64 - prefix);
-  const mask = (0xffffffffffffffffn << shift) & 0xffffffffffffffffn;
+  const mask = (U64_MASK << shift) & U64_MASK;
   const start = hi & mask;
   const end = start | ((1n << shift) - 1n);
+  return [start, end];
+}
+
+/**
+ * 精确解析 IPv6 单地址或 CIDR（/0~/128）为 128 位起止区间，绝不将 /128 或 /80 扩大为整个 /64。
+ */
+function cidrV6ToFullRange(cidr) {
+  const slash = cidr.indexOf('/');
+  const addrStr = slash === -1 ? cidr : cidr.slice(0, slash);
+  const prefix = slash === -1 ? 128 : Number(cidr.slice(slash + 1));
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 128) return null;
+  const addr = ipv6ToFull(addrStr);
+  if (addr === null) return null;
+  if (prefix === 128) return [addr, addr];
+  if (prefix === 0) return [0n, U128_MASK];
+  const hostBits = BigInt(128 - prefix);
+  const mask = (U128_MASK << hostBits) & U128_MASK;
+  const start = addr & mask;
+  const end = start | ((1n << hostBits) - 1n);
   return [start, end];
 }
 
@@ -220,13 +263,13 @@ function getAlignedView(buf) {
   return { buffer: ab, byteOffset: 0 };
 }
 
-function decodeRangeIndexV4Buffer(raw) {
+function decodeRangeIndexV4Buffer(raw, label = 'IPQ4') {
   if (raw.byteLength < 16 || raw.toString('ascii', 0, 4) !== 'IPQ4') {
-    throw new Error('asn-v4.bin 二进制魔数异常');
+    throw new Error(`${label} 二进制魔数异常`);
   }
   const count = raw.readUInt32LE(8);
   if (count === 0 || raw.byteLength < 16 + count * 12) {
-    throw new Error(`asn-v4.bin 截断或为空 (count=${count}, bytes=${raw.byteLength})`);
+    throw new Error(`${label} 截断或为空 (count=${count}, bytes=${raw.byteLength})`);
   }
   const { buffer: ab, byteOffset: base } = getAlignedView(raw);
   return {
@@ -279,21 +322,88 @@ function encodeRangeIndexV6Hi(startHi, endHi, values) {
   return buf;
 }
 
-function encodeRiskIndexV4(ips, ipFlags, net24Keys, net24Counts) {
+function encodeRangeIndexV6Full(startHi, startLo, endHi, endLo, values) {
+  const count = startHi.length;
+  const buf = Buffer.allocUnsafe(24 + count * 36);
+  buf.write('IPQ6F', 0, 5, 'ascii');
+  buf[5] = 0;
+  buf[6] = 0;
+  buf[7] = 0;
+  buf.writeUInt32LE(1, 8);
+  buf.writeUInt32LE(count, 12);
+  buf.writeUInt32LE(0, 16);
+  buf.writeUInt32LE(0, 20);
+  const ab = buf.buffer;
+  const base = buf.byteOffset;
+  new BigUint64Array(ab, base + 24, count).set(startHi);
+  new BigUint64Array(ab, base + 24 + count * 8, count).set(startLo);
+  new BigUint64Array(ab, base + 24 + count * 16, count).set(endHi);
+  new BigUint64Array(ab, base + 24 + count * 24, count).set(endLo);
+  new Uint32Array(ab, base + 24 + count * 32, count).set(values);
+  return buf;
+}
+
+function decodeRangeIndexV6FullBuffer(raw, label) {
+  if (raw.byteLength < 24 || raw.toString('ascii', 0, 5) !== 'IPQ6F') {
+    throw new Error(`${label} 二进制魔数异常 (要求 IPQ6F)`);
+  }
+  const version = raw.readUInt32LE(8);
+  const count = raw.readUInt32LE(12);
+  if (version !== 1 || raw.byteLength < 24 + count * 36) {
+    throw new Error(`${label} 截断或版本异常 (v=${version}, count=${count}, bytes=${raw.byteLength})`);
+  }
+  const { buffer: ab, byteOffset: base } = getAlignedView(raw);
+  return {
+    count,
+    startHi: new BigUint64Array(ab, base + 24, count),
+    startLo: new BigUint64Array(ab, base + 24 + count * 8, count),
+    endHi: new BigUint64Array(ab, base + 24 + count * 16, count),
+    endLo: new BigUint64Array(ab, base + 24 + count * 24, count),
+    values: new Uint32Array(ab, base + 24 + count * 32, count),
+  };
+}
+
+function lookupRangeArraysV6Full(index, addr128) {
+  const { startHi, startLo, endHi, endLo, values, count } = index;
+  if (count === 0) return null;
+  const hi = addr128 >> 64n;
+  const lo = addr128 & U64_MASK;
+  let left = 0;
+  let right = count - 1;
+  while (left <= right) {
+    const mid = (left + right) >>> 1;
+    const sHi = startHi[mid];
+    if (hi < sHi || (hi === sHi && lo < startLo[mid])) {
+      right = mid - 1;
+    } else {
+      const eHi = endHi[mid];
+      if (hi > eHi || (hi === eHi && lo > endLo[mid])) {
+        left = mid + 1;
+      } else {
+        return values[mid];
+      }
+    }
+  }
+  return null;
+}
+
+function encodeRiskIndexV4(ips, ipFlags, net24Keys, net24Counts, blocklistDeIps) {
   const ipCount = ips.length;
   const net24Count = net24Keys.length;
+  const blocklistDeCount = blocklistDeIps ? blocklistDeIps.length : 0;
   const offIps = 24;
   const offFlags = offIps + ipCount * 4;
   const offNetKeys = align4(offFlags + ipCount);
   const offNetCounts = offNetKeys + net24Count * 4;
-  const totalBytes = align4(offNetCounts + net24Count * 2);
+  const offNetEnd = align4(offNetCounts + net24Count * 2);
+  const totalBytes = offNetEnd + blocklistDeCount * 4;
 
   const buf = Buffer.alloc(totalBytes);
   buf.write('IPQR', 0, 4, 'ascii');
   buf.writeUInt32LE(1, 4);
   buf.writeUInt32LE(ipCount, 8);
   buf.writeUInt32LE(net24Count, 12);
-  buf.writeUInt32LE(0, 16);
+  buf.writeUInt32LE(blocklistDeCount, 16);
   buf.writeUInt32LE(0, 20);
 
   const ab = buf.buffer;
@@ -302,6 +412,9 @@ function encodeRiskIndexV4(ips, ipFlags, net24Keys, net24Counts) {
   new Uint8Array(ab, base + offFlags, ipCount).set(ipFlags);
   new Uint32Array(ab, base + offNetKeys, net24Count).set(net24Keys);
   new Uint16Array(ab, base + offNetCounts, net24Count).set(net24Counts);
+  if (blocklistDeIps && blocklistDeCount > 0) {
+    new Uint32Array(ab, base + offNetEnd, blocklistDeCount).set(blocklistDeIps);
+  }
   return buf;
 }
 
@@ -444,6 +557,121 @@ function flattenRangesV6Hi(intervals) {
     endHi: BigUint64Array.from(outE),
     values: Uint32Array.from(outV),
   };
+}
+
+/**
+ * 精确 128 位 IPv6 区间扫面线展平器（供 IPQ6F 索引生成，高优先级/更小跨度胜出）。
+ */
+function flattenRangesV6Full(intervals) {
+  if (intervals.length === 0) {
+    return {
+      startHi: new BigUint64Array(0),
+      startLo: new BigUint64Array(0),
+      endHi: new BigUint64Array(0),
+      endLo: new BigUint64Array(0),
+      values: new Uint32Array(0),
+    };
+  }
+  intervals.sort((a, b) => {
+    if (a[0] < b[0]) return -1;
+    if (a[0] > b[0]) return 1;
+    if (b[3] !== a[3]) return b[3] - a[3];
+    const spanA = a[1] - a[0];
+    const spanB = b[1] - b[0];
+    if (spanA < spanB) return -1;
+    if (spanA > spanB) return 1;
+    return a[2] - b[2];
+  });
+
+  let hasOverlap = false;
+  for (let i = 1; i < intervals.length; i++) {
+    if (intervals[i][0] <= intervals[i - 1][1]) {
+      hasOverlap = true;
+      break;
+    }
+  }
+
+  const outS = [];
+  const outE = [];
+  const outV = [];
+  const pushMerged = (s, e, v) => {
+    const last = outS.length - 1;
+    if (last >= 0 && outV[last] === v && outE[last] + 1n === s) {
+      outE[last] = e;
+    } else {
+      outS.push(s);
+      outE.push(e);
+      outV.push(v);
+    }
+  };
+
+  if (!hasOverlap) {
+    for (const [s, e, v] of intervals) {
+      pushMerged(s, e, v);
+    }
+  } else {
+    const events = new Array(intervals.length * 2);
+    for (let i = 0; i < intervals.length; i++) {
+      events[i * 2] = [intervals[i][0], 0, i];
+      events[i * 2 + 1] = [intervals[i][1] + 1n, 1, i];
+    }
+    events.sort((a, b) => {
+      if (a[0] < b[0]) return -1;
+      if (a[0] > b[0]) return 1;
+      return a[1] - b[1];
+    });
+
+    const active = new Map();
+    const pickWinner = () => {
+      let best = null;
+      for (const item of active.values()) {
+        if (
+          !best ||
+          item[3] > best[3] ||
+          (item[3] === best[3] && item[1] - item[0] < best[1] - best[0])
+        ) {
+          best = item;
+        }
+      }
+      return best;
+    };
+
+    let idx = 0;
+    let prevPos = null;
+    while (idx < events.length) {
+      const pos = events[idx][0];
+      if (prevPos !== null && pos > prevPos && active.size > 0) {
+        const winner = pickWinner();
+        if (winner) {
+          const s = prevPos;
+          const e = pos - 1n;
+          if (s <= e) pushMerged(s, e, winner[2]);
+        }
+      }
+      while (idx < events.length && events[idx][0] === pos) {
+        const [, type, id] = events[idx];
+        if (type === 0) active.set(id, intervals[id]);
+        else active.delete(id);
+        idx++;
+      }
+      prevPos = pos;
+    }
+  }
+
+  const count = outS.length;
+  const startHi = new BigUint64Array(count);
+  const startLo = new BigUint64Array(count);
+  const endHi = new BigUint64Array(count);
+  const endLo = new BigUint64Array(count);
+  const values = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    startHi[i] = outS[i] >> 64n;
+    startLo[i] = outS[i] & U64_MASK;
+    endHi[i] = outE[i] >> 64n;
+    endLo[i] = outE[i] & U64_MASK;
+    values[i] = outV[i] >>> 0;
+  }
+  return { startHi, startLo, endHi, endLo, values };
 }
 
 async function streamLines(url, { gunzip = false, timeoutMs = 90000, retries = 3 } = {}, onLine) {
@@ -965,7 +1193,14 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
   let bitwireInCount = 0;
   let torCount = 0;
   let dropCount = 0;
+  let dropV6Count = 0;
   let avastelCount = 0;
+  let blocklistDeV4Count = 0;
+  let blocklistDeV6Count = 0;
+
+  const blocklistDeV4Set = new Set();
+  const dropV6Intervals = [];
+  const riskV6Intervals = [];
 
   function bumpAsnPollution(ipInt, weight = 1) {
     const asn = lookupRangeArraysV4(
@@ -1046,7 +1281,7 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
     console.warn('  [warn] tor-exit-nodes 失败:', err.message);
   }
 
-  // 4e. Spamhaus DROP + avastel proxy-bot (CIDR 范围表 drop-v4.bin)
+  // 4e. Spamhaus DROP + Spamhaus DROPv6 + avastel proxy-bot
   const dropIntervals = [];
   try {
     await streamLines(URLS.spamhausDrop, { timeoutMs: 30000 }, (line) => {
@@ -1055,12 +1290,28 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
       const cidr = s.split(';')[0].trim();
       const r = cidrV4ToRange(cidr);
       if (r) {
-        dropIntervals.push([r[0], r[1], 1, 2]);
+        dropIntervals.push([r[0], r[1], DROP_FLAG_SPAMHAUS, 2]);
         dropCount++;
       }
     });
   } catch (err) {
     console.warn('  [warn] Spamhaus DROP 失败:', err.message);
+  }
+
+  // 4f. Spamhaus DROPv6 (精确 128 位 IPv6 区间编码至 drop-v6.bin)
+  try {
+    await streamLines(URLS.spamhausDropV6, { timeoutMs: 30000 }, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith(';') || s.startsWith('#')) return;
+      const cidr = s.split(';')[0].trim();
+      const r = cidrV6ToFullRange(cidr);
+      if (r) {
+        dropV6Intervals.push([r[0], r[1], DROP_FLAG_SPAMHAUS, 2]);
+        dropV6Count++;
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] Spamhaus DROPv6 失败（可选容错）:', err.message);
   }
 
   try {
@@ -1071,7 +1322,7 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
       if (first.includes('/')) {
         const r = cidrV4ToRange(first);
         if (r) {
-          dropIntervals.push([r[0], r[1], 2, 1]);
+          dropIntervals.push([r[0], r[1], DROP_FLAG_BOT_PROXY, 1]);
           avastelCount++;
         }
       } else {
@@ -1084,6 +1335,33 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
     });
   } catch (err) {
     console.warn('  [warn] avastel proxy-bot 失败:', err.message);
+  }
+
+  // 4g. Blocklist.de 全量实时攻击源（IPv4 并入 risk-v4.bin，IPv6 精确 128 位写入 risk-v6.bin）
+  try {
+    await streamLines(URLS.blocklistDe, { timeoutMs: 60000 }, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) return;
+      if (s.includes(':')) {
+        const r = cidrV6ToFullRange(s);
+        if (r) {
+          riskV6Intervals.push([r[0], r[1], RISK_V6_FLAG_BLOCKLIST_DE, 1]);
+          blocklistDeV6Count++;
+        }
+      } else {
+        const cleanV4 = s.endsWith('/32') ? s.slice(0, -3) : s;
+        const ip = ipv4ToInt(cleanV4);
+        if (ip !== null) {
+          if (!blocklistDeV4Set.has(ip)) {
+            blocklistDeV4Set.add(ip);
+            bumpAsnPollution(ip, 1);
+          }
+          blocklistDeV4Count++;
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] Blocklist.de 失败（可选容错）:', err.message);
   }
 
   const sortedIps = Array.from(ipFlagMap.keys()).sort((a, b) => a - b);
@@ -1122,9 +1400,13 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
     net24Counts[i] = net24Map.get(sortedNet24[i]);
   }
 
+  const sortedBlocklistDeV4 = Uint32Array.from(
+    Array.from(blocklistDeV4Set).sort((a, b) => a - b)
+  );
+
   fs.writeFileSync(
     path.join(STAGING_DIR, 'risk-v4.bin'),
-    encodeRiskIndexV4(ipsArr, flagsArr, net24Keys, net24Counts)
+    encodeRiskIndexV4(ipsArr, flagsArr, net24Keys, net24Counts, sortedBlocklistDeV4)
   );
   fs.writeFileSync(
     path.join(STAGING_DIR, 'tor-v6.json'),
@@ -1135,6 +1417,30 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
   fs.writeFileSync(
     path.join(STAGING_DIR, 'drop-v4.bin'),
     encodeRangeIndexV4(dropFlat.starts, dropFlat.ends, dropFlat.values)
+  );
+
+  const dropV6Flat = flattenRangesV6Full(dropV6Intervals);
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'drop-v6.bin'),
+    encodeRangeIndexV6Full(
+      dropV6Flat.startHi,
+      dropV6Flat.startLo,
+      dropV6Flat.endHi,
+      dropV6Flat.endLo,
+      dropV6Flat.values
+    )
+  );
+
+  const riskV6Flat = flattenRangesV6Full(riskV6Intervals);
+  fs.writeFileSync(
+    path.join(STAGING_DIR, 'risk-v6.bin'),
+    encodeRangeIndexV6Full(
+      riskV6Flat.startHi,
+      riskV6Flat.startLo,
+      riskV6Flat.endHi,
+      riskV6Flat.endLo,
+      riskV6Flat.values
+    )
   );
 
   manifestSources['stamparm-ipsum'] = {
@@ -1159,6 +1465,13 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
       url: 'https://www.spamhaus.org/drop/',
     };
   }
+  if (dropV6Count > 0) {
+    manifestSources['spamhaus-dropv6'] = {
+      records: dropV6Count,
+      license: 'Spamhaus Free Fair Use',
+      url: 'https://www.spamhaus.org/drop/',
+    };
+  }
   if (avastelCount > 0) {
     manifestSources['avastel-proxy-bot'] = {
       records: avastelCount,
@@ -1166,8 +1479,15 @@ async function buildRiskDatasets(manifestSources, asnLookup) {
       url: 'https://github.com/antoinevastel/avastel-bot-ips-lists',
     };
   }
+  if (blocklistDeV4Count + blocklistDeV6Count > 0) {
+    manifestSources['blocklist-de'] = {
+      records: blocklistDeV4Count + blocklistDeV6Count,
+      license: 'Blocklist.de Free Public Feed',
+      url: 'https://www.blocklist.de/',
+    };
+  }
   console.log(
-    `  ✓ Risk uniqueIPs=${sortedIps.length} (ipsum=${ipsumCount}, bwOut=${bitwireOutCount}, bwIn=${bitwireInCount}, tor=${torCount}, drop=${dropCount}, avastel=${avastelCount}), /24 nets=${sortedNet24.length}`
+    `  ✓ Risk uniqueIPs=${sortedIps.length} (ipsum=${ipsumCount}, bwOut=${bitwireOutCount}, bwIn=${bitwireInCount}, tor=${torCount}, drop=${dropCount}, dropV6=${dropV6Flat.startHi.length}, avastel=${avastelCount}, blocklistDeV4=${sortedBlocklistDeV4.length}, blocklistDeV6=${riskV6Flat.startHi.length}), /24 nets=${sortedNet24.length}`
   );
 
   return asnFlaggedCounts;
@@ -1197,7 +1517,40 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
   const v4Intervals = [];
   const v6Intervals = [];
 
-  // 5a. detect-radar cloud-ip.csv.gz (MIT)
+  // 5a. X4BNet Datacenter & VPN 列表 (prio 0 / prio 2，低于精确品牌源避免覆盖品牌名，带容错)
+  let x4bnetDcCount = 0;
+  try {
+    const x4bDcVal = packCloudVal(CLOUD_KIND_DATACENTER, 'Datacenter (X4BNet)');
+    await streamLines(URLS.x4bnetDatacenterV4, { timeoutMs: 45000 }, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) return;
+      const r = cidrV4ToRange(s);
+      if (r) {
+        v4Intervals.push([r[0], r[1], x4bDcVal, 0]);
+        x4bnetDcCount++;
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] X4BNet Datacenter 失败（可选容错）:', err.message);
+  }
+
+  let x4bnetVpnCount = 0;
+  try {
+    const x4bVpnVal = packCloudVal(CLOUD_KIND_VPN | CLOUD_KIND_DATACENTER, 'X4BNet VPN');
+    await streamLines(URLS.x4bnetVpnV4, { timeoutMs: 45000 }, (line) => {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) return;
+      const r = cidrV4ToRange(s);
+      if (r) {
+        v4Intervals.push([r[0], r[1], x4bVpnVal, 2]);
+        x4bnetVpnCount++;
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] X4BNet VPN 失败（可选容错）:', err.message);
+  }
+
+  // 5b. detect-radar cloud-ip.csv.gz (MIT；通用 hosting=1，精确品牌=3，CDN=4；IPv6 精确 128 位)
   let detectRadarCount = 0;
   try {
     await streamLines(URLS.detectRadarCloud, { gunzip: true, timeoutMs: 90000 }, (line) => {
@@ -1217,11 +1570,11 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
           ? rawProv.toUpperCase()
           : rawProv.charAt(0).toUpperCase() + rawProv.slice(1);
       const flags = CLOUD_KIND_DATACENTER | (isCdn ? CLOUD_KIND_CDN_EDGE : 0);
-      const prio = isGeneric ? 1 : isCdn ? 3 : 2;
+      const prio = isGeneric ? 1 : isCdn ? 4 : 3;
       const val = packCloudVal(flags, display);
 
       if (cidr.includes(':')) {
-        const r = cidrV6ToHiRange(cidr);
+        const r = cidrV6ToFullRange(cidr);
         if (r) { v6Intervals.push([r[0], r[1], val, prio]); detectRadarCount++; }
       } else {
         const r = cidrV4ToRange(cidr);
@@ -1232,7 +1585,7 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
     console.warn('  [warn] detect-radar cloud-ip 失败:', err.message);
   }
 
-  // 5b. rezmoss/cloud-provider-ip-addresses (CC0，跳过 apple_private_relay / tor / 爬虫段)
+  // 5c. rezmoss/cloud-provider-ip-addresses (CC0，跳过 apple_private_relay / tor / 爬虫段)
   let rezmossCount = 0;
   try {
     await streamLines(URLS.rezmossCloud, { timeoutMs: 60000 }, (line) => {
@@ -1248,52 +1601,22 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
           ? rawProv.toUpperCase()
           : rawProv.charAt(0).toUpperCase() + rawProv.slice(1);
       const flags = CLOUD_KIND_DATACENTER | (isCdn ? CLOUD_KIND_CDN_EDGE : 0);
+      const prio = isCdn ? 4 : 3;
       const val = packCloudVal(flags, display);
 
       if (cidr.includes(':')) {
-        const r = cidrV6ToHiRange(cidr);
-        if (r) { v6Intervals.push([r[0], r[1], val, 2]); rezmossCount++; }
+        const r = cidrV6ToFullRange(cidr);
+        if (r) { v6Intervals.push([r[0], r[1], val, prio]); rezmossCount++; }
       } else {
         const r = cidrV4ToRange(cidr);
-        if (r) { v4Intervals.push([r[0], r[1], val, 2]); rezmossCount++; }
+        if (r) { v4Intervals.push([r[0], r[1], val, prio]); rezmossCount++; }
       }
     });
   } catch (err) {
     console.warn('  [warn] rezmoss 失败:', err.message);
   }
 
-  // 5c. Apple Private Relay CSV (prio=4，超时自动回退 rezmoss 镜像)
-  let appleCount = 0;
-  const relayVal = packCloudVal(CLOUD_KIND_RELAY, 'Apple Private Relay');
-  try {
-    await streamLines(URLS.appleRelay, { timeoutMs: 30000 }, (line) => {
-      if (!line) return;
-      const comma = line.indexOf(',');
-      const cidr = (comma === -1 ? line : line.slice(0, comma)).trim();
-      if (!cidr || cidr.startsWith('#')) return;
-      if (cidr.includes(':')) {
-        const r = cidrV6ToHiRange(cidr);
-        if (r) { v6Intervals.push([r[0], r[1], relayVal, 4]); appleCount++; }
-      } else {
-        const r = cidrV4ToRange(cidr);
-        if (r) { v4Intervals.push([r[0], r[1], relayVal, 4]); appleCount++; }
-      }
-    });
-  } catch (err) {
-    console.warn('  [warn] Apple Private Relay 官方源超时，切换 rezmoss 镜像:', err.message);
-    try {
-      await streamLines(URLS.appleRelayFallback, { timeoutMs: 30000 }, (line) => {
-        const cidr = line.trim();
-        if (!cidr || cidr.startsWith('#')) return;
-        const r = cidrV4ToRange(cidr);
-        if (r) { v4Intervals.push([r[0], r[1], relayVal, 4]); appleCount++; }
-      });
-    } catch (err2) {
-      console.warn('  [warn] Apple Relay 备选镜像也失败:', err2.message);
-    }
-  }
-
-  // 5d. Joe12387/open-source-vpn-ip-lists (CC0, prio=5，同时计入 ASN 污染密度)
+  // 5d. Joe12387/open-source-vpn-ip-lists (CC0, prio=6，精确 128 位 IPv6，同时计入 ASN 污染密度)
   let vpnCount = 0;
   await Promise.all(
     URLS.joeVpnLists.map(async ([name, file]) => {
@@ -1303,12 +1626,12 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
           const s = line.trim();
           if (!s || s.startsWith('#')) return;
           if (s.includes(':')) {
-            const r = cidrV6ToHiRange(s);
-            if (r) { v6Intervals.push([r[0], r[1], val, 5]); vpnCount++; }
+            const r = cidrV6ToFullRange(s);
+            if (r) { v6Intervals.push([r[0], r[1], val, 6]); vpnCount++; }
           } else {
             const r = cidrV4ToRange(s);
             if (r) {
-              v4Intervals.push([r[0], r[1], val, 5]);
+              v4Intervals.push([r[0], r[1], val, 6]);
               vpnCount++;
               if (r[0] === r[1]) {
                 const asn = lookupRangeArraysV4(
@@ -1330,8 +1653,57 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
     })
   );
 
+  // 5e. Cloudflare WARP 官方消费端出口段 (prio=7，高于普通 Cloudflare CDN Edge，剥离 CDN Anycast 豁免)
+  let warpCount = 0;
+  const warpVal = packCloudVal(CLOUD_KIND_WARP | CLOUD_KIND_DATACENTER, 'Cloudflare WARP');
+  for (const cidr of CLOUDFLARE_WARP_CIDRS_V4) {
+    const r = cidrV4ToRange(cidr);
+    if (r) {
+      v4Intervals.push([r[0], r[1], warpVal, 7]);
+      warpCount++;
+    }
+  }
+  for (const cidr of CLOUDFLARE_WARP_CIDRS_V6) {
+    const r = cidrV6ToFullRange(cidr);
+    if (r) {
+      v6Intervals.push([r[0], r[1], warpVal, 7]);
+      warpCount++;
+    }
+  }
+
+  // 5f. Apple Private Relay CSV (prio=8，仅覆盖 Apple 官方精确出口，超时自动回退 rezmoss 镜像)
+  let appleCount = 0;
+  const relayVal = packCloudVal(CLOUD_KIND_RELAY, 'Apple Private Relay');
+  try {
+    await streamLines(URLS.appleRelay, { timeoutMs: 30000 }, (line) => {
+      if (!line) return;
+      const comma = line.indexOf(',');
+      const cidr = (comma === -1 ? line : line.slice(0, comma)).trim();
+      if (!cidr || cidr.startsWith('#')) return;
+      if (cidr.includes(':')) {
+        const r = cidrV6ToFullRange(cidr);
+        if (r) { v6Intervals.push([r[0], r[1], relayVal, 8]); appleCount++; }
+      } else {
+        const r = cidrV4ToRange(cidr);
+        if (r) { v4Intervals.push([r[0], r[1], relayVal, 8]); appleCount++; }
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] Apple Private Relay 官方源超时，切换 rezmoss 镜像:', err.message);
+    try {
+      await streamLines(URLS.appleRelayFallback, { timeoutMs: 30000 }, (line) => {
+        const cidr = line.trim();
+        if (!cidr || cidr.startsWith('#')) return;
+        const r = cidrV4ToRange(cidr);
+        if (r) { v4Intervals.push([r[0], r[1], relayVal, 8]); appleCount++; }
+      });
+    } catch (err2) {
+      console.warn('  [warn] Apple Relay 备选镜像也失败:', err2.message);
+    }
+  }
+
   const v4Flat = flattenRangesV4(v4Intervals);
-  const v6Flat = flattenRangesV6Hi(v6Intervals);
+  const v6Flat = flattenRangesV6Full(v6Intervals);
 
   fs.writeFileSync(
     path.join(STAGING_DIR, 'cloud-v4.bin'),
@@ -1339,7 +1711,13 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
   );
   fs.writeFileSync(
     path.join(STAGING_DIR, 'cloud-v6.bin'),
-    encodeRangeIndexV6Hi(v6Flat.startHi, v6Flat.endHi, v6Flat.values)
+    encodeRangeIndexV6Full(
+      v6Flat.startHi,
+      v6Flat.startLo,
+      v6Flat.endHi,
+      v6Flat.endLo,
+      v6Flat.values
+    )
   );
   fs.writeFileSync(
     path.join(STAGING_DIR, 'cloud-providers.json'),
@@ -1366,8 +1744,27 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
     license: 'CC0-1.0',
     url: 'https://github.com/Joe12387/open-source-vpn-ip-lists',
   };
+  manifestSources['cloudflare-warp'] = {
+    records: warpCount,
+    license: 'Cloudflare Official Public Ranges',
+    url: 'https://developers.cloudflare.com/cloudflare-one/connections/connect-devices/warp/',
+  };
+  if (x4bnetVpnCount > 0) {
+    manifestSources['x4bnet-vpn'] = {
+      records: x4bnetVpnCount,
+      license: 'Unlicense (X4BNet)',
+      url: 'https://github.com/X4BNet/lists_vpn',
+    };
+  }
+  if (x4bnetDcCount > 0) {
+    manifestSources['x4bnet-datacenter'] = {
+      records: x4bnetDcCount,
+      license: 'Unlicense (X4BNet)',
+      url: 'https://github.com/X4BNet/lists_vpn',
+    };
+  }
   console.log(
-    `  ✓ Cloud/Relay/VPN v4=${v4Flat.starts.length}, v6=${v6Flat.startHi.length} (detect-radar=${detectRadarCount}, rezmoss=${rezmossCount}, apple=${appleCount}, vpn=${vpnCount})`
+    `  ✓ Cloud/Relay/VPN/WARP v4=${v4Flat.starts.length}, v6=${v6Flat.startHi.length} (detect-radar=${detectRadarCount}, rezmoss=${rezmossCount}, apple=${appleCount}, joeVpn=${vpnCount}, x4bVpn=${x4bnetVpnCount}, x4bDc=${x4bnetDcCount}, warp=${warpCount})`
   );
 }
 
@@ -1416,7 +1813,8 @@ function verifyStagedDatasets(stagingDir, asnMeta) {
   }
 
   const asnV4 = decodeRangeIndexV4Buffer(
-    fs.readFileSync(path.join(stagingDir, 'asn-v4.bin'))
+    fs.readFileSync(path.join(stagingDir, 'asn-v4.bin')),
+    'asn-v4.bin'
   );
   const asnV6 = decodeRangeIndexV6HiBuffer(
     fs.readFileSync(path.join(stagingDir, 'asn-v6.bin'))
@@ -1471,11 +1869,59 @@ function verifyStagedDatasets(stagingDir, asnMeta) {
     );
   }
 
+  // 校验 IPQ6F 精确 128 位二进制头与 WARP 剥离规则
+  const cloudV4 = decodeRangeIndexV4Buffer(
+    fs.readFileSync(path.join(stagingDir, 'cloud-v4.bin')),
+    'cloud-v4.bin'
+  );
+  const cloudV6 = decodeRangeIndexV6FullBuffer(
+    fs.readFileSync(path.join(stagingDir, 'cloud-v6.bin')),
+    'cloud-v6.bin'
+  );
+  decodeRangeIndexV6FullBuffer(
+    fs.readFileSync(path.join(stagingDir, 'drop-v6.bin')),
+    'drop-v6.bin'
+  );
+  decodeRangeIndexV6FullBuffer(
+    fs.readFileSync(path.join(stagingDir, 'risk-v6.bin')),
+    'risk-v6.bin'
+  );
+
+  const warpV4Val = lookupRangeArraysV4(
+    cloudV4.starts,
+    cloudV4.ends,
+    cloudV4.values,
+    ipv4ToInt('104.28.198.10')
+  );
+  const warpV4Flags = warpV4Val !== null ? (warpV4Val >>> 16) & 0xff : 0;
+  if ((warpV4Flags & CLOUD_KIND_WARP) === 0 || (warpV4Flags & CLOUD_KIND_CDN_EDGE) !== 0) {
+    throw new Error(`质量门禁失败: WARP 样本 104.28.198.10 标志异常 (flags=0x${warpV4Flags.toString(16)})`);
+  }
+  const dnsV4Val = lookupRangeArraysV4(
+    cloudV4.starts,
+    cloudV4.ends,
+    cloudV4.values,
+    ipv4ToInt('1.1.1.1')
+  );
+  if (dnsV4Val !== null && (((dnsV4Val >>> 16) & 0xff) & CLOUD_KIND_WARP) !== 0) {
+    throw new Error('质量门禁失败: 公共 DNS 1.1.1.1 误标 CLOUD_KIND_WARP');
+  }
+
+  const warpV6Val = lookupRangeArraysV6Full(cloudV6, ipv6ToFull('2a09:bac1::1'));
+  const warpV6Flags = warpV6Val !== null ? (warpV6Val >>> 16) & 0xff : 0;
+  if ((warpV6Flags & CLOUD_KIND_WARP) === 0 || (warpV6Flags & CLOUD_KIND_CDN_EDGE) !== 0) {
+    throw new Error(`质量门禁失败: WARP IPv6 样本 2a09:bac1::1 标志异常 (flags=0x${warpV6Flags.toString(16)})`);
+  }
+  const dnsV6Val = lookupRangeArraysV6Full(cloudV6, ipv6ToFull('2606:4700:4700::1111'));
+  if (dnsV6Val !== null && (((dnsV6Val >>> 16) & 0xff) & CLOUD_KIND_WARP) !== 0) {
+    throw new Error('质量门禁失败: 公共 DNS 2606:4700:4700::1111 误标 CLOUD_KIND_WARP');
+  }
+
   console.log(
     `  ✓ 离线质量门禁通过: asnMeta=${totalMeta}, cat=${catCount} (${(catRatio * 100).toFixed(2)}%), r=${rCount} (${(rRatio * 100).toFixed(2)}%), tv=${tvCount}, ad=${adCount}`
   );
   console.log(
-    `  ✓ 代表样本校验通过: 129.250.35.250->AS2914(${meta2914.cat}/${meta2914.r}), 116.14.10.5->AS9506(${meta9506.cat}/${meta9506.r}), 2606:4700:4700::1111->AS13335(${meta13335.cat})`
+    `  ✓ 代表样本校验通过: 129.250.35.250->AS2914(${meta2914.cat}/${meta2914.r}), 116.14.10.5->AS9506(${meta9506.cat}/${meta9506.r}), 2606:4700:4700::1111->AS13335(${meta13335.cat}), WARP=0x${warpV4Flags.toString(16)}`
   );
 }
 

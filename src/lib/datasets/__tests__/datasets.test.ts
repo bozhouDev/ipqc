@@ -67,6 +67,18 @@ describe('ip-utils', () => {
     expect(parseIp('::1')?.isPrivate).toBe(true);
     expect(parseIp('fe80::1')?.isPrivate).toBe(true);
 
+    expect(parseIp('100::1')?.isPrivate).toBe(true);
+    expect(parseIp('100::1')?.isBogon).toBe(true);
+    expect(parseIp('100:1::1')?.isPrivate).toBe(false);
+    expect(parseIp('2001:2::1')?.isPrivate).toBe(true);
+    expect(parseIp('2001:2:1::1')?.isPrivate).toBe(false);
+    expect(parseIp('2001:10::1')?.isPrivate).toBe(true);
+    expect(parseIp('2001:200::1')?.isPrivate).toBe(false);
+    expect(parseIp('64:ff9b::192.0.2.1')?.isPrivate).toBe(true);
+    expect(parseIp('64:ff9b:0:1::1')?.isPrivate).toBe(false);
+    expect(parseIp('64:ff9b:1::1')?.isPrivate).toBe(true);
+    expect(parseIp('64:ff9b:2::1')?.isPrivate).toBe(false);
+
     expect(parseIp('999.1.1.1')).toBeNull();
     expect(parseIp('01.2.3.4')).toBeNull();
     expect(parseIp('not-an-ip')).toBeNull();
@@ -130,6 +142,7 @@ describe('binary-format indexes', () => {
       inBitwireInbound: false,
       isTorExit: false,
       isBotProxy: false,
+      inBlocklistDe: false,
     });
     expect(lookupRiskIpV4(decoded, ip2).isTorExit).toBe(true);
     expect(lookupNeighbor24V4(decoded, ip2)).toEqual({

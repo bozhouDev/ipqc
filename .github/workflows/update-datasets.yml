@@ -211,7 +211,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build 15-source compact binary indexes
+      - name: Build multi-source compact binary indexes
         run: node scripts/build-datasets.mjs
 
       - name: Download & verify BGP artifact
@@ -248,7 +248,7 @@ jobs:
         id: verify
         run: |
           set -euo pipefail
-          for f in manifest.json geo-v4.bin risk-v4.bin asn-v4.bin asn-v6.bin reg-v4.bin cloud-v4.bin asn-meta.json geo-strings.json; do
+          for f in manifest.json geo-v4.bin risk-v4.bin risk-v6.bin drop-v4.bin drop-v6.bin asn-v4.bin asn-v6.bin reg-v4.bin cloud-v4.bin cloud-v6.bin asn-meta.json geo-strings.json; do
             if [ ! -s "data/${f}" ]; then
               echo "::error::Missing or empty dataset file: data/${f}"
               exit 1
@@ -276,6 +276,15 @@ jobs:
                 process.exit(1);
               }
             }
+            // 可选扩展数据源仅作告警记录，不因单源网络波动阻塞主包发布
+            for (const optKey of ["spamhaus-dropv6", "blocklist-de", "x4bnet-vpn", "x4bnet-datacenter", "cloudflare-warp"]) {
+              const rec = m.sources?.[optKey]?.records ?? 0;
+              if (rec === 0) {
+                console.warn(`::warning::Optional source ${optKey} produced 0 records in this run`);
+              } else {
+                console.log(`Optional source ${optKey}: ${rec} records`);
+              }
+            }
             // 二进制魔数与长度强校验
             for (const f of ["asn-v4.bin", "geo-v4.bin", "reg-v4.bin", "cloud-v4.bin"]) {
               const b = fs.readFileSync(path.join("data", f));
@@ -289,6 +298,18 @@ jobs:
                 process.exit(1);
               }
             }
+            for (const [f, requireNonEmpty] of [["cloud-v6.bin", true], ["drop-v6.bin", false], ["risk-v6.bin", false]]) {
+              const b = fs.readFileSync(path.join("data", f));
+              if (b.byteLength < 24 || b.toString("ascii", 0, 5) !== "IPQ6F" || b.readUInt32LE(8) !== 1) {
+                console.error(`::error::Bad IPQ6F binary header in ${f}`);
+                process.exit(1);
+              }
+              const cnt = b.readUInt32LE(12);
+              if ((requireNonEmpty && cnt === 0) || b.byteLength < 24 + cnt * 36) {
+                console.error(`::error::Truncated or empty IPQ6F binary ${f} (count=${cnt}, bytes=${b.byteLength})`);
+                process.exit(1);
+              }
+            }
             const rb = fs.readFileSync("data/risk-v4.bin");
             if (rb.byteLength < 24 || rb.toString("ascii", 0, 4) !== "IPQR") {
               console.error("::error::Bad binary header in risk-v4.bin");
@@ -296,8 +317,11 @@ jobs:
             }
             const ipCnt = rb.readUInt32LE(8);
             const netCnt = rb.readUInt32LE(12);
+            const blocklistDeCnt = rb.readUInt32LE(16);
             const offKeys = ((24 + ipCnt * 4 + ipCnt) + 3) & ~3;
-            if (ipCnt < 50000 || rb.byteLength < offKeys + netCnt * 6) {
+            const offNetEnd = ((offKeys + netCnt * 6) + 3) & ~3;
+            const minRiskLen = blocklistDeCnt > 0 ? offNetEnd + blocklistDeCnt * 4 : offKeys + netCnt * 6;
+            if (ipCnt < 50000 || rb.byteLength < minRiskLen) {
               console.error("::error::Truncated or insufficient risk-v4.bin");
               process.exit(1);
             }
@@ -440,6 +464,44 @@ jobs:
             const a13335 = lookupV6(asnV6Buf, "2606:4700:4700::1111");
             if (a13335 !== 13335 || asnMeta["13335"]?.cat !== "hosting" || !(asnMeta["13335"]?.tv > 0)) {
               console.error(`::error::Sample probe failed for 2606:4700:4700::1111: asn=${a13335}, cat=${asnMeta["13335"]?.cat}, tv=${asnMeta["13335"]?.tv}`);
+              process.exit(1);
+            }
+
+            // WARP 剥离门禁：104.28.198.10 与 2a09:bac1::1 必须标 CLOUD_KIND_WARP(0x10) 且无 CDN_EDGE(0x02)
+            const cloudV4Buf = fs.readFileSync("data/cloud-v4.bin");
+            const warpV4 = lookupV4(cloudV4Buf, "104.28.198.10");
+            const warpV4Flags = warpV4 !== null ? (warpV4 >>> 16) & 0xff : 0;
+            if ((warpV4Flags & 0x10) === 0 || (warpV4Flags & 0x02) !== 0) {
+              console.error(`::error::WARP gate failed for 104.28.198.10: flags=0x${warpV4Flags.toString(16)}`);
+              process.exit(1);
+            }
+            const dnsV4 = lookupV4(cloudV4Buf, "1.1.1.1");
+            if (dnsV4 !== null && (((dnsV4 >>> 16) & 0xff) & 0x10) !== 0) {
+              console.error("::error::Public DNS 1.1.1.1 must not be marked as WARP");
+              process.exit(1);
+            }
+            const cloudV6Buf = fs.readFileSync("data/cloud-v6.bin");
+            const c6Cnt = cloudV6Buf.readUInt32LE(12);
+            const { ab: c6Ab, base: c6Base } = alignedView(cloudV6Buf);
+            const c6SHi = new BigUint64Array(c6Ab, c6Base + 24, c6Cnt);
+            const c6SLo = new BigUint64Array(c6Ab, c6Base + 24 + c6Cnt * 8, c6Cnt);
+            const c6EHi = new BigUint64Array(c6Ab, c6Base + 24 + c6Cnt * 16, c6Cnt);
+            const c6ELo = new BigUint64Array(c6Ab, c6Base + 24 + c6Cnt * 24, c6Cnt);
+            const c6Vals = new Uint32Array(c6Ab, c6Base + 24 + c6Cnt * 32, c6Cnt);
+            function lookupV6Full(tHi, tLo) {
+              let lo = 0, hi = c6Cnt - 1;
+              while (lo <= hi) {
+                const mid = (lo + hi) >>> 1;
+                if (tHi < c6SHi[mid] || (tHi === c6SHi[mid] && tLo < c6SLo[mid])) hi = mid - 1;
+                else if (tHi > c6EHi[mid] || (tHi === c6EHi[mid] && tLo > c6ELo[mid])) lo = mid + 1;
+                else return c6Vals[mid];
+              }
+              return null;
+            }
+            const warpV6 = lookupV6Full(0x2a09bac100000000n, 1n);
+            const warpV6Flags = warpV6 !== null ? (warpV6 >>> 16) & 0xff : 0;
+            if ((warpV6Flags & 0x10) === 0 || (warpV6Flags & 0x02) !== 0) {
+              console.error(`::error::WARP IPv6 gate failed for 2a09:bac1::1: flags=0x${warpV6Flags.toString(16)}`);
               process.exit(1);
             }
 

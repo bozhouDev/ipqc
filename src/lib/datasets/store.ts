@@ -11,17 +11,27 @@ import {
   CLOUD_KIND_DATACENTER,
   CLOUD_KIND_RELAY,
   CLOUD_KIND_VPN,
+  CLOUD_KIND_WARP,
   decodeBgpAdjacencyIndex,
   decodeRangeIndexV4,
+  decodeRangeIndexV6Compat,
+  decodeRangeIndexV6Full,
   decodeRangeIndexV6Hi,
   decodeRiskIndexV4,
+  DROP_FLAG_BOT_PROXY,
+  DROP_FLAG_SPAMHAUS,
   lookupBgpAdjacency,
   lookupNeighbor24V4,
   lookupRangeIndexV4,
+  lookupRangeIndexV6Compat,
+  lookupRangeIndexV6Full,
   lookupRangeIndexV6Hi,
   lookupRiskIpV4,
   type RangeIndexV4,
+  type RangeIndexV6Compat,
+  type RangeIndexV6Full,
   type RangeIndexV6Hi,
+  RISK_V6_FLAG_BLOCKLIST_DE,
   type RiskIndexV4,
 } from './binary-format';
 import { parseIp, type ParsedIp } from './ip-utils';
@@ -110,6 +120,7 @@ export interface OfflineLookupResult {
     isTorExit: boolean;
     isBotProxy: boolean;
     inSpamhausDrop: boolean;
+    inBlocklistDe?: boolean;
   };
   neighbor24: {
     cidr24: string | null;
@@ -123,6 +134,7 @@ export interface OfflineLookupResult {
     isCdnEdge: boolean;
     isRelay: boolean;
     isVpn: boolean;
+    isWarp?: boolean;
   };
 }
 
@@ -142,13 +154,53 @@ interface DatasetBundle {
   regV4: RangeIndexV4 | null;
   regV6: RangeIndexV6Hi | null;
   riskV4: RiskIndexV4 | null;
+  riskV6: RangeIndexV6Full | null;
   dropV4: RangeIndexV4 | null;
+  dropV6: RangeIndexV6Full | null;
   cloudV4: RangeIndexV4 | null;
-  cloudV6: RangeIndexV6Hi | null;
+  cloudV6: RangeIndexV6Compat | null;
   cloudProviders: string[];
   torV6: Set<string>;
   bgpAdj: BgpAdjacencyIndex | null;
   bgpMeta: BgpAdjacencyMeta | null;
+}
+
+/** 公共 Anycast DNS 节点（绝不标记为 WARP 代理出口） */
+const PUBLIC_CLOUDFLARE_DNS_IPS = new Set([
+  '1.1.1.1',
+  '1.0.0.1',
+  '1.1.1.2',
+  '1.0.0.2',
+  '1.1.1.3',
+  '1.0.0.3',
+  '2606:4700:4700::1111',
+  '2606:4700:4700::1001',
+  '2606:4700:4700::1112',
+  '2606:4700:4700::1002',
+  '2606:4700:4700::1113',
+  '2606:4700:4700::1003',
+]);
+
+/** 解析云/VPN/中继/WARP 位标志；命中 WARP 时剥离 isCdnEdge，确保不走普通 CDN Anycast 豁免 */
+function decodeCloudEntry(
+  cloudVal: number,
+  cloudProviders: readonly string[],
+  normalizedIp: string
+): OfflineLookupResult['cloud'] {
+  const kindFlags = (cloudVal >>> 16) & 0xff;
+  const providerIdx = cloudVal & 0xffff;
+  const isWarp =
+    (kindFlags & CLOUD_KIND_WARP) !== 0 &&
+    !PUBLIC_CLOUDFLARE_DNS_IPS.has(normalizedIp);
+  return {
+    matched: true,
+    provider: cloudProviders[providerIdx] ?? null,
+    isDatacenter: (kindFlags & CLOUD_KIND_DATACENTER) !== 0,
+    isCdnEdge: isWarp ? false : (kindFlags & CLOUD_KIND_CDN_EDGE) !== 0,
+    isRelay: (kindFlags & CLOUD_KIND_RELAY) !== 0,
+    isVpn: (kindFlags & CLOUD_KIND_VPN) !== 0,
+    isWarp,
+  };
 }
 
 /** 正常热重载检测节流间隔（仅 1 次 statSync，可靠感知目录软链切换） */
@@ -257,7 +309,9 @@ export class DatasetStore {
       const regV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'reg-v4.bin'));
       const regV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'reg-v6.bin'));
       const riskV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'risk-v4.bin'));
+      const riskV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'risk-v6.bin'));
       const dropV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'drop-v4.bin'));
+      const dropV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'drop-v6.bin'));
       const cloudV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'cloud-v4.bin'));
       const cloudV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'cloud-v6.bin'));
       const bgpAdjBuf = readBufferStrictIfExists(path.join(resolvedDir, 'bgp-adj.bin'));
@@ -271,9 +325,12 @@ export class DatasetStore {
       const regV4 = regV4Buf ? decodeRangeIndexV4(regV4Buf) : null;
       const regV6 = regV6Buf ? decodeRangeIndexV6Hi(regV6Buf) : null;
       const riskV4 = riskV4Buf ? decodeRiskIndexV4(riskV4Buf) : null;
+      const riskV6 = riskV6Buf ? decodeRangeIndexV6Full(riskV6Buf) : null;
       const dropV4 = dropV4Buf ? decodeRangeIndexV4(dropV4Buf) : null;
+      const dropV6 = dropV6Buf ? decodeRangeIndexV6Full(dropV6Buf) : null;
       const cloudV4 = cloudV4Buf ? decodeRangeIndexV4(cloudV4Buf) : null;
-      const cloudV6 = cloudV6Buf ? decodeRangeIndexV6Hi(cloudV6Buf) : null;
+      // cloud-v6.bin 支持向后兼容读取旧版 IPQ6 与新版精确 128 位 IPQ6F
+      const cloudV6 = cloudV6Buf ? decodeRangeIndexV6Compat(cloudV6Buf) : null;
       const bgpAdj = bgpAdjBuf ? decodeBgpAdjacencyIndex(bgpAdjBuf) : null;
 
       const bgpMeta = readJsonStrictIfExists<BgpAdjacencyMeta | null>(
@@ -347,11 +404,15 @@ export class DatasetStore {
         regV4,
         regV6,
         riskV4,
+        riskV6,
         dropV4,
+        dropV6,
         cloudV4,
         cloudV6,
         cloudProviders,
-        torV6: new Set(torV6List),
+        torV6: new Set(
+          torV6List.map((rawIp) => parseIp(rawIp)?.normalized ?? rawIp.trim().toLowerCase())
+        ),
         bgpAdj,
         bgpMeta,
       };
@@ -433,6 +494,7 @@ export class DatasetStore {
         isTorExit: false,
         isBotProxy: false,
         inSpamhausDrop: false,
+        inBlocklistDe: false,
       },
       neighbor24: {
         cidr24: parsed?.cidr24 ?? null,
@@ -446,6 +508,7 @@ export class DatasetStore {
         isCdnEdge: false,
         isRelay: false,
         isVpn: false,
+        isWarp: false,
       },
     };
 
@@ -549,26 +612,18 @@ export class DatasetStore {
       if (b.dropV4) {
         const dropVal = lookupRangeIndexV4(b.dropV4, ipInt);
         if (dropVal !== null) {
-          if ((dropVal & 1) !== 0) empty.risk.inSpamhausDrop = true;
-          if ((dropVal & 2) !== 0) empty.risk.isBotProxy = true;
+          if ((dropVal & DROP_FLAG_SPAMHAUS) !== 0) empty.risk.inSpamhausDrop = true;
+          if ((dropVal & DROP_FLAG_BOT_PROXY) !== 0) empty.risk.isBotProxy = true;
         }
       }
 
       const cloudVal = b.cloudV4 ? lookupRangeIndexV4(b.cloudV4, ipInt) : null;
       if (cloudVal !== null) {
-        const kindFlags = (cloudVal >>> 16) & 0xff;
-        const providerIdx = cloudVal & 0xffff;
-        empty.cloud = {
-          matched: true,
-          provider: b.cloudProviders[providerIdx] ?? null,
-          isDatacenter: (kindFlags & CLOUD_KIND_DATACENTER) !== 0,
-          isCdnEdge: (kindFlags & CLOUD_KIND_CDN_EDGE) !== 0,
-          isRelay: (kindFlags & CLOUD_KIND_RELAY) !== 0,
-          isVpn: (kindFlags & CLOUD_KIND_VPN) !== 0,
-        };
+        empty.cloud = decodeCloudEntry(cloudVal, b.cloudProviders, parsed.normalized);
       }
-    } else if (parsed.version === 6 && parsed.ipv6Hi !== null) {
+    } else if (parsed.version === 6 && parsed.ipv6Hi !== null && parsed.ipv6Lo !== null) {
       const hi = parsed.ipv6Hi;
+      const lo = parsed.ipv6Lo;
 
       fillAsn(b.asnV6 ? lookupRangeIndexV6Hi(b.asnV6, hi) : null);
 
@@ -596,18 +651,27 @@ export class DatasetStore {
         empty.risk.isTorExit = true;
       }
 
-      const cloudVal = b.cloudV6 ? lookupRangeIndexV6Hi(b.cloudV6, hi) : null;
+      // 精确 128 位 IPv6 风险查询（Blocklist.de）
+      if (b.riskV6) {
+        const riskVal = lookupRangeIndexV6Full(b.riskV6, hi, lo);
+        if (riskVal !== null && (riskVal & RISK_V6_FLAG_BLOCKLIST_DE) !== 0) {
+          empty.risk.inBlocklistDe = true;
+        }
+      }
+
+      // 精确 128 位 IPv6 Spamhaus DROPv6 查询
+      if (b.dropV6) {
+        const dropVal = lookupRangeIndexV6Full(b.dropV6, hi, lo);
+        if (dropVal !== null) {
+          if ((dropVal & DROP_FLAG_SPAMHAUS) !== 0) empty.risk.inSpamhausDrop = true;
+          if ((dropVal & DROP_FLAG_BOT_PROXY) !== 0) empty.risk.isBotProxy = true;
+        }
+      }
+
+      // 精确 128 位 IPv6 云/中继/VPN/WARP 查询（支持向后兼容旧版 IPQ6）
+      const cloudVal = b.cloudV6 ? lookupRangeIndexV6Compat(b.cloudV6, hi, lo) : null;
       if (cloudVal !== null) {
-        const kindFlags = (cloudVal >>> 16) & 0xff;
-        const providerIdx = cloudVal & 0xffff;
-        empty.cloud = {
-          matched: true,
-          provider: b.cloudProviders[providerIdx] ?? null,
-          isDatacenter: (kindFlags & CLOUD_KIND_DATACENTER) !== 0,
-          isCdnEdge: (kindFlags & CLOUD_KIND_CDN_EDGE) !== 0,
-          isRelay: (kindFlags & CLOUD_KIND_RELAY) !== 0,
-          isVpn: (kindFlags & CLOUD_KIND_VPN) !== 0,
-        };
+        empty.cloud = decodeCloudEntry(cloudVal, b.cloudProviders, parsed.normalized);
       }
     }
 
