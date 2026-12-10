@@ -65,6 +65,12 @@ export type IpTypeLabel =
 
 export type PtrStatus = 'found' | 'nxdomain' | 'error' | 'not_queried';
 
+export interface PtrKeywordHits {
+  hosting: string[];
+  staticBusiness: string[];
+  access: string[];
+}
+
 export interface PtrInfo {
   status: PtrStatus;
   hostname: string | null;
@@ -72,6 +78,76 @@ export interface PtrInfo {
   ownershipVerified: boolean;
   queriedAt?: string;
   source?: string;
+  template?: string | null;
+  keywordHits?: PtrKeywordHits;
+}
+
+export interface NeighborPtrSummary {
+  applicable: boolean;
+  sampled: number;
+  found: number;
+  sameTemplate: number;
+  template: string | null;
+  cidr24?: string | null;
+  cached?: boolean;
+  reason?: string | null;
+}
+
+export interface AsnScaleInfo {
+  ipv4Announced: number | null;
+  allocatedDate: string | null;
+  isTier1: boolean;
+  source?: string;
+}
+
+export type DnsblQueryStatus =
+  | 'listed'
+  | 'clean'
+  | 'refused'
+  | 'error'
+  | 'unsupported';
+
+export type DnsblCategory =
+  | 'mail_policy'
+  | 'attack'
+  | 'proxy_abuse'
+  | 'tor_exit';
+
+export interface DnsblZoneResult {
+  zoneId: string;
+  name: string;
+  category: DnsblCategory;
+  status: DnsblQueryStatus;
+  codes?: string[];
+  code?: string;
+  meaning?: string;
+}
+
+export interface DnsblSummaryStats {
+  applicable: number;
+  succeeded: number;
+  listed: number;
+  failed: number;
+}
+
+export interface BgpAdjacencyNeighbor {
+  asn: number;
+  name: string;
+  observedPaths: number;
+  tier1: boolean;
+}
+
+export interface BgpAdjacencySecondHop {
+  asn: number;
+  via: number;
+}
+
+export interface BgpAdjacencyInfo {
+  scope: 'prefix' | 'origin_asn';
+  neighbors: BgpAdjacencyNeighbor[];
+  secondHop: BgpAdjacencySecondHop[];
+  collectors: string[];
+  snapshotDate: string;
 }
 
 export type IpTypeReasonCode =
@@ -281,11 +357,16 @@ export interface IpReport {
   ipTypeSource: string;
   ipTypeEvidence?: string;
   ptr?: PtrInfo;
+  neighborPtr?: NeighborPtrSummary;
   asn: AsnInfo;
+  asnScale?: AsnScaleInfo;
   geo: GeoComparison;
   nativeCheck: NativeCheck;
   neighbor: NeighborPollution;
   flags: RiskFlags;
+  dnsblResults?: DnsblZoneResult[];
+  dnsblStats?: DnsblSummaryStats;
+  bgpAdjacency?: BgpAdjacencyInfo;
   signals: SignalItem[];
   /** 供 /api/feedback 校验“仅允许提交当前会话测过的 IP”的签名令牌 */
   feedbackToken?: string;
@@ -446,10 +527,22 @@ export interface PlatformVerdict {
   latencyMs: number;
 }
 
+export type EgressEndpointGroup =
+  | 'core'
+  | 'social'
+  | 'ecommerce'
+  | 'freelance'
+  | 'crypto'
+  | 'productivity'
+  | 'dev_cloud'
+  | 'major_connectivity'
+  | 'china';
+
 export interface EgressEndpointResult {
   id: string;
   label: string;
   category: 'self' | 'ipv4' | 'ipv6' | 'ai' | 'global' | 'china';
+  group?: EgressEndpointGroup;
   ip: string | null;
   country?: string | null;
   colo?: string | null;
@@ -884,3 +977,176 @@ export interface FullScanState {
 
 /** 别名：兼容 ScanState 引用 */
 export type ScanState = FullScanState;
+
+// ============================================================================
+// 浏览器 / 工具箱共用注册局派生结果与工具接口契约
+// ============================================================================
+
+export type KnownRegistryId =
+  | 'arin'
+  | 'ripe'
+  | 'apnic'
+  | 'lacnic'
+  | 'afrinic'
+  | 'registro_br';
+
+export type RegistryId = KnownRegistryId | 'unknown';
+
+export type RegistryLookupStatus = 'ok' | 'unavailable' | 'unsupported';
+
+export interface RegistryDirectRegistrant {
+  name: string;
+  handle: string;
+  source: string;
+}
+
+export interface RegistryCuratedMatch {
+  list: 'cloud_hosting' | 'ip_leasing';
+  entry: string;
+  source: string;
+}
+
+export interface RegistryKeywordTags {
+  hosting: string[];
+  access: string[];
+  static: string[];
+}
+
+export interface RegistryLookupResult {
+  registry: RegistryId;
+  status: RegistryLookupStatus;
+  handle: string | null;
+  name: string | null;
+  /** 注册局原始分配类型，与 rdapStatus 分开保存、不做语义合并 */
+  rawType: string | null;
+  /** 注册局原始 status 字段，与 rawType 分开保存 */
+  rdapStatus: string[];
+  range: { start: string; end: string } | null;
+  directRegistrant: RegistryDirectRegistrant | null;
+  curatedMatch: RegistryCuratedMatch | null;
+  keywordTags: RegistryKeywordTags;
+  rwhoisHint: boolean;
+  officialUrl: string;
+  reason?: string;
+}
+
+export type ResidentialGateStatus = 'pass' | 'fail' | 'unknown';
+
+export type ResidentialVerdict = '真住宅' | '不是住宅' | '无法确认';
+
+export type ResidentialGateKey =
+  | 'network_attribution'
+  | 'prefix_attribution'
+  | 'registry_content'
+  | 'reverse_dns';
+
+export interface ResidentialGateResult {
+  gate: ResidentialGateKey;
+  gateNumber: 1 | 2 | 3 | 4;
+  name: string;
+  status: ResidentialGateStatus;
+  reasonCode: string;
+  summary: string;
+  evidence: string[];
+}
+
+export interface ResidentialEvaluationResult {
+  ruleBundleVersion: string;
+  verdict: ResidentialVerdict;
+  gates: {
+    networkAttribution: ResidentialGateResult;
+    prefixAttribution: ResidentialGateResult;
+    registryContent: ResidentialGateResult;
+    reverseDns: ResidentialGateResult;
+  };
+  failedGates: ResidentialGateKey[];
+  unknownGates: ResidentialGateKey[];
+  passedGates: ResidentialGateKey[];
+  summary: string;
+}
+
+export interface ToolResidentialResponse {
+  ok: boolean;
+  ip: string;
+  version: IpVersion;
+  isPrivate: boolean;
+  queriedAt: string;
+  ruleBundleVersion: string;
+  modelVersion: string;
+  ipType: IpType;
+  ipTypeLabel: IpTypeLabel;
+  ipTypeReasonCode: IpTypeReasonCode;
+  asn: {
+    asn: number | null;
+    org: string | null;
+    country: string | null;
+    category?: string | null;
+    networkRole?: string | null;
+  };
+  asnScale?: AsnScaleInfo;
+  ptr?: PtrInfo;
+  neighborPtr?: NeighborPtrSummary;
+  flags: {
+    isTor: boolean;
+    isVpn: boolean;
+    isProxy: boolean;
+    isDatacenter: boolean;
+    isMobile: boolean;
+    isRelay: boolean;
+    isBogon: boolean;
+  };
+  gates: {
+    networkAttribution: ResidentialGateResult;
+    reverseDns: ResidentialGateResult;
+  };
+  officialRegistryUrls: Record<KnownRegistryId, string>;
+  reportUrl: string;
+  disclaimer?: string;
+}
+
+export interface ToolPurityResponse {
+  ok: boolean;
+  ip: string;
+  version: IpVersion;
+  isPrivate: boolean;
+  queriedAt: string;
+  modelVersion: string;
+  score: ScoreSummary;
+  ipType: IpType;
+  ipTypeLabel: IpTypeLabel;
+  ipTypeReasonCode?: IpTypeReasonCode;
+  ipTypeEvidence?: string;
+  asn: AsnInfo;
+  geo: GeoComparison;
+  nativeCheck: NativeCheck;
+  neighbor: NeighborPollution;
+  flags: RiskFlags;
+  reportUrl: string;
+  disclaimer?: string;
+}
+
+export interface ToolBlacklistResponse {
+  ok: boolean;
+  ip: string;
+  version: IpVersion;
+  isPrivate: boolean;
+  queriedAt: string;
+  modelVersion: string;
+  dnsblParserVersion: number;
+  stats: DnsblSummaryStats;
+  zones: DnsblZoneResult[];
+  grouped: Record<DnsblCategory, DnsblZoneResult[]>;
+  offlineLists: {
+    ipsumHits: number;
+    inBitwire: boolean;
+    inBitwireInbound: boolean;
+    inSpamhausDrop: boolean;
+    inAsnDrop: boolean;
+    isTorExit: boolean;
+    isBotProxy: boolean;
+  };
+  blacklistHitCount: number;
+  blacklistSummary: string;
+  reportUrl: string;
+  disclaimer?: string;
+}

@@ -49,7 +49,7 @@ function makeIpReport(overrides: Partial<IpReport> = {}): IpReport {
       baseScore: 100,
       appliedCap: null,
       breakdown: [],
-      modelVersion: 'v1.4',
+      modelVersion: 'v1.5',
     },
     ipType: 'residential',
     ipTypeLabel: '住宅家宽',
@@ -1108,5 +1108,85 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
       expect(ipCheck?.status).toBe('pass');
       expect(ipCheck?.currentValue).toContain('运营商网络 · 未确认家宽');
     }
+  });
+
+  it('uses DNSBL_RULES_TABLE to decide whether effective DNSBL hits enter AI active blacklist', () => {
+    // 1. dan_torexit 仅走 tor_exit，不重复进入 blacklist_active
+    const danTorReport = makeIpReport({
+      flags: {
+        ...makeIpReport().flags,
+        isTor: true,
+        effectiveDnsblHits: ['dan.me.uk Tor Exit'],
+      },
+      dnsblResults: [
+        {
+          zoneId: 'dan_torexit',
+          name: 'dan.me.uk Tor Exit',
+          category: 'tor_exit',
+          status: 'listed',
+          code: '127.0.0.100',
+          codes: ['127.0.0.100'],
+        },
+      ],
+    });
+    const danTorAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'lookup',
+      ipReport: danTorReport,
+    });
+    expect(danTorAi.factors.some((f) => f.id === 'tor_exit')).toBe(true);
+    expect(danTorAi.factors.some((f) => f.id === 'blacklist_active')).toBe(false);
+
+    // 2. DroneBL 非重度码 (127.0.0.12 开放解析器) 不进入 AI 活跃黑名单
+    const droneOpenResolverReport = makeIpReport({
+      flags: {
+        ...makeIpReport().flags,
+        isAbuser: false,
+        effectiveDnsblHits: ['DroneBL'],
+      },
+      dnsblResults: [
+        {
+          zoneId: 'dronebl',
+          name: 'DroneBL',
+          category: 'proxy_abuse',
+          status: 'listed',
+          code: '127.0.0.12',
+          codes: ['127.0.0.12'],
+        },
+      ],
+    });
+    const droneResolverAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'lookup',
+      ipReport: droneOpenResolverReport,
+    });
+    expect(droneResolverAi.factors.some((f) => f.id === 'blacklist_active')).toBe(false);
+
+    // 3. DroneBL 127.0.0.8 (SOCKS 代理) 进入 AI 活跃黑名单
+    const droneProxyReport = makeIpReport({
+      flags: {
+        ...makeIpReport().flags,
+        isAbuser: true,
+        effectiveDnsblHits: ['DroneBL'],
+        blacklistSummary: '命中 DNSBL(DroneBL)',
+      },
+      dnsblResults: [
+        {
+          zoneId: 'dronebl',
+          name: 'DroneBL',
+          category: 'proxy_abuse',
+          status: 'listed',
+          code: '127.0.0.8',
+          codes: ['127.0.0.8'],
+        },
+      ],
+    });
+    const droneProxyAi = evaluateAiEnvironmentRisk({
+      platform: 'claude',
+      mode: 'lookup',
+      ipReport: droneProxyReport,
+    });
+    expect(droneProxyAi.factors.some((f) => f.id === 'blacklist_active')).toBe(true);
+    expect(droneProxyAi.score).toBeLessThanOrEqual(34);
   });
 });

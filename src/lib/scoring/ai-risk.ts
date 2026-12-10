@@ -26,6 +26,7 @@ import {
   resolveAiRiskTier,
   type PenaltyRule,
 } from '@/lib/scoring/ai-risk-rules';
+import { resolveDnsblZoneRules } from '@/lib/scoring/rules-metadata';
 import type {
   AiEnvCheckItem,
   AiEnvironmentAssessment,
@@ -446,10 +447,32 @@ export function evaluateAiEnvironmentRisk(
       ipIssues.push('Spamhaus DROP');
     }
 
+    const dnsblResultMap = new Map(
+      (effectiveIpReport.dnsblResults ?? [])
+        .filter((r) => r.status === 'listed')
+        .flatMap((r) => [
+          [r.name.toLowerCase(), r] as const,
+          [r.zoneId.toLowerCase(), r] as const,
+        ]),
+    );
+    const hasAiActiveDnsbl = (f.effectiveDnsblHits ?? []).some((hitName) => {
+      const matchedResult = dnsblResultMap.get(hitName.trim().toLowerCase());
+      const codes =
+        matchedResult && Array.isArray(matchedResult.codes) && matchedResult.codes.length > 0
+          ? matchedResult.codes
+          : matchedResult?.code
+            ? [matchedResult.code]
+            : undefined;
+      return resolveDnsblZoneRules(
+        matchedResult?.zoneId || hitName,
+        codes,
+      ).includeInAiActiveBlacklist;
+    });
+
     const hasActiveBlacklist =
       f.ipsumHits >= 3 ||
       f.inBitwire ||
-      (f.effectiveDnsblHits?.length ?? 0) > 0 ||
+      hasAiActiveDnsbl ||
       (f.isAbuser && !f.inSpamhausDrop && !f.inAsnDrop);
     const hasLowBlacklist = !hasActiveBlacklist && f.ipsumHits >= 1;
 

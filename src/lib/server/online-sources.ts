@@ -2,40 +2,102 @@
  * 100% 商用合规的在线情报补充适配器：
  *
  * 1. 实时 DNSBL（via Cloudflare DoH `cloudflare-dns.com/dns-query`）：
- *    并发查 5 家公开免费 DNSBL（bl.spamcop.net / b.barracudacentral.org / bl.blocklist.de /
- *    dnsbl-1.uceprotect.net / all.s5h.net），按单 IP 缓存 36 小时；避开禁公共 DoH 的 Spamhaus（已离线加载 DROP）。
+ *    并发查 9 家商用合规公开免费 DNSBL（SpamCop / Barracuda / Blocklist.de /
+ *    UCEPROTECT L1 / S5H / DroneBL / 0spam / dan.me.uk Tor Exit / JustSpam），
+ *    严格区分 listed / clean(NXDOMAIN) / refused(127.255.255.* & REFUSED) /
+ *    error(NODATA / 未知返回码 / SERVFAIL / 429 / 超时) / unsupported(IPv6)。
  * 2. 多库归属地与时区校验：
  *    - 主选 `ipwho.is`（官方明确允许免费商用 1,000 次/天，按 /24 缓存 14 天，提供城市/时区/经纬度/ISP）；
  *    - 兜底 `get.geojs.io`（Fair Use 免费可用）。
  *
  * 【合规红线】绝不调用非商用的 ip-api.com 免费版、api.ip.sb、shodan internetdb 或违反 ToS 2.3 的 ipapi.is 公开查询！
+ * 【DNSBL 红线】绝不加入 Spamhaus/CBL/SpamRats/WPBL/Manitu/SORBS/Tornevall/PSBL/Mailspike！
  */
 
-import { countryCodeToZh } from '@/lib/datasets/ip-utils';
+import { countryCodeToZh, parseIp } from '@/lib/datasets/ip-utils';
 import type { OnlineEnrichment } from '@/lib/scoring';
-import type { GeoLocation } from '@/types/ipqc';
+import {
+  DNSBL_ZONES_META,
+  getDnsblRule,
+  resolveDnsblZoneRules,
+} from '@/lib/scoring/rules-metadata';
+import type {
+  DnsblSummaryStats,
+  DnsblZoneResult,
+  GeoLocation,
+} from '@/types/ipqc';
 
 const USER_AGENT = 'ipqc.cc/1.0 (+https://ipqc.cc)';
 
-export const DNSBL_ZONES = [
-  { id: 'spamcop', zone: 'bl.spamcop.net', name: 'SpamCop', weight: 1, kind: 'mail_policy' },
-  {
-    id: 'barracuda',
-    zone: 'b.barracudacentral.org',
-    name: 'Barracuda',
-    weight: 1,
-    kind: 'mail_policy',
-  },
-  { id: 'blocklist_de', zone: 'bl.blocklist.de', name: 'Blocklist.de', weight: 1, kind: 'attack' },
-  {
-    id: 'uceprotect',
-    zone: 'dnsbl-1.uceprotect.net',
-    name: 'UCEPROTECT L1',
-    weight: 0.5,
-    kind: 'mail_policy',
-  },
-  { id: 's5h', zone: 'all.s5h.net', name: 'S5H', weight: 0.5, kind: 'mail_policy' },
-] as const;
+export const DNSBL_PARSER_VERSION = 2;
+
+export const DNSBL_ZONES = DNSBL_ZONES_META.map((z) => ({
+  id: z.id,
+  zone: z.zone,
+  name: z.name,
+  category: z.defaultCategory,
+  ttlMs: z.defaultTtlMs,
+}));
+
+const BACKOFF_CONSECUTIVE_THRESHOLD = 2;
+const BACKOFF_DURATION_MS = 30_000;
+
+interface DohRateLimitState {
+  consecutive429: number;
+  backoffUntil: number;
+}
+
+interface ZoneRefusedState {
+  consecutiveRefused: number;
+  backoffUntil: number;
+}
+
+const dohRateLimitState: DohRateLimitState = {
+  consecutive429: 0,
+  backoffUntil: 0,
+};
+
+const zoneRefusedStates = new Map<string, ZoneRefusedState>();
+
+/** 仅供测试重置进程内退避状态 */
+export function resetDnsblBackoffState(): void {
+  dohRateLimitState.consecutive429 = 0;
+  dohRateLimitState.backoffUntil = 0;
+  zoneRefusedStates.clear();
+}
+
+function isZoneBackedOff(zoneId: string, now: number): boolean {
+  const st = zoneRefusedStates.get(zoneId);
+  return Boolean(st && now < st.backoffUntil);
+}
+
+function recordZoneRefused(zoneId: string, now: number): void {
+  const prev = zoneRefusedStates.get(zoneId) ?? {
+    consecutiveRefused: 0,
+    backoffUntil: 0,
+  };
+  prev.consecutiveRefused += 1;
+  if (prev.consecutiveRefused >= BACKOFF_CONSECUTIVE_THRESHOLD) {
+    prev.backoffUntil = now + BACKOFF_DURATION_MS;
+  }
+  zoneRefusedStates.set(zoneId, prev);
+}
+
+function resetZoneRefused(zoneId: string): void {
+  zoneRefusedStates.delete(zoneId);
+}
+
+function recordDoh429(now: number): void {
+  dohRateLimitState.consecutive429 += 1;
+  if (dohRateLimitState.consecutive429 >= BACKOFF_CONSECUTIVE_THRESHOLD) {
+    dohRateLimitState.backoffUntil = now + BACKOFF_DURATION_MS;
+  }
+}
+
+function resetDoh429(): void {
+  dohRateLimitState.consecutive429 = 0;
+  dohRateLimitState.backoffUntil = 0;
+}
 
 interface IpWhoDailyQuota {
   day: string;
@@ -90,43 +152,313 @@ interface DohResponse {
   Answer?: Array<{ type?: number; data?: string }>;
 }
 
+const LOOPBACK_IPV4_RE = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+function isValidLoopbackCode(raw: string): boolean {
+  const m = LOOPBACK_IPV4_RE.exec(raw.trim());
+  if (!m) return false;
+  for (let i = 1; i <= 3; i++) {
+    const seg = m[i];
+    if (seg.length > 1 && seg.startsWith('0')) return false;
+    const n = Number(seg);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+  }
+  return true;
+}
+
+function summarizeDnsblResults(results: DnsblZoneResult[]): {
+  hits: string[];
+  checked: number;
+  stats: DnsblSummaryStats;
+} {
+  let applicable = 0;
+  let succeeded = 0;
+  let listed = 0;
+  let failed = 0;
+  const hits: string[] = [];
+
+  for (const r of results) {
+    if (r.status === 'unsupported') continue;
+    applicable++;
+    if (r.status === 'listed') {
+      succeeded++;
+      listed++;
+      hits.push(r.name);
+    } else if (r.status === 'clean') {
+      succeeded++;
+    } else {
+      failed++;
+    }
+  }
+
+  return {
+    hits,
+    checked: succeeded,
+    stats: { applicable, succeeded, listed, failed },
+  };
+}
+
+async function fetchDohJsonWithStatus(
+  url: string,
+  timeoutMs: number,
+): Promise<
+  | { ok: true; data: DohResponse }
+  | { ok: false; kind: 'rate_limited' | 'http_error' | 'timeout' | 'network_error'; httpStatus?: number }
+> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'application/dns-json',
+      },
+      cache: 'no-store',
+    });
+    if (res.status === 429) {
+      return { ok: false, kind: 'rate_limited', httpStatus: 429 };
+    }
+    if (!res.ok) {
+      return { ok: false, kind: 'http_error', httpStatus: res.status };
+    }
+    const data = (await res.json()) as DohResponse;
+    return { ok: true, data };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { ok: false, kind: 'timeout' };
+    }
+    return { ok: false, kind: 'network_error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface QueryDnsblResult {
+  hits: string[];
+  checked: number;
+  results: DnsblZoneResult[];
+  stats: DnsblSummaryStats;
+  parserVersion: number;
+}
+
 /**
- * 经 Cloudflare DoH 并发查询 5 家免费公开 DNSBL（仅限 IPv4）
+ * 经 Cloudflare DoH 并发查询 9 家商用合规免费 DNSBL（仅限 IPv4；IPv6 返回 unsupported）
  */
 export async function queryDnsblViaDoh(
-  ipv4: string,
-  timeoutMs = 1100
-): Promise<{ hits: string[]; checked: number }> {
-  const octets = ipv4.split('.');
-  if (octets.length !== 4) return { hits: [], checked: 0 };
-  const reversed = octets.reverse().join('.');
+  ipOrIpv4: string,
+  timeoutMs = 1100,
+): Promise<QueryDnsblResult> {
+  const parsed = parseIp(ipOrIpv4);
+  if (!parsed) {
+    return {
+      hits: [],
+      checked: 0,
+      results: [],
+      stats: { applicable: 0, succeeded: 0, listed: 0, failed: 0 },
+      parserVersion: DNSBL_PARSER_VERSION,
+    };
+  }
 
-  const results = await Promise.all(
-    DNSBL_ZONES.map(async (z) => {
+  if (parsed.version === 6) {
+    const unsupportedResults: DnsblZoneResult[] = DNSBL_ZONES_META.map((z) => ({
+      zoneId: z.id,
+      name: z.name,
+      category: z.defaultCategory,
+      status: 'unsupported',
+      meaning: 'DNSBL 仅支持 IPv4 地址查询，IPv6 不适用',
+    }));
+    return {
+      hits: [],
+      checked: 0,
+      results: unsupportedResults,
+      stats: { applicable: 0, succeeded: 0, listed: 0, failed: 0 },
+      parserVersion: DNSBL_PARSER_VERSION,
+    };
+  }
+
+  const reversed = parsed.normalized.split('.').reverse().join('.');
+  const now = Date.now();
+  const isDohBackedOff = now < dohRateLimitState.backoffUntil;
+
+  const results: DnsblZoneResult[] = await Promise.all(
+    DNSBL_ZONES_META.map(async (z): Promise<DnsblZoneResult> => {
+      if (isDohBackedOff) {
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'error',
+          meaning: 'DoH 端点连续返回 HTTP 429，短暂退避 30 秒',
+        };
+      }
+      if (isZoneBackedOff(z.id, now)) {
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'refused',
+          meaning: '该 DNSBL 近期连续拒绝查询，短暂退避 30 秒',
+        };
+      }
+
       const url = `https://cloudflare-dns.com/dns-query?name=${reversed}.${z.zone}&type=A`;
-      const data = await fetchJsonWithTimeout<DohResponse>(url, timeoutMs, {
-        Accept: 'application/dns-json',
-      });
-      if (!data || typeof data.Status !== 'number') return null;
-      // Status === 0 且返回 127.0.0.x A 记录即命中黑名单
-      const listed =
-        data.Status === 0 &&
-        Array.isArray(data.Answer) &&
-        data.Answer.some(
-          (a) => a.type === 1 && typeof a.data === 'string' && a.data.startsWith('127.')
-        );
-      return { name: z.name, listed };
-    })
+      const fetched = await fetchDohJsonWithStatus(url, timeoutMs);
+      const finishedAt = Date.now();
+
+      if (!fetched.ok) {
+        if (fetched.kind === 'rate_limited') {
+          recordDoh429(finishedAt);
+          return {
+            zoneId: z.id,
+            name: z.name,
+            category: z.defaultCategory,
+            status: 'error',
+            meaning: 'DoH 查询触发速率限制 (HTTP 429)',
+          };
+        }
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'error',
+          meaning:
+            fetched.kind === 'timeout'
+              ? 'DoH 查询超时'
+              : fetched.kind === 'http_error'
+                ? `DoH 返回 HTTP ${fetched.httpStatus ?? '错误'}`
+                : 'DoH 网络请求失败',
+        };
+      }
+
+      resetDoh429();
+      const data = fetched.data;
+      if (!data || typeof data.Status !== 'number') {
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'error',
+          meaning: 'DoH 响应缺少有效的 DNS Status 字段',
+        };
+      }
+
+      if (data.Status === 3) {
+        resetZoneRefused(z.id);
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'clean',
+          meaning: '未列入',
+        };
+      }
+
+      if (data.Status === 5) {
+        recordZoneRefused(z.id, finishedAt);
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'refused',
+          meaning: 'DNSBL 拒绝查询 (DNS Status=5 REFUSED)',
+        };
+      }
+
+      if (data.Status !== 0) {
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'error',
+          meaning: `DNSBL 查询返回异常 DNS 状态 (Status=${data.Status})`,
+        };
+      }
+
+      // Status === 0 (NOERROR)：必须至少有符合 127.* 的 A 记录，否则按 NODATA 错误处理（未知绝不算干净）
+      const answers = Array.isArray(data.Answer) ? data.Answer : [];
+      const loopbackCodes: string[] = [];
+      for (const ans of answers) {
+        if (ans && ans.type === 1 && typeof ans.data === 'string') {
+          const trimmed = ans.data.trim();
+          if (isValidLoopbackCode(trimmed) && !loopbackCodes.includes(trimmed)) {
+            loopbackCodes.push(trimmed);
+          }
+        }
+      }
+
+      if (loopbackCodes.length === 0) {
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'error',
+          meaning: 'DNSBL 返回 NODATA（无 127.x A 记录），按查询异常处理',
+        };
+      }
+
+      const refusedCode = loopbackCodes.find((c) => c.startsWith('127.255.255.'));
+      if (refusedCode) {
+        recordZoneRefused(z.id, finishedAt);
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'refused',
+          codes: loopbackCodes,
+          code: refusedCode,
+          meaning: `DNSBL 返回查询受限码 (${refusedCode})，公共解析器查询被拒`,
+        };
+      }
+
+      const knownCodes: string[] = [];
+      const unknownCodes: string[] = [];
+      for (const code of loopbackCodes) {
+        if (getDnsblRule(z.id, code)) {
+          knownCodes.push(code);
+        } else {
+          unknownCodes.push(code);
+        }
+      }
+
+      // 未知返回码绝不算干净，也不误判为已列入
+      if (knownCodes.length === 0) {
+        return {
+          zoneId: z.id,
+          name: z.name,
+          category: z.defaultCategory,
+          status: 'error',
+          codes: loopbackCodes,
+          code: loopbackCodes[0],
+          meaning: `DNSBL 返回未知状态码 (${unknownCodes.join(', ')})，不视作干净`,
+        };
+      }
+
+      resetZoneRefused(z.id);
+      const resolved = resolveDnsblZoneRules(z.id, knownCodes);
+      return {
+        zoneId: z.id,
+        name: z.name,
+        category: resolved.category,
+        status: 'listed',
+        codes: loopbackCodes,
+        code: knownCodes[0],
+        meaning:
+          unknownCodes.length > 0
+            ? `${resolved.meaning}（另含未收录状态码: ${unknownCodes.join(', ')}）`
+            : resolved.meaning,
+      };
+    }),
   );
 
-  let checked = 0;
-  const hits: string[] = [];
-  for (const r of results) {
-    if (!r) continue;
-    checked++;
-    if (r.listed) hits.push(r.name);
-  }
-  return { hits, checked };
+  const summary = summarizeDnsblResults(results);
+  return {
+    hits: summary.hits,
+    checked: summary.checked,
+    results,
+    stats: summary.stats,
+    parserVersion: DNSBL_PARSER_VERSION,
+  };
 }
 
 interface IpWhoIsPayload {
@@ -221,6 +553,9 @@ export interface OnlineFetchOutcome {
   geoEnrichment: OnlineEnrichment | null;
   dnsblHits: string[];
   dnsblChecked: number;
+  dnsblResults: DnsblZoneResult[];
+  dnsblStats: DnsblSummaryStats;
+  dnsblParserVersion: number;
   degraded: boolean;
   degradeReason: string | null;
 }
@@ -240,10 +575,15 @@ export async function fetchCompliantOnlineSignals(
       })()
     : Promise.resolve(null);
 
-  const dnsblPromise =
-    options.needRisk && version === 4
-      ? queryDnsblViaDoh(ip, Math.min(timeoutMs, 1100))
-      : Promise.resolve({ hits: [] as string[], checked: 0 });
+  const dnsblPromise: Promise<QueryDnsblResult> = options.needRisk
+    ? queryDnsblViaDoh(ip, Math.min(timeoutMs, 1100))
+    : Promise.resolve({
+        hits: [],
+        checked: 0,
+        results: [],
+        stats: { applicable: 0, succeeded: 0, listed: 0, failed: 0 },
+        parserVersion: DNSBL_PARSER_VERSION,
+      });
 
   const [geoEnrichment, dnsbl] = await Promise.all([geoPromise, dnsblPromise]);
 
@@ -252,6 +592,9 @@ export async function fetchCompliantOnlineSignals(
     geoEnrichment,
     dnsblHits: dnsbl.hits,
     dnsblChecked: dnsbl.checked,
+    dnsblResults: dnsbl.results,
+    dnsblStats: dnsbl.stats,
+    dnsblParserVersion: dnsbl.parserVersion,
     degraded,
     degradeReason: degraded
       ? '在线地理验证源超时或已达日限额，当前使用本地双库离线地理与全量风控库计算'

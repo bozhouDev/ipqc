@@ -6,20 +6,575 @@
  * 从根本上杜绝「公开说明」与「代码实现」数字打架。
  */
 
-import type { ScoreGrade, ScoreGradeLabel } from '@/types/ipqc';
+import type {
+  DnsblCategory,
+  ScoreGrade,
+  ScoreGradeLabel,
+} from '@/types/ipqc';
 
-export const SCORING_MODEL_VERSION = 'v1.4';
+export const SCORING_MODEL_VERSION = 'v1.5';
 
-export const MAIL_POLICY_DNSBL_NAMES: ReadonlySet<string> = new Set([
-  'SpamCop',
-  'Barracuda',
-  'UCEPROTECT L1',
-  'S5H',
-]);
+export type DnsblZoneId =
+  | 'spamcop'
+  | 'barracuda'
+  | 'blocklist_de'
+  | 'uceprotect'
+  | 's5h'
+  | 'dronebl'
+  | 'zerospam'
+  | 'dan_torexit'
+  | 'justspam';
 
-export const ATTACK_DNSBL_NAMES: ReadonlySet<string> = new Set([
-  'Blocklist.de',
-]);
+export interface DnsblZoneMeta {
+  id: DnsblZoneId;
+  zone: string;
+  name: string;
+  defaultCategory: DnsblCategory;
+  defaultTtlMs: number;
+  knownCodes: readonly string[];
+}
+
+export interface DnsblRuleEntry {
+  zoneId: DnsblZoneId;
+  zone: string;
+  name: string;
+  code: string;
+  category: DnsblCategory;
+  label: string;
+  deltaWeight: number;
+  canCap: boolean;
+  exemptOnAccessSingle: boolean;
+  includeInAiActiveBlacklist: boolean;
+  ttlMs: number;
+  meaning: string;
+}
+
+const DEFAULT_DNSBL_TTL_MS = 36 * 60 * 60 * 1000;
+const TOR_EXIT_DNSBL_TTL_MS = 30 * 60 * 1000;
+
+function makeCodeRange(prefix: string, start: number, end: number): string[] {
+  const out: string[] = [];
+  for (let i = start; i <= end; i++) {
+    out.push(`${prefix}.${i}`);
+  }
+  return out;
+}
+
+const BLOCKLIST_DE_CODES = makeCodeRange('127.0.0', 2, 23);
+const ZEROSPAM_CODES = makeCodeRange('127.0.0', 2, 9);
+
+const BLOCKLIST_DE_MEANINGS: Record<string, string> = {
+  '127.0.0.2': 'Blocklist.de 恶意攻击源（全量清单）',
+  '127.0.0.3': 'Blocklist.de SSH 暴力破解攻击源',
+  '127.0.0.4': 'Blocklist.de 邮件服务攻击源',
+  '127.0.0.5': 'Blocklist.de Apache / Web 攻击源',
+  '127.0.0.6': 'Blocklist.de IMAP 暴力破解攻击源',
+  '127.0.0.7': 'Blocklist.de FTP 暴力破解攻击源',
+  '127.0.0.8': 'Blocklist.de SIP / VoIP 攻击源',
+  '127.0.0.9': 'Blocklist.de 恶意自动化 Bot 攻击源',
+  '127.0.0.10': 'Blocklist.de 高频强力攻击源 (strongips)',
+  '127.0.0.11': 'Blocklist.de IRC Bot 攻击源',
+  '127.0.0.12': 'Blocklist.de 登录暴力破解攻击源',
+};
+
+const DRONEBL_CODE_SPECS: ReadonlyArray<{
+  code: string;
+  category: DnsblCategory;
+  deltaWeight: number;
+  canCap: boolean;
+  includeInAiActiveBlacklist: boolean;
+  meaning: string;
+}> = [
+  // 开放代理 / 滥用 VPN (proxy_abuse)
+  {
+    code: '127.0.0.8',
+    category: 'proxy_abuse',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '开放 SOCKS 代理节点（DroneBL 127.0.0.8）',
+  },
+  {
+    code: '127.0.0.9',
+    category: 'proxy_abuse',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '开放 HTTP 代理节点（DroneBL 127.0.0.9）',
+  },
+  {
+    code: '127.0.0.10',
+    category: 'proxy_abuse',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '代理链 / 开放代理节点（DroneBL 127.0.0.10）',
+  },
+  {
+    code: '127.0.0.11',
+    category: 'proxy_abuse',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '开放网页代理 / 匿名代理（DroneBL 127.0.0.11）',
+  },
+  {
+    code: '127.0.0.14',
+    category: 'proxy_abuse',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '开放 Wingate 代理节点（DroneBL 127.0.0.14）',
+  },
+  {
+    code: '127.0.0.19',
+    category: 'proxy_abuse',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '滥用 VPN / 匿名代理出口（DroneBL 127.0.0.19）',
+  },
+  // 攻击 / 肉鸡 (attack)
+  {
+    code: '127.0.0.3',
+    category: 'attack',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: 'IRC 僵尸肉鸡（DroneBL 127.0.0.3）',
+  },
+  {
+    code: '127.0.0.5',
+    category: 'attack',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '恶意自动化肉鸡（DroneBL 127.0.0.5）',
+  },
+  {
+    code: '127.0.0.6',
+    category: 'attack',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '未知蠕虫或恶意僵尸主机（DroneBL 127.0.0.6）',
+  },
+  {
+    code: '127.0.0.7',
+    category: 'attack',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: 'DDoS 攻击肉鸡（DroneBL 127.0.0.7）',
+  },
+  {
+    code: '127.0.0.13',
+    category: 'attack',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '暴力破解攻击源（DroneBL 127.0.0.13）',
+  },
+  {
+    code: '127.0.0.16',
+    category: 'attack',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '自动化入侵/蠕虫攻击源（DroneBL 127.0.0.16）',
+  },
+  {
+    code: '127.0.0.18',
+    category: 'attack',
+    deltaWeight: 1,
+    canCap: true,
+    includeInAiActiveBlacklist: true,
+    meaning: '攻击/异常肉鸡行为（DroneBL 127.0.0.18）',
+  },
+  // 单独标明中文含义且不触发重度封顶
+  {
+    code: '127.0.0.12',
+    category: 'proxy_abuse',
+    deltaWeight: 0.5,
+    canCap: false,
+    includeInAiActiveBlacklist: false,
+    meaning: '开放解析器（Open DNS Resolver，不触发重度封顶）',
+  },
+  {
+    code: '127.0.0.15',
+    category: 'attack',
+    deltaWeight: 0.5,
+    canCap: false,
+    includeInAiActiveBlacklist: false,
+    meaning: '受损网关（Compromised Gateway，不触发重度封顶）',
+  },
+  {
+    code: '127.0.0.17',
+    category: 'attack',
+    deltaWeight: 0.3,
+    canCap: false,
+    includeInAiActiveBlacklist: false,
+    meaning: '实验性 botnet 启发式标记（不触发重度封顶）',
+  },
+];
+
+export const DNSBL_ZONES_META: readonly DnsblZoneMeta[] = [
+  {
+    id: 'spamcop',
+    zone: 'bl.spamcop.net',
+    name: 'SpamCop',
+    defaultCategory: 'mail_policy',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: ['127.0.0.2'],
+  },
+  {
+    id: 'barracuda',
+    zone: 'b.barracudacentral.org',
+    name: 'Barracuda',
+    defaultCategory: 'mail_policy',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: ['127.0.0.2'],
+  },
+  {
+    id: 'blocklist_de',
+    zone: 'bl.blocklist.de',
+    name: 'Blocklist.de',
+    defaultCategory: 'attack',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: BLOCKLIST_DE_CODES,
+  },
+  {
+    id: 'uceprotect',
+    zone: 'dnsbl-1.uceprotect.net',
+    name: 'UCEPROTECT L1',
+    defaultCategory: 'mail_policy',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: ['127.0.0.2'],
+  },
+  {
+    id: 's5h',
+    zone: 'all.s5h.net',
+    name: 'S5H',
+    defaultCategory: 'mail_policy',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: ['127.0.0.2'],
+  },
+  {
+    id: 'dronebl',
+    zone: 'dnsbl.dronebl.org',
+    name: 'DroneBL',
+    defaultCategory: 'attack',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: DRONEBL_CODE_SPECS.map((s) => s.code),
+  },
+  {
+    id: 'zerospam',
+    zone: 'bl.0spam.org',
+    name: '0spam',
+    defaultCategory: 'mail_policy',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: ZEROSPAM_CODES,
+  },
+  {
+    id: 'dan_torexit',
+    zone: 'torexit.dan.me.uk',
+    name: 'dan.me.uk Tor Exit',
+    defaultCategory: 'tor_exit',
+    defaultTtlMs: TOR_EXIT_DNSBL_TTL_MS,
+    knownCodes: ['127.0.0.100'],
+  },
+  {
+    id: 'justspam',
+    zone: 'dnsbl.justspam.org',
+    name: 'JustSpam',
+    defaultCategory: 'mail_policy',
+    defaultTtlMs: DEFAULT_DNSBL_TTL_MS,
+    knownCodes: ['127.0.0.2'],
+  },
+] as const;
+
+export const DNSBL_RULES_TABLE: readonly DnsblRuleEntry[] = [
+  {
+    zoneId: 'spamcop',
+    zone: 'bl.spamcop.net',
+    name: 'SpamCop',
+    code: '127.0.0.2',
+    category: 'mail_policy',
+    label: 'SpamCop 邮件策略黑名单',
+    deltaWeight: 1,
+    canCap: true,
+    exemptOnAccessSingle: true,
+    includeInAiActiveBlacklist: true,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: 'SpamCop 垃圾邮件发送源黑名单（127.0.0.2）',
+  },
+  {
+    zoneId: 'barracuda',
+    zone: 'b.barracudacentral.org',
+    name: 'Barracuda',
+    code: '127.0.0.2',
+    category: 'mail_policy',
+    label: 'Barracuda 邮件信誉黑名单',
+    deltaWeight: 1,
+    canCap: true,
+    exemptOnAccessSingle: true,
+    includeInAiActiveBlacklist: true,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: 'Barracuda 邮件信誉屏蔽列表（127.0.0.2）',
+  },
+  ...BLOCKLIST_DE_CODES.map((code): DnsblRuleEntry => ({
+    zoneId: 'blocklist_de',
+    zone: 'bl.blocklist.de',
+    name: 'Blocklist.de',
+    code,
+    category: 'attack',
+    label: 'Blocklist.de 攻击与暴力破解黑名单',
+    deltaWeight: 1,
+    canCap: true,
+    exemptOnAccessSingle: false,
+    includeInAiActiveBlacklist: true,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning:
+      BLOCKLIST_DE_MEANINGS[code] ??
+      `Blocklist.de 攻击/暴力破解黑名单（${code}）`,
+  })),
+  {
+    zoneId: 'uceprotect',
+    zone: 'dnsbl-1.uceprotect.net',
+    name: 'UCEPROTECT L1',
+    code: '127.0.0.2',
+    category: 'mail_policy',
+    label: 'UCEPROTECT L1 邮件黑名单',
+    deltaWeight: 1,
+    canCap: true,
+    exemptOnAccessSingle: true,
+    includeInAiActiveBlacklist: true,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: 'UCEPROTECT Level 1 邮件策略黑名单（127.0.0.2）',
+  },
+  {
+    zoneId: 's5h',
+    zone: 'all.s5h.net',
+    name: 'S5H',
+    code: '127.0.0.2',
+    category: 'mail_policy',
+    label: 'S5H 邮件反垃圾黑名单',
+    deltaWeight: 1,
+    canCap: true,
+    exemptOnAccessSingle: true,
+    includeInAiActiveBlacklist: true,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: 'S5H 邮件策略黑名单（127.0.0.2）',
+  },
+  ...DRONEBL_CODE_SPECS.map((spec): DnsblRuleEntry => ({
+    zoneId: 'dronebl',
+    zone: 'dnsbl.dronebl.org',
+    name: 'DroneBL',
+    code: spec.code,
+    category: spec.category,
+    label:
+      spec.category === 'proxy_abuse'
+        ? 'DroneBL 开放代理/滥用出口'
+        : 'DroneBL 攻击/僵尸网络',
+    deltaWeight: spec.deltaWeight,
+    canCap: spec.canCap,
+    exemptOnAccessSingle: false,
+    includeInAiActiveBlacklist: spec.includeInAiActiveBlacklist,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: spec.meaning,
+  })),
+  ...ZEROSPAM_CODES.map((code): DnsblRuleEntry => ({
+    zoneId: 'zerospam',
+    zone: 'bl.0spam.org',
+    name: '0spam',
+    code,
+    category: 'mail_policy',
+    label: '0spam 邮件策略黑名单',
+    deltaWeight: 1,
+    canCap: true,
+    exemptOnAccessSingle: true,
+    includeInAiActiveBlacklist: true,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: `0spam 垃圾邮件发送源黑名单（${code}）`,
+  })),
+  {
+    zoneId: 'dan_torexit',
+    zone: 'torexit.dan.me.uk',
+    name: 'dan.me.uk Tor Exit',
+    code: '127.0.0.100',
+    category: 'tor_exit',
+    label: 'dan.me.uk Tor 匿名出口（实时 DNSBL）',
+    deltaWeight: 0,
+    canCap: false,
+    exemptOnAccessSingle: false,
+    includeInAiActiveBlacklist: false,
+    ttlMs: TOR_EXIT_DNSBL_TTL_MS,
+    meaning: '实时 Tor 匿名出口节点（dan.me.uk 127.0.0.100）',
+  },
+  {
+    zoneId: 'justspam',
+    zone: 'dnsbl.justspam.org',
+    name: 'JustSpam',
+    code: '127.0.0.2',
+    category: 'mail_policy',
+    label: 'JustSpam 邮件策略黑名单',
+    deltaWeight: 1,
+    canCap: true,
+    exemptOnAccessSingle: true,
+    includeInAiActiveBlacklist: true,
+    ttlMs: DEFAULT_DNSBL_TTL_MS,
+    meaning: 'JustSpam 垃圾邮件策略黑名单（127.0.0.2）',
+  },
+];
+
+const DNSBL_RULE_BY_KEY = new Map<string, DnsblRuleEntry>();
+const DNSBL_RULES_BY_ZONE_ID = new Map<DnsblZoneId, DnsblRuleEntry[]>();
+const DNSBL_META_BY_KEY = new Map<string, DnsblZoneMeta>();
+
+for (const meta of DNSBL_ZONES_META) {
+  DNSBL_META_BY_KEY.set(meta.id.toLowerCase(), meta);
+  DNSBL_META_BY_KEY.set(meta.name.toLowerCase(), meta);
+  DNSBL_META_BY_KEY.set(meta.zone.toLowerCase(), meta);
+}
+
+for (const rule of DNSBL_RULES_TABLE) {
+  DNSBL_RULE_BY_KEY.set(`${rule.zoneId}:${rule.code}`, rule);
+  const existing = DNSBL_RULES_BY_ZONE_ID.get(rule.zoneId) ?? [];
+  existing.push(rule);
+  DNSBL_RULES_BY_ZONE_ID.set(rule.zoneId, existing);
+}
+
+export function getDnsblZoneMeta(zoneIdOrName: string): DnsblZoneMeta | null {
+  if (!zoneIdOrName) return null;
+  return DNSBL_META_BY_KEY.get(zoneIdOrName.trim().toLowerCase()) ?? null;
+}
+
+export function getDnsblRule(zoneId: string, code: string): DnsblRuleEntry | null {
+  const meta = getDnsblZoneMeta(zoneId);
+  if (!meta) return null;
+  return DNSBL_RULE_BY_KEY.get(`${meta.id}:${code.trim()}`) ?? null;
+}
+
+export interface ResolvedDnsblZoneRules {
+  zoneId: DnsblZoneId | null;
+  name: string;
+  category: DnsblCategory;
+  matchedRules: DnsblRuleEntry[];
+  deltaWeight: number;
+  canCap: boolean;
+  exemptOnAccessSingle: boolean;
+  includeInAiActiveBlacklist: boolean;
+  ttlMs: number;
+  meaning: string;
+}
+
+const CATEGORY_SEVERITY_ORDER: readonly DnsblCategory[] = [
+  'tor_exit',
+  'attack',
+  'proxy_abuse',
+  'mail_policy',
+];
+
+function pickDominantCategory(categories: DnsblCategory[]): DnsblCategory {
+  for (const cat of CATEGORY_SEVERITY_ORDER) {
+    if (categories.includes(cat)) return cat;
+  }
+  return categories[0] ?? 'attack';
+}
+
+/**
+ * 依据 DNSBL_RULES_TABLE 统一解析某个 zone 命中的分类、权重、封顶资格、豁免资格与 AI 活跃黑名单资格。
+ * - 若提供了 codes（v2 精确解析），逐码查表合并；
+ * - 若未提供 codes（兼容旧缓存仅存名称的情况），按该 zone 的默认规则解析。
+ */
+export function resolveDnsblZoneRules(
+  zoneIdOrName: string,
+  codes?: readonly string[],
+): ResolvedDnsblZoneRules {
+  const meta = getDnsblZoneMeta(zoneIdOrName);
+  if (!meta) {
+    return {
+      zoneId: null,
+      name: zoneIdOrName,
+      category: 'attack',
+      matchedRules: [],
+      deltaWeight: 1,
+      canCap: true,
+      exemptOnAccessSingle: false,
+      includeInAiActiveBlacklist: true,
+      ttlMs: DEFAULT_DNSBL_TTL_MS,
+      meaning: `${zoneIdOrName} 实时黑名单命中`,
+    };
+  }
+
+  const normalizedCodes = (codes ?? []).map((c) => c.trim()).filter(Boolean);
+  const matchedRules: DnsblRuleEntry[] = [];
+  for (const c of normalizedCodes) {
+    const r = DNSBL_RULE_BY_KEY.get(`${meta.id}:${c}`);
+    if (r) matchedRules.push(r);
+  }
+
+  if (matchedRules.length > 0) {
+    const category = pickDominantCategory(matchedRules.map((r) => r.category));
+    const deltaWeight = Math.max(...matchedRules.map((r) => r.deltaWeight));
+    const canCap = matchedRules.some((r) => r.canCap);
+    const exemptOnAccessSingle = matchedRules.every((r) => r.exemptOnAccessSingle);
+    const includeInAiActiveBlacklist = matchedRules.some(
+      (r) => r.includeInAiActiveBlacklist,
+    );
+    const ttlMs = Math.min(...matchedRules.map((r) => r.ttlMs));
+    const meaning = matchedRules.map((r) => r.meaning).join('；');
+    return {
+      zoneId: meta.id,
+      name: meta.name,
+      category,
+      matchedRules,
+      deltaWeight,
+      canCap,
+      exemptOnAccessSingle,
+      includeInAiActiveBlacklist,
+      ttlMs,
+      meaning,
+    };
+  }
+
+  // 无 code 时兼容旧格式：使用该 zone 的主规则属性
+  const zoneRules = DNSBL_RULES_BY_ZONE_ID.get(meta.id) ?? [];
+  const strictRules = zoneRules.filter((r) => r.canCap);
+  const sampleRules = strictRules.length > 0 ? strictRules : zoneRules;
+  return {
+    zoneId: meta.id,
+    name: meta.name,
+    category: meta.defaultCategory,
+    matchedRules: [],
+    deltaWeight: sampleRules.length > 0 ? Math.max(...sampleRules.map((r) => r.deltaWeight)) : 1,
+    canCap: sampleRules.some((r) => r.canCap),
+    exemptOnAccessSingle:
+      sampleRules.length > 0 && sampleRules.every((r) => r.exemptOnAccessSingle),
+    includeInAiActiveBlacklist: sampleRules.some((r) => r.includeInAiActiveBlacklist),
+    ttlMs: meta.defaultTtlMs,
+    meaning:
+      meta.defaultCategory === 'tor_exit'
+        ? '实时 Tor 匿名出口节点（dan.me.uk）'
+        : `${meta.name} 实时黑名单命中`,
+  };
+}
+
+export const MAIL_POLICY_DNSBL_NAMES: ReadonlySet<string> = new Set(
+  DNSBL_RULES_TABLE.filter((r) => r.category === 'mail_policy').map((r) => r.name),
+);
+
+export const ATTACK_DNSBL_NAMES: ReadonlySet<string> = new Set(
+  DNSBL_RULES_TABLE.filter((r) => r.category === 'attack').map((r) => r.name),
+);
+
+export const PROXY_ABUSE_DNSBL_NAMES: ReadonlySet<string> = new Set(
+  DNSBL_RULES_TABLE.filter((r) => r.category === 'proxy_abuse').map((r) => r.name),
+);
+
+export const TOR_EXIT_DNSBL_NAMES: ReadonlySet<string> = new Set(
+  DNSBL_RULES_TABLE.filter((r) => r.category === 'tor_exit').map((r) => r.name),
+);
 
 export const SCORING_CONSTANTS = {
   baseScore: 100,
@@ -273,8 +828,8 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     cap: `≤ ${C.torExit.cap}`,
     numericDelta: C.torExit.delta,
     numericCap: C.torExit.cap,
-    source: 'SecOps Tor Exit List (MIT)',
-    reason: '公开 Tor 出口节点在几乎所有主流网站与 AI 平台都会触发拦截或高强度验证。',
+    source: 'SecOps Tor Exit List (MIT) + dan.me.uk Tor Exit',
+    reason: '公开 Tor 出口节点（含离线名单与 dan.me.uk 实时列表，两者去重不重复扣分）在几乎所有主流网站与 AI 平台都会触发拦截或高强度验证。',
   },
   {
     id: 'spamhaus_drop',
@@ -367,24 +922,24 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
   {
     id: 'realtime_dnsbl',
     group: 'reputation',
-    signal: '实时 DNSBL 黑名单（5 源并发）',
+    signal: '实时 DNSBL 黑名单（9 源并发）',
     delta: `-${C.dnsbl.perHit}/家（上限 -${C.dnsbl.maxDelta}；叠 IPsum≥3 为 -${C.dnsbl.overlappedPerHit}/家 上限 -${C.dnsbl.overlappedMaxDelta}）`,
     cap: `单家 ≤ ${C.dnsbl.capSingle} / 多家 ≤ ${C.dnsbl.capMulti}`,
     numericDelta: -C.dnsbl.perHit,
     numericCap: C.dnsbl.capSingle,
     source: 'Cloudflare DoH 实时 DNSBL',
-    reason: '实时核验 SpamCop、Barracuda、Blocklist.de、UCEPROTECT L1 与 S5H；与 IPsum≥3 重叠时边际衰减。',
+    reason: '实时核验 SpamCop、Barracuda、Blocklist.de、UCEPROTECT L1、S5H、DroneBL、0spam、dan.me.uk Tor Exit 与 JustSpam；严格区分 NXDOMAIN、已知列入码、服务拒绝与错误，按返回码区分开放代理/攻击/低置信信号（DroneBL 开放解析器、受损网关与实验性标记不触发重度封顶，dan.me.uk Tor 命中与离线 Tor 去重），与 IPsum≥3 重叠时边际衰减。',
   },
   {
     id: 'dnsbl_residential_exempt',
     group: 'exemption',
-    signal: '接入网段单家邮件策略 DNSBL 误报豁免',
+    signal: '接入网段单家邮件策略 DNSBL 与移动 CGNAT 豁免',
     delta: '0',
     cap: '不触发上限',
     numericDelta: 0,
     numericCap: null,
     source: 'Cloudflare DoH 实时 DNSBL',
-    reason: '宽带与未确认运营商接入网动态拨号段常被单家邮件策略列表（Barracuda / SpamCop / UCEPROTECT L1 / S5H）默认屏蔽直发 SMTP；仅当属于接入网络、离线黑名单全清白且仅命中 1 家邮件策略列表时免扣分提示。攻击/扫描类名单（如 Blocklist.de）与骨干网/机房均不豁免。',
+    reason: '宽带与未确认运营商接入网动态拨号段常被单家邮件策略列表（Barracuda / SpamCop / UCEPROTECT L1 / S5H / 0spam / JustSpam）默认屏蔽直发 SMTP；仅当属于接入网络、离线黑名单全清白且仅命中 1 家邮件策略列表时免扣分提示。移动蜂窝（CGNAT 共享出口）命中 DroneBL 亦不归责给当前用户（计 0 分提示）。攻击/扫描/代理类名单（如 Blocklist.de、非移动段 DroneBL）与骨干网/机房均不豁免。',
   },
   {
     id: 'proxy_confirmed',
@@ -614,8 +1169,13 @@ export const SCORING_DATA_SOURCES: readonly ScoringDataSourceMeta[] = [
   },
   {
     name: 'sapics/ip-location-db (origin-asn & user-country)',
-    purpose: 'ASN 号、路由前缀与第二离线地理交叉对照库',
+    purpose: 'ASN 号、路由前缀与第二离线地理交叉对照库（上游源自 RouteViews 与 RIPE RIS BGP 采集）',
     license: 'PDDL v1.0',
+  },
+  {
+    name: 'RouteViews & RIPE RIS（BGP 观测与 ASN 前缀源）',
+    purpose: '全球多采集点 BGP AS 路径与前缀可见性观测基础数据源（用于观测邻接展示与 ASN 前缀覆盖）',
+    license: 'CC BY 4.0（署名与官方说明）',
   },
   {
     name: 'ipverse/as-metadata (as.json)',
@@ -669,7 +1229,12 @@ export const SCORING_DATA_SOURCES: readonly ScoringDataSourceMeta[] = [
   },
   {
     name: 'ipwho.is / GeoJS + Cloudflare DoH 实时 DNSBL',
-    purpose: '合规免费在线地理验证与 5 家实时 DNSBL 核验（绝不使用非商用 ip-api.com 免费版或违约源）',
+    purpose: '合规免费在线地理验证与 9 家实时 DNSBL 核验（SpamCop / Barracuda / Blocklist.de / UCEPROTECT L1 / S5H / DroneBL / 0spam / dan.me.uk Tor Exit / JustSpam；绝不使用非商用 ip-api.com 免费版或违约源）',
     license: '允许免费商用 / 公开 DNSBL',
+  },
+  {
+    name: 'DroneBL / 0spam / dan.me.uk Tor Exit / JustSpam',
+    purpose: '新增 4 家商用合规免费实时 DNSBL（覆盖开放代理/滥用 VPN、攻击肉鸡、实时 Tor 出口与邮件反垃圾）',
+    license: '商用免费 / 无查询限制公开列表',
   },
 ] as const;

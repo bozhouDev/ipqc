@@ -10,7 +10,7 @@ import { countryCodeToZh, type ParsedIp } from '@/lib/datasets/ip-utils';
 import { evaluatePtrResidentialEvidence } from '@/lib/datasets/ptr-ownership';
 import type { OfflineLookupResult } from '@/lib/datasets/store';
 import {
-  MAIL_POLICY_DNSBL_NAMES,
+  resolveDnsblZoneRules,
   SCORING_CONSTANTS,
   SCORING_DATA_SOURCES,
   SCORING_MODEL_VERSION,
@@ -19,6 +19,11 @@ import {
 } from '@/lib/scoring/rules-metadata';
 import type {
   AsnInfo,
+  AsnScaleInfo,
+  BgpAdjacencyInfo,
+  DnsblCategory,
+  DnsblSummaryStats,
+  DnsblZoneResult,
   GeoComparison,
   GeoDiscrepancyLevel,
   GeoLocation,
@@ -28,6 +33,7 @@ import type {
   IpTypeReasonCode,
   NativeCheck,
   NeighborPollution,
+  NeighborPtrSummary,
   PtrInfo,
   RiskFlags,
   ScoreAppliedCap,
@@ -67,9 +73,12 @@ export interface OnlineEnrichment {
   riskScore?: number | null;
   vpnService?: string | null;
   datacenterName?: string | null;
-  /** 实时 DNSBL 命中列表（如 SpamCop / Barracuda / Blocklist.de） */
+  /** 实时 DNSBL 命中列表（如 SpamCop / Barracuda / Blocklist.de / DroneBL / 0spam / dan.me.uk / JustSpam） */
   dnsblHits?: string[];
   dnsblChecked?: number;
+  dnsblResults?: DnsblZoneResult[];
+  dnsblStats?: DnsblSummaryStats;
+  dnsblParserVersion?: number;
 }
 
 export interface ScoringInput {
@@ -625,18 +634,77 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   }
 
   // -------------------------------------------------------------------------
-  // 4. 风险旗标与 IP 类型综合判定（含 Apple Private Relay 豁免）
+  // 4. 风险旗标与 IP 类型综合判定（含 Apple Private Relay 豁免 + DNSBL 规则表解析）
   // -------------------------------------------------------------------------
+  interface ResolvedDnsblHit {
+    zoneId: string | null;
+    name: string;
+    category: DnsblCategory;
+    deltaWeight: number;
+    canCap: boolean;
+    exemptOnAccessSingle: boolean;
+    includeInAiActiveBlacklist: boolean;
+    meaning: string;
+  }
+
+  const resolvedDnsblHits: ResolvedDnsblHit[] = [];
+  const rawDnsblResults = online?.dnsblResults;
+  if (Array.isArray(rawDnsblResults) && rawDnsblResults.length > 0) {
+    for (const r of rawDnsblResults) {
+      if (r.status !== 'listed') continue;
+      const codes =
+        Array.isArray(r.codes) && r.codes.length > 0
+          ? r.codes
+          : r.code
+            ? [r.code]
+            : undefined;
+      const resolved = resolveDnsblZoneRules(r.zoneId || r.name, codes);
+      resolvedDnsblHits.push({
+        zoneId: resolved.zoneId ?? r.zoneId,
+        name: r.name || resolved.name,
+        category: resolved.category,
+        deltaWeight: resolved.deltaWeight,
+        canCap: resolved.canCap,
+        exemptOnAccessSingle: resolved.exemptOnAccessSingle,
+        includeInAiActiveBlacklist: resolved.includeInAiActiveBlacklist,
+        meaning: r.meaning || resolved.meaning,
+      });
+    }
+  } else if (Array.isArray(online?.dnsblHits) && online.dnsblHits.length > 0) {
+    const seenHitNames = new Set<string>();
+    for (const hitName of online.dnsblHits) {
+      if (!hitName || seenHitNames.has(hitName)) continue;
+      seenHitNames.add(hitName);
+      const resolved = resolveDnsblZoneRules(hitName);
+      resolvedDnsblHits.push({
+        zoneId: resolved.zoneId,
+        name: hitName,
+        category: resolved.category,
+        deltaWeight: resolved.deltaWeight,
+        canCap: resolved.canCap,
+        exemptOnAccessSingle: resolved.exemptOnAccessSingle,
+        includeInAiActiveBlacklist: resolved.includeInAiActiveBlacklist,
+        meaning: resolved.meaning,
+      });
+    }
+  }
+
+  const torDnsblHits = resolvedDnsblHits.filter((h) => h.category === 'tor_exit');
+  const nonTorDnsblHits = resolvedDnsblHits.filter((h) => h.category !== 'tor_exit');
+  const hasOnlineTorDnsbl = !isAnycastInfra && torDnsblHits.length > 0;
+
   const kw = matchAsnOrgKeywords(asnOrg);
   const isRelay = Boolean(offline.cloud.isRelay);
-  const isTor = Boolean(offline.risk.isTorExit || (!isAnycastInfra && online?.isTor));
+  const isTor = Boolean(
+    offline.risk.isTorExit || (!isAnycastInfra && online?.isTor) || hasOnlineTorDnsbl,
+  );
   const isOfflineVpn = Boolean(offline.cloud.isVpn);
   const isVpnBackboneAsn =
     !isAnycastInfra && !isRelay && (knownAsn?.kind === 'vpn' || kw.isVpnOrg);
   const isVpn = !isAnycastInfra && !isRelay && Boolean(isOfflineVpn || online?.isVpn);
   const isProxy =
     !isAnycastInfra && !isRelay && Boolean(online?.isProxy || offline.risk.isBotProxy);
-  const dnsblHits = online?.dnsblHits ?? [];
+  const dnsblHits = resolvedDnsblHits.map((h) => h.name);
   const hasOfflineMalicious =
     offline.risk.ipsumHits > 0 ||
     offline.risk.inBitwire ||
@@ -687,6 +755,8 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         ownershipVerified: ptrEval.ownershipVerified,
         ...(ptrRaw.queriedAt ? { queriedAt: ptrRaw.queriedAt } : {}),
         ...(ptrRaw.source ? { source: ptrRaw.source } : {}),
+        ...(ptrRaw.template !== undefined ? { template: ptrRaw.template } : {}),
+        ...(ptrRaw.keywordHits !== undefined ? { keywordHits: ptrRaw.keywordHits } : {}),
       }
     : {
         status: 'not_queried',
@@ -800,19 +870,39 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const isBackboneTransit = ipTypeReasonCode === 'backbone_transit';
   const isDatacenter = ipType === 'datacenter';
   const isMobile = ipType === 'mobile';
+  const isMobileOrCgnat =
+    isMobile || offline.asn.networkRole?.trim().toLowerCase() === 'cgnat';
   const isAccessNetwork =
     ipType === 'residential' || ipType === 'mobile' || ipType === 'isp_unverified';
   const isDirtyVps = knownAsn?.kind === 'vps_dirty';
 
-  // 仅住宅/移动接入网段单命中 1 家邮件策略类 DNSBL（如 Barracuda）且离线全清白时免扣分，攻击/扫描类名单（如 Blocklist.de）与骨干/机房不豁免
+  // 移动蜂窝与 CGNAT 共享出口命中 DroneBL 不归责给当前用户（计 0 分提示）
+  const mobileDroneblExemptHits: ResolvedDnsblHit[] =
+    !isAnycastInfra && isMobileOrCgnat
+      ? nonTorDnsblHits.filter((h) => h.zoneId === 'dronebl')
+      : [];
+  const remainingNonTorDnsblHits: ResolvedDnsblHit[] =
+    !isAnycastInfra && isMobileOrCgnat
+      ? nonTorDnsblHits.filter((h) => h.zoneId !== 'dronebl')
+      : nonTorDnsblHits;
+
+  // 仅住宅/移动接入网段单命中 1 家邮件策略类 DNSBL（含 SpamCop / Barracuda / UCEPROTECT L1 / S5H / 0spam / JustSpam）且离线全清白时免扣分
   const isResidentialSingleDnsblExempt =
-    dnsblHits.length === 1 &&
-    MAIL_POLICY_DNSBL_NAMES.has(dnsblHits[0]) &&
+    remainingNonTorDnsblHits.length === 1 &&
+    remainingNonTorDnsblHits[0].exemptOnAccessSingle &&
     isAccessNetwork &&
     !hasOfflineMalicious;
-  const effectiveDnsblHits =
-    !isAnycastInfra && !isResidentialSingleDnsblExempt ? dnsblHits : [];
-  const effectiveDnsblAbuse = effectiveDnsblHits.length > 0;
+  const exemptMailPolicyHit = isResidentialSingleDnsblExempt
+    ? remainingNonTorDnsblHits[0]
+    : null;
+  const effectiveDnsblEntries: ResolvedDnsblHit[] =
+    !isAnycastInfra && !isResidentialSingleDnsblExempt
+      ? remainingNonTorDnsblHits
+      : [];
+  const effectiveDnsblHits = effectiveDnsblEntries.map((h) => h.name);
+  const effectiveDnsblAbuse = effectiveDnsblEntries.some(
+    (h) => h.includeInAiActiveBlacklist,
+  );
   const onlineExternalAbuser =
     Boolean(online?.isAbuser) && !online?.source?.includes('DNSBL');
   const isAbuser = Boolean(
@@ -847,11 +937,13 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const blacklistSummary =
     blacklistHitCount > 0
       ? `命中 ${blacklistLabels.join(' · ')}`
-      : isResidentialSingleDnsblExempt
-        ? `本次查询名单未见高危命中（仅邮件列表 ${dnsblHits[0]} 提示）`
-        : offline.risk.inBitwireInbound && !isAnycastInfra
-          ? '命中 Bitwire 入站扫描记录'
-          : '本次查询名单未见命中';
+      : isResidentialSingleDnsblExempt && exemptMailPolicyHit
+        ? `本次查询名单未见高危命中（仅邮件列表 ${exemptMailPolicyHit.name} 提示）`
+        : mobileDroneblExemptHits.length > 0
+          ? `本次查询名单未见高危命中（移动/CGNAT 共享出口 ${mobileDroneblExemptHits.map((h) => h.name).join('/')} 提示）`
+          : offline.risk.inBitwireInbound && !isAnycastInfra
+            ? '命中 Bitwire 入站扫描记录'
+            : '本次查询名单未见命中';
 
   const asnPollutionRate = offline.asn.pollutionRate;
   const effectiveAbuserScore = online?.abuserScore ?? asnPollutionRate;
@@ -941,7 +1033,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     evidenceCount++; // 离线云 / 中继 / VPN 库
   }
   if (online?.geo) evidenceCount++;
-  if ((online?.dnsblChecked ?? 0) > 0) evidenceCount++;
+  if ((online?.dnsblChecked ?? 0) > 0 || (online?.dnsblStats?.succeeded ?? 0) > 0) {
+    evidenceCount++;
+  }
 
   const breakdown: ScoreBreakdownItem[] = [];
   const caps: ScoreAppliedCap[] = [];
@@ -1042,17 +1136,21 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       breakdown,
     };
   } else {
-    // 6.1 Tor 出口
+    // 6.1 Tor 出口（离线 Tor 名单与 dan.me.uk 实时列表去重，不重复扣分）
     if (isTor) {
+      const torSources: string[] = [];
+      if (offline.risk.isTorExit) torSources.push('SecOps Tor Exit List (MIT)');
+      if (hasOnlineTorDnsbl) torSources.push('dan.me.uk Tor Exit (实时 DNSBL)');
+      if (torSources.length === 0 && online?.isTor) {
+        torSources.push(online.source || '风控情报源');
+      }
       addItem({
         id: 'tor_exit',
         label: 'Tor 匿名出口节点',
         reason: '该 IP 被确认为 Tor 出口节点，几乎所有主流 AI 与风控平台都会直接拦截或触发高强度验证。',
         delta: C.torExit.delta,
         cap: C.torExit.cap,
-        source: offline.risk.isTorExit
-          ? 'SecOps Tor Exit List (MIT)'
-          : online?.source || '风控情报源',
+        source: torSources.join(' + ') || '风控情报源',
         severity: 'critical',
         category: 'anonymizer',
       });
@@ -1171,43 +1269,72 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       });
     }
 
-    if (dnsblHits.length > 0 && !isAnycastInfra) {
-      if (isResidentialSingleDnsblExempt) {
-        addItem({
-          id: 'realtime_dnsbl_residential_notice',
-          label: `${ipType === 'isp_unverified' ? '运营商接入网邮件黑名单提示' : ipType === 'mobile' ? '移动宽带邮件黑名单提示' : '住宅宽带邮件黑名单提示'}（${dnsblHits[0]}）`,
-          reason: `仅命中单家邮件反垃圾列表（${dnsblHits[0]}），宽带运营商动态拨号段常被邮件列表默认屏蔽以防直发垃圾邮件，不代表代理或滥用风险，不扣纯净度分。`,
-          delta: 0,
-          source: 'Cloudflare DoH 实时 DNSBL',
-          severity: 'info',
-          category: 'reputation',
-        });
-      } else {
-        const overlappedWithIpsum = offline.risk.ipsumHits >= C.ipsum.high.minHits;
-        const pts = overlappedWithIpsum
-          ? Math.min(C.dnsbl.overlappedMaxDelta, dnsblHits.length * C.dnsbl.overlappedPerHit)
-          : Math.min(C.dnsbl.maxDelta, dnsblHits.length * C.dnsbl.perHit);
-        const cap =
-          dnsblHits.length >= 2
+    if (!isAnycastInfra && mobileDroneblExemptHits.length > 0) {
+      addItem({
+        id: 'realtime_dnsbl_mobile_dronebl_notice',
+        label: `移动蜂窝/CGNAT 共享出口提示（${mobileDroneblExemptHits.map((h) => h.name).join(' / ')}）`,
+        reason: `移动蜂窝或 CGNAT 出口由多位用户共享，命中 ${mobileDroneblExemptHits.map((h) => h.name).join(' / ')}（${mobileDroneblExemptHits.map((h) => h.meaning).join('；')}）不归责给当前用户，计 0 分不扣纯净度分。`,
+        delta: 0,
+        source: 'Cloudflare DoH 实时 DNSBL',
+        severity: 'info',
+        category: 'reputation',
+      });
+    }
+
+    if (!isAnycastInfra && isResidentialSingleDnsblExempt && exemptMailPolicyHit) {
+      addItem({
+        id: 'realtime_dnsbl_residential_notice',
+        label: `${ipType === 'isp_unverified' ? '运营商接入网邮件黑名单提示' : ipType === 'mobile' ? '移动宽带邮件黑名单提示' : '住宅宽带邮件黑名单提示'}（${exemptMailPolicyHit.name}）`,
+        reason: `仅命中单家邮件反垃圾列表（${exemptMailPolicyHit.name}），宽带运营商动态拨号段常被邮件列表默认屏蔽以防直发垃圾邮件，不代表代理或滥用风险，不扣纯净度分。`,
+        delta: 0,
+        source: 'Cloudflare DoH 实时 DNSBL',
+        severity: 'info',
+        category: 'reputation',
+      });
+    } else if (!isAnycastInfra && effectiveDnsblEntries.length > 0) {
+      const overlappedWithIpsum = offline.risk.ipsumHits >= C.ipsum.high.minHits;
+      const totalWeight = effectiveDnsblEntries.reduce(
+        (sum, h) => sum + h.deltaWeight,
+        0,
+      );
+      const pts = overlappedWithIpsum
+        ? Math.min(
+            C.dnsbl.overlappedMaxDelta,
+            Math.round(totalWeight * C.dnsbl.overlappedPerHit),
+          )
+        : Math.min(
+            C.dnsbl.maxDelta,
+            Math.round(totalWeight * C.dnsbl.perHit),
+          );
+      const cappableCount = effectiveDnsblEntries.filter((h) => h.canCap).length;
+      const cap =
+        cappableCount >= 2
+          ? overlappedWithIpsum
+            ? C.dnsbl.capMultiOverlapped
+            : C.dnsbl.capMulti
+          : cappableCount === 1
             ? overlappedWithIpsum
-              ? C.dnsbl.capMultiOverlapped
-              : C.dnsbl.capMulti
-            : overlappedWithIpsum
               ? C.dnsbl.capSingleOverlapped
-              : C.dnsbl.capSingle;
-        addItem({
-          id: 'realtime_dnsbl',
-          label: `实时 DNSBL 黑名单命中（${dnsblHits.join(' / ')}）`,
-          reason: overlappedWithIpsum
-            ? `经实时 DNSBL 命中 ${dnsblHits.length} 家公开黑名单；因 IPsum 已包含部分同类情报，此处按相关源做边际扣分。`
-            : `经实时 DNSBL 校验命中 ${dnsblHits.length} 家公开邮件与滥用黑名单。`,
-          delta: -pts,
-          cap,
-          source: 'Cloudflare DoH 实时 DNSBL',
-          severity: dnsblHits.length >= 2 ? 'critical' : 'high',
-          category: 'reputation',
-        });
-      }
+              : C.dnsbl.capSingle
+            : undefined;
+      const meaningDetails = effectiveDnsblEntries
+        .map((h) => h.meaning)
+        .filter(Boolean)
+        .join('；');
+      addItem({
+        id: 'realtime_dnsbl',
+        label: `实时 DNSBL 黑名单命中（${effectiveDnsblHits.join(' / ')}）`,
+        reason: overlappedWithIpsum
+          ? `经实时 DNSBL 命中 ${effectiveDnsblEntries.length} 家公开黑名单（${meaningDetails}）；因 IPsum 已包含部分同类情报，此处按相关源做边际扣分。`
+          : cappableCount === 0
+            ? `经实时 DNSBL 命中轻度提示信号（${meaningDetails}），作轻微扣分且不触发重度封顶。`
+            : `经实时 DNSBL 校验命中 ${effectiveDnsblEntries.length} 家公开黑名单（${meaningDetails}）。`,
+        delta: -pts,
+        ...(typeof cap === 'number' ? { cap } : {}),
+        source: 'Cloudflare DoH 实时 DNSBL',
+        severity: cappableCount >= 2 ? 'critical' : cappableCount === 1 ? 'high' : 'low',
+        category: 'reputation',
+      });
     }
 
     // 6.4 确认商业 VPN / 代理 / Bot 代理段
@@ -1657,12 +1784,14 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         offline.risk.ipsumHits >= 3 ||
         offline.risk.inSpamhausDrop ||
         offline.asn.inAsnDrop ||
-        effectiveDnsblHits.length >= 2 ||
+        effectiveDnsblEntries.filter((h) => h.canCap).length >= 2 ||
         (offline.risk.ipsumHits >= 1 && offline.risk.inBitwire)
           ? 'critical'
           : blacklistHitCount > 0
             ? 'risk'
-            : offline.risk.inBitwireInbound || isResidentialSingleDnsblExempt
+            : offline.risk.inBitwireInbound ||
+                isResidentialSingleDnsblExempt ||
+                mobileDroneblExemptHits.length > 0
               ? 'notice'
               : offline.datasetsLoaded
                 ? 'clean'
@@ -1671,9 +1800,11 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       reason:
         blacklistHitCount > 0
           ? '在公开恶意威胁情报库（IPsum / Bitwire / Spamhaus DROP / Avastel）或实时 DNSBL 中检索到该 IP，近期存在扫描、攻击或滥用记录。'
-          : isResidentialSingleDnsblExempt
-            ? `宽带动态地址仅被单家邮件黑名单（${dnsblHits[0]}）屏蔽直发 SMTP，不代表代理或滥用风险。`
-            : '未在本次查询的公开黑名单（IPsum、Bitwire 出站、Spamhaus DROP / ASN-DROP、Avastel 与实时 DNSBL）中发现命中。',
+          : isResidentialSingleDnsblExempt && exemptMailPolicyHit
+            ? `宽带动态地址仅被单家邮件黑名单（${exemptMailPolicyHit.name}）屏蔽直发 SMTP，不代表代理或滥用风险。`
+            : mobileDroneblExemptHits.length > 0
+              ? '移动蜂窝/CGNAT 共享出口命中 DroneBL，不归责给当前用户。'
+              : '未在本次查询的公开黑名单（IPsum、Bitwire 出站、Spamhaus DROP / ASN-DROP、Avastel 与实时 DNSBL）中发现命中。',
       source: 'stamparm/ipsum + bitwire + Spamhaus DROP + Avastel + DoH DNSBL',
       category: 'reputation',
       severity:
@@ -1681,9 +1812,11 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         offline.risk.inSpamhausDrop ||
         offline.asn.inAsnDrop
           ? 'critical'
-          : blacklistHitCount > 0
+          : blacklistHitCount > 0 && (effectiveDnsblEntries.some((h) => h.canCap) || offline.risk.ipsumHits > 0 || offline.risk.inBitwire || offline.risk.isBotProxy)
             ? 'high'
-            : 'info',
+            : blacklistHitCount > 0
+              ? 'low'
+              : 'info',
     },
     {
       id: 'sig-anonymizer',
@@ -1716,7 +1849,11 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
             ? '命中 Apple Private Relay 官方出口段（合规隐私中继）。'
             : '离线 Tor / VPN / 中继库均未标记为匿名代理出口。',
       source: isTor
-        ? 'SecOps Tor Exit List'
+        ? offline.risk.isTorExit && hasOnlineTorDnsbl
+          ? 'SecOps Tor Exit List + dan.me.uk Tor Exit'
+          : hasOnlineTorDnsbl
+            ? 'dan.me.uk Tor Exit (实时 DNSBL)'
+            : 'SecOps Tor Exit List'
         : isOfflineVpn
           ? 'Joe12387 VPN Lists (CC0)'
           : isRelay
@@ -1800,6 +1937,24 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     degradeReason,
   };
 
+  const offlineOptional = offline as OfflineLookupResult & {
+    asnScale?: AsnScaleInfo;
+    bgpAdjacency?: BgpAdjacencyInfo;
+    neighborPtr?: NeighborPtrSummary;
+  };
+  const passthroughAsnScale =
+    offlineOptional.asnScale && typeof offlineOptional.asnScale === 'object'
+      ? offlineOptional.asnScale
+      : undefined;
+  const passthroughBgpAdjacency =
+    offlineOptional.bgpAdjacency && typeof offlineOptional.bgpAdjacency === 'object'
+      ? offlineOptional.bgpAdjacency
+      : undefined;
+  const passthroughNeighborPtr =
+    offlineOptional.neighborPtr && typeof offlineOptional.neighborPtr === 'object'
+      ? offlineOptional.neighborPtr
+      : undefined;
+
   return {
     ip: parsed.normalized,
     version: parsed.version,
@@ -1814,11 +1969,16 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipTypeSource,
     ipTypeEvidence,
     ptr: ptrInfo,
+    ...(passthroughNeighborPtr ? { neighborPtr: passthroughNeighborPtr } : {}),
     asn: asnInfo,
+    ...(passthroughAsnScale ? { asnScale: passthroughAsnScale } : {}),
     geo,
     nativeCheck,
     neighbor,
     flags,
+    ...(online?.dnsblResults ? { dnsblResults: online.dnsblResults } : {}),
+    ...(online?.dnsblStats ? { dnsblStats: online.dnsblStats } : {}),
+    ...(passthroughBgpAdjacency ? { bgpAdjacency: passthroughBgpAdjacency } : {}),
     signals,
     latencyMs,
   };

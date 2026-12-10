@@ -12,6 +12,13 @@ import {
   SCORING_RULES_TABLE,
   SCORING_TIERS,
 } from '@/lib/scoring';
+import {
+  ATTACK_DNSBL_NAMES,
+  DNSBL_RULES_TABLE,
+  MAIL_POLICY_DNSBL_NAMES,
+  PROXY_ABUSE_DNSBL_NAMES,
+  TOR_EXIT_DNSBL_NAMES,
+} from '@/lib/scoring/rules-metadata';
 
 function makeOffline(overrides: Partial<OfflineLookupResult> = {}): OfflineLookupResult {
   return {
@@ -524,11 +531,21 @@ describe('scoring engine unit rules', () => {
   });
 
   it('keeps SCORING_RULES_TABLE / SCORING_CONSTANTS strictly aligned with live engine.ts deductions', () => {
-    expect(SCORING_MODEL_VERSION).toBe('v1.4');
+    expect(SCORING_MODEL_VERSION).toBe('v1.5');
     expect(SCORING_TIERS[0].description).toBe('未见黑名单与异常记录的高信誉接入网段。');
     expect(SCORING_TIERS[0].description).not.toContain('干净住宅家宽');
     expect(SCORING_TIERS.length).toBe(6);
-    expect(SCORING_DATA_SOURCES.length).toBeGreaterThanOrEqual(10);
+    expect(SCORING_DATA_SOURCES.length).toBeGreaterThanOrEqual(12);
+    expect(JSON.stringify(SCORING_DATA_SOURCES)).toContain('RouteViews');
+    expect(JSON.stringify(SCORING_DATA_SOURCES)).toContain('RIPE RIS');
+    expect(JSON.stringify(SCORING_DATA_SOURCES)).toContain('DroneBL');
+
+    expect(DNSBL_RULES_TABLE.length).toBeGreaterThanOrEqual(50);
+    expect(MAIL_POLICY_DNSBL_NAMES.has('0spam')).toBe(true);
+    expect(MAIL_POLICY_DNSBL_NAMES.has('JustSpam')).toBe(true);
+    expect(ATTACK_DNSBL_NAMES.has('DroneBL')).toBe(true);
+    expect(PROXY_ABUSE_DNSBL_NAMES.has('DroneBL')).toBe(true);
+    expect(TOR_EXIT_DNSBL_NAMES.has('dan.me.uk Tor Exit')).toBe(true);
 
     const byId = new Map(SCORING_RULES_TABLE.map((r) => [r.id, r]));
     expect(byId.get('tor_exit')?.numericDelta).toBe(SCORING_CONSTANTS.torExit.delta);
@@ -837,5 +854,64 @@ describe('scoring engine unit rules', () => {
     const heavyItem = heavy.score.breakdown.find((b) => b.id === 'neighbor_heavy');
     expect(heavyItem?.label).toContain('同 /24 有 70 个地址被标记');
     expect(heavyItem?.label).not.toMatch(/\/\s*254/);
+  });
+
+  it('passes through optional asnScale, bgpAdjacency, neighborPtr, ptr template/keywords, and dnsblResults/dnsblStats without altering score or ipType', () => {
+    const offlineWithExtras = {
+      ...makeOffline(),
+      asnScale: {
+        ipv4Announced: 52_000_000,
+        allocatedDate: '1997-02-14',
+        isTier1: false,
+      },
+      bgpAdjacency: {
+        scope: 'origin_asn' as const,
+        neighbors: [{ asn: 174, name: 'Cogent', observedPaths: 1200, tier1: true }],
+        secondHop: [{ asn: 3356, via: 174 }],
+        collectors: ['route-views2'],
+        snapshotDate: '2026-12-10',
+      },
+      neighborPtr: {
+        applicable: true,
+        sampled: 8,
+        found: 7,
+        sameTemplate: 6,
+        template: 'c-{oct1}-{oct2}-{oct3}-{oct4}.hsd1.ca.comcast.net',
+      },
+    };
+
+    const report = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: offlineWithExtras,
+      ptr: {
+        status: 'found',
+        hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+        forwardConfirmed: true,
+        ownershipVerified: true,
+        template: 'c-{oct1}-{oct2}-{oct3}-{oct4}.hsd1.ca.comcast.net',
+        keywordHits: { hosting: [], staticBusiness: [], access: ['hsd1'] },
+      },
+      online: {
+        source: 'Cloudflare DoH DNSBL',
+        fetchedAt: '2026-12-10T00:00:00Z',
+        dnsblHits: [],
+        dnsblChecked: 9,
+        dnsblResults: [
+          { zoneId: 'spamcop', name: 'SpamCop', category: 'mail_policy', status: 'clean' },
+        ],
+        dnsblStats: { applicable: 9, succeeded: 9, listed: 0, failed: 0 },
+      },
+    });
+
+    expect(report.ipType).toBe('residential');
+    expect(report.score.value).toBe(100);
+    expect(report.asnScale?.ipv4Announced).toBe(52_000_000);
+    expect(report.asnScale?.allocatedDate).toBe('1997-02-14');
+    expect(report.bgpAdjacency?.neighbors[0]?.asn).toBe(174);
+    expect(report.neighborPtr?.sameTemplate).toBe(6);
+    expect(report.ptr?.template).toBe('c-{oct1}-{oct2}-{oct3}-{oct4}.hsd1.ca.comcast.net');
+    expect(report.ptr?.keywordHits?.access).toEqual(['hsd1']);
+    expect(report.dnsblResults).toHaveLength(1);
+    expect(report.dnsblStats?.succeeded).toBe(9);
   });
 });
