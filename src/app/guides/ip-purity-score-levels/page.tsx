@@ -48,6 +48,7 @@ export const metadata: Metadata = {
 /**
  * 7 类 IP 实测样本（2026-12-11 用 `curl https://ipqc.cc/?ip=<IP>` 实测）。
  * 住宅/移动 IP 一律按 a.b.x.x 脱敏；机房、VPN、Tor 属公开基础设施段，沿用 fake-residential 页的做法展示完整 IP。
+ * 例外：搬瓦工样本是站长自用的出口，属于私人服务器，同样按 a.b.x.x 脱敏。
  */
 const SAMPLES = [
   {
@@ -73,7 +74,7 @@ const SAMPLES = [
   },
   {
     kind: '搬瓦工（IT7 Networks）洛杉矶 VPS',
-    ip: '203.0.113.16',
+    ip: '45.78.x.x',
     score: 72,
     tierLabel: '中性',
     bill: '机房 -15、高频公共 VPS 段 -8、广播 IP -5（登记 CA → 定位 US）',
