@@ -170,11 +170,11 @@ export function ChecklistSection({
         >
           {isPending
             ? capped.length > 0
-              ? `发现 ${capped.length} 项建议`
+              ? `发现 ${capped.length} 项待核对`
               : '正在检测网络环境'
             : capped.length === 0
-              ? '建议处理'
-              : `建议处理（${capped.length} 项）`}
+              ? '优先核对'
+              : `优先核对（${capped.length} 项）`}
         </span>
 
         {isPending ? (
@@ -190,7 +190,7 @@ export function ChecklistSection({
             className="shrink-0 text-[11px] font-medium whitespace-nowrap"
             style={{ color: 'var(--tone-ok)' }}
           >
-            一切正常
+            未见异常
           </span>
         ) : null}
       </div>
@@ -228,7 +228,7 @@ export function ChecklistSection({
             <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
           </span>
           <strong className="text-[14.5px] font-semibold" style={{ color: 'var(--tone-ok)' }}>
-            未发现需要处理的问题
+            未发现需重点核对的异常
           </strong>
         </motion.div>
       ) : (

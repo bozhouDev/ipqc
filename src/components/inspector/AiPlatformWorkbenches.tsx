@@ -26,6 +26,8 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { AiEnvironmentMatrix } from '@/components/inspector/AiEnvironmentMatrix';
 import { AiRiskHeroCard } from '@/components/inspector/AiRiskHeroCard';
+import { ChineseEnvSignalsCard } from '@/components/inspector/ChineseEnvSignalsCard';
+import { ClaudeStatusCard } from '@/components/inspector/ClaudeStatusCard';
 import {
   InspectionWorkbench,
   type DedicatedRenderContext,
@@ -48,10 +50,7 @@ import {
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
 import { collectBrowserAuthenticitySignals } from '@/lib/probes/browser-signals';
-import {
-  compareLanguageAlignment,
-  compareTimezoneAlignment,
-} from '@/lib/probes/locale-alignment';
+import { resolvePlatformLocaleAlignment } from '@/lib/probes/locale-alignment';
 import { resolveEffectivePlatformIpReport } from '@/lib/probes/orchestrator';
 import {
   readPlatformStability,
@@ -1251,17 +1250,19 @@ function AiPlatformDedicatedBody({
       (!isLookup && verdict?.usesDifferentEgress ? null : (report.geo.primary.countryCode ?? null));
     const exitTimezone = platformReport?.geo.primary.timezone ?? null;
 
-    const tzAlignment =
-      state.environment?.data?.timezoneAlignment ??
-      (!isLookup && clientLocaleInfo
-        ? compareTimezoneAlignment(clientLocaleInfo.timezone, exitTimezone, exitCountry)
-        : null);
-
-    const langAlignment =
-      state.environment?.data?.languageAlignment ??
-      (!isLookup && clientLocaleInfo
-        ? compareLanguageAlignment(clientLocaleInfo.languages, exitCountry)
-        : null);
+    const { timezoneAlignment: tzAlignment, languageAlignment: langAlignment } =
+      resolvePlatformLocaleAlignment({
+        isLookup,
+        usesDifferentEgress: Boolean(verdict?.usesDifferentEgress),
+        siteExitCountry: report.geo.primary.countryCode ?? null,
+        platformExitCountry: exitCountry,
+        platformExitTimezone: exitTimezone,
+        existingTimezoneAlignment: state.environment?.data?.timezoneAlignment ?? null,
+        existingLanguageAlignment: state.environment?.data?.languageAlignment ?? null,
+        browserTimezone: clientLocaleInfo?.timezone ?? null,
+        browserLanguages: clientLocaleInfo?.languages ?? [],
+        hasPlatformReport: Boolean(platformReport),
+      });
 
     return evaluateAiEnvironmentRisk({
       platform,
@@ -1346,6 +1347,9 @@ function AiPlatformDedicatedBody({
 
   return (
     <div data-seo-protect="ai-platform-workbench">
+      {/* 0. Claude 官方服务状态（仅 /claude 客户端挂载后请求本站 /api/claude-status，不进 SSR/评分） */}
+      {mounted && platform === 'claude' ? <ClaudeStatusCard /> : null}
+
       {/* 1. 结论卡：先给分数、风险等级、出口线路与核心影响项 */}
       {mounted ? (
         <div data-nosnippet>
@@ -1531,7 +1535,7 @@ function AiPlatformDedicatedBody({
         </div>
       )}
 
-      {/* 2. 建议处理：紧跟结论卡，一眼看懂要不要处理 */}
+      {/* 2. 优先核对：紧跟结论卡，一眼看懂需重点核查项 */}
       <div className="mt-5">
         {mounted ? (
           <div data-nosnippet>
@@ -1560,7 +1564,7 @@ function AiPlatformDedicatedBody({
                 className="shrink-0 font-semibold whitespace-nowrap"
                 style={{ color: 'var(--ink-primary)' }}
               >
-                建议处理
+                优先核对
               </span>
               <span
                 aria-hidden="true"
@@ -1584,14 +1588,22 @@ function AiPlatformDedicatedBody({
         )}
       </div>
 
-      {/* 3. 环境体检：清爽 3x3 卡片，点击任意一项展开建议 */}
+      {/* 3. 环境体检：清爽 3x3 卡片，点击任意一项展开详情与比对依据 */}
       {mounted ? (
-        <AiEnvironmentMatrix
-          checks={effectiveAssessment?.checks ?? null}
-          isLoading={isAssessmentLoading}
-          isLookup={isLookup}
-          maskIp={maskIp}
-        />
+        <>
+          <AiEnvironmentMatrix
+            checks={effectiveAssessment?.checks ?? null}
+            isLoading={isAssessmentLoading}
+            isLookup={isLookup}
+            maskIp={maskIp}
+          />
+          {!isLookup ? (
+            <ChineseEnvSignalsCard
+              signals={state.environment?.data?.chineseBrowserSignals}
+              isLoading={isScanning}
+            />
+          ) : null}
+        </>
       ) : (
         <section
           className="mt-5 rounded-2xl border p-4 sm:p-5"

@@ -24,6 +24,7 @@ interface AiEnvironmentMatrixProps {
   isLoading: boolean;
   isLookup: boolean;
   maskIp?: boolean;
+  defaultOpenKey?: AiEnvCheckKey | null;
 }
 
 const CHECK_STATUS_META: Record<
@@ -109,8 +110,9 @@ export function AiEnvironmentMatrix({
   isLoading,
   isLookup,
   maskIp = false,
+  defaultOpenKey = null,
 }: AiEnvironmentMatrixProps) {
-  const [openKey, setOpenKey] = useState<AiEnvCheckKey | null>(null);
+  const [openKey, setOpenKey] = useState<AiEnvCheckKey | null>(defaultOpenKey);
   const readyChecks = !isLoading && checks && checks.length > 0 ? checks : null;
 
   const passCount = readyChecks ? readyChecks.filter((c) => c.status === 'pass').length : 0;
@@ -141,7 +143,7 @@ export function AiEnvironmentMatrix({
           <InfoTip
             align="left"
             label="环境体检说明"
-            content="共查 9 项：地区、IP 类型、多站点线路一致、DNS/WebRTC/IPv6 防泄露、时区语言、浏览器特征与近期 IP 稳定性。点击任意卡片可展开建议。"
+            content="共查 9 项：地区、IP 类型、多站点线路一致、DNS/WebRTC/IPv6 防泄露、时区语言、浏览器特征与近期 IP 稳定性。点击任意卡片可展开详情与比对依据。"
           />
         </div>
 
@@ -277,13 +279,40 @@ export function AiEnvironmentMatrix({
                     >
                       <div>
                         <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                          建议：
+                          {item.recommendedLabel ?? '建议'}：
                         </span>
                         {recommendedText}
                       </div>
                       <p className="m-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
                         {detailText}
                       </p>
+                      {item.faqAnchor ? (
+                        <div className="pt-0.5">
+                          <a
+                            href={`#${item.faqAnchor.id}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              const targetId = item.faqAnchor!.id;
+                              if (typeof window !== 'undefined') {
+                                window.dispatchEvent(
+                                  new CustomEvent('ipqc:open-faq', {
+                                    detail: { id: targetId },
+                                  }),
+                                );
+                                const el = document.getElementById(targetId);
+                                if (el) {
+                                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                }
+                                window.history.replaceState(null, '', `#${targetId}`);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-[12.5px] font-medium underline underline-offset-3 transition-opacity hover:opacity-80"
+                            style={{ color: 'var(--active-tone)' }}
+                          >
+                            <span>{item.faqAnchor.label}</span>
+                          </a>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

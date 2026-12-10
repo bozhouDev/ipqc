@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  compareLanguageAlignment,
+  compareTimezoneAlignment,
+  resolvePlatformLocaleAlignment,
+} from '@/lib/probes/locale-alignment';
+import {
   AI_RISK_DISCLAIMER,
   AI_RISK_PLATFORM_WEIGHTS,
   AI_RISK_RULE_GROUPS,
@@ -1479,5 +1484,645 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     expect(
       unverifiedMainWithDirtySecondary.checks.find((c) => c.key === 'ip_reputation')?.status,
     ).toBe('fail');
+  });
+
+  // =========================================================================
+  // Plan A 2.1 — 大陆时区标注 + 四档偏移说明 + 比对依据 + FAQ 锚点（全部 9 组用例）
+  // =========================================================================
+  it('Plan A 2.1: covers all 9 timezone/locale acceptance cases with explicit Claude isolation and K1 score invariance', () => {
+    const fixedDate = new Date('2026-01-15T12:00:00Z');
+
+    const makeCountryReport = (
+      countryCode: string,
+      countryName: string,
+      timezone: string | null,
+    ) =>
+      makeIpReport({
+        geo: {
+          primary: {
+            source: 'DB-IP Lite',
+            countryCode,
+            countryName,
+            timezone,
+          },
+          sources: [],
+          sourceCount: 2,
+          discrepancyLevel: 'none',
+          hasDiscrepancy: false,
+        },
+        nativeCheck: {
+          status: 'native',
+          label: '疑似原生',
+          registeredCountry: countryCode,
+          locatedCountry: countryCode,
+          note: '',
+          source: 'RIR',
+        },
+      });
+
+    // 1. Asia/Shanghai + zh-CN，出口东京
+    const tokyoZhClaude = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+        verdict: makeCleanVerdict('claude', { seenCountry: 'JP' }),
+        timezoneAlignment: compareTimezoneAlignment('Asia/Shanghai', 'Asia/Tokyo', 'JP', fixedDate),
+        languageAlignment: compareLanguageAlignment(['zh-CN'], 'JP'),
+      }),
+    );
+    const tokyoZhCheck = tokyoZhClaude.checks.find((c) => c.key === 'locale_timezone');
+    expect(tokyoZhClaude.score).toBe(98); // 仅语言 -2，时区 offset-match 不扣分
+    expect(tokyoZhCheck?.status).toBe('notice');
+    expect(tokyoZhCheck?.currentValue).toContain('Asia/Shanghai（中国大陆时区）· zh-CN');
+    expect(tokyoZhCheck?.recommendedLabel).toBe('比对依据');
+    expect(tokyoZhCheck?.recommendedValue).toBe(
+      '出口所在地常用时区 Asia/Tokyo（仅用于比对，无需修改）',
+    );
+    expect(tokyoZhCheck?.detail).toContain('时区名不同，当前 UTC 偏移相差不超过 1 小时');
+    expect(tokyoZhCheck?.detail).toContain('当前浏览器时区属于中国大陆时区');
+    expect(tokyoZhCheck?.faqAnchor?.id).toBe('faq-claude-code-timezone');
+
+    // 2. Asia/Shanghai + ja-JP，出口东京
+    const tokyoJaClaude = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+        verdict: makeCleanVerdict('claude', { seenCountry: 'JP' }),
+        timezoneAlignment: compareTimezoneAlignment('Asia/Shanghai', 'Asia/Tokyo', 'JP', fixedDate),
+        languageAlignment: compareLanguageAlignment(['ja-JP'], 'JP'),
+      }),
+    );
+    const tokyoJaCheck = tokyoJaClaude.checks.find((c) => c.key === 'locale_timezone');
+    expect(tokyoJaClaude.score).toBe(100);
+    expect(tokyoJaCheck?.status).toBe('pass');
+    expect(tokyoJaCheck?.currentValue).toContain('Asia/Shanghai（中国大陆时区）· ja-JP');
+    expect(tokyoJaCheck?.currentValue).toContain('相差不超过 1 小时');
+    expect(tokyoJaCheck?.detail).toContain('相差不超过 1 小时');
+    expect(tokyoJaCheck?.detail).toContain('网页可以读到这个值，本页不据此扣分');
+    expect(tokyoJaCheck?.faqAnchor?.id).toBe('faq-claude-code-timezone');
+
+    // 3. Asia/Shanghai + zh-CN，出口新加坡
+    const sgZhClaude = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: makeCountryReport('SG', '新加坡', 'Asia/Singapore'),
+        verdict: makeCleanVerdict('claude', { seenCountry: 'SG' }),
+        timezoneAlignment: compareTimezoneAlignment('Asia/Shanghai', 'Asia/Singapore', 'SG', fixedDate),
+        languageAlignment: compareLanguageAlignment(['zh-CN'], 'SG'),
+      }),
+    );
+    const sgZhCheck = sgZhClaude.checks.find((c) => c.key === 'locale_timezone');
+    expect(sgZhClaude.score).toBe(100);
+    expect(sgZhCheck?.status).toBe('pass');
+    expect(sgZhCheck?.currentValue).toContain('Asia/Shanghai（中国大陆时区）');
+    expect(sgZhCheck?.recommendedValue).toBe(
+      '出口所在地常用时区 Asia/Singapore（仅用于比对，无需修改）',
+    );
+
+    // 4. Asia/Shanghai + zh-CN，出口洛杉矶（扣 3 + 2 = 5 -> 95，带标注）
+    const laZhClaude = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: makeCountryReport('US', '美国', 'America/Los_Angeles'),
+        verdict: makeCleanVerdict('claude', { seenCountry: 'US' }),
+        timezoneAlignment: compareTimezoneAlignment(
+          'Asia/Shanghai',
+          'America/Los_Angeles',
+          'US',
+          fixedDate,
+        ),
+        languageAlignment: compareLanguageAlignment(['zh-CN'], 'US'),
+      }),
+    );
+    const laZhCheck = laZhClaude.checks.find((c) => c.key === 'locale_timezone');
+    expect(laZhClaude.score).toBe(95);
+    expect(laZhCheck?.status).toBe('notice');
+    expect(laZhCheck?.currentValue).toContain('Asia/Shanghai（中国大陆时区）');
+    expect(laZhCheck?.recommendedValue).toBe(
+      '出口所在地常用时区 America/Los_Angeles（仅用于比对，无需修改）',
+    );
+    expect(laZhCheck?.faqAnchor?.id).toBe('faq-claude-code-timezone');
+
+    // 5. 出口时区未知：偏移说明是「出口时区未知」，绝不出现「协调」或「接近」
+    const unknownTzPass = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: makeCountryReport('US', '美国', null),
+        verdict: makeCleanVerdict('claude', { seenCountry: 'US' }),
+        timezoneAlignment: compareTimezoneAlignment('Asia/Shanghai', null, 'US', fixedDate),
+        languageAlignment: compareLanguageAlignment(['en-US'], 'US'),
+      }),
+    );
+    const unknownTzPassCheck = unknownTzPass.checks.find((c) => c.key === 'locale_timezone')!;
+    expect(unknownTzPass.score).toBe(100);
+    expect(unknownTzPassCheck.status).toBe('pass');
+    expect(unknownTzPassCheck.currentValue).toContain('出口时区未知');
+    expect(unknownTzPassCheck.recommendedValue).toBe('出口时区未知（仅用于比对，无需修改）');
+    const unknownPassText = `${unknownTzPassCheck.currentValue} ${unknownTzPassCheck.recommendedValue} ${unknownTzPassCheck.detail}`;
+    expect(unknownPassText).not.toMatch(/协调|接近/);
+
+    // 6. 出口 Australia/Perth（显式传入 Perth 时区，UTC+8 offset-match）
+    const perthClaude = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: makeCountryReport('AU', '澳大利亚', 'Australia/Perth'),
+        verdict: makeCleanVerdict('claude', { seenCountry: 'AU' }),
+        timezoneAlignment: compareTimezoneAlignment(
+          'Asia/Shanghai',
+          'Australia/Perth',
+          'AU',
+          fixedDate,
+        ),
+        languageAlignment: compareLanguageAlignment(['en-AU'], 'AU'),
+      }),
+    );
+    const perthCheck = perthClaude.checks.find((c) => c.key === 'locale_timezone')!;
+    expect(perthClaude.score).toBe(100);
+    expect(perthCheck.status).toBe('pass');
+    expect(perthCheck.currentValue).toContain('Asia/Shanghai（中国大陆时区）');
+    expect(perthCheck.recommendedValue).toBe(
+      '出口所在地常用时区 Australia/Perth（仅用于比对，无需修改）',
+    );
+
+    // 7. 不得标注「中国大陆时区」的全部负向用例：
+    //    Etc/GMT-8、港澳台时区、国家未知、API restricted、普通 blocked、仅旧 items 数据
+    const nonAnnotatedCases = [
+      // Etc/GMT-8
+      evaluateAiEnvironmentRisk(
+        makeFullCleanInput('claude', {
+          ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+          verdict: makeCleanVerdict('claude', { seenCountry: 'JP' }),
+          timezoneAlignment: compareTimezoneAlignment('Etc/GMT-8', 'Asia/Tokyo', 'JP', fixedDate),
+          languageAlignment: compareLanguageAlignment(['ja-JP'], 'JP'),
+        }),
+      ),
+      // 港澳台时区
+      ...(['Asia/Hong_Kong', 'Asia/Macau', 'Asia/Taipei'] as const).map((tz) =>
+        evaluateAiEnvironmentRisk(
+          makeFullCleanInput('claude', {
+            ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+            verdict: makeCleanVerdict('claude', { seenCountry: 'JP' }),
+            timezoneAlignment: compareTimezoneAlignment(tz, 'Asia/Tokyo', 'JP', fixedDate),
+            languageAlignment: compareLanguageAlignment(['ja-JP'], 'JP'),
+          }),
+        ),
+      ),
+      // 国家未知
+      evaluateAiEnvironmentRisk(
+        makeFullCleanInput('claude', {
+          ipReport: makeIpReport({
+            geo: {
+              primary: { source: 'DB-IP Lite', countryCode: null, countryName: null, timezone: null },
+              sources: [],
+              discrepancyLevel: 'none',
+              hasDiscrepancy: false,
+            },
+          }),
+          verdict: makeCleanVerdict('claude', {
+            seenCountry: null,
+            inSupportedList: null,
+            apiProbeStatus: 'unverified',
+          }),
+          timezoneAlignment: compareTimezoneAlignment('Asia/Shanghai', null, null, fixedDate),
+          languageAlignment: compareLanguageAlignment(['zh-CN'], null),
+        }),
+      ),
+      // API restricted
+      evaluateAiEnvironmentRisk(
+        makeFullCleanInput('claude', {
+          ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+          verdict: makeCleanVerdict('claude', {
+            seenCountry: 'JP',
+            apiProbeStatus: 'restricted',
+          }),
+          timezoneAlignment: compareTimezoneAlignment('Asia/Shanghai', 'Asia/Tokyo', 'JP', fixedDate),
+          languageAlignment: compareLanguageAlignment(['zh-CN'], 'JP'),
+        }),
+      ),
+      // 普通 blocked（同时确认 K1 分数不变：cap 48）
+      (() => {
+        const res = evaluateAiEnvironmentRisk(
+          makeFullCleanInput('claude', {
+            ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+            verdict: makeCleanVerdict('claude', {
+              seenCountry: 'JP',
+              apiProbeStatus: 'blocked',
+              apiHttpStatus: 403,
+            }),
+            timezoneAlignment: compareTimezoneAlignment(
+              'Asia/Shanghai',
+              'Asia/Tokyo',
+              'JP',
+              fixedDate,
+            ),
+            languageAlignment: compareLanguageAlignment(['zh-CN'], 'JP'),
+          }),
+        );
+        expect(res.score).toBe(48);
+        return res;
+      })(),
+      // 仅有旧 items 数据（缺失 timezoneAlignment）
+      evaluateAiEnvironmentRisk(
+        makeFullCleanInput('claude', {
+          ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+          verdict: makeCleanVerdict('claude', { seenCountry: 'JP' }),
+          timezoneAlignment: null,
+          languageAlignment: null,
+          environment: makeCleanEnv({
+            timezoneAlignment: null,
+            languageAlignment: null,
+            items: [
+              {
+                id: 'timezone',
+                name: '系统时区',
+                status: 'notice',
+                weight: 30,
+                detectedValue: 'Asia/Shanghai',
+                expectedValue: 'Asia/Tokyo',
+                evidence: '跨区时差',
+                source: 'Intl',
+              },
+              {
+                id: 'language',
+                name: '浏览器语言',
+                status: 'notice',
+                weight: 22,
+                detectedValue: 'zh-CN',
+                expectedValue: 'ja',
+                evidence: '语言不同',
+                source: 'navigator',
+              },
+            ],
+          }),
+        }),
+      ),
+    ];
+
+    for (const res of nonAnnotatedCases) {
+      const check = res.checks.find((c) => c.key === 'locale_timezone')!;
+      expect(check.currentValue).not.toContain('中国大陆时区');
+      expect(check.detail).not.toContain('中国大陆时区');
+      expect(check.faqAnchor ?? null).toBeNull();
+    }
+
+    // 8. ChatGPT 与 Gemini 同输入对照：分数与状态完全不变，不标「中国大陆时区」，仅更新偏移说明与「比对依据」
+    for (const otherPlatform of ['chatgpt', 'gemini'] as const) {
+      const otherTokyoJa = evaluateAiEnvironmentRisk(
+        makeFullCleanInput(otherPlatform, {
+          ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+          verdict: makeCleanVerdict(otherPlatform, { seenCountry: 'JP' }),
+          timezoneAlignment: compareTimezoneAlignment(
+            'Asia/Shanghai',
+            'Asia/Tokyo',
+            'JP',
+            fixedDate,
+          ),
+          languageAlignment: compareLanguageAlignment(['ja-JP'], 'JP'),
+        }),
+      );
+      const otherTokyoJaCheck = otherTokyoJa.checks.find((c) => c.key === 'locale_timezone')!;
+      expect(otherTokyoJa.score).toBe(100);
+      expect(otherTokyoJaCheck.status).toBe('pass');
+      expect(otherTokyoJaCheck.currentValue).not.toContain('中国大陆时区');
+      expect(otherTokyoJaCheck.currentValue).toContain('相差不超过 1 小时');
+      expect(otherTokyoJaCheck.recommendedLabel).toBe('比对依据');
+      expect(otherTokyoJaCheck.recommendedValue).toBe(
+        '出口所在地常用时区 Asia/Tokyo（仅用于比对，无需修改）',
+      );
+      expect(otherTokyoJaCheck.faqAnchor ?? null).toBeNull();
+
+      const otherLaZh = evaluateAiEnvironmentRisk(
+        makeFullCleanInput(otherPlatform, {
+          ipReport: makeCountryReport('US', '美国', 'America/Los_Angeles'),
+          verdict: makeCleanVerdict(otherPlatform, { seenCountry: 'US' }),
+          timezoneAlignment: compareTimezoneAlignment(
+            'Asia/Shanghai',
+            'America/Los_Angeles',
+            'US',
+            fixedDate,
+          ),
+          languageAlignment: compareLanguageAlignment(['zh-CN'], 'US'),
+        }),
+      );
+      expect(otherLaZh.score).toBe(96); // -2 -2 = -4，与改动前一致
+      const otherLaCheck = otherLaZh.checks.find((c) => c.key === 'locale_timezone')!;
+      expect(otherLaCheck.currentValue).not.toContain('中国大陆时区');
+      expect(otherLaCheck.recommendedLabel).toBe('比对依据');
+      expect(otherLaCheck.faqAnchor ?? null).toBeNull();
+    }
+
+    // 9. 平台出口与本站出口不同：使用平台出口重算时区对齐，而非沿用本站出口
+    const siteAlignTz = compareTimezoneAlignment(
+      'Asia/Shanghai',
+      'America/Los_Angeles',
+      'US',
+      fixedDate,
+    );
+    const siteAlignLang = compareLanguageAlignment(['zh-CN'], 'US');
+    const platformResolved = resolvePlatformLocaleAlignment({
+      isLookup: false,
+      usesDifferentEgress: true,
+      siteExitCountry: 'US',
+      platformExitCountry: 'JP',
+      platformExitTimezone: 'Asia/Tokyo',
+      existingTimezoneAlignment: siteAlignTz,
+      existingLanguageAlignment: siteAlignLang,
+      browserTimezone: 'Asia/Shanghai',
+      browserLanguages: ['ja-JP'],
+      hasPlatformReport: true,
+      now: fixedDate,
+    });
+    const splitEgressClaude = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        ipReport: makeCountryReport('JP', '日本', 'Asia/Tokyo'),
+        verdict: makeCleanVerdict('claude', {
+          seenCountry: 'JP',
+          usesDifferentEgress: true,
+          egressReputationVerified: true,
+        }),
+        timezoneAlignment: platformResolved.timezoneAlignment,
+        languageAlignment: platformResolved.languageAlignment,
+      }),
+    );
+    const splitCheck = splitEgressClaude.checks.find((c) => c.key === 'locale_timezone')!;
+    expect(splitEgressClaude.score).toBe(100);
+    expect(splitCheck.recommendedValue).toBe(
+      '出口所在地常用时区 Asia/Tokyo（仅用于比对，无需修改）',
+    );
+    expect(splitCheck.currentValue).toContain('Asia/Shanghai（中国大陆时区）');
+  });
+
+  // =========================================================================
+  // Plan A 2.3 — WebRTC 6 种情形在 AI 矩阵的精准断言（仅断言 WebRTC 格）+ K1 分数不变
+  // =========================================================================
+  it('Plan A 2.3: renders accurate WebRTC AI matrix copy across all 6 cases while keeping scores unchanged', () => {
+    // Case 1: 出口已知，国外一致，国内另一公网地址 -> notice，0 扣分，删掉「不影响海外站点视图」
+    for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
+      const res = evaluateAiEnvironmentRisk(
+        makeFullCleanInput(platform, {
+          webrtc: makeCleanWebRtc({
+            status: 'notice',
+            globalStunIps: ['73.158.20.5'],
+            chinaStunIps: ['198.51.100.240'],
+            leakedIps: ['198.51.100.240'],
+            hasDomesticLeak: true,
+            hasMdnsOnly: false,
+            noticeReason: 'domestic_stun_with_global_match',
+          }),
+        }),
+      );
+      expect(res.score).toBe(100);
+      const cell = res.checks.find((c) => c.key === 'webrtc_leak')!;
+      expect(cell.status).toBe('notice');
+      expect(cell.currentValue).toBe('国内 STUN 观察到另一公网地址（不计分）');
+      expect(cell.detail).toContain('Google、Cloudflare');
+      expect(cell.detail).toContain('有的检测工具把它报为泄露');
+      expect(cell.detail).not.toContain('不影响海外站点视图');
+    }
+
+    // Case 2: 出口已知，国内另一公网地址，国外节点无返回
+    const noGlobal = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        webrtc: makeCleanWebRtc({
+          status: 'notice',
+          globalStunIps: [],
+          chinaStunIps: ['198.51.100.240'],
+          leakedIps: ['198.51.100.240'],
+          hasDomesticLeak: true,
+          hasMdnsOnly: false,
+          noticeReason: 'domestic_stun_no_global_response',
+        }),
+      }),
+    );
+    expect(noGlobal.score).toBe(100);
+    const noGlobalCell = noGlobal.checks.find((c) => c.key === 'webrtc_leak')!;
+    expect(noGlobalCell.status).toBe('notice');
+    expect(noGlobalCell.currentValue).toBe('国内 STUN 观察到另一公网地址；缺少国外对照');
+    expect(noGlobalCell.detail).toContain('国外节点无返回，无法对照');
+
+    // Case 3: 出口列表为空 -> 绝不出现「国内 STUN」
+    const emptyExit = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        webrtc: makeCleanWebRtc({
+          status: 'notice',
+          globalStunIps: ['198.51.100.10'],
+          chinaStunIps: [],
+          leakedIps: [],
+          hasDomesticLeak: false,
+          hasMdnsOnly: false,
+          noticeReason: 'empty_http_exit_list',
+        }),
+      }),
+    );
+    expect(emptyExit.score).toBe(100);
+    const emptyExitCell = emptyExit.checks.find((c) => c.key === 'webrtc_leak')!;
+    expect(emptyExitCell.status).toBe('notice');
+    expect(emptyExitCell.currentValue).toBe('本次尚无可比对的 HTTP 出口地址');
+    expect(`${emptyExitCell.currentValue} ${emptyExitCell.recommendedValue} ${emptyExitCell.detail}`).not.toContain(
+      '国内 STUN',
+    );
+
+    // Case 4: 出口在 CN，国内节点有别的地址 -> ok/pass 不计分，绝不写「一致」
+    const cnExit = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        webrtc: makeCleanWebRtc({
+          status: 'ok',
+          globalStunIps: ['198.51.100.20'],
+          chinaStunIps: ['198.51.100.21'],
+          leakedIps: [],
+          hasDomesticLeak: false,
+          hasMdnsOnly: false,
+          noticeReason: 'exit_in_cn_no_split_compare',
+        }),
+      }),
+    );
+    expect(cnExit.score).toBe(100);
+    const cnExitCell = cnExit.checks.find((c) => c.key === 'webrtc_leak')!;
+    expect(cnExitCell.status).toBe('pass');
+    expect(cnExitCell.currentValue).toBe('出口在中国大陆，不做国内外分流比对');
+    expect(`${cnExitCell.currentValue} ${cnExitCell.recommendedValue} ${cnExitCell.detail}`).not.toContain(
+      '一致',
+    );
+
+    // Case 5: 协议族不同（例如只有 IPv4 出口，STUN 返回 IPv6）-> 保留判断与分数，并附带「协议族不同，未直接比对」
+    const protoCritical = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        webrtc: makeCleanWebRtc({
+          status: 'critical',
+          globalStunIps: ['2001:db8::1'],
+          leakedIps: ['2001:db8::1'],
+          hasMdnsOnly: false,
+          protocolFamilyMismatch: true,
+          conclusion: '国外 STUN 观察到 IPv6 公网地址',
+        }),
+      }),
+    );
+    expect(protoCritical.score).toBeLessThanOrEqual(44);
+    const protoCritCell = protoCritical.checks.find((c) => c.key === 'webrtc_leak')!;
+    expect(protoCritCell.status).toBe('fail');
+    expect(protoCritCell.currentValue).toContain('协议族不同，未直接比对');
+
+    const protoNotice = evaluateAiEnvironmentRisk(
+      makeFullCleanInput('claude', {
+        webrtc: makeCleanWebRtc({
+          status: 'notice',
+          chinaStunIps: ['2001:db8::2'],
+          hasDomesticLeak: true,
+          hasMdnsOnly: false,
+          noticeReason: 'domestic_stun_with_global_match',
+          protocolFamilyMismatch: true,
+        }),
+      }),
+    );
+    expect(protoNotice.score).toBe(100);
+    const protoNoticeCell = protoNotice.checks.find((c) => c.key === 'webrtc_leak')!;
+    expect(protoNoticeCell.currentValue).toContain('协议族不同，未直接比对');
+
+    // Case 6: unknown 细分原因（不再合并成「暂未返回有效结果」）
+    const unknownCases = [
+      { reason: 'webrtc_disabled' as const, expected: '浏览器已禁用 WebRTC' },
+      { reason: 'mdns_only' as const, expected: '仅返回 mDNS 匿名地址' },
+      { reason: 'private_only' as const, expected: '仅返回内网地址' },
+      { reason: 'all_timeout' as const, expected: 'STUN 探测全部超时' },
+    ];
+    for (const tc of unknownCases) {
+      const res = evaluateAiEnvironmentRisk(
+        makeFullCleanInput('claude', {
+          webrtc: makeCleanWebRtc({
+            status: 'unknown',
+            hasMdnsOnly: tc.reason === 'mdns_only',
+            unknownReason: tc.reason,
+          }),
+        }),
+      );
+      expect(res.score).toBe(100);
+      const cell = res.checks.find((c) => c.key === 'webrtc_leak')!;
+      expect(cell.status).toBe('unknown');
+      expect(cell.currentValue).toBe(tc.expected);
+      expect(cell.currentValue).not.toContain('暂未返回有效结果');
+    }
+  });
+
+  // =========================================================================
+  // Plan A 2.5 / K8 — 泄露处理建议红线回归测试 + Plan B 兼容性校验
+  // =========================================================================
+  it('Plan A 2.5 (K8) & Plan B compat: removes evasion-oriented advice phrasing and ignores non-scoring avastel1d/proxyHint flags', () => {
+    // 1. 红线回归：所有严重告警与建议不再出现禁止话术
+    const redlineForbiddenRe =
+      /所有基于浏览器访问的 AI 平台页面均可能读取|确认该项转为通过|转为通过|变为通过|显示通过|逐项把严重告警项先处理干净|不影响海外站点视图|非强制，仅作高敏场景参考/;
+
+    for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
+      const worst = evaluateAiEnvironmentRisk(
+        makeFullCleanInput(platform, {
+          verdict: makeCleanVerdict(platform, {
+            status: 'unsupported',
+            inSupportedList: false,
+            seenCountry: 'CN',
+            appSupported: false,
+            apiSupported: false,
+          }),
+          dns: makeCleanDns({
+            status: 'critical',
+            hasLeak: true,
+            resolvers: [{ ip: '223.5.5.5', country: 'CN', isp: 'AliDNS', source: 'doh' }],
+          }),
+          webrtc: makeCleanWebRtc({
+            status: 'critical',
+            globalStunIps: ['198.51.100.77'],
+            leakedIps: ['198.51.100.77'],
+            hasMdnsOnly: false,
+            conclusion: '国外 STUN 观察到非主出口公网地址',
+          }),
+          egress: makeCleanEgress({
+            hasIpv6: true,
+            ipv6: '240e:390::1',
+            endpoints: [
+              {
+                id: 'ipv6',
+                label: 'IPv6',
+                category: 'ipv6',
+                ip: '240e:390::1',
+                country: 'CN',
+                reachable: true,
+                status: 'ok',
+                latencyMs: 50,
+                source: 'cf',
+              },
+            ],
+          }),
+          environment: makeCleanEnv({
+            items: [
+              {
+                id: 'utc_offset',
+                name: '时区偏移自洽',
+                status: 'severe',
+                weight: 20,
+                detectedValue: 'UTC+8 vs UTC-8',
+                evidence: '时钟冲突',
+                source: 'browser',
+              },
+            ],
+          }),
+        }),
+      );
+
+      const serialized = JSON.stringify({
+        checks: worst.checks,
+        priorityActions: worst.priorityActions,
+      });
+      expect(serialized).not.toMatch(redlineForbiddenRe);
+
+      // 保留客观浏览器隐私保护说明
+      const webrtcAction = worst.priorityActions.find((a) => a.id === 'ai_webrtc_global_leak');
+      if (webrtcAction) {
+        expect(webrtcAction.action).toContain('隐私');
+        expect(webrtcAction.whenToCare).toContain('隐私');
+      }
+    }
+
+    // 2. Plan B 兼容：avastel1d 与 proxyHint 独立非计分提示字段绝不当作 isBotProxy/isProxy 扣分
+    const planBHintReport = makeIpReport({
+      flags: {
+        ...makeIpReport().flags,
+        isBotProxy: false,
+        isProxy: false,
+        isVpn: false,
+        avastel1d: {
+          matched: true,
+          source: 'avastel_1d',
+          lastObserved: '2026-12-10',
+        },
+        proxyHint: {
+          source: 'proxycheck',
+          type: 'SOCKS5',
+          observedAt: '2026-12-10T00:00:00Z',
+        },
+      },
+    });
+    const planBSecondaryReport = makeIpReport({
+      ip: '73.158.20.9',
+      flags: {
+        ...makeIpReport().flags,
+        isBotProxy: false,
+        isProxy: false,
+        avastel1d: {
+          matched: true,
+          source: 'avastel_1d',
+          lastObserved: '2026-12-10',
+        },
+        proxyHint: {
+          source: 'proxycheck',
+          type: 'HTTP',
+          observedAt: '2026-12-10T00:00:00Z',
+        },
+      },
+    });
+
+    for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
+      const res = evaluateAiEnvironmentRisk(
+        makeFullCleanInput(platform, {
+          ipReport: planBHintReport,
+          secondaryIpReports: [planBSecondaryReport],
+        }),
+      );
+      expect(res.score).toBe(100);
+      expect(res.hardCapApplied).toBeNull();
+      expect(res.factors.some((f) => f.id === 'vpn_or_bot_proxy')).toBe(false);
+      expect(res.factors.some((f) => f.id === 'secondary_api_ip_risk')).toBe(false);
+    }
   });
 });

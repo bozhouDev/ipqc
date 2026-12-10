@@ -4,6 +4,7 @@ import {
   compareLanguageAlignment,
   compareTimezoneAlignment,
   getTimezoneOffsetMinutes,
+  resolvePlatformLocaleAlignment,
 } from '../locale-alignment';
 
 const FORBIDDEN_COPY_RE = /能用|露馅|真实出口|Clash|Surge|Shadowrocket|Mihomo|V2Ray|Sing-box|绕过/i;
@@ -133,6 +134,20 @@ describe('locale-alignment', () => {
       }
       expect(compareTimezoneAlignment('Asia/Hong_Kong', 'America/Los_Angeles', 'US', winter).isChinaMainlandTimezone).toBe(false);
       expect(compareTimezoneAlignment('Asia/Taipei', 'America/Los_Angeles', 'US', winter).isChinaMainlandTimezone).toBe(false);
+      expect(compareTimezoneAlignment('Asia/Macau', 'America/Los_Angeles', 'US', winter).isChinaMainlandTimezone).toBe(false);
+      // 固定偏移 Etc/GMT-8 定位不到地区，不标为中国大陆时区
+      expect(compareTimezoneAlignment('Etc/GMT-8', 'Asia/Tokyo', 'JP', winter).isChinaMainlandTimezone).toBe(false);
+    });
+
+    it('matches Asia/Shanghai with Australia/Perth as offset-match (UTC+8), distinct from Australia/Sydney', () => {
+      const perth = compareTimezoneAlignment('Asia/Shanghai', 'Australia/Perth', 'AU', winter);
+      expect(perth.status).toBe('offset-match');
+      expect(perth.offsetDiffMinutes).toBe(0);
+      expect(perth.isChinaMainlandTimezone).toBe(true);
+
+      const sydney = compareTimezoneAlignment('Asia/Shanghai', 'Australia/Sydney', 'AU', winter);
+      expect(sydney.status).toBe('mismatch');
+      expect(sydney.isChinaMainlandTimezone).toBe(true);
     });
 
     it('returns unknown when either timezone is missing or invalid', () => {
@@ -140,6 +155,60 @@ describe('locale-alignment', () => {
       expect(compareTimezoneAlignment('Asia/Shanghai', null, 'US', winter).status).toBe('unknown');
       expect(compareTimezoneAlignment('Asia/Shanghai', null, 'US', winter).isChinaMainlandTimezone).toBe(true);
       expect(compareTimezoneAlignment('Invalid/Zone', 'America/New_York', 'US', winter).status).toBe('unknown');
+    });
+  });
+
+  describe('resolvePlatformLocaleAlignment', () => {
+    const fixedDate = new Date('2026-01-15T12:00:00Z');
+
+    it('recomputes timezone and language alignment using platform exit when usesDifferentEgress is true', () => {
+      const siteAlignTz = compareTimezoneAlignment(
+        'Asia/Shanghai',
+        'America/Los_Angeles',
+        'US',
+        fixedDate,
+      );
+      const siteAlignLang = compareLanguageAlignment(['zh-CN'], 'US');
+
+      // 平台走了东京出口（与本站洛杉矶出口不同），不得复用本站对齐结果
+      const resolved = resolvePlatformLocaleAlignment({
+        isLookup: false,
+        usesDifferentEgress: true,
+        siteExitCountry: 'US',
+        platformExitCountry: 'JP',
+        platformExitTimezone: 'Asia/Tokyo',
+        existingTimezoneAlignment: siteAlignTz,
+        existingLanguageAlignment: siteAlignLang,
+        browserTimezone: 'Asia/Shanghai',
+        browserLanguages: ['ja-JP'],
+        hasPlatformReport: true,
+        now: fixedDate,
+      });
+
+      expect(resolved.timezoneAlignment?.exitTimezone).toBe('Asia/Tokyo');
+      expect(resolved.timezoneAlignment?.status).toBe('offset-match');
+      expect(resolved.timezoneAlignment?.isChinaMainlandTimezone).toBe(true);
+      expect(resolved.languageAlignment?.exitCountry).toBe('JP');
+      expect(resolved.languageAlignment?.status).toBe('aligned');
+
+      // 平台走了未核实独立出口（无 platformReport、无时区）时，应重算为 unknown，而非泄露本站时区
+      const unverified = resolvePlatformLocaleAlignment({
+        isLookup: false,
+        usesDifferentEgress: true,
+        siteExitCountry: 'US',
+        platformExitCountry: 'SG',
+        platformExitTimezone: null,
+        existingTimezoneAlignment: siteAlignTz,
+        existingLanguageAlignment: siteAlignLang,
+        browserTimezone: 'Asia/Shanghai',
+        browserLanguages: ['zh-CN'],
+        hasPlatformReport: false,
+        now: fixedDate,
+      });
+      expect(unverified.timezoneAlignment?.exitTimezone).toBeNull();
+      expect(unverified.timezoneAlignment?.status).toBe('unknown');
+      expect(unverified.languageAlignment?.exitCountry).toBe('SG');
+      expect(unverified.languageAlignment?.status).toBe('aligned');
     });
   });
 

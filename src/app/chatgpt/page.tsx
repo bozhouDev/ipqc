@@ -242,7 +242,7 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
               本页在 <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT IP 检测</strong>{' '}
               模型中重点加权了商业 VPN、高频公共 VPS 机房、同{' '}
-              <code className="font-mono-qc">/24</code> 邻居污染、所属 ASN 污染密度与浏览器自动化特征，并把 9 维环境体检直接展现在首屏下方，方便逐项对照「当前 vs 建议」。若需查看目标 IP 完整六档信誉分与黑名单账单，可前往{' '}
+              <code className="font-mono-qc">/24</code> 邻居污染、所属 ASN 污染密度与浏览器自动化特征，并把 9 维环境体检直接展现在首屏下方，方便逐项核对各项检测结果与说明。若需查看目标 IP 完整六档信誉分与黑名单账单，可前往{' '}
               <Link href="/" className="font-semibold underline underline-offset-3">
                 IP 纯净度检测
               </Link>{' '}
@@ -333,7 +333,7 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
           </article>
         </div>
 
-        <div className="mt-6">
+        <div id="faq" className="mt-6 scroll-mt-20">
           <h2 className="font-serif-qc m-0 mb-3 text-[17px] font-bold">
             ChatGPT IP 检测常见问题（FAQ）
           </h2>

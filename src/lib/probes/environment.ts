@@ -15,6 +15,7 @@
 
 import { assessSplitRouting } from './split-routing';
 import type {
+  ChineseBrowserSignalItem,
   DnsLeakReport,
   EgressReport,
   EnvironmentCheckItem,
@@ -507,8 +508,8 @@ function detectFlagEmojiInBrowser(): BrowserEnvironmentSnapshot['flagEmoji'] {
 
     const rendersAsFlagGlyph = Math.abs(flagWidth - smileyWidth) <= smileyWidth * 0.35;
     const note = rendersAsFlagGlyph
-      ? '系统支持完整国旗 Emoji 字形（低权重系统参考）'
-      : '系统以两位地区字母展示国旗 Emoji（常见于 Windows，低权重参考）';
+      ? '按 Canvas 字形宽度推测，可显示为彩色国旗字形（低权重参考）'
+      : '按 Canvas 字形宽度推测，可能以两位地区字母呈现（常见于 Windows，低权重参考）';
 
     return {
       supported: true,
@@ -570,6 +571,169 @@ export async function collectBrowserEnvironmentSnapshot(): Promise<BrowserEnviro
     osFamily: detectOsFamily(ua),
     browserFamily: detectBrowserFamily(ua),
   };
+}
+
+/**
+ * 构造「网页能读到的本机信号」（4 项浏览器接口探测推断，严格区分三态、不计分、不给修改建议、不点名平台）
+ */
+export function buildChineseBrowserSignals(
+  snapshot: BrowserEnvironmentSnapshot,
+): ChineseBrowserSignalItem[] {
+  const candidateFontTotal =
+    SIMPLIFIED_CHINESE_FONTS.length + TRADITIONAL_CHINESE_FONTS.length;
+  const matchedFonts = [
+    ...new Set([
+      ...snapshot.simplifiedChineseFonts,
+      ...snapshot.traditionalChineseFonts,
+    ]),
+  ];
+
+  // 1. 候选中文字体（Canvas measureText 宽度差 > 0.5px）
+  let fontItem: ChineseBrowserSignalItem;
+  if (!snapshot.fontProbeSupported) {
+    fontItem = {
+      id: 'chinese_fonts',
+      label: '候选中文字体',
+      state: 'unavailable',
+      summary: '接口未读到（Canvas 测宽不可用或受限）',
+      detail:
+        '当前运行环境未能读取 Canvas measureText 文本宽度，无法对候选中文字体清单做基线比对。',
+      method: 'Canvas measureText 宽度基线比对（差值 > 0.5px）',
+    };
+  } else if (matchedFonts.length > 0) {
+    const preview = matchedFonts.slice(0, 5).join('、');
+    fontItem = {
+      id: 'chinese_fonts',
+      label: '候选中文字体',
+      state: 'matched',
+      summary: `候选中文字体匹配 ${matchedFonts.length} 项（${preview}${matchedFonts.length > 5 ? ' 等' : ''}）`,
+      detail: `在 ${candidateFontTotal} 个候选中文字体中，Canvas 宽度与默认基线相差大于 0.5px 的匹配项：${matchedFonts.join('、')}。此结果仅反映浏览器字体测宽推测（macOS/iOS 等系统全球预装多语字体），不证明用户身份或系统语言。`,
+      method: 'Canvas measureText 宽度基线比对（差值 > 0.5px）',
+    };
+  } else {
+    fontItem = {
+      id: 'chinese_fonts',
+      label: '候选中文字体',
+      state: 'not_matched',
+      summary: '已读取，候选清单里未发现匹配项',
+      detail: `Canvas 测宽已执行，但在 ${candidateFontTotal} 个候选中文字体中未发现宽度差大于 0.5px 的字体。`,
+      method: 'Canvas measureText 宽度基线比对（差值 > 0.5px）',
+    };
+  }
+
+  // 2. 浏览器语音列表（window.speechSynthesis.getVoices）
+  let voiceItem: ChineseBrowserSignalItem;
+  if (!snapshot.speechVoicesSupported) {
+    voiceItem = {
+      id: 'speech_voices',
+      label: '浏览器语音列表',
+      state: 'unavailable',
+      summary: '接口未读到（浏览器未暴露语音列表）',
+      detail:
+        '当前浏览器不支持 speechSynthesis.getVoices() 或返回空列表，未能读取语音语言标签。',
+      method: 'window.speechSynthesis.getVoices()（优先 localService）',
+    };
+  } else {
+    const cnVoices = snapshot.speechVoiceLangs.filter(isAnyChineseLang);
+    const totalLangs = snapshot.speechVoiceLangs.length;
+    if (cnVoices.length > 0) {
+      const preview = cnVoices.slice(0, 3).join('、');
+      voiceItem = {
+        id: 'speech_voices',
+        label: '浏览器语音列表',
+        state: 'matched',
+        summary: `浏览器返回的语音列表里包含中文（${preview}${cnVoices.length > 3 ? ' 等' : ''}，共 ${totalLangs} 种语言）`,
+        detail: `已从浏览器语音接口读取到 ${totalLangs} 种语言标签，其中包含中文标签：${cnVoices.join('、')}。多语操作系统与浏览器通常会预置多国语音列表，仅作接口读数展示。`,
+        method: 'window.speechSynthesis.getVoices()（优先 localService）',
+      };
+    } else {
+      voiceItem = {
+        id: 'speech_voices',
+        label: '浏览器语音列表',
+        state: 'not_matched',
+        summary: `已读取（共 ${totalLangs} 种语言），列表中未发现中文语音`,
+        detail: `已从浏览器语音接口读取到 ${totalLangs} 种语言标签，其中未发现中文（zh）语言条目。`,
+        method: 'window.speechSynthesis.getVoices()（优先 localService）',
+      };
+    }
+  }
+
+  // 3. 本机货币格式样例（Intl.NumberFormat 主动格式化 100 CNY / 100 USD）
+  let currencyItem: ChineseBrowserSignalItem;
+  const { cny, usd } = snapshot.currencySample;
+  if (!cny && !usd) {
+    currencyItem = {
+      id: 'currency_format',
+      label: '本机货币格式样例',
+      state: 'unavailable',
+      summary: '接口未读到（未能生成货币格式样例）',
+      detail: '无法通过 Intl.NumberFormat 生成 CNY 或 USD 的数字格式样例。',
+      method: 'Intl.NumberFormat 默认区域格式化 100 CNY 与 100 USD',
+    };
+  } else {
+    const sampleParts = [
+      cny ? `100 CNY 显示为「${cny}」` : null,
+      usd ? `100 USD 显示为「${usd}」` : null,
+    ].filter((part): part is string => Boolean(part));
+    const sampleText = sampleParts.join('，');
+    const looksChineseCurrency =
+      Boolean(cny && /^¥\s*100/.test(cny)) && Boolean(usd && /US\$|美元/.test(usd));
+
+    if (looksChineseCurrency) {
+      currencyItem = {
+        id: 'currency_format',
+        label: '本机货币格式样例',
+        state: 'matched',
+        summary: `本机格式样例：${sampleText}`,
+        detail: `由浏览器默认区域格式化固定数值 100 得到的探测样例（${sampleText}），符合中文区域常见币种符号样式。此格式仅反映浏览器区域格式，不代表系统默认币种或真实所在地。`,
+        method: 'Intl.NumberFormat 默认区域格式化 100 CNY 与 100 USD',
+      };
+    } else {
+      currencyItem = {
+        id: 'currency_format',
+        label: '本机货币格式样例',
+        state: 'not_matched',
+        summary: `本机格式样例：${sampleText}（未发现中文区域常见币种格式）`,
+        detail: `由浏览器默认区域格式化固定数值 100 得到的探测样例（${sampleText}），未匹配中文区域常见的「¥100 / US$100」格式。此结果仅作浏览器接口读数展示。`,
+        method: 'Intl.NumberFormat 默认区域格式化 100 CNY 与 100 USD',
+      };
+    }
+  }
+
+  // 4. 国旗 Emoji 字形宽度推测（Canvas 比较 🇺🇸 与 😀 宽度，容差 35%）
+  let flagItem: ChineseBrowserSignalItem;
+  if (!snapshot.flagEmoji.supported || snapshot.flagEmoji.rendersAsFlagGlyph === null) {
+    flagItem = {
+      id: 'flag_emoji',
+      label: '国旗 Emoji 字形宽度推测',
+      state: 'unavailable',
+      summary: '接口未读到（未能测量国旗 Emoji 字形宽度）',
+      detail: 'Canvas 测宽不可用或返回空值，未能比较 🇺🇸 与 😀 的渲染字宽。',
+      method: 'Canvas 比较 🇺🇸 与 😀 字形宽度（容差 35%）',
+    };
+  } else if (snapshot.flagEmoji.rendersAsFlagGlyph === false) {
+    flagItem = {
+      id: 'flag_emoji',
+      label: '国旗 Emoji 字形宽度推测',
+      state: 'matched',
+      summary: '按字形宽度推测，可能显示为两位地区字母',
+      detail:
+        '通过 Canvas 比较 🇺🇸 与 😀 的渲染宽度（容差 35%），两者宽度差异超过容差，推测当前字体可能以两位地区字母呈现（常见于 Windows 或部分地区系统配置）。此为宽度推测，不能证明肉眼实际看到的字形。',
+      method: 'Canvas 比较 🇺🇸 与 😀 字形宽度（容差 35%）',
+    };
+  } else {
+    flagItem = {
+      id: 'flag_emoji',
+      label: '国旗 Emoji 字形宽度推测',
+      state: 'not_matched',
+      summary: '按字形宽度推测，可显示为彩色国旗字形',
+      detail:
+        '通过 Canvas 比较 🇺🇸 与 😀 的渲染宽度（容差 35%），两者宽度接近，推测可显示为彩色国旗字形（未发现拆分为字母的宽度差异）。此为宽度推测，不能证明肉眼实际看到的字形。',
+      method: 'Canvas 比较 🇺🇸 与 😀 字形宽度（容差 35%）',
+    };
+  }
+
+  return [fontItem, voiceItem, currencyItem, flagItem];
 }
 
 // ============================================================================
@@ -1145,6 +1309,7 @@ export function evaluateEnvironment(
   });
 
   const headline = buildEnvironmentHeadline(severeCount, noticeCount);
+  const chineseBrowserSignals = buildChineseBrowserSignals(snapshot);
 
   return {
     status,
@@ -1155,6 +1320,7 @@ export function evaluateEnvironment(
     suggestions,
     timezoneAlignment,
     languageAlignment,
+    chineseBrowserSignals,
     latencyMs: context.latencyMs ?? 0,
   };
 }

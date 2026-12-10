@@ -363,7 +363,7 @@ export function compareTimezoneAlignment(
     offsetDiffMinutes,
     isChinaMainlandTimezone,
     summary: `浏览器时区 ${cleanBrowserTz}（${formatOffsetLabel(browserOffsetMinutes)}）与出口时区 ${cleanExitTz}${countryLabel}（${formatOffsetLabel(exitOffsetMinutes)}）相差 ${formatDiffDuration(absDiff)}。`,
-    recommendation: `建议浏览器时区与出口所在时区 ${cleanExitTz} 保持一致；如属旅居、出差或日常跨区办公，可结合自身使用场景决定是否调整。`,
+    recommendation: `当前比对依据为出口所在时区 ${cleanExitTz}（仅用于比对，无需修改）；旅居、出差或日常跨区办公存在时差属正常现象。`,
   };
 }
 
@@ -445,6 +445,98 @@ export function compareLanguageAlignment(
     exitCountry: normalizedCountry,
     isChinesePrimary,
     summary: `浏览器首选语言为 ${primaryLanguage}，与出口地区${countryLabel}（${normalizedCountry}）常见语言（${expectedLanguages.join(' / ')}）不同。`,
-    recommendation: `如需保持浏览器语言与出口地区${countryLabel}特征一致，可参考目标地区常见语言（${expectedLanguages.join(' / ')}）；跨区办公或多语用户保留当前界面语言属正常现象，不必强行修改日常使用习惯。`,
+    recommendation: `当前比对依据为出口地区${countryLabel}常见语言（${expectedLanguages.join(' / ')}），仅用于比对；跨区办公或多语用户保留当前界面语言属正常现象，无需修改日常使用习惯。`,
   };
+}
+
+export interface PlatformLocaleAlignmentInput {
+  isLookup: boolean;
+  usesDifferentEgress: boolean;
+  siteExitCountry: string | null;
+  platformExitCountry: string | null;
+  platformExitTimezone: string | null;
+  existingTimezoneAlignment: TimezoneAlignmentResult | null;
+  existingLanguageAlignment: LanguageAlignmentResult | null;
+  browserTimezone: string | null;
+  browserLanguages: string[];
+  hasPlatformReport: boolean;
+  now?: Date;
+}
+
+/**
+ * 为 AI 专页组件解析时区与语言对齐结果：
+ * 当平台出口与本站出口不同时，优先按平台出口（country / timezone）重新计算，
+ * 避免回退路径错误沿用本站出口的对齐结果。
+ */
+export function resolvePlatformLocaleAlignment(
+  input: PlatformLocaleAlignmentInput,
+): {
+  timezoneAlignment: TimezoneAlignmentResult | null;
+  languageAlignment: LanguageAlignmentResult | null;
+} {
+  if (input.isLookup) {
+    return {
+      timezoneAlignment: input.existingTimezoneAlignment,
+      languageAlignment: input.existingLanguageAlignment,
+    };
+  }
+
+  const normalizedSiteCountry = normalizeCountryCode(input.siteExitCountry);
+  const normalizedPlatformCountry = normalizeCountryCode(input.platformExitCountry);
+  const cleanPlatformTz = input.platformExitTimezone?.trim() || null;
+
+  const needsPlatformRecompute =
+    input.usesDifferentEgress &&
+    (Boolean(cleanPlatformTz) ||
+      normalizedPlatformCountry !== normalizedSiteCountry ||
+      !input.hasPlatformReport);
+
+  const effectiveBrowserTz =
+    input.browserTimezone?.trim() ||
+    input.existingTimezoneAlignment?.browserTimezone?.trim() ||
+    null;
+
+  const effectiveBrowserLangs =
+    input.browserLanguages.length > 0
+      ? input.browserLanguages
+      : input.existingLanguageAlignment?.primaryLanguage
+        ? [input.existingLanguageAlignment.primaryLanguage]
+        : [];
+
+  if (needsPlatformRecompute) {
+    return {
+      timezoneAlignment:
+        effectiveBrowserTz || cleanPlatformTz
+          ? compareTimezoneAlignment(
+              effectiveBrowserTz,
+              cleanPlatformTz,
+              normalizedPlatformCountry,
+              input.now,
+            )
+          : null,
+      languageAlignment:
+        effectiveBrowserLangs.length > 0
+          ? compareLanguageAlignment(effectiveBrowserLangs, normalizedPlatformCountry)
+          : null,
+    };
+  }
+
+  const timezoneAlignment =
+    input.existingTimezoneAlignment ??
+    (effectiveBrowserTz
+      ? compareTimezoneAlignment(
+          effectiveBrowserTz,
+          cleanPlatformTz,
+          normalizedPlatformCountry,
+          input.now,
+        )
+      : null);
+
+  const languageAlignment =
+    input.existingLanguageAlignment ??
+    (effectiveBrowserLangs.length > 0
+      ? compareLanguageAlignment(effectiveBrowserLangs, normalizedPlatformCountry)
+      : null);
+
+  return { timezoneAlignment, languageAlignment };
 }
