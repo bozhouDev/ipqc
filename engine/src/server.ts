@@ -6,7 +6,11 @@
  */
 
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+
+// 在仅配通 IPv4 的 Docker 桥接网络中，强制优先使用 A 记录而非不可达的 AAAA 记录
+dns.setDefaultResultOrder('ipv4first');
 import { buildExternalConsensus, IntelAdapters } from './adapters';
 import { loadEngineConfig, type EngineConfig } from './config';
 import { EngineStorage } from './db';

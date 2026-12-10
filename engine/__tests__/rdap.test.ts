@@ -383,5 +383,52 @@ describe('engine RDAP penetrator & sanitizer', () => {
     expect(refreshFetch).toHaveBeenCalledTimes(1);
     expect(refreshed.handle).toBe('FRESH-HINET-V2');
     expect(refreshed.keywordTags.hosting).toEqual([]);
+
+    // 验证 AFRINIC 快速网络/握手失败 (fetch failed) 时回退 ARIN 查到 DMIT；并对原生 AFRINIC IP (ARIN 303 -> AFRINIC) 绝不回环重打 AFRINIC
+    const dmitNetErrFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('rdap.afrinic.net')) {
+        throw new TypeError('fetch failed');
+      }
+      if (url.includes('rdap.arin.net/registry/ip/154.17.18.6')) {
+        return new Response(
+          JSON.stringify({
+            handle: 'NET-154-17-18-0-1',
+            name: 'DMIT-CUSTOMER-US-CA-90012',
+            startAddress: '154.17.18.0',
+            endAddress: '154.17.18.255',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+    const dmitFallback = await lookupServerRdap(parseIp('154.17.18.6')!, storage, {
+      fetchImpl: dmitNetErrFetch,
+    });
+    expect(dmitFallback.status).toBe('ok');
+    expect(dmitFallback.registry).toBe('arin');
+    expect(dmitFallback.name).toBe('DMIT-CUSTOMER-US-CA-90012');
+
+    let afrinicCalls41 = 0;
+    const nativeAfrinicFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('rdap.afrinic.net')) {
+        afrinicCalls41 += 1;
+        throw new TypeError('fetch failed');
+      }
+      if (url.includes('rdap.arin.net/registry/ip/41.188.1.5')) {
+        return new Response(null, {
+          status: 303,
+          headers: { Location: 'https://rdap.afrinic.net/rdap/ip/41.188.1.5' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+    const native41 = await lookupServerRdap(parseIp('41.188.1.5')!, storage, {
+      fetchImpl: nativeAfrinicFetch,
+    });
+    expect(native41.status).toBe('unavailable');
+    expect(afrinicCalls41).toBe(1);
   });
 });

@@ -324,5 +324,31 @@ describe('browser on-demand RIR RDAP client', () => {
     expect(res.status).toBe('ok');
     expect(res.registry).toBe('arin');
     expect(res.name).toBe('DMIT-CUSTOMER-US-CA-90012');
+
+    // AFRINIC 网络错误时同样回退 ARIN 查到 DMIT
+    const resNetErr = await queryBrowserRdap('154.17.18.5', {
+      timeoutMs: 2500,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes('rdap.afrinic.net')) {
+          throw new TypeError('fetch failed');
+        }
+        if (url.includes('rdap.arin.net/registry/ip/154.17.18.5')) {
+          return new Response(
+            JSON.stringify({
+              handle: 'NET-154-17-18-0-1',
+              name: 'DMIT-CUSTOMER-US-CA-90012',
+              startAddress: '154.17.18.0',
+              endAddress: '154.17.18.255',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    });
+    expect(resNetErr.status).toBe('ok');
+    expect(resNetErr.registry).toBe('arin');
+    expect(resNetErr.name).toBe('DMIT-CUSTOMER-US-CA-90012');
   });
 });

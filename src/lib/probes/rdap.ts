@@ -412,13 +412,26 @@ export async function queryBrowserRdap(
   }
 
   try {
-    const primary = await fetchSingleBrowserRdap(
-      resolution.registry,
-      ip,
-      Math.max(100, deadlineMs - Date.now()),
-      fetchImpl,
-      signal,
-    );
+    const initRem = Math.max(100, deadlineMs - Date.now());
+    const primaryBudget =
+      resolution.registry === 'afrinic' && initRem > 2200
+        ? Math.min(initRem, 1500)
+        : initRem;
+    let primary:
+      | Awaited<ReturnType<typeof fetchSingleBrowserRdap>>
+      | { kind: 'network_err' };
+    try {
+      primary = await fetchSingleBrowserRdap(
+        resolution.registry,
+        ip,
+        primaryBudget,
+        fetchImpl,
+        signal,
+      );
+    } catch (primaryErr) {
+      if (signal?.aborted) throw primaryErr;
+      primary = { kind: 'network_err' };
+    }
 
     if (primary.kind === 'ok') return primary.result;
     if (primary.kind === 'http_429') {
@@ -429,7 +442,13 @@ export async function queryBrowserRdap(
       );
     }
 
-    if (primary.kind === 'http_404' && deadlineMs - Date.now() > 750) {
+    if (
+      (primary.kind === 'http_404' ||
+        primary.kind === 'http_err' ||
+        primary.kind === 'network_err') &&
+      deadlineMs - Date.now() > 600 &&
+      !signal?.aborted
+    ) {
       const parsedIpObj = parseIp(ip);
       const candidates = FALLBACK_RIR_ORDER.filter((r) => r !== resolution.registry);
       for (const candidate of candidates) {
@@ -458,7 +477,9 @@ export async function queryBrowserRdap(
       resolution.officialUrl,
       primary.kind === 'http_404'
         ? '注册局暂时查不到（HTTP 404）'
-        : `注册局暂时查不到（HTTP ${primary.status}）`,
+        : primary.kind === 'http_err'
+          ? `注册局暂时查不到（HTTP ${primary.status}）`
+          : '注册局暂时不可达（网络或超时）',
     );
   } catch (err) {
     if (signal?.aborted) {

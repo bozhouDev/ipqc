@@ -698,6 +698,20 @@ export interface ServerRdapOptions {
 
 const FALLBACK_RIR_ORDER: readonly RdapRegistry[] = ['arin', 'ripe', 'apnic', 'lacnic'];
 
+function detectRegistryFromHost(rawUrl: string): RdapRegistry | null {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/\.+$/, '');
+    if (host === 'arin.net' || host.endsWith('.arin.net')) return 'arin';
+    if (host === 'ripe.net' || host.endsWith('.ripe.net')) return 'ripe';
+    if (host === 'apnic.net' || host.endsWith('.apnic.net')) return 'apnic';
+    if (host === 'lacnic.net' || host.endsWith('.lacnic.net')) return 'lacnic';
+    if (host === 'afrinic.net' || host.endsWith('.afrinic.net')) return 'afrinic';
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 type SingleRegistryOutcome =
   | { ok: true; obj: SanitizedRdapObject }
   | { ok: false; kind: 'http_404' | 'http_429' | 'http_err' | 'error'; registry: RdapRegistry; reason: string; retrySec?: number };
@@ -708,6 +722,10 @@ async function querySingleRegistry(
   deadlineMs: number,
   fetchImpl: typeof fetch,
   maxBytes: number,
+  attemptOptions?: {
+    attemptCapMs?: number;
+    avoidRedirectRegistries?: ReadonlySet<RdapRegistry>;
+  },
 ): Promise<SingleRegistryOutcome> {
   return registrySemaphore.withSlot(
     targetRegistry,
@@ -721,8 +739,11 @@ async function querySingleRegistry(
           reason: '注册局查询超时',
         };
       }
+      const budgetMs = attemptOptions?.attemptCapMs
+        ? Math.min(remMs, attemptOptions.attemptCapMs)
+        : remMs;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), remMs);
+      const timer = setTimeout(() => controller.abort(), budgetMs);
       if (typeof timer === 'object' && 'unref' in timer) timer.unref();
       let currentUrl = `${RDAP_REGISTRY_BASE_URLS[targetRegistry]}ip/${encodeURIComponent(parsed.normalized)}`;
 
@@ -750,6 +771,18 @@ async function querySingleRegistry(
             const nextUrl = new URL(location, currentUrl).toString();
             if (!isAllowedRirRdapUrl(nextUrl)) {
               throw new Error(`SSRF blocked redirect target: ${nextUrl}`);
+            }
+            const redirectReg = detectRegistryFromHost(nextUrl);
+            if (
+              redirectReg &&
+              attemptOptions?.avoidRedirectRegistries?.has(redirectReg)
+            ) {
+              return {
+                ok: false,
+                kind: 'error',
+                registry: targetRegistry,
+                reason: '注册局暂时不可达',
+              };
             }
             currentUrl = nextUrl;
             continue;
@@ -875,13 +908,24 @@ async function executeLiveRdapQuery(
   maxBytes: number,
 ): Promise<{ ok: true; obj: SanitizedRdapObject } | { ok: false; registry: RdapRegistry; reason: string }> {
   const nowIso = new Date().toISOString();
+  const primaryAttemptOptions =
+    initialRegistry === 'afrinic' && deadlineMs - Date.now() > 1500
+      ? { attemptCapMs: 1100 }
+      : undefined;
   let primary: SingleRegistryOutcome;
   try {
-    primary = await querySingleRegistry(initialRegistry, parsed, deadlineMs, fetchImpl, maxBytes);
+    primary = await querySingleRegistry(
+      initialRegistry,
+      parsed,
+      deadlineMs,
+      fetchImpl,
+      maxBytes,
+      primaryAttemptOptions,
+    );
   } catch (err) {
     const reason =
-      err instanceof Error && err.name === 'AbortError' ? '注册局排队超时' : '注册局暂时不可达';
-    return { ok: false, registry: initialRegistry, reason };
+      err instanceof Error && err.name === 'AbortError' ? '注册局查询超时' : '注册局暂时不可达';
+    primary = { ok: false, kind: 'error', registry: initialRegistry, reason };
   }
 
   if (primary.ok) {
@@ -889,13 +933,21 @@ async function executeLiveRdapQuery(
     return { ok: true, obj: primary.obj };
   }
 
-  // 仅当首选 RIR 快速返回 HTTP 404 且剩余时间 > 750ms 时按候选 RIR 顺序回退（如 154/8 从 AFRINIC 转入 ARIN）
-  if (primary.kind === 'http_404' && deadlineMs - Date.now() > 750) {
+  // 当首选 RIR 非限速失败（HTTP 404 / 连接或握手异常）且剩余预算 > 600ms 时，按候选 RIR 顺序回退（并避开已失败注册局）
+  const failedRegistries = new Set<RdapRegistry>([initialRegistry]);
+  if (primary.kind !== 'http_429' && deadlineMs - Date.now() > 600) {
     const candidates = FALLBACK_RIR_ORDER.filter((r) => r !== initialRegistry);
     for (const candidate of candidates) {
       if (deadlineMs - Date.now() <= 550) break;
       try {
-        const fb = await querySingleRegistry(candidate, parsed, deadlineMs, fetchImpl, maxBytes);
+        const fb = await querySingleRegistry(
+          candidate,
+          parsed,
+          deadlineMs,
+          fetchImpl,
+          maxBytes,
+          { avoidRedirectRegistries: failedRegistries },
+        );
         if (
           fb.ok &&
           fb.obj.startAddr &&
@@ -905,8 +957,9 @@ async function executeLiveRdapQuery(
           await persistRdapSuccess(storage, writeKey, fb.obj, nowIso);
           return { ok: true, obj: fb.obj };
         }
+        failedRegistries.add(candidate);
       } catch {
-        // 预算不足或单个候选排队超时，继续下一候选或停止
+        failedRegistries.add(candidate);
       }
     }
   }
