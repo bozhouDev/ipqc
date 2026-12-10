@@ -12,7 +12,8 @@
  */
 import { assessSplitRouting, type SplitRoutingAssessment } from '@/lib/probes/split-routing';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
-import { countryCodeToZhName } from '@/components/ui/theme-tokens';
+import { countryCodeToZhName, formatDisplayIp, maskIpsInText } from '@/components/ui/theme-tokens';
+import type { ExtendedFullScanState } from '@/lib/probes/orchestrator';
 import type { FullScanState, IpReport, ScoreBreakdownItem } from '@/types/ipqc';
 
 export type ViewTone = 'ok' | 'warn' | 'bad' | 'neutral';
@@ -28,9 +29,12 @@ export interface PurityFact {
 }
 
 export interface PurityExit {
-  key: 'main' | 'domestic' | 'ipv6' | 'all';
+  key: 'main' | 'domestic' | 'ipv6' | 'all' | 'secondary';
   label: string;
+  /** 原始地址（复制、查这个地址时用）；探测中为 null */
   ip: string | null;
+  /** 展示用地址：打码后或压缩过的 IPv6 */
+  display: string | null;
   note: string;
   tone: 'normal' | 'bad' | 'pending';
 }
@@ -65,6 +69,24 @@ export interface PurityView {
   checkedCount: number;
   sourceCount: number;
   split: SplitRoutingAssessment | null;
+}
+
+/** 六条事实的固定标签（骨架屏和正式结果共用，顺序不变） */
+export const FACT_LABELS: ReadonlyArray<{ key: FactKey; label: string }> = [
+  { key: 'network', label: '网络类型' },
+  { key: 'native', label: '原生 / 广播' },
+  { key: 'blacklist', label: '黑名单' },
+  { key: 'geo', label: '多库定位' },
+  { key: 'anonymizer', label: '代理 / VPN / Tor 标记' },
+  { key: 'neighbor', label: '同网段邻居' },
+];
+
+/** 生成视图时的选项 */
+export interface PurityViewOptions {
+  /** 页面是否处于打码状态：所有地址（含机读行和说明文字里的地址）都要脱敏 */
+  maskIp?: boolean;
+  /** 机读行日期；默认取本次检测完成时间，没有再取开始时间，最后才用当前时间 */
+  now?: Date;
 }
 
 /* ------------------------------------------------------------------ */
@@ -316,41 +338,67 @@ export function buildMrz(report: IpReport, displayIp: string, date: Date): strin
 /* 出口一览与本机环境                                                  */
 /* ------------------------------------------------------------------ */
 
-/** 出口一览：按"谁看得到"分组 */
-function buildExits(state: FullScanState, report: IpReport | null, split: SplitRoutingAssessment | null): PurityExit[] {
-  const mainIp = report?.ip ?? state.whoami?.ip ?? null;
+/** 地址展示：打码时用全站统一的脱敏格式，不打码时 IPv6 压缩中段 */
+function showIp(ip: string, maskIp: boolean): string {
+  return maskIp ? formatDisplayIp(ip, true) : compactIpv6(ip);
+}
+
+/**
+ * 出口一览：按"谁看得到"分组
+ * 只用已通过私网拦截的 report.ip 作主出口，不回退 whoami，避免本地开发时露出 127.0.0.1
+ */
+function buildExits(
+  state: FullScanState,
+  report: IpReport | null,
+  split: SplitRoutingAssessment | null,
+  maskIp: boolean,
+): PurityExit[] {
+  const mainIp = report?.ip ?? null;
   const egress = state.egress?.data ?? null;
   const egressDone = Boolean(state.egress && state.egress.status !== 'running' && state.egress.status !== 'idle');
   if (!mainIp) return [];
+  const row = (key: PurityExit['key'], label: string, ip: string, note: string, tone: PurityExit['tone'] = 'normal'): PurityExit => ({
+    key,
+    label,
+    ip,
+    display: showIp(ip, maskIp),
+    note,
+    tone,
+  });
 
+  // 多站分流还在跑：主出口先亮，另外两行显示探测中
   if (!egressDone || !split) {
     return [
-      { key: 'main', label: '国外网站', ip: mainIp, note: '本页评分', tone: 'normal' },
-      { key: 'domestic', label: '国内网站', ip: null, note: '', tone: 'pending' },
-      { key: 'ipv6', label: 'IPv6', ip: null, note: '', tone: 'pending' },
+      row('main', '国外网站', mainIp, '本页评分'),
+      { key: 'domestic', label: '国内网站', ip: null, display: null, note: '', tone: 'pending' },
+      { key: 'ipv6', label: 'IPv6', ip: null, display: null, note: '', tone: 'pending' },
     ];
   }
 
   const rows: PurityExit[] = [];
   const hasSplit = Boolean(split.domesticIpv4);
-  rows.push(
-    hasSplit
-      ? { key: 'main', label: '国外网站', ip: mainIp, note: '本页评分', tone: 'normal' }
-      : { key: 'all', label: '所有网站', ip: mainIp, note: '未分流', tone: 'normal' },
-  );
-  if (split.domesticIpv4) {
-    rows.push({ key: 'domestic', label: '国内网站', ip: split.domesticIpv4, note: '国内直连', tone: 'normal' });
+  rows.push(hasSplit ? row('main', '国外网站', mainIp, '本页评分') : row('all', '所有网站', mainIp, '未分流'));
+  if (split.domesticIpv4) rows.push(row('domestic', '国内网站', split.domesticIpv4, '国内直连'));
+
+  // IPv6：跨界标红；主出口本身就是这个 IPv6 时不重复列
+  const v6 = egress ? getObservedIpv6Detail(egress, report?.geo.primary.countryCode ?? null) : null;
+  if (v6?.ip && v6.ip !== mainIp) {
+    if (split.ipv6 === 'cross_border') rows.push(row('ipv6', '国外 IPv6', v6.ip, '跨界', 'bad'));
+    else if (v6.scope === 'domestic_only') rows.push(row('ipv6', 'IPv6', v6.ip, '仅国内站'));
+    else rows.push(row('ipv6', 'IPv6', v6.ip, '双栈'));
   }
 
-  const v6 = egress ? getObservedIpv6Detail(egress, report?.geo.primary.countryCode ?? null) : null;
-  if (v6?.ip) {
-    if (split.ipv6 === 'cross_border') {
-      rows.push({ key: 'ipv6', label: '国外 IPv6', ip: v6.ip, note: '跨界', tone: 'bad' });
-    } else if (v6.scope === 'domestic_only') {
-      rows.push({ key: 'ipv6', label: 'IPv6', ip: v6.ip, note: '仅国内站', tone: 'normal' });
-    } else {
-      rows.push({ key: 'ipv6', label: 'IPv6', ip: v6.ip, note: '双栈', tone: 'normal' });
-    }
+  // 另一协议栈出口（主出口是 IPv6 时常见 IPv4 在这里）：前面没列过才补上
+  const sec = (state as ExtendedFullScanState).secondaryStack ?? null;
+  if (sec?.ip && !rows.some((r) => r.ip === sec.ip)) {
+    rows.push(
+      row(
+        'secondary',
+        `IPv${sec.version}`,
+        sec.ip,
+        sec.scope === 'domestic_only' ? '仅国内站' : '另一协议栈',
+      ),
+    );
   }
   return rows;
 }
@@ -365,8 +413,10 @@ function buildEnv(
   state: FullScanState,
   report: IpReport | null,
   split: SplitRoutingAssessment | null,
+  maskIp: boolean,
 ): { cells: PurityEnvCell[]; summary: PurityView['envSummary'] } {
-  const mainIp = report?.ip ?? state.whoami?.ip ?? '';
+  const mainIp = report?.ip ?? '';
+  const ip = (raw: string) => showIp(raw, maskIp);
   const cells: PurityEnvCell[] = [];
   // 整体扫描已结束：没跑的探测显示"本次未检测"，不再显示检测中
   const scanDone = state.phase === 'complete' || state.phase === 'error';
@@ -382,10 +432,10 @@ function buildEnv(
   } else if (!wr) {
     cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'neutral', text: '浏览器没有返回结果' });
   } else if (split?.webrtc === 'cross_border') {
-    const seen = wr.globalStunIps.filter((ip) => ip !== mainIp).join('、') || wr.leakedIps.join('、');
+    const seen = (wr.globalStunIps.filter((a) => a !== mainIp).length > 0 ? wr.globalStunIps.filter((a) => a !== mainIp) : wr.leakedIps).map(ip).join('、');
     cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'bad', text: `国外 STUN 看到 ${seen}` });
   } else if (split?.webrtc === 'expected_split') {
-    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'ok', text: `国外站看到 ${mainIp}；国内 STUN 走直连，符合分流` });
+    cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'ok', text: `国外站看到 ${ip(mainIp)}；国内 STUN 走直连，符合分流` });
   } else if (split?.webrtc === 'unproven') {
     cells.push({ key: 'webrtc', label: 'WebRTC', tone: 'warn', text: '国内 STUN 看到另一个地址，国外 STUN 没有对照结果' });
   } else if (wr.hasMdnsOnly) {
@@ -401,7 +451,7 @@ function buildEnv(
   } else if (!dns || dns.resolvers.length === 0) {
     cells.push({ key: 'dns', label: 'DNS', tone: 'neutral', text: '没有拿到解析服务器' });
   } else if (dns.status === 'critical' || dns.status === 'risk') {
-    cells.push({ key: 'dns', label: 'DNS', tone: 'bad', text: dns.conclusion });
+    cells.push({ key: 'dns', label: 'DNS', tone: 'bad', text: maskIpsInText(dns.conclusion, maskIp) });
   } else {
     const countries = [...new Set(dns.resolvers.map((r) => countryZh(r.country)).filter(Boolean))];
     const isps = [...new Set(dns.resolvers.map((r) => shortOrg(r.isp)).filter(Boolean))].slice(0, 2);
@@ -409,7 +459,7 @@ function buildEnv(
       key: 'dns',
       label: 'DNS',
       tone: dns.status === 'notice' ? 'warn' : 'ok',
-      text: [countries.join(' / '), isps.join(' / ')].filter(Boolean).join(' · ') || dns.conclusion,
+      text: [countries.join(' / '), isps.join(' / ')].filter(Boolean).join(' · ') || maskIpsInText(dns.conclusion, maskIp),
     });
   }
 
@@ -424,7 +474,7 @@ function buildEnv(
         key: 'ipv6',
         label: 'IPv6',
         tone: 'bad',
-        text: `国外双栈站看到 ${compactIpv6(v6.ip)}${v6.providerHint ? `（${v6.providerHint}）` : ''}`,
+        text: `国外双栈站看到 ${ip(v6.ip)}${v6.providerHint ? `（${v6.providerHint}）` : ''}`,
       });
     } else if (split?.ipv6 === 'expected_split') {
       cells.push({ key: 'ipv6', label: 'IPv6', tone: 'ok', text: '仅国内站使用，国外站走 IPv4' });
@@ -489,11 +539,25 @@ function countChecked(state: FullScanState, report: IpReport | null): number {
   return n;
 }
 
+/** 机读行日期：优先本次检测完成时间，保证同一次结果截图的指纹一致 */
+function scanDate(state: FullScanState, fallback?: Date): Date {
+  const iso = state.completedAt ?? state.startedAt;
+  const d = iso ? new Date(iso) : null;
+  if (d && !Number.isNaN(d.getTime())) return d;
+  return fallback ?? new Date();
+}
+
 /**
  * 从扫描状态生成首屏视图
  * @param report 已经过私网拦截的有效报告（与工作台的 effectiveReport 同源）
+ * @param options 打码开关与机读行日期
  */
-export function buildPurityView(state: FullScanState, report: IpReport | null, now = new Date()): PurityView {
+export function buildPurityView(
+  state: FullScanState,
+  report: IpReport | null,
+  options: PurityViewOptions = {},
+): PurityView {
+  const maskIp = Boolean(options.maskIp);
   const isSelf = state.mode === 'self';
   const split =
     isSelf && report
@@ -505,16 +569,18 @@ export function buildPurityView(state: FullScanState, report: IpReport | null, n
         })
       : null;
 
-  const env = isSelf ? buildEnv(state, report, split) : { cells: [], summary: null };
+  const env = isSelf ? buildEnv(state, report, split, maskIp) : { cells: [], summary: null };
+  // 机读行里的地址：打码时把 * 换成 X，保持机读行只有字母数字和分隔符
+  const mrzIp = report ? (maskIp ? formatDisplayIp(report.ip, true).replace(/\*/g, 'X') : report.ip) : '';
 
   return {
     verdict: report ? buildVerdict(report) : null,
     facts: report ? buildFacts(report) : [],
-    exits: isSelf ? buildExits(state, report, split) : [],
+    exits: isSelf ? buildExits(state, report, split, maskIp) : [],
     env: env.cells,
     envSummary: env.summary,
     bill: report ? buildBill(report) : null,
-    mrz: report ? buildMrz(report, report.ip, now) : null,
+    mrz: report ? buildMrz(report, mrzIp, scanDate(state, options.now)) : null,
     checkedCount: countChecked(state, report),
     sourceCount: report?.score.evidenceCount ?? 0,
     split,
