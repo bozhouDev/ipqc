@@ -748,6 +748,24 @@ html.qc-theme-reveal body {
   color: var(--ink-secondary);
 }
 
+.qc-todo-more {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.qc-todo-more summary {
+  cursor: pointer;
+  width: fit-content;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-strong);
+}
+.qc-todo-more p {
+  margin: 6px 0 0;
+  color: var(--ink-secondary);
+  line-height: 1.6;
+}
+
 /* ---------- 专项检测站内链接 ---------- */
 .qc-ai-links {
   display: flex;

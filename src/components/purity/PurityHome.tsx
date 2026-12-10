@@ -209,6 +209,15 @@ export function PurityHome(props: PurityHomeProps) {
                   {t.observed && t.action ? (
                     <div className="qc-todo-dd">{maskIpsInText(t.action, maskIp)}</div>
                   ) : null}
+                  {/* 原清单里的"什么时候需要管 / 怎么复测 / 原理"折叠在这里，首屏不展开 */}
+                  {t.whenToCare || t.howToVerify || t.detail ? (
+                    <details className="qc-todo-more">
+                      <summary>什么时候需要管 · 怎么复测</summary>
+                      {t.whenToCare ? <p>{maskIpsInText(t.whenToCare, maskIp)}</p> : null}
+                      {t.howToVerify ? <p>{maskIpsInText(t.howToVerify, maskIp)}</p> : null}
+                      {!t.whenToCare && !t.howToVerify && t.detail ? <p>{maskIpsInText(t.detail, maskIp)}</p> : null}
+                    </details>
+                  ) : null}
                 </div>
               </div>
             ))}
