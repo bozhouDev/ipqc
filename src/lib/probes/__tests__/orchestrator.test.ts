@@ -1539,4 +1539,280 @@ describe('orchestrator', () => {
     expect(dedicatedAi.platforms.claude).not.toBeNull();
     expect(dedicatedAi.aiAssessments?.claude).toBeDefined();
   });
+
+  it('supports lookupIp two-phase concurrent offline fallback, rejects mismatched/stale responses, and preserves offline report on 429/timeout', async () => {
+    const snapshots: FullScanState[] = [];
+    const fetchedUrls: string[] = [];
+
+    // 1) 离线先于在线抵达，且在线 429 时保留离线报告并展示可重试说明（严禁回退裸 /api/ip）
+    const offlineReport = makeIpReport({
+      ip: '2606:4700:4700::1111',
+      version: 6,
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      score: {
+        ...makeIpReport().score,
+        value: 82,
+        grade: 'clean',
+        label: '纯净',
+      },
+      dataFreshness: {
+        offlineBuiltAt: '2026-12-10T00:00:00.000Z',
+        onlineFetchedAt: null,
+        onlineSource: null,
+        degraded: false,
+      },
+    });
+
+    const mockFetch429: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      fetchedUrls.push(url);
+      if (url.endsWith('/api/ip')) {
+        throw new Error('Must NEVER call bare /api/ip in lookupIp');
+      }
+      if (url.includes('/api/ip/2606%3A4700%3A4700%3A%3A1111?offline=1')) {
+        await delay(5);
+        return new Response(JSON.stringify(offlineReport), { status: 200 });
+      }
+      if (url.includes('/api/ip/2606%3A4700%3A4700%3A%3A1111')) {
+        await delay(30);
+        return new Response(JSON.stringify({ error: 'rate limited' }), { status: 429 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const orch1 = createScanOrchestrator({
+      fetchImpl: mockFetch429,
+      storage: createMemoryStorage(),
+      onUpdate: (s) => snapshots.push(s),
+    });
+
+    // 传入未压缩形式 IPv6，校验能规范化比对 rep.ip === '2606:4700:4700::1111'
+    const res1 = await orch1.lookupIp('2606:4700:4700:0000:0000:0000:0000:1111');
+    expect(fetchedUrls.some((u) => u.endsWith('/api/ip'))).toBe(false);
+    expect(snapshots.some((s) => s.phase === 'probing' && s.ipReport?.score.value === 82)).toBe(true);
+    expect(res1.phase).toBe('complete');
+    expect(res1.ipReport?.ip).toBe('2606:4700:4700::1111');
+    expect(res1.ipReport?.score.value).toBe(82);
+    expect(res1.ipReport?.dataFreshness.degraded).toBe(true);
+    expect(res1.error).toContain('429');
+
+    // 2) 若完整在线结果先抵达，绝不允许晚到的旧离线结果覆盖
+    const onlineRich = makeIpReport({
+      ip: '73.158.20.5',
+      ipType: 'residential',
+      ipTypeLabel: '住宅家宽',
+      score: {
+        ...makeIpReport().score,
+        value: 98,
+        grade: 'extremely_clean',
+        label: '极度纯净',
+      },
+      dataFreshness: {
+        offlineBuiltAt: '2026-12-10T00:00:00.000Z',
+        onlineFetchedAt: '2026-12-10T01:00:00.000Z',
+        onlineSource: 'unbound-dnsbl',
+        degraded: false,
+      },
+    });
+    const staleOffline = makeIpReport({
+      ip: '73.158.20.5',
+      score: { ...makeIpReport().score, value: 66, grade: 'moderate', label: '中性' },
+    });
+
+    const mockFetchFastOnline: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/ip/73.158.20.5?offline=1')) {
+        await delay(50);
+        return new Response(JSON.stringify(staleOffline), { status: 200 });
+      }
+      if (url.includes('/api/ip/73.158.20.5')) {
+        await delay(5);
+        return new Response(JSON.stringify(onlineRich), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const raceSnapshots: FullScanState[] = [];
+    const orch2 = createScanOrchestrator({
+      fetchImpl: mockFetchFastOnline,
+      storage: createMemoryStorage(),
+      onUpdate: (s) => raceSnapshots.push(s),
+    });
+
+    const res2 = await orch2.lookupIp('73.158.20.5');
+    await delay(60);
+    expect(res2.phase).toBe('complete');
+    expect(res2.ipReport?.score.value).toBe(98);
+    expect(raceSnapshots.every((s) => s.ipReport === null || s.ipReport.score.value === 98)).toBe(true);
+
+    // 3) 响应 IP 与目标 IP 不一致时必须丢弃，绝不张冠李戴
+    const orch3 = createScanOrchestrator({
+      fetchImpl: async () =>
+        new Response(JSON.stringify(makeIpReport({ ip: '1.1.1.1' })), { status: 200 }),
+      storage: createMemoryStorage(),
+    });
+    const mismatched = await orch3.lookupIp('8.8.8.8');
+    expect(mismatched.phase).toBe('error');
+    expect(mismatched.ipReport).toBeNull();
+  });
+
+  it('probes opposite-family secondary stack once in self mode without altering primary token, platform attribution, or history', async () => {
+    const storage = createMemoryStorage();
+    const fetchedUrls: string[] = [];
+
+    const primaryV4 = makeIpReport({
+      ip: '73.158.20.5',
+      version: 4,
+      ipType: 'residential',
+      ipTypeLabel: '住宅家宽',
+      score: { ...makeIpReport().score, value: 96, grade: 'extremely_clean', label: '极度纯净' },
+      feedbackToken: 'primary_tok_keep_unchanged',
+      flags: { ...makeIpReport().flags, isDatacenter: false, cloudProvider: null },
+    });
+
+    const secondaryV6 = makeIpReport({
+      ip: '2606:4700:4700::1111',
+      version: 6,
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      score: { ...makeIpReport().score, value: 78, grade: 'moderate', label: '中性' },
+      feedbackToken: 'secondary_tok_must_not_overwrite',
+    });
+
+    const orch = createScanOrchestrator({
+      storage,
+      collectEnvironmentSnapshot: async () => cnBrowserSnapshot,
+      collectBrowserSignals: async () => normalBrowserSignals,
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        fetchedUrls.push(url);
+        if (url.includes('/api/whoami')) {
+          return new Response(
+            JSON.stringify({
+              ip: '73.158.20.5',
+              version: 4,
+              isPrivate: false,
+              detectedVia: 'cf-connecting-ip',
+              cfCountry: 'US',
+              timestamp: '2026-12-10T01:00:00Z',
+            } satisfies WhoamiResponse),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/ip/73.158.20.5')) {
+          return new Response(JSON.stringify(primaryV4), { status: 200 });
+        }
+        if (url.includes('/api/ip/2606%3A4700%3A4700%3A%3A1111?offline=1')) {
+          return new Response(JSON.stringify(secondaryV6), { status: 200 });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+      probeRunners: {
+        fastPublicIpv4: async () => null,
+        egress: async () => ({
+          probe: evaluateEgressEndpoints([
+            {
+              id: 'ipv4',
+              label: '国际 IPv4 出口',
+              category: 'ipv4',
+              ip: '73.158.20.5',
+              reachable: true,
+              echoesIp: true,
+              status: 'ok',
+              latencyMs: 50,
+              source: 'ipv4.icanhazip.com',
+            },
+            {
+              id: 'ipv6',
+              label: '国际 IPv6 出口',
+              category: 'ipv6',
+              ip: '2606:4700:4700::1111',
+              reachable: true,
+              echoesIp: true,
+              status: 'ok',
+              latencyMs: 60,
+              source: 'ipv6.icanhazip.com',
+            },
+          ]),
+          traces: { claude: null, chatgpt: null, cloudflare: null },
+          domesticDirectIpv6: null,
+        }),
+        webrtc: async () =>
+          wrapWebRtcProbeResult({
+            status: 'ok',
+            leakedIps: [],
+            globalStunIps: ['73.158.20.5'],
+            chinaStunIps: [],
+            hasDomesticLeak: false,
+            hasMdnsOnly: false,
+            candidates: [],
+            conclusion: '正常',
+            evidence: '一致',
+            latencyMs: 10,
+          }),
+        dns: async () =>
+          wrapDnsProbeResult({
+            status: 'ok',
+            beta: false,
+            resolvers: [{ ip: '1.1.1.1', country: 'US', isp: 'Cloudflare', source: 'fastly' }],
+            hasLeak: false,
+            conclusion: '正常',
+            evidence: '正常',
+            latencyMs: 10,
+            source: 'fastly',
+          }),
+        claude: async () => ({
+          traceIp: '73.158.20.5',
+          traceCountry: 'US',
+          traceReachable: true,
+          apiHttpStatus: 401,
+          apiBodySnippet: '{}',
+          apiError: null,
+          latencyMs: 10,
+        }),
+        chatgpt: async () => ({
+          traceIp: '73.158.20.5',
+          traceCountry: 'US',
+          traceReachable: true,
+          apiHttpStatus: 200,
+          cookieConsentRequired: false,
+          unsupportedCountryFlag: false,
+          apiBodySnippet: '{}',
+          apiError: null,
+          latencyMs: 10,
+        }),
+        gemini: async () => ({
+          seenIp: '73.158.20.5',
+          seenCountry: 'US',
+          apiHttpStatus: 400,
+          apiKeyInvalidSeen: true,
+          locationUnsupportedSeen: false,
+          apiBodySnippet: 'API_KEY_INVALID',
+          apiError: null,
+          latencyMs: 10,
+        }),
+      },
+    });
+
+    const finalState = (await orch.startSelfScan({ skipAi: false, egressProfile: 'ai' })) as FullScanState & {
+      secondaryStack?: { ip: string; version: number; report: IpReport | null } | null;
+    };
+
+    const v6Calls = fetchedUrls.filter((u) =>
+      u.includes('/api/ip/2606%3A4700%3A4700%3A%3A1111?offline=1'),
+    );
+    expect(v6Calls).toHaveLength(1);
+    expect(finalState.secondaryStack?.ip).toBe('2606:4700:4700::1111');
+    expect(finalState.secondaryStack?.version).toBe(6);
+    expect(finalState.secondaryStack?.report?.score.value).toBe(78);
+
+    // 主报告 feedbackToken、平台归属与本地历史绝不被副栈污染
+    expect(finalState.ipReport?.ip).toBe('73.158.20.5');
+    expect(finalState.feedbackToken).toBe('primary_tok_keep_unchanged');
+    expect(finalState.platforms.claude?.targetIp).toBe('73.158.20.5');
+    const history = loadHistory(storage);
+    expect(history).toHaveLength(1);
+    expect(history[0].ip).toBe('73.158.20.5');
+  });
 });

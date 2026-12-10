@@ -5,11 +5,22 @@ import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
-import { extractIpFromUserInput, getTierMeta } from '@/components/ui/theme-tokens';
+import { extractIpFromUserInput, getTierMeta, isValidIpInput } from '@/components/ui/theme-tokens';
 import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 
 interface HomePageProps {
   searchParams: Promise<{ ip?: string | string[] }>;
+}
+
+/**
+ * 仅接受严格通过校验的规范化纯 IP 写入页面元数据，防止节点链接或凭据泄漏到 HTML。
+ */
+function extractStrictMetadataIp(raw: string | string[] | undefined): string | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed || !isValidIpInput(trimmed)) return null;
+  return extractIpFromUserInput(trimmed)?.ip ?? null;
 }
 
 function extractLookupIp(raw: string | string[] | undefined): string | null {
@@ -26,10 +37,25 @@ export async function generateMetadata({
   const hasIpParam = Boolean(rawIp && rawIp.trim().length > 0);
 
   if (hasIpParam) {
-    const cleanIp = rawIp!.trim();
+    const cleanIp = extractStrictMetadataIp(rawIp);
+    if (cleanIp) {
+      return {
+        title: `IP 纯净度查询 ${cleanIp}`,
+        description: `查看 ${cleanIp} 的 IP 纯净度分值、家宽/机房类型、原生/广播研判、同 /24 邻居污染与公开风险信号来源。`,
+        robots: {
+          index: false,
+          follow: true,
+        },
+        alternates: {
+          canonical: '/',
+        },
+      };
+    }
+
     return {
-      title: `IP 纯净度查询 ${cleanIp}`,
-      description: `查看 ${cleanIp} 的 IP 纯净度分值、家宽/机房类型、原生/广播研判、同 /24 邻居污染与公开风险信号来源。`,
+      title: 'IP 纯净度查询 | IPQC',
+      description:
+        '查询任意公网 IPv4 或 IPv6 地址的纯净度分值、家宽/机房类型、原生/广播研判、同 /24 邻居污染与公开风险信号来源。',
       robots: {
         index: false,
         follow: true,

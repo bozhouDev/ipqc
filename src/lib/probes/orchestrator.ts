@@ -25,9 +25,11 @@ import type {
   PlatformStabilitySummary,
   PlatformVerdict,
   ProbeResult,
+  RegistryLookupResult,
   ScanMode,
   WhoamiResponse,
 } from '@/types/ipqc';
+import { parseIp } from '@/lib/datasets/ip-utils';
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
 import {
   evaluateChatGptVerdict,
@@ -43,7 +45,11 @@ import {
 } from './ai-platforms';
 import { collectBrowserAuthenticitySignals } from './browser-signals';
 import { reevaluateDnsProbe, runDnsLeakProbe } from './dns';
-import { resolveFastPublicIpv4, runEgressProbe } from './egress';
+import {
+  resolveFastPublicIpv4,
+  resolveSecondaryStackFromEgress,
+  runEgressProbe,
+} from './egress';
 import {
   buildOverallHeadline,
   buildPrioritySuggestions,
@@ -79,6 +85,91 @@ import {
 } from './utils';
 
 const AI_PLATFORMS: readonly AiPlatformKey[] = ['claude', 'chatgpt', 'gemini'];
+
+/**
+ * 并行分支扩展类型契约（确保在独立 worktree 中也能安全读取新增可选字段）
+ */
+export type SubleaseStatus =
+  | 'native_isp'
+  | 'subleased_hosting'
+  | 'subleased_org'
+  | 'single_org'
+  | 'unknown';
+
+export interface SubleaseInfo {
+  status: SubleaseStatus;
+  label: string;
+  asnOrg: string | null;
+  registrantOrg: string | null;
+  evidence: string;
+}
+
+export interface ExternalSourceVote {
+  id: string;
+  label: string;
+  status: 'hit' | 'clean' | 'unavailable';
+  flags: string[];
+  scope: 'ip' | 'prefix' | 'asn';
+  observedAt: string;
+}
+
+export interface ExternalConsensusInfo {
+  checkedSources: number;
+  succeededSources: number;
+  proxyVotes: number;
+  vpnVotes: number;
+  hostingVotes: number;
+  abuserVotes: number;
+  sources: ExternalSourceVote[];
+}
+
+export interface AsnTrafficInfo {
+  humanRatio: number | null;
+  botRatio: number | null;
+  windowDays: number;
+  source: string;
+}
+
+export interface ExposedServicesInfo {
+  ports: number[];
+  tags: string[];
+  cpes: string[];
+  observedAt: string;
+  source: string;
+}
+
+export type ExtendedIpReport = IpReport & {
+  flags: IpReport['flags'] & {
+    isWarp?: boolean;
+    isSubleased?: boolean;
+    isResidentialProxy?: boolean;
+  };
+  registry?: RegistryLookupResult | null;
+  subleaseInfo?: SubleaseInfo | null;
+  externalConsensus?: ExternalConsensusInfo | null;
+  asnTraffic?: AsnTrafficInfo | null;
+  exposedServices?: ExposedServicesInfo | null;
+};
+
+export interface SecondaryStackInfo {
+  ip: string;
+  version: 4 | 6;
+  scope: 'international' | 'domestic_only';
+  source: string;
+  report: IpReport | null;
+  loading: boolean;
+}
+
+export type ExtendedFullScanState = FullScanState & {
+  secondaryStack?: SecondaryStackInfo | null;
+};
+
+function canonicalizeTargetIp(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !isValidIp(trimmed)) return null;
+  return parseIp(trimmed)?.normalized ?? trimmed.toLowerCase();
+}
 
 function resolveEffectivePlatformIpReport(
   verdict: PlatformVerdict | null,
@@ -257,7 +348,7 @@ export function createInitialScanState(
   mode: ScanMode = 'self',
   targetIp: string | null = null,
 ): FullScanState {
-  return {
+  const initial: ExtendedFullScanState = {
     mode,
     targetIp,
     phase: 'idle',
@@ -280,10 +371,12 @@ export function createInitialScanState(
     browserSignals: null,
     aiAssessments: {},
     platformStability: {},
+    secondaryStack: null,
     startedAt: null,
     completedAt: null,
     error: null,
   };
+  return initial;
 }
 
 export function createScanOrchestrator(
@@ -329,11 +422,11 @@ export function createScanOrchestrator(
     }
   };
 
-  const fetchJsonApi = async <T>(
+  const fetchJsonApiWithMeta = async <T>(
     path: string,
     signal: AbortSignal,
     timeoutMs: number = apiTimeoutMs,
-  ): Promise<T | null> => {
+  ): Promise<{ data: T | null; status: number | null; timedOutOrAborted: boolean }> => {
     try {
       const { response } = await fetchWithTimeout(
         `${apiBase}${path}`,
@@ -346,11 +439,29 @@ export function createScanOrchestrator(
         },
         fetchImpl,
       );
-      if (!response.ok) return null;
-      return (await response.json()) as T;
-    } catch {
-      return null;
+      if (!response.ok) {
+        return { data: null, status: response.status, timedOutOrAborted: false };
+      }
+      return {
+        data: (await response.json()) as T,
+        status: response.status,
+        timedOutOrAborted: false,
+      };
+    } catch (err) {
+      const timedOutOrAborted =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+      return { data: null, status: null, timedOutOrAborted };
     }
+  };
+
+  const fetchJsonApi = async <T>(
+    path: string,
+    signal: AbortSignal,
+    timeoutMs: number = apiTimeoutMs,
+  ): Promise<T | null> => {
+    const res = await fetchJsonApiWithMeta<T>(path, signal, timeoutMs);
+    return res.data;
   };
 
   const computeAssessmentForPlatform = (
@@ -404,13 +515,17 @@ export function createScanOrchestrator(
   };
 
   /**
-   * 仅查指定 IP 模式（/?ip=1.2.3.4）：不跑浏览器本地环境探针
+   * 仅查指定 IP 模式（/?ip=1.2.3.4）：
+   * - 两阶段并发加载：同时请求 `?offline=1` 离线保底与完整在线报告；
+   * - 严禁回退裸 `/api/ip`（防止误拉访客本机出口）；
+   * - 离线先上屏，已抵达的完整在线不被旧离线覆盖，完整在线超时/429 时保留离线报告并附可重试提示。
    */
   const lookupIp = async (
     rawIp: string,
     runOpts: { refresh?: boolean } = {},
   ): Promise<FullScanState> => {
     const ip = rawIp.trim();
+    const parsedCanonicalTarget = canonicalizeTargetIp(ip);
     abort();
     const runId = activeRunId;
     const controller = new AbortController();
@@ -419,7 +534,7 @@ export function createScanOrchestrator(
     lastEnvSnapshot = null;
     cliLinkageByPlatform = {};
 
-    if (!isValidIp(ip)) {
+    if (!parsedCanonicalTarget || !isValidIp(ip)) {
       const errState: FullScanState = {
         ...createInitialScanState('lookup', ip || null),
         phase: 'error',
@@ -433,66 +548,180 @@ export function createScanOrchestrator(
       return errState;
     }
 
+    const startedAt = nowIso();
     emit({
-      ...createInitialScanState('lookup', ip),
+      ...createInitialScanState('lookup', parsedCanonicalTarget),
       phase: 'initializing',
       progress: 20,
-      startedAt: nowIso(),
+      startedAt,
       headline: '',
     });
 
+    const isMatchingLookupReport = (rep: IpReport | null): rep is IpReport => {
+      if (!rep || typeof rep.ip !== 'string' || !isValidIp(rep.ip)) return false;
+      const repCanonical = canonicalizeTargetIp(rep.ip);
+      return repCanonical === parsedCanonicalTarget;
+    };
+
+    const encoded = encodeURIComponent(parsedCanonicalTarget);
     const querySuffix = runOpts.refresh ? '?refresh=1' : '';
-    const report = await fetchJsonApi<IpReport>(
-      `/api/ip/${encodeURIComponent(ip)}${querySuffix}`,
+
+    let offlineReport: IpReport | null = null;
+    let fullReportArrived = false;
+
+    const offlineTask = fetchJsonApiWithMeta<IpReport>(
+      `/api/ip/${encoded}?offline=1`,
       controller.signal,
-    );
+    ).then((res) => {
+      if (runId !== activeRunId) return;
+      if (!isMatchingLookupReport(res.data)) return;
+      // 若完整在线结果已先抵达，严禁旧离线响应覆盖
+      if (fullReportArrived) return;
 
-    if (runId !== activeRunId) return state;
+      offlineReport = res.data;
+      const suggestions = buildPrioritySuggestions({
+        ipReport: res.data,
+      });
+      const headline = buildOverallHeadline({
+        ipReport: res.data,
+        mode: 'lookup',
+        isComplete: false,
+      });
 
-    if (!report) {
-      const failed: FullScanState = {
+      const interimState: ExtendedFullScanState = {
+        ...state,
+        phase: 'probing',
+        progress: 65,
+        targetIp: res.data.ip,
+        ipReport: res.data,
+        feedbackToken: res.data.feedbackToken ?? state.feedbackToken,
+        platforms: {
+          claude: null,
+          chatgpt: null,
+          gemini: null,
+        },
+        suggestions,
+        headline,
+        browserSignals: null,
+        platformStability: {},
+        aiAssessments: {},
+        secondaryStack: null,
+        error: null,
+      };
+      emit(interimState);
+    });
+
+    const onlineTask = fetchJsonApiWithMeta<IpReport>(
+      `/api/ip/${encoded}${querySuffix}`,
+      controller.signal,
+    ).then(async (res) => {
+      if (runId !== activeRunId) return;
+      if (isMatchingLookupReport(res.data)) {
+        fullReportArrived = true;
+        const suggestions = buildPrioritySuggestions({
+          ipReport: res.data,
+        });
+        const headline = buildOverallHeadline({
+          ipReport: res.data,
+          mode: 'lookup',
+          isComplete: true,
+        });
+
+        const doneState: ExtendedFullScanState = {
+          ...state,
+          phase: 'complete',
+          progress: 100,
+          targetIp: res.data.ip,
+          ipReport: res.data,
+          feedbackToken: res.data.feedbackToken ?? state.feedbackToken,
+          platforms: {
+            claude: null,
+            chatgpt: null,
+            gemini: null,
+          },
+          suggestions,
+          headline,
+          browserSignals: null,
+          platformStability: {},
+          aiAssessments: {},
+          secondaryStack: null,
+          completedAt: nowIso(),
+          error: null,
+        };
+        emit(doneState);
+        return;
+      }
+
+      // 完整在线结果失败/超时/429 时等待离线保底收口，保留离线报告不上报错页
+      await offlineTask;
+      if (runId !== activeRunId) return;
+
+      if (offlineReport) {
+        const retryNotice =
+          res.status === 429
+            ? '在线实时核验触发限流（HTTP 429），当前保留离线库基础评估结果，可稍后点击重试。'
+            : res.timedOutOrAborted
+              ? '在线实时核验超时，当前保留离线库基础评估结果，可点击重试补充在线数据。'
+              : '在线实时核验暂不可用，当前保留离线库基础评估结果，可点击重试补充在线数据。';
+        const degradedReport: IpReport = {
+          ...offlineReport,
+          dataFreshness: {
+            ...offlineReport.dataFreshness,
+            degraded: true,
+            degradeReason: retryNotice,
+          },
+        };
+        const suggestions = buildPrioritySuggestions({
+          ipReport: degradedReport,
+        });
+        const headline = buildOverallHeadline({
+          ipReport: degradedReport,
+          mode: 'lookup',
+          isComplete: true,
+        });
+
+        const fallbackDoneState: ExtendedFullScanState = {
+          ...state,
+          phase: 'complete',
+          progress: 100,
+          targetIp: degradedReport.ip,
+          ipReport: degradedReport,
+          feedbackToken: degradedReport.feedbackToken ?? state.feedbackToken,
+          platforms: {
+            claude: null,
+            chatgpt: null,
+            gemini: null,
+          },
+          suggestions,
+          headline,
+          browserSignals: null,
+          platformStability: {},
+          aiAssessments: {},
+          secondaryStack: null,
+          completedAt: nowIso(),
+          error: retryNotice,
+        };
+        emit(fallbackDoneState);
+        return;
+      }
+
+      const failed: ExtendedFullScanState = {
         ...state,
         phase: 'error',
         progress: 100,
         completedAt: nowIso(),
-        headline: `无法获取 ${ip} 的检测结果`,
-        error: '后端 IP 查询接口超时或返回异常，请稍后重试。',
+        headline: `无法获取 ${parsedCanonicalTarget} 的检测结果`,
+        error:
+          res.status === 429
+            ? '请求过于频繁（HTTP 429），请稍后点击重试。'
+            : '后端 IP 查询接口超时或返回异常，请稍后重试。',
+        secondaryStack: null,
       };
       emit(failed);
-      return failed;
-    }
-
-    const suggestions = buildPrioritySuggestions({
-      ipReport: report,
-    });
-    const headline = buildOverallHeadline({
-      ipReport: report,
-      mode: 'lookup',
-      isComplete: true,
     });
 
-    const doneState: FullScanState = {
-      ...state,
-      phase: 'complete',
-      progress: 100,
-      targetIp: report.ip,
-      ipReport: report,
-      feedbackToken: report.feedbackToken ?? null,
-      platforms: {
-        claude: null,
-        chatgpt: null,
-        gemini: null,
-      },
-      suggestions,
-      headline,
-      browserSignals: null,
-      platformStability: {},
-      aiAssessments: {},
-      completedAt: nowIso(),
-      error: null,
-    };
-    emit(doneState);
-    return doneState;
+    await Promise.allSettled([offlineTask, onlineTask]);
+    return state;
   };
 
   /**
@@ -534,6 +763,9 @@ export function createScanOrchestrator(
     // 跨出口独立离线信誉缓存：当某 AI 平台回显了与本站不同的公网 IP B 时，异步查 /api/ip/${B}?offline=1
     const extraEgressReports = new Map<string, IpReport | null>();
     const extraEgressInflight = new Map<string, Promise<void>>();
+    // 双栈同屏副栈离线信誉缓存：当 egress 测出与主报告相反协议族的另一公网 IP 时，请求一次 ?offline=1
+    const secondaryStackReports = new Map<string, IpReport | null>();
+    const secondaryStackInflight = new Map<string, Promise<void>>();
     lastExtraEgressReports = extraEgressReports;
     lastEnvSnapshot = null;
     cliLinkageByPlatform = {};
@@ -640,6 +872,51 @@ export function createScanOrchestrator(
         });
 
       extraEgressInflight.set(seenIp, task);
+      return task;
+    };
+
+    /**
+     * 自检模式双栈副栈轻量核验：
+     * 当测得与主报告协议族相反的公网出口（且不同于主 IP）时请求一次 ?offline=1，
+     * 仅存入 secondaryStack 展示，绝不修改主报告 feedbackToken、平台归属或本地历史记录。
+     */
+    const ensureSecondaryStackChecked = (
+      candidateIp: string | null | undefined,
+      primarySiteIp: string | null,
+    ): Promise<void> | null => {
+      const canonicalCandidate = canonicalizeTargetIp(candidateIp);
+      const canonicalPrimary = canonicalizeTargetIp(primarySiteIp);
+      if (!canonicalCandidate || !isPublicIp(canonicalCandidate)) return null;
+      if (!canonicalPrimary || canonicalCandidate === canonicalPrimary) return null;
+      if (secondaryStackReports.has(canonicalCandidate)) return null;
+      const inflight = secondaryStackInflight.get(canonicalCandidate);
+      if (inflight) return inflight;
+
+      const task = fetchJsonApi<IpReport>(
+        `/api/ip/${encodeURIComponent(canonicalCandidate)}?offline=1`,
+        controller.signal,
+        Math.min(apiTimeoutMs, 3000),
+      )
+        .then((rep) => {
+          if (runId !== activeRunId) return;
+          const repCanonical = canonicalizeTargetIp(rep?.ip);
+          const validRep =
+            rep && !rep.isPrivate && isPublicIp(rep.ip) && repCanonical === canonicalCandidate
+              ? rep
+              : null;
+          secondaryStackReports.set(canonicalCandidate, validRep);
+          recomputeDerivedAndEmit();
+        })
+        .catch(() => {
+          if (runId !== activeRunId) return;
+          secondaryStackReports.set(canonicalCandidate, null);
+          recomputeDerivedAndEmit();
+        })
+        .finally(() => {
+          secondaryStackInflight.delete(canonicalCandidate);
+        });
+
+      secondaryStackInflight.set(canonicalCandidate, task);
       return task;
     };
 
@@ -789,6 +1066,28 @@ export function createScanOrchestrator(
           environment: wrapEnvironmentProbeResult(envReport),
         };
       }
+
+      // 3.5. 自检模式双栈副栈轻量评分（不影响主报告 feedbackToken / 平台归属 / 历史记录）
+      const secondaryCandidate = primarySiteIp
+        ? resolveSecondaryStackFromEgress(primarySiteIp, next.egress?.data)
+        : null;
+      if (secondaryCandidate && primarySiteIp) {
+        void ensureSecondaryStackChecked(secondaryCandidate.ip, primarySiteIp);
+      }
+      const secondaryCanonical = secondaryCandidate
+        ? canonicalizeTargetIp(secondaryCandidate.ip)
+        : null;
+      const secondaryStack: SecondaryStackInfo | null =
+        secondaryCandidate && secondaryCanonical
+          ? {
+              ip: secondaryCanonical,
+              version: secondaryCandidate.version,
+              scope: secondaryCandidate.scope,
+              source: secondaryCandidate.source,
+              report: secondaryStackReports.get(secondaryCanonical) ?? null,
+              loading: secondaryStackInflight.has(secondaryCanonical),
+            }
+          : null;
 
       if (!skipAi) {
         // 4. 若发现跨出口，按需触发轻量 /api/ip/${B}?offline=1（仅在拿到真实主出口后触发）
@@ -1078,6 +1377,7 @@ export function createScanOrchestrator(
         aiAssessments,
         completedAt,
       };
+      (next as ExtendedFullScanState).secondaryStack = secondaryStack;
 
       emit(next);
     };
@@ -1393,12 +1693,15 @@ export function createScanOrchestrator(
       geminiTask,
     ]);
 
-    // 确保由 egress 兜底触发的 ipReport 加载和跨出口独立核实全部收口
+    // 确保由 egress 兜底触发的 ipReport 加载、跨出口独立核实与双栈副栈轻量核验全部收口
     if (ipReportLoadingPromise && runId === activeRunId) {
       await ipReportLoadingPromise;
     }
     if (extraEgressInflight.size > 0 && runId === activeRunId) {
       await Promise.allSettled([...extraEgressInflight.values()]);
+    }
+    if (secondaryStackInflight.size > 0 && runId === activeRunId) {
+      await Promise.allSettled([...secondaryStackInflight.values()]);
     }
 
     if (runId !== activeRunId) return state;

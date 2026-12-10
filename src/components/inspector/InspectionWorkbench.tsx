@@ -13,6 +13,7 @@ import {
   EyeOff,
   Globe,
   History,
+  Loader2,
   RefreshCw,
   Search,
   Share2,
@@ -50,13 +51,15 @@ import {
 import {
   countryCodeToFlag,
   countryCodeToZhName,
-  extractIpFromUserInput,
   formatDisplayIp,
   getIpTypeTone,
   getTierMeta,
   isPrivateOrLoopbackIp,
+  isValidIpInput,
   maskIpsInText,
+  parseUserTargetInput,
 } from '@/components/ui/theme-tokens';
+import type { ExtendedFullScanState, ExtendedIpReport } from '@/lib/probes/orchestrator';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { extractConciseScoreTags } from '@/lib/scoring/engine';
 import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
@@ -159,6 +162,15 @@ export function InspectionWorkbench({
   const [searchOpen, setSearchOpen] = useState(Boolean(initialLookupIp));
   const [searchInput, setSearchInput] = useState(initialLookupIp ?? '');
   const [inputError, setInputError] = useState<string | null>(null);
+  const [resolvingDomain, setResolvingDomain] = useState(false);
+  const [resolvedDomainInfo, setResolvedDomainInfo] = useState<{
+    hostname: string;
+    activeIp: string;
+    ipv4: string[];
+    ipv6: string[];
+    ips: string[];
+  } | null>(null);
+  const resolveAbortRef = useRef<AbortController | null>(null);
   const [shakeKey, setShakeKey] = useState(0);
   const [maskIp, setMaskIp] = useState(false);
   const [copiedIp, setCopiedIp] = useState(false);
@@ -167,6 +179,9 @@ export function InspectionWorkbench({
 
   useEffect(() => {
     setMounted(true);
+    return () => {
+      resolveAbortRef.current?.abort();
+    };
   }, []);
 
   const isLookup = state.mode === 'lookup';
@@ -187,6 +202,13 @@ export function InspectionWorkbench({
     setSearchInput(initialLookupIp ?? '');
     if (initialLookupIp) {
       setSearchOpen(true);
+      setResolvedDomainInfo((prev) =>
+        prev && prev.ips.includes(initialLookupIp)
+          ? { ...prev, activeIp: initialLookupIp }
+          : null,
+      );
+    } else {
+      setResolvedDomainInfo(null);
     }
   }, [initialLookupIp]);
 
@@ -472,21 +494,79 @@ export function InspectionWorkbench({
       tone: blHitCount > 0 ? 'bad' : 'ok',
     });
 
+    const extReport = report as ExtendedIpReport;
+    if (
+      extReport.subleaseInfo &&
+      (extReport.subleaseInfo.status === 'subleased_hosting' ||
+        extReport.subleaseInfo.status === 'subleased_org' ||
+        extReport.flags.isSubleased)
+    ) {
+      list.push({
+        k: '网段外租信号',
+        v: extReport.subleaseInfo.label || '运营商子段外租托管（伪双 ISP）',
+        tone: extReport.subleaseInfo.status === 'subleased_hosting' ? 'bad' : 'warn',
+        subtext: extReport.subleaseInfo.evidence
+          ? maskIpsInText(extReport.subleaseInfo.evidence, maskIp)
+          : undefined,
+      });
+    }
+
+    const anonSignals: string[] = [];
+    if (extReport.flags.isTor) anonSignals.push('Tor 出口');
+    if (extReport.flags.isWarp) anonSignals.push('Cloudflare WARP 出口');
+    if (extReport.flags.isResidentialProxy) anonSignals.push('商业住宅代理信号');
+    if (extReport.flags.isVpn) {
+      anonSignals.push(
+        extReport.flags.vpnProvider ? `VPN · ${extReport.flags.vpnProvider}` : '商业 VPN',
+      );
+    }
+    if (
+      extReport.flags.isProxy &&
+      !extReport.flags.isWarp &&
+      !extReport.flags.isResidentialProxy
+    ) {
+      anonSignals.push('确认代理');
+    }
+
     list.push(
-      report.flags.isTor
-        ? { k: '匿名网络', v: 'Tor 出口', tone: 'bad' }
-        : report.flags.isVpn
-          ? {
-              k: '匿名网络',
-              v: report.flags.vpnProvider ? `VPN · ${report.flags.vpnProvider}` : '商业 VPN',
-              tone: 'bad',
-            }
-          : report.flags.isProxy
-            ? { k: '匿名网络', v: '确认代理', tone: 'bad' }
-            : report.flags.isRelay
-              ? { k: '匿名网络', v: 'Apple 私密转发', tone: 'neutral' }
-              : { k: '匿名网络', v: '未发现 Tor / VPN', tone: 'ok' },
+      anonSignals.length > 0
+        ? { k: '匿名网络', v: anonSignals.join(' · '), tone: 'bad' }
+        : extReport.flags.isRelay
+          ? { k: '匿名网络', v: 'Apple 私密转发', tone: 'neutral' }
+          : { k: '匿名网络', v: '未发现 Tor / VPN', tone: 'ok' },
     );
+
+    if (extReport.externalConsensus && extReport.externalConsensus.checkedSources > 0) {
+      const ec = extReport.externalConsensus;
+      const totalHits = ec.proxyVotes + ec.vpnVotes + ec.hostingVotes + ec.abuserVotes;
+      const parts: string[] = [];
+      if (ec.proxyVotes > 0) parts.push(`代理 ${ec.proxyVotes}`);
+      if (ec.vpnVotes > 0) parts.push(`VPN ${ec.vpnVotes}`);
+      if (ec.hostingVotes > 0) parts.push(`机房 ${ec.hostingVotes}`);
+      if (ec.abuserVotes > 0) parts.push(`滥用 ${ec.abuserVotes}`);
+      list.push({
+        k: '外部多源情报',
+        v:
+          totalHits > 0
+            ? `${parts.join(' / ')}（${ec.succeededSources}/${ec.checkedSources} 源）`
+            : `${ec.succeededSources}/${ec.checkedSources} 源未见异常标记`,
+        tone: ec.abuserVotes > 0 || ec.proxyVotes > 0 || ec.vpnVotes > 0 ? 'warn' : totalHits > 0 ? 'neutral' : 'ok',
+      });
+    }
+
+    if (extReport.exposedServices && extReport.exposedServices.ports.length > 0) {
+      const shownPorts = extReport.exposedServices.ports.slice(0, 8).join(', ');
+      const extraCount =
+        extReport.exposedServices.ports.length > 8
+          ? ` 等 ${extReport.exposedServices.ports.length} 个`
+          : '';
+      list.push({
+        k: '对外服务端口',
+        v: `近期观测到对外服务端口：${shownPorts}${extraCount}`,
+        tone: 'neutral',
+        subtext: '仅代表近期端口扫描快照（家用 NAS/路由器映射亦常见），不单独误判为机房',
+      });
+    }
 
     const nb = report.neighbor;
     if (nb.flaggedCount > 0) {
@@ -529,6 +609,9 @@ export function InspectionWorkbench({
       return { text: state.error || '暂时未能识别公网出口', tone: 'bad' as Tone };
     }
     if (state.phase === 'complete') {
+      if (state.error && report) {
+        return { text: '已展示离线库保底结果（在线复核未完成）', tone: 'warn' as Tone };
+      }
       return {
         text: report?.dataFreshness.degraded ? '检测完成 · 离线库模式' : '检测完成',
         tone: 'ok' as Tone,
@@ -588,34 +671,151 @@ export function InspectionWorkbench({
     searchInputRef.current?.focus();
   };
 
-  const handleSearchSubmit = (e: FormEvent) => {
+  const handleSearchSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const raw = searchInput;
     if (!raw.trim()) {
-      flagInputError('请输入要查询的 IPv4 或 IPv6 地址，例如 73.158.20.5');
+      flagInputError('请输入 IPv4/IPv6 地址、域名或节点分享链接，例如 73.158.20.5');
       return;
     }
-    const extracted = extractIpFromUserInput(raw);
-    if (!extracted) {
-      flagInputError('没认出 IP。可粘贴 1.2.3.4、1.2.3.4:8080、[2606::1]:443 或链接');
+
+    // 在浏览器内存里解析目标，彻底剥离凭据/UUID/查询参数，绝不把原始链接写入 URL 或 history
+    const parsed = parseUserTargetInput(raw);
+    if (parsed.kind === 'invalid') {
+      flagInputError(parsed.error);
       return;
     }
-    const { ip: cleanedIp, cleaned } = extracted;
-    setSearchInput(cleanedIp);
+
+    if (parsed.kind === 'ip') {
+      resolveAbortRef.current?.abort();
+      setResolvingDomain(false);
+      setResolvedDomainInfo(null);
+      const cleanedIp = parsed.ip;
+      setSearchInput(cleanedIp);
+      setInputError(null);
+      searchInputRef.current?.blur();
+      if (showSearchBar) {
+        router.push(`${pathname}?ip=${encodeURIComponent(cleanedIp)}`, { scroll: false });
+      }
+      trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
+      void lookupIp(cleanedIp);
+      showToast(
+        parsed.cleaned ? `已自动脱敏提取 IP：${cleanedIp}，正在检测…` : `正在检测指定 IP：${cleanedIp}`,
+        'info',
+      );
+      return;
+    }
+
+    // 域名解析流：仅发送纯 hostname 至服务端 DoH 解析，地址栏仅写入最终公网 IP
+    const hostname = parsed.hostname;
+    resolveAbortRef.current?.abort();
+    const controller = new AbortController();
+    resolveAbortRef.current = controller;
+    setResolvingDomain(true);
     setInputError(null);
-    searchInputRef.current?.blur();
+
+    try {
+      const res = await fetch(`/api/resolve-target?host=${encodeURIComponent(hostname)}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        hostname?: string;
+        primaryIp?: string;
+        ipv4?: string[];
+        ipv6?: string[];
+        ips?: string[];
+        error?: string;
+      } | null;
+
+      if (controller.signal.aborted) return;
+
+      const candidateIps = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(data?.ipv4) ? data.ipv4 : []),
+            ...(Array.isArray(data?.ipv6) ? data.ipv6 : []),
+            ...(Array.isArray(data?.ips) ? data.ips : []),
+            ...(typeof data?.primaryIp === 'string' ? [data.primaryIp] : []),
+          ].filter((item): item is string => typeof item === 'string' && isValidIpInput(item)),
+        ),
+      );
+      const primaryIp =
+        typeof data?.primaryIp === 'string' && isValidIpInput(data.primaryIp)
+          ? data.primaryIp
+          : candidateIps[0];
+
+      if (!res.ok || !data?.ok || !primaryIp) {
+        setResolvedDomainInfo(null);
+        flagInputError(data?.error || `未能将域名 ${hostname} 解析为可用公网 IP`);
+        return;
+      }
+
+      const resolvedHost = data.hostname || hostname;
+      setResolvedDomainInfo({
+        hostname: resolvedHost,
+        activeIp: primaryIp,
+        ipv4: Array.isArray(data.ipv4) ? data.ipv4.filter((ip) => isValidIpInput(ip)) : [],
+        ipv6: Array.isArray(data.ipv6) ? data.ipv6.filter((ip) => isValidIpInput(ip)) : [],
+        ips: candidateIps.length > 0 ? candidateIps : [primaryIp],
+      });
+      setSearchInput(primaryIp);
+      setInputError(null);
+      searchInputRef.current?.blur();
+      if (showSearchBar) {
+        router.push(`${pathname}?ip=${encodeURIComponent(primaryIp)}`, { scroll: false });
+      }
+      trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
+      void lookupIp(primaryIp);
+      showToast(`已解析域名 ${resolvedHost} ➔ ${primaryIp}，正在检测…`, 'info');
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (!isAbort) {
+        setResolvedDomainInfo(null);
+        flagInputError(`域名 ${hostname} 解析超时或网络异常，请稍后重试`);
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setResolvingDomain(false);
+      }
+    }
+  };
+
+  const handleSelectResolvedIp = (candidateIp: string) => {
+    if (!isValidIpInput(candidateIp)) return;
+    setResolvedDomainInfo((prev) => (prev ? { ...prev, activeIp: candidateIp } : null));
+    setSearchInput(candidateIp);
+    setInputError(null);
     if (showSearchBar) {
-      router.push(`${pathname}?ip=${encodeURIComponent(cleanedIp)}`, { scroll: false });
+      router.push(`${pathname}?ip=${encodeURIComponent(candidateIp)}`, { scroll: false });
     }
     trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
-    void lookupIp(cleanedIp);
-    showToast(
-      cleaned ? `已自动提取 IP：${cleanedIp}，正在检测…` : `正在检测指定 IP：${cleanedIp}`,
-      'info',
-    );
+    void lookupIp(candidateIp);
+    showToast(`已切换检测入口 IP：${candidateIp}`, 'info');
+  };
+
+  const handleLookupSecondaryIp = (secondaryIp: string) => {
+    if (!isValidIpInput(secondaryIp)) return;
+    setResolvedDomainInfo(null);
+    setSearchInput(secondaryIp);
+    setInputError(null);
+    setSearchOpen(true);
+    if (showSearchBar) {
+      router.push(`${pathname}?ip=${encodeURIComponent(secondaryIp)}`, { scroll: false });
+    }
+    trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
+    void lookupIp(secondaryIp);
+    showToast(`正在检测另一协议栈出口：${secondaryIp}`, 'info');
   };
 
   const handleBackToSelf = () => {
+    resolveAbortRef.current?.abort();
+    setResolvingDomain(false);
+    setResolvedDomainInfo(null);
     setSearchInput('');
     setInputError(null);
     setSearchOpen(false);
@@ -1035,6 +1235,125 @@ export function InspectionWorkbench({
                       : '仅评估目标 IP 的基础网络与信誉属性，不含本机环境与多站分流实测'}
                   </p>
                 ) : null}
+
+                {/* Self-scan Dual-Stack Opposite-Family Comparison Strip */}
+                {(() => {
+                  const secondaryStack = !isLookup
+                    ? ((state as ExtendedFullScanState).secondaryStack ?? null)
+                    : null;
+                  if (!mounted || !report || !secondaryStack || secondaryStack.ip === displayIpRaw) {
+                    return null;
+                  }
+                  const secRep = secondaryStack.report;
+                  const secScoreLabel = secondaryStack.loading
+                    ? '离线评估中…'
+                    : secRep
+                      ? secRep.score.value !== null
+                        ? `${secRep.score.value} 分 · ${secRep.score.label}`
+                        : secRep.score.label
+                      : '暂无离线评分';
+                  const secTone =
+                    secRep?.score.value !== null && secRep?.score.value !== undefined
+                      ? secRep.score.value >= 80
+                        ? { bg: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }
+                        : secRep.score.value >= 50
+                          ? { bg: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }
+                          : { bg: 'var(--tone-bad-bg)', color: 'var(--tone-bad)' }
+                      : { bg: 'var(--tone-neutral-bg)', color: 'var(--tone-neutral)' };
+
+                  return (
+                    <div
+                      data-nosnippet
+                      className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-[12px]"
+                      style={{
+                        borderColor: 'var(--border-default)',
+                        background: 'var(--bg-elevated)',
+                      }}
+                    >
+                      <span
+                        className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
+                        style={{
+                          background: 'var(--bg-paper)',
+                          color: 'var(--ink-secondary)',
+                          border: '1px solid var(--border-default)',
+                        }}
+                      >
+                        本次探测到的另一协议栈出口 · IPv{secondaryStack.version}
+                        {secondaryStack.scope === 'domestic_only' ? '（国内双栈参考）' : ''}
+                      </span>
+                      <span
+                        className="font-mono-qc font-semibold"
+                        style={{ color: 'var(--ink-primary)' }}
+                      >
+                        {formatDisplayIp(secondaryStack.ip, maskIp)}
+                      </span>
+                      <span
+                        className="rounded-full px-2 py-[1px] text-[11px] font-semibold"
+                        style={{ background: secTone.bg, color: secTone.color }}
+                      >
+                        {secRep ? `${secRep.ipTypeLabel} · ` : ''}
+                        {secScoreLabel}
+                      </span>
+                      {showSearchBar ? (
+                        <button
+                          type="button"
+                          onClick={() => handleLookupSecondaryIp(secondaryStack.ip)}
+                          className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-paper)',
+                            color: 'var(--ink-primary)',
+                          }}
+                        >
+                          <span>查该 IP</span>
+                          <ArrowRight className="h-3 w-3" />
+                        </button>
+                      ) : (
+                        <Link
+                          href={`/?ip=${encodeURIComponent(secondaryStack.ip)}`}
+                          className="ml-auto inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-paper)',
+                            color: 'var(--ink-primary)',
+                          }}
+                        >
+                          <span>查该 IP</span>
+                          <ArrowRight className="h-3 w-3" />
+                        </Link>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Lookup Offline-Fallback Non-Fatal Retry Notice */}
+                {mounted && isLookup && report && state.phase === 'complete' && state.error ? (
+                  <div
+                    data-nosnippet
+                    role="status"
+                    className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
+                    style={{
+                      borderColor: 'color-mix(in srgb, var(--tone-warn) 34%, var(--border-default))',
+                      background: 'var(--tone-warn-bg)',
+                      color: 'var(--ink-primary)',
+                    }}
+                  >
+                    <span>{state.error}</span>
+                    <button
+                      type="button"
+                      onClick={handleRetest}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold transition-colors hover:opacity-90"
+                      style={{
+                        borderColor: 'var(--border-default)',
+                        background: 'var(--bg-paper)',
+                        color: 'var(--ink-primary)',
+                      }}
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>重试在线核验</span>
+                    </button>
+                  </div>
+                ) : null}
               </div>
 
               {/* Search Trigger / Expanded Inline Search (Homepage) OR Local-Only Notice (AI pages) */}
@@ -1120,8 +1439,8 @@ export function InspectionWorkbench({
                               }
                             }
                           }}
-                          placeholder="输入 IPv4 / IPv6 / ip:端口 / 链接"
-                          aria-label="输入任意 IPv4 或 IPv6 地址查询"
+                          placeholder="输入 IP / 域名 / 节点链接（本地脱敏提取）"
+                          aria-label="输入 IP 地址、域名或代理分享链接查询"
                           aria-invalid={Boolean(inputError)}
                           autoComplete="off"
                           spellCheck={false}
@@ -1152,11 +1471,21 @@ export function InspectionWorkbench({
                         ) : null}
                         <button
                           type="submit"
-                          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-3 text-[12.5px] font-semibold whitespace-nowrap transition-[transform,opacity] hover:opacity-90 active:scale-[0.97]"
+                          disabled={resolvingDomain}
+                          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-3 text-[12.5px] font-semibold whitespace-nowrap transition-[transform,opacity] hover:opacity-90 active:scale-[0.97] disabled:cursor-wait disabled:opacity-70"
                           style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
                         >
-                          查询
-                          <ArrowRight className="h-3.5 w-3.5" />
+                          {resolvingDomain ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>解析中</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>查询</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </>
+                          )}
                         </button>
                       </form>
 
@@ -1168,6 +1497,65 @@ export function InspectionWorkbench({
                         >
                           {inputError}
                         </p>
+                      ) : null}
+
+                      {resolvedDomainInfo ? (
+                        <div
+                          data-nosnippet
+                          className="mt-2 rounded-xl border px-3 py-2 text-[11.5px] leading-[1.55]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-elevated)',
+                            color: 'var(--ink-secondary)',
+                          }}
+                        >
+                          <div>
+                            已解析域名{' '}
+                            <span className="font-mono-qc font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                              {resolvedDomainInfo.hostname}
+                            </span>{' '}
+                            ➔{' '}
+                            <span className="font-mono-qc font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                              {formatDisplayIp(resolvedDomainInfo.activeIp, maskIp)}
+                            </span>
+                            （从服务端解析到的入口地址，中转/CDN 节点可能与实际出口不同）
+                          </div>
+                          {resolvedDomainInfo.ips.length > 1 ? (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                                切换入口候选：
+                              </span>
+                              {resolvedDomainInfo.ips.map((candIp) => {
+                                const isActive = candIp === resolvedDomainInfo.activeIp;
+                                const family = candIp.includes(':') ? 'IPv6' : 'IPv4';
+                                return (
+                                  <button
+                                    key={candIp}
+                                    type="button"
+                                    onClick={() => handleSelectResolvedIp(candIp)}
+                                    className="font-mono-qc inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors"
+                                    style={
+                                      isActive
+                                        ? {
+                                            borderColor: 'var(--bg-inverse)',
+                                            background: 'var(--bg-inverse)',
+                                            color: 'var(--ink-inverse)',
+                                          }
+                                        : {
+                                            borderColor: 'var(--border-default)',
+                                            background: 'var(--bg-paper)',
+                                            color: 'var(--ink-primary)',
+                                          }
+                                    }
+                                  >
+                                    <span className="opacity-75">{family}</span>
+                                    <span>{formatDisplayIp(candIp, maskIp)}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
                   )}

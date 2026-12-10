@@ -854,4 +854,86 @@ describe('export', () => {
     expect(detailsHtml).toContain('id="registry"');
     expect(detailsHtml).not.toContain('AI 平台实测');
   });
+
+  it('masks IP/PTR inside subleaseInfo, externalConsensus, exposedServices, and extended risk flags across exports', () => {
+    const base = makeSampleState();
+    const extState = {
+      ...base,
+      ipReport: {
+        ...base.ipReport!,
+        ip: '73.158.20.5',
+        ptr: {
+          status: 'found' as const,
+          hostname: 'c-73-158-20-5.hsd1.ca.comcast.net',
+          forwardConfirmed: true,
+          ownershipVerified: true,
+        },
+        flags: {
+          ...base.ipReport!.flags,
+          isResidentialProxy: true,
+          isSubleased: true,
+        },
+        subleaseInfo: {
+          status: 'subleased_hosting' as const,
+          label: '运营商子段外租托管（伪双 ISP）',
+          asnOrg: 'British Telecom',
+          registrantOrg: 'Hosting Co Ltd',
+          evidence: '目标 73.158.20.5 PTR c-73-158-20-5.hsd1.ca.comcast.net 存在外租托管特征',
+        },
+        asnTraffic: {
+          humanRatio: 0.22,
+          botRatio: 0.78,
+          windowDays: 30,
+          source: 'Cloudflare Radar',
+        },
+        externalConsensus: {
+          checkedSources: 3,
+          succeededSources: 3,
+          proxyVotes: 2,
+          vpnVotes: 0,
+          hostingVotes: 1,
+          abuserVotes: 1,
+          sources: [
+            {
+              id: 'ipapi_is',
+              label: '多源代理库',
+              status: 'hit' as const,
+              flags: ['residential_proxy', 'node 73.158.20.5'],
+              scope: 'ip' as const,
+              observedAt: '2026-12-10T01:00:00Z',
+            },
+          ],
+        },
+        exposedServices: {
+          ports: [80, 443],
+          tags: ['http', 'host 73.158.20.5'],
+          cpes: ['cpe:/a:nginx:nginx'],
+          observedAt: '2026-12-10T01:00:00Z',
+          source: 'Shodan InternetDB',
+        },
+      },
+    } as FullScanState;
+
+    const md = generateMarkdownCard(extState, { maskPrimaryIp: true });
+    expect(md).toContain('商业住宅代理信号');
+    expect(md).toContain('运营商子段外租托管（伪双 ISP）');
+    expect(md).toContain('人类 22.0% · 机器 78.0%');
+    expect(md).toContain('近期观测到对外服务端口：80, 443');
+    expect(md).toContain('73.158.20.***');
+    expect(md).toContain('***.comcast.net');
+    expect(md).not.toContain('73.158.20.5');
+    expect(md).not.toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+
+    const svg = decodeURIComponent(renderExportCardDataUrl(extState, { maskPrimaryIp: true }));
+    expect(svg).toContain('商业住宅代理信号');
+    expect(svg).not.toContain('73.158.20.5');
+    expect(svg).not.toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+
+    const summary = generateStructuredSummary(extState, { maskPrimaryIp: true });
+    expect(summary.subleaseSummary).toContain('73.158.20.***');
+    expect(summary.subleaseSummary).not.toContain('73.158.20.5');
+    expect(summary.subleaseSummary).not.toContain('c-73-158-20-5.hsd1.ca.comcast.net');
+    expect(summary.exposedServicesSummary).toContain('80, 443');
+    expect(summary.exposedServicesSummary).not.toContain('73.158.20.5');
+  });
 });

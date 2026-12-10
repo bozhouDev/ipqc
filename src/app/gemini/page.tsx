@@ -8,7 +8,7 @@ import { PageShell } from '@/components/layout/PageShell';
 import { GeminiDualTrackTable } from '@/components/seo/GeminiDualTrackTable';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
-import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
+import { extractIpFromUserInput, isValidIpInput } from '@/components/ui/theme-tokens';
 
 interface GeminiPageProps {
   searchParams: Promise<{ ip?: string | string[] }>;
@@ -19,9 +19,13 @@ export async function generateMetadata({
 }: GeminiPageProps): Promise<Metadata> {
   const params = await searchParams;
   const rawIp = Array.isArray(params.ip) ? params.ip[0] : params.ip;
-  const extracted = rawIp ? extractIpFromUserInput(rawIp)?.ip : null;
+  const trimmedRawIp = rawIp?.trim() ?? '';
+  const verifiedPureIp =
+    trimmedRawIp && isValidIpInput(trimmedRawIp)
+      ? (extractIpFromUserInput(trimmedRawIp)?.ip ?? null)
+      : null;
 
-  if (extracted || (rawIp && rawIp.trim())) {
+  if (verifiedPureIp || trimmedRawIp) {
     return {
       title: 'Gemini IP 检测 - Google 双轨地区与 IPv6 风险排查',
       description:
@@ -164,9 +168,13 @@ const GEMINI_JSON_LD: Record<string, unknown> = {
 export default async function GeminiPage({ searchParams }: GeminiPageProps) {
   const params = await searchParams;
   const rawIp = Array.isArray(params.ip) ? params.ip[0] : params.ip;
-  const rejectedLookupIp = rawIp?.trim()
-    ? (extractIpFromUserInput(rawIp)?.ip ?? rawIp.trim().slice(0, 64))
-    : null;
+  const trimmedRawIp = rawIp?.trim() ?? '';
+  const verifiedRejectedIp =
+    trimmedRawIp && isValidIpInput(trimmedRawIp)
+      ? (extractIpFromUserInput(trimmedRawIp)?.ip ?? null)
+      : null;
+  // 绝不把非纯 IP 参数（含节点 URI 凭据/备注）写入 SSR HTML 属性
+  const rejectedLookupIp = verifiedRejectedIp ?? (trimmedRawIp ? 'unsupported' : null);
 
   return (
     <PageShell>

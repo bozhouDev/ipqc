@@ -552,81 +552,430 @@ export function isValidIpInput(raw: string): boolean {
 }
 
 /**
- * 容错提取 IPv4 / IPv6：
- * 支持自动清洗前后空白/引号、`http(s)://ip:port/path`、`socks5://ip:port`、
- * `ip:port`、`[ipv6]:port`、`[ipv6]` 及意外粘贴的 `/cidr` 后缀。
+ * 将合法 IPv4 / IPv6 字符串规范化（IPv6 按 RFC 5952 小写压缩），无效返回 null。
+ */
+export function canonicalizeIpInput(raw: string): string | null {
+  const value = raw.trim();
+  if (!isValidIpInput(value)) return null;
+  if (!value.includes(':')) {
+    return value;
+  }
+  const lower = value.toLowerCase();
+  const doubleColons = lower.split('::');
+  let groups: number[] = [];
+  if (doubleColons.length === 2) {
+    const left = doubleColons[0] ? doubleColons[0].split(':') : [];
+    const right = doubleColons[1] ? doubleColons[1].split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    const expanded = [
+      ...left,
+      ...Array.from({ length: Math.max(0, missing) }, () => '0'),
+      ...right,
+    ];
+    groups = expanded.map((g) => Number.parseInt(g, 16));
+  } else {
+    groups = lower.split(':').map((g) => Number.parseInt(g, 16));
+  }
+  if (groups.length !== 8 || groups.some((n) => Number.isNaN(n))) return lower;
+
+  // RFC 5952 最长全零段压缩
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i += 1) {
+    if (groups[i] === 0) {
+      if (curStart === -1) curStart = i;
+      curLen += 1;
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestLen < 2) {
+    return groups.map((g) => g.toString(16)).join(':');
+  }
+  const head = groups
+    .slice(0, bestStart)
+    .map((g) => g.toString(16))
+    .join(':');
+  const tail = groups
+    .slice(bestStart + bestLen)
+    .map((g) => g.toString(16))
+    .join(':');
+  return `${head}::${tail}`;
+}
+
+export type ParsedUserTarget =
+  | { kind: 'ip'; ip: string; cleaned: boolean; sourceProtocol?: string }
+  | { kind: 'domain'; hostname: string; cleaned: boolean; sourceProtocol?: string }
+  | { kind: 'invalid'; error: string };
+
+const NETWORK_URI_SCHEMES = new Set([
+  'http',
+  'https',
+  'socks',
+  'socks4',
+  'socks4a',
+  'socks5',
+  'socks5h',
+  'vless',
+  'trojan',
+  'hysteria',
+  'hysteria2',
+  'hy2',
+  'tuic',
+  'ssh',
+]);
+
+const AUTH_REQUIRED_PROXY_SCHEMES = new Set([
+  'vless',
+  'trojan',
+  'hysteria',
+  'hysteria2',
+  'hy2',
+  'tuic',
+]);
+
+const RESERVED_LOCAL_HOST_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.internal',
+  '.lan',
+  '.home.arpa',
+  '.localdomain',
+];
+
+function decodeBase64Utf8(raw: string): string | null {
+  const normalized = raw.trim().replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!normalized || !/^[A-Za-z0-9+/]+={0,2}$/.test(normalized)) return null;
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(padLen);
+  try {
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(padded, 'base64').toString('utf8');
+    }
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function isValidPortNumber(rawPort: string): boolean {
+  if (!/^\d{1,5}$/.test(rawPort)) return false;
+  const port = Number(rawPort);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+/**
+ * 校验并规范化公网域名（支持 IDNA 转 Punycode），拒绝纯 IP、单标签主机名及本地域名后缀。
+ */
+export function normalizePublicHostname(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\.+$/, '');
+  if (!trimmed || trimmed.length > 253) return null;
+  if (/[\s@/?#:[\]\\]/.test(trimmed)) return null;
+  if (isValidIpInput(trimmed)) return null;
+
+  let asciiHost = '';
+  try {
+    const url = new URL(`https://${trimmed}`);
+    if (url.username || url.password || url.port) return null;
+    asciiHost = url.hostname.toLowerCase().replace(/\.+$/, '');
+  } catch {
+    return null;
+  }
+
+  if (!asciiHost || asciiHost.length > 253) return null;
+  if (isValidIpInput(asciiHost)) return null;
+  if (
+    asciiHost === 'localhost' ||
+    RESERVED_LOCAL_HOST_SUFFIXES.some((suffix) => asciiHost.endsWith(suffix))
+  ) {
+    return null;
+  }
+
+  const labels = asciiHost.split('.');
+  if (labels.length < 2) return null;
+  const labelRe = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  if (!labels.every((label) => labelRe.test(label))) return null;
+
+  const tld = labels[labels.length - 1];
+  // 公共顶级域不能为纯数字（防止把 999.999.999.999 误认成域名）
+  if (!/^(?:[a-z]{2,63}|xn--[a-z0-9]{2,59})$/.test(tld)) return null;
+
+  return asciiHost;
+}
+
+function parseHostOrHostPort(
+  rawHostPort: string,
+  sourceProtocol?: string,
+): ParsedUserTarget | null {
+  const target = rawHostPort.trim();
+  if (!target) return null;
+
+  // [ipv6] 或 [ipv6]:port
+  const bracketMatch = target.match(/^\[([^\]]+)\](?::(\d{1,5}))?$/);
+  if (bracketMatch) {
+    const inner = bracketMatch[1].trim();
+    const port = bracketMatch[2];
+    if (port !== undefined && !isValidPortNumber(port)) return null;
+    const ip = canonicalizeIpInput(inner);
+    return ip ? { kind: 'ip', ip, cleaned: true, ...(sourceProtocol ? { sourceProtocol } : {}) } : null;
+  }
+
+  // 纯 IP（含无括号 IPv6 或纯 IPv4）
+  const pureIp = canonicalizeIpInput(target);
+  if (pureIp) {
+    return { kind: 'ip', ip: pureIp, cleaned: true, ...(sourceProtocol ? { sourceProtocol } : {}) };
+  }
+
+  // host:port（仅允许单个冒号且端口为 1..65535）
+  const colonIdx = target.indexOf(':');
+  if (colonIdx !== -1) {
+    if (target.indexOf(':', colonIdx + 1) !== -1) {
+      return null;
+    }
+    const hostPart = target.slice(0, colonIdx);
+    const portPart = target.slice(colonIdx + 1);
+    if (!isValidPortNumber(portPart)) return null;
+    const ip = canonicalizeIpInput(hostPart);
+    if (ip) {
+      return { kind: 'ip', ip, cleaned: true, ...(sourceProtocol ? { sourceProtocol } : {}) };
+    }
+    const domain = normalizePublicHostname(hostPart);
+    if (domain) {
+      return {
+        kind: 'domain',
+        hostname: domain,
+        cleaned: true,
+        ...(sourceProtocol ? { sourceProtocol } : {}),
+      };
+    }
+    return null;
+  }
+
+  const domain = normalizePublicHostname(target);
+  if (domain) {
+    return {
+      kind: 'domain',
+      hostname: domain,
+      cleaned: true,
+      ...(sourceProtocol ? { sourceProtocol } : {}),
+    };
+  }
+  return null;
+}
+
+function parseVmessUri(raw: string): ParsedUserTarget {
+  const afterScheme = raw.slice('vmess://'.length);
+  const b64Part = afterScheme.split('#')[0]?.split('?')[0]?.trim() ?? '';
+  const decoded = decodeBase64Utf8(b64Part);
+  if (!decoded) {
+    return { kind: 'invalid', error: 'vmess:// 链接 Base64 解析失败，无法提取节点地址' };
+  }
+  let obj: unknown;
+  try {
+    obj = JSON.parse(decoded);
+  } catch {
+    return { kind: 'invalid', error: 'vmess:// 链接 JSON 配置解析失败，无法提取节点地址' };
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { kind: 'invalid', error: 'vmess:// 链接缺少有效节点配置对象' };
+  }
+  const addRaw = (obj as { add?: unknown }).add;
+  if (typeof addRaw !== 'string' || !addRaw.trim()) {
+    return { kind: 'invalid', error: 'vmess:// 链接缺少有效主机地址（add 字段）' };
+  }
+  const addClean = addRaw.trim().replace(/^\[|\]$/g, '');
+  const ip = canonicalizeIpInput(addClean);
+  if (ip) {
+    return { kind: 'ip', ip, cleaned: true, sourceProtocol: 'vmess' };
+  }
+  const hostname = normalizePublicHostname(addClean);
+  if (hostname) {
+    return { kind: 'domain', hostname, cleaned: true, sourceProtocol: 'vmess' };
+  }
+  return { kind: 'invalid', error: 'vmess:// 链接中的 add 字段不是合法公网 IP 或域名' };
+}
+
+function parseShadowsocksUri(raw: string): ParsedUserTarget {
+  const afterScheme = raw.slice('ss://'.length);
+  const authority = afterScheme.split(/[/?#]/)[0]?.trim() ?? '';
+  if (!authority) {
+    return { kind: 'invalid', error: 'ss:// 链接缺少服务器地址' };
+  }
+
+  // SIP002 格式：ss://userinfo@host:port/?...#...
+  if (authority.includes('@')) {
+    const hostPort = authority.slice(authority.lastIndexOf('@') + 1).trim();
+    const resolved = parseHostOrHostPort(hostPort, 'ss');
+    return (
+      resolved ?? {
+        kind: 'invalid',
+        error: 'ss:// 链接中的服务器主机或端口无效，已丢弃凭据且未猜测 IP',
+      }
+    );
+  }
+
+  // 旧版整段 Base64：ss://base64(method:password@host:port)#remark
+  const decoded = decodeBase64Utf8(authority);
+  if (!decoded) {
+    return { kind: 'invalid', error: 'ss:// 链接 Base64 解析失败，无法提取服务器地址' };
+  }
+  const atIdx = decoded.lastIndexOf('@');
+  if (atIdx === -1) {
+    return { kind: 'invalid', error: 'ss:// 链接缺少认证与主机分隔符，无法提取服务器地址' };
+  }
+  const hostPort = decoded.slice(atIdx + 1).split(/[/?#]/)[0]?.trim() ?? '';
+  const resolved = parseHostOrHostPort(hostPort, 'ss');
+  return (
+    resolved ?? {
+      kind: 'invalid',
+      error: 'ss:// 链接解码后的主机或端口无效',
+    }
+  );
+}
+
+/**
+ * 在浏览器内存里安全解析用户输入的目标（IP / 域名 / 代理分享链接）：
+ * - 彻底剥离并丢弃密码、UUID、查询参数、路径与节点备注；
+ * - 绝不在 URI 解析失败后从参数/碎片中盲捞第一个 IPv4；
+ * - 仅返回纯净的 IP 或公网域名，或明确 `{ kind: 'invalid', error }`。
+ */
+export function parseUserTargetInput(raw: string): ParsedUserTarget {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { kind: 'invalid', error: '请输入要查询的 IPv4/IPv6 地址、域名或节点链接' };
+  }
+
+  const candidate = trimmed.replace(/^[\s"'`<>]+|[\s"'`<>]+$/g, '').trim();
+  if (!candidate) {
+    return { kind: 'invalid', error: '请输入要查询的 IPv4/IPv6 地址、域名或节点链接' };
+  }
+
+  // 1. 纯 IPv4 / IPv6
+  const directIp = canonicalizeIpInput(candidate);
+  if (directIp) {
+    return { kind: 'ip', ip: directIp, cleaned: directIp !== raw };
+  }
+
+  // 2. 完整协议 URI（代理分享链接 / http / https）—— 解析失败绝不兜底盲捞 IP！
+  const schemeMatch = candidate.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme === 'vmess') {
+      return parseVmessUri(candidate);
+    }
+    if (scheme === 'ss') {
+      return parseShadowsocksUri(candidate);
+    }
+    if (!NETWORK_URI_SCHEMES.has(scheme)) {
+      return { kind: 'invalid', error: `不支持的链接协议 (${scheme}://)` };
+    }
+
+    const authorityAndPath = candidate.split(/[?#]/)[0] ?? '';
+    if (/\s/.test(authorityAndPath)) {
+      return {
+        kind: 'invalid',
+        error: `${scheme}:// 链接主体包含未转义空白字符，无法安全解析`,
+      };
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(candidate);
+    } catch {
+      return {
+        kind: 'invalid',
+        error: `${scheme}:// 链接格式无效，已丢弃凭据且未尝试猜测 IP`,
+      };
+    }
+
+    if (
+      AUTH_REQUIRED_PROXY_SCHEMES.has(scheme) &&
+      !parsedUrl.username &&
+      !parsedUrl.password
+    ) {
+      return {
+        kind: 'invalid',
+        error: `${scheme}:// 链接缺少节点凭据分隔符（@），无法安全识别服务器地址`,
+      };
+    }
+
+    const host = parsedUrl.hostname.replace(/^\[|\]$/g, '').trim();
+    const ip = canonicalizeIpInput(host);
+    if (ip) {
+      return { kind: 'ip', ip, cleaned: true, sourceProtocol: scheme };
+    }
+    const hostname = normalizePublicHostname(host);
+    if (hostname) {
+      return { kind: 'domain', hostname, cleaned: true, sourceProtocol: scheme };
+    }
+    return {
+      kind: 'invalid',
+      error: `无法从 ${scheme}:// 链接提取有效的公网 IP 或域名`,
+    };
+  }
+
+  // 3. CIDR 形式（如 45.76.1.1/24 或 2606:4700::/32）
+  const cidrMatch = candidate.match(/^(\[?[^/\s@?#]+\]?)\/(\d{1,3})$/);
+  if (cidrMatch) {
+    const base = cidrMatch[1].replace(/^\[|\]$/g, '');
+    const mask = Number(cidrMatch[2]);
+    const ip = canonicalizeIpInput(base);
+    if (ip) {
+      const maxMask = ip.includes(':') ? 128 : 32;
+      if (mask >= 0 && mask <= maxMask) {
+        return { kind: 'ip', ip, cleaned: true };
+      }
+    }
+    return { kind: 'invalid', error: 'CIDR 网段格式无效，请检查 IP 与前缀长度' };
+  }
+
+  // 4. 拒绝含空白、@、路径或非标准 scheme:（避免把邮箱或碎片文本误认成域名/盲猜 IP）
+  if (/[\s@/?#]/.test(candidate)) {
+    return {
+      kind: 'invalid',
+      error: '输入包含未识别的分隔符或空白，请粘贴纯 IP、域名或完整节点链接',
+    };
+  }
+
+  // 5. [ipv6]、[ipv6]:port、ip:port、domain:port 或纯域名
+  const parsedHostPort = parseHostOrHostPort(candidate);
+  if (parsedHostPort && parsedHostPort.kind !== 'invalid') {
+    const cleaned =
+      parsedHostPort.kind === 'ip'
+        ? parsedHostPort.ip !== raw
+        : parsedHostPort.hostname !== raw;
+    return { ...parsedHostPort, cleaned };
+  }
+
+  return {
+    kind: 'invalid',
+    error: '没认出有效 IP 或公网域名。支持 IP、domain:port、http(s):// 或 vless/trojan/vmess/ss/socks5/hysteria2 链接',
+  };
+}
+
+/**
+ * 向后兼容的纯 IP 提取器：
+ * 严格委托给 `parseUserTargetInput`，仅在明确解析为 IP 时返回，绝不盲猜污染参数中的 IP。
  */
 export function extractIpFromUserInput(
   raw: string,
 ): { ip: string; cleaned: boolean } | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  // 已经是干净合法 IP
-  if (isValidIpInput(trimmed)) {
-    return { ip: trimmed, cleaned: trimmed !== raw };
+  const parsed = parseUserTargetInput(raw);
+  if (parsed.kind === 'ip') {
+    return { ip: parsed.ip, cleaned: parsed.cleaned };
   }
-
-  let candidate = trimmed
-    .replace(/^[\s"'`<>()]+|[\s"'`<>()]+$/g, '')
-    .trim();
-
-  // 1. 尝试按 URL 解析（含 http:// / https:// / socks5:// / ss:// 等）
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
-    try {
-      const parsed = new URL(candidate);
-      const host = parsed.hostname.replace(/^\[|\]$/g, '');
-      if (isValidIpInput(host)) {
-        return { ip: host, cleaned: true };
-      }
-    } catch {
-      // 继续走下方手工剥离规则
-    }
-    candidate = candidate.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
-  }
-
-  // 去掉可选 user:pass@ 与后续路径/查询/锚点
-  const atIdx = candidate.lastIndexOf('@');
-  if (atIdx !== -1) {
-    candidate = candidate.slice(atIdx + 1);
-  }
-  candidate = candidate.split(/[/?#]/)[0]?.trim() ?? '';
-
-  // 2. 处理方括号包裹的 IPv6（如 [2606:4700:4700::1111]:443 或 [2606::1]）
-  const bracketMatch = candidate.match(/^\[([^\]]+)\](?::\d{1,5})?$/);
-  if (bracketMatch) {
-    const inner = bracketMatch[1].trim();
-    if (isValidIpInput(inner)) {
-      return { ip: inner, cleaned: true };
-    }
-  }
-
-  // 3. 处理 IPv4:port（如 45.76.1.1:8080）
-  const v4PortMatch = candidate.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/);
-  if (v4PortMatch && isValidIpInput(v4PortMatch[1])) {
-    return { ip: v4PortMatch[1], cleaned: true };
-  }
-
-  // 4. 处理直接粘贴带 CIDR（如 45.76.1.1/24）
-  const rawBase = trimmed.split('/')[0]?.trim().replace(/^\[|\]$/g, '') ?? '';
-  if (rawBase && isValidIpInput(rawBase)) {
-    return { ip: rawBase, cleaned: true };
-  }
-
-  // 5. 直接校验清洗后主体
-  const stripped = candidate.replace(/^\[|\]$/g, '');
-  if (isValidIpInput(stripped)) {
-    return { ip: stripped, cleaned: true };
-  }
-
-  // 6. 兜底：从混合文本里提取第一个合法 IPv4（例如节点列表里复制了一小段）
-  const embeddedV4 = trimmed.match(
-    /\b((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})\b/,
-  );
-  if (embeddedV4 && isValidIpInput(embeddedV4[1])) {
-    return { ip: embeddedV4[1], cleaned: true };
-  }
-
   return null;
 }
 

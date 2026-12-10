@@ -21,8 +21,11 @@ import {
 } from '@/components/ui/theme-tokens';
 import { resolveDnsProviderName } from '@/lib/probes/dns';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
+import type { WebGpuBasicInfo } from '@/lib/probes/browser-signals';
+import type { ExtendedIpReport } from '@/lib/probes/orchestrator';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
 import type {
+  BrowserAuthenticitySignals,
   DnsResolverInfo,
   DnsblCategory,
   DnsblZoneResult,
@@ -35,6 +38,12 @@ import type {
   RegistryLookupResult,
   ScoreBreakdownItem,
 } from '@/types/ipqc';
+
+type ExtendedBrowserSignals = BrowserAuthenticitySignals & {
+  canvasConsistent?: boolean | null;
+  audioConsistent?: boolean | null;
+  webgpuInfo?: WebGpuBasicInfo | null;
+};
 
 type DetailFilter = 'all' | 'issues' | 'ip' | 'env';
 
@@ -134,24 +143,34 @@ function resolveEndpointUiGroup(ep: EgressEndpointResult): EgressUiGroupKey {
   return 'global';
 }
 
-const DNSBL_CATEGORY_ORDER: readonly DnsblCategory[] = [
+type ExtendedDnsblCategory = DnsblCategory | 'policy_info';
+
+const DNSBL_CATEGORY_ORDER: readonly ExtendedDnsblCategory[] = [
   'mail_policy',
   'attack',
   'proxy_abuse',
   'tor_exit',
+  'policy_info',
 ];
 
-const DNSBL_CATEGORY_LABELS: Record<DnsblCategory, string> = {
+const DNSBL_CATEGORY_LABELS: Record<ExtendedDnsblCategory, string> = {
   mail_policy: '邮件策略',
   attack: '攻击扫描',
   proxy_abuse: '代理滥用',
   tor_exit: 'Tor 出口',
+  policy_info: '策略说明（免扣分）',
 };
 
-function getDnsblStatusBadge(status: DnsblZoneResult['status']): {
+function getDnsblStatusBadge(
+  status: DnsblZoneResult['status'],
+  category?: ExtendedDnsblCategory,
+): {
   label: string;
   tone: 'ok' | 'warn' | 'bad' | 'neutral';
 } {
+  if (category === 'policy_info' && status === 'listed') {
+    return { label: '策略标注', tone: 'neutral' };
+  }
   switch (status) {
     case 'listed':
       return { label: '列入', tone: 'bad' };
@@ -600,11 +619,20 @@ export function DetailsSection({
   const [neighborPtrError, setNeighborPtrError] = useState<string | null>(null);
   const neighborAbortRef = useRef<AbortController | null>(null);
 
-  // On-demand browser direct RIR RDAP state (collapsed by default, four-nevers enforced)
-  const [rdapExpanded, setRdapExpanded] = useState(false);
+  // 服务端 RDAP 直出优先；仅当服务端未返回或不可用且用户主动展开时，才回退浏览器直连 RIR RDAP
+  const extReport = report as ExtendedIpReport | null;
+  const serverRegistry = extReport?.registry ?? null;
+  const hasServerRdapOk = Boolean(serverRegistry && serverRegistry.status === 'ok');
+  const [rdapUserToggled, setRdapUserToggled] = useState<'open' | 'closed' | null>(null);
   const [rdapLoading, setRdapLoading] = useState(false);
   const [rdapResult, setRdapResult] = useState<RegistryLookupResult | null>(null);
   const rdapAbortRef = useRef<AbortController | null>(null);
+
+  const rdapExpanded = rdapUserToggled !== null ? rdapUserToggled === 'open' : hasServerRdapOk;
+  const effectiveRdapResult =
+    rdapResult ??
+    (serverRegistry && serverRegistry.status !== 'unavailable' ? serverRegistry : null);
+  const isServingFromServerRdap = Boolean(hasServerRdapOk && !rdapResult);
 
   const reportIpKey = report?.ip ?? null;
   useEffect(() => {
@@ -618,7 +646,7 @@ export function DetailsSection({
     setNeighborPtrData(report?.neighborPtr ?? null);
     setNeighborPtrError(null);
 
-    setRdapExpanded(false);
+    setRdapUserToggled(null);
     setRdapLoading(false);
     setRdapResult(null);
 
@@ -696,8 +724,9 @@ export function DetailsSection({
 
   const handleToggleRdap = () => {
     const nextOpen = !rdapExpanded;
-    setRdapExpanded(nextOpen);
-    if (nextOpen && !rdapResult && !rdapLoading) {
+    setRdapUserToggled(nextOpen ? 'open' : 'closed');
+    // 仅当服务端未直接返回可用 RDAP 信息且用户主动展开时，才回退调用浏览器直连 RIR RDAP
+    if (nextOpen && !hasServerRdapOk && !effectiveRdapResult && !rdapLoading) {
       void runDirectRdapLookup(false);
     }
   };
@@ -840,13 +869,65 @@ export function DetailsSection({
       src: '仅本机浏览器本地计算',
     };
 
-    return [webrtcCard, dnsCard, ipv6Card, settingsCard];
+    const cards = [webrtcCard, dnsCard, ipv6Card, settingsCard];
+
+    const browserSig = scanState.browserSignals as ExtendedBrowserSignals | null | undefined;
+    if (
+      browserSig &&
+      (browserSig.canvasConsistent !== undefined ||
+        browserSig.audioConsistent !== undefined ||
+        browserSig.webgpuInfo !== undefined)
+    ) {
+      const hasRandomNoise =
+        browserSig.canvasConsistent === false || browserSig.audioConsistent === false;
+      const canvasTxt =
+        browserSig.canvasConsistent === true
+          ? '一致'
+          : browserSig.canvasConsistent === false
+            ? '两次不一致'
+            : '未测得';
+      const audioTxt =
+        browserSig.audioConsistent === true
+          ? '一致'
+          : browserSig.audioConsistent === false
+            ? '两次不一致'
+            : '未测得';
+      const gpuTxt = browserSig.webgpuInfo?.supported
+        ? browserSig.webgpuInfo.vendor
+          ? ` · WebGPU: ${browserSig.webgpuInfo.vendor}${browserSig.webgpuInfo.isFallbackAdapter ? ' (软件回退)' : ''}`
+          : ' · WebGPU: 已支持'
+        : '';
+
+      cards.push({
+        id: 'render_consistency',
+        k: '浏览器渲染一致性（本地参考）',
+        ready: true,
+        tone: hasRandomNoise
+          ? ('neutral' as const)
+          : browserSig.canvasConsistent === true || browserSig.audioConsistent === true
+            ? ('ok' as const)
+            : ('neutral' as const),
+        statusLabel: hasRandomNoise
+          ? '存在随机化差异'
+          : browserSig.canvasConsistent === true || browserSig.audioConsistent === true
+            ? '两次一致'
+            : '未测得',
+        val: `Canvas: ${canvasTxt} · Audio: ${audioTxt}${gpuTxt}`,
+        why: hasRandomNoise
+          ? '连续两次渲染哈希不一致（常见于防指纹扩展或随机噪声策略）；仅作中性环境参考，绝不扣减 IP 纯净度分值。'
+          : '同参数连续两次 Canvas 2D 与 OfflineAudioContext 渲染比对及 WebGPU 基本适配器信息，仅在浏览器本地运算，绝不上传。',
+        src: '仅本机浏览器本地渲染比对',
+      });
+    }
+
+    return cards;
   }, [
     isLookup,
     scanState.environment,
     scanState.webrtc,
     scanState.dns,
     scanState.egress,
+    scanState.browserSignals,
     report?.geo.primary.countryCode,
     maskIp,
   ]);
@@ -1570,7 +1651,7 @@ export function DetailsSection({
                           </div>
                           <div className="space-y-1">
                             {items.map((zone) => {
-                              const badge = getDnsblStatusBadge(zone.status);
+                              const badge = getDnsblStatusBadge(zone.status, category);
                               const codeList =
                                 zone.codes && zone.codes.length > 0
                                   ? zone.codes.join(', ')
@@ -1673,6 +1754,135 @@ export function DetailsSection({
                       .join(' · ') || '未见公开 AS 登记'}
                   </span>
                 </div>
+
+                {extReport?.subleaseInfo ? (
+                  <div
+                    className="space-y-1 border-b pb-2"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span style={{ color: 'var(--ink-muted)' }}>子段转租与直属登记核验</span>
+                      <span
+                        className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
+                        style={getToneColors(
+                          extReport.subleaseInfo.status === 'subleased_hosting'
+                            ? 'bad'
+                            : extReport.subleaseInfo.status === 'subleased_org'
+                              ? 'warn'
+                              : extReport.subleaseInfo.status === 'native_isp' ||
+                                  extReport.subleaseInfo.status === 'single_org'
+                                ? 'ok'
+                                : 'neutral',
+                        )}
+                      >
+                        {extReport.subleaseInfo.label}
+                      </span>
+                    </div>
+                    {(extReport.subleaseInfo.asnOrg || extReport.subleaseInfo.registrantOrg) ? (
+                      <div className="text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
+                        BGP ASN 机构：{extReport.subleaseInfo.asnOrg ?? '—'} · RDAP 直属登记：
+                        {extReport.subleaseInfo.registrantOrg ?? '—'}
+                      </div>
+                    ) : null}
+                    {extReport.subleaseInfo.evidence ? (
+                      <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {maskIpsInText(extReport.subleaseInfo.evidence, maskIp)}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {extReport?.asnTraffic &&
+                (extReport.asnTraffic.humanRatio !== null ||
+                  extReport.asnTraffic.botRatio !== null) ? (
+                  <div
+                    className="space-y-1.5 border-b pb-2"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span style={{ color: 'var(--ink-muted)' }}>
+                        ASN 近 {extReport.asnTraffic.windowDays} 天人类/机器请求比
+                      </span>
+                      <span
+                        className="font-mono-qc text-right font-semibold"
+                        style={{ color: 'var(--ink-primary)' }}
+                      >
+                        人类{' '}
+                        {extReport.asnTraffic.humanRatio !== null
+                          ? `${(extReport.asnTraffic.humanRatio * 100).toFixed(1)}%`
+                          : '—'}{' '}
+                        · 机器{' '}
+                        {extReport.asnTraffic.botRatio !== null
+                          ? `${(extReport.asnTraffic.botRatio * 100).toFixed(1)}%`
+                          : '—'}
+                      </span>
+                    </div>
+                    {extReport.asnTraffic.humanRatio !== null &&
+                    extReport.asnTraffic.botRatio !== null ? (
+                      <div
+                        className="flex h-1.5 w-full overflow-hidden rounded-full"
+                        style={{ background: 'var(--bg-subtle)' }}
+                        aria-hidden="true"
+                      >
+                        <div
+                          style={{
+                            width: `${Math.max(0, Math.min(100, extReport.asnTraffic.humanRatio * 100))}%`,
+                            background: 'var(--tone-ok)',
+                          }}
+                        />
+                        <div
+                          style={{
+                            width: `${Math.max(0, Math.min(100, extReport.asnTraffic.botRatio * 100))}%`,
+                            background: 'var(--tone-warn)',
+                          }}
+                        />
+                      </div>
+                    ) : null}
+                    <div className="font-mono-qc text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      来源：{extReport.asnTraffic.source}（ASN 级聚合统计，不单独作为黑名单依据）
+                    </div>
+                  </div>
+                ) : null}
+
+                {extReport?.exposedServices &&
+                (extReport.exposedServices.ports.length > 0 ||
+                  extReport.exposedServices.tags.length > 0) ? (
+                  <div
+                    className="space-y-1 border-b pb-2"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span style={{ color: 'var(--ink-muted)' }}>近期观测到对外服务端口</span>
+                      <span
+                        className="rounded-full px-2 py-[1px] text-[10.5px] font-medium"
+                        style={getToneColors('neutral')}
+                      >
+                        中性参考（不判机房）
+                      </span>
+                    </div>
+                    {extReport.exposedServices.ports.length > 0 ? (
+                      <div className="font-mono-qc text-[11.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                        开放端口：{extReport.exposedServices.ports.join(', ')}
+                      </div>
+                    ) : null}
+                    {extReport.exposedServices.tags.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {extReport.exposedServices.tags.map((tag) => (
+                          <span
+                            key={`svc-tag-${tag}`}
+                            className="font-mono-qc rounded px-1.5 py-[1px] text-[10px]"
+                            style={getToneColors('neutral')}
+                          >
+                            {maskIpsInText(tag, maskIp)}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      来源：{extReport.exposedServices.source}（家用 NAS 或端口映射同样可能开放端口，仅作客观记录，不扣分）
+                    </div>
+                  </div>
+                ) : null}
 
                 {report.asnScale ? (
                   <>
@@ -1791,7 +2001,90 @@ export function DetailsSection({
             </div>
           </div>
 
-          {/* #registry: On-demand Browser Direct RIR RDAP (Collapsed by default; four-nevers enforced) */}
+          {/* 外部情报多源交叉验证面板（按需展示） */}
+          {extReport?.externalConsensus &&
+          (filter !== 'issues' ||
+            extReport.externalConsensus.sources.some((s) => s.status === 'hit')) ? (
+            <div className="panel-surface overflow-hidden">
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="m-0 text-[13.5px] font-semibold">外部情报多源交叉验证</h3>
+                  {extReport.flags.isResidentialProxy ? (
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                      style={getToneColors('bad')}
+                    >
+                      商业住宅代理信号
+                    </span>
+                  ) : null}
+                </div>
+                <span className="font-mono-qc text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  探测 {extReport.externalConsensus.checkedSources} 源 · 成功{' '}
+                  {extReport.externalConsensus.succeededSources} 源 · 代理{' '}
+                  {extReport.externalConsensus.proxyVotes} / VPN{' '}
+                  {extReport.externalConsensus.vpnVotes} / 机房{' '}
+                  {extReport.externalConsensus.hostingVotes} / 滥用{' '}
+                  {extReport.externalConsensus.abuserVotes}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 p-4 text-[12px] sm:grid-cols-2 lg:grid-cols-3">
+                {extReport.externalConsensus.sources
+                  .filter((src) => filter !== 'issues' || src.status === 'hit')
+                  .map((src) => {
+                    const badgeStyle =
+                      src.status === 'hit'
+                        ? getToneColors('bad')
+                        : src.status === 'clean'
+                          ? getToneColors('ok')
+                          : getToneColors('neutral');
+                    const statusText =
+                      src.status === 'hit'
+                        ? '命中'
+                        : src.status === 'clean'
+                          ? '未见异常'
+                          : '暂不可用';
+                    const scopeLabel =
+                      src.scope === 'ip' ? '单 IP' : src.scope === 'prefix' ? '网段前缀' : 'ASN';
+                    return (
+                      <div
+                        key={`consensus-${src.id}-${src.scope}`}
+                        className="rounded-lg border px-3 py-2"
+                        style={{
+                          borderColor: 'var(--border-hairline)',
+                          background: 'var(--bg-paper)',
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                            {src.label}
+                          </span>
+                          <span
+                            className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
+                            style={badgeStyle}
+                          >
+                            {statusText}
+                          </span>
+                        </div>
+                        <div className="font-mono-qc mt-1 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                          粒度：{scopeLabel}
+                          {src.flags.length > 0
+                            ? ` · 标记：${maskIpsInText(src.flags.join(', '), maskIp)}`
+                            : ''}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          ) : null}
+
+          {/* #registry: 服务端 RDAP 机构级脱敏直出；缺省或不可用时再由用户点开浏览器直连 RIR RDAP */}
           <div id="registry" className="panel-surface scroll-mt-20 overflow-hidden">
             <div
               className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
@@ -1804,14 +2097,16 @@ export function DetailsSection({
                 <h3 className="m-0 text-[13.5px] font-semibold">网段登记（注册局）</h3>
                 <span
                   className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-                  style={getToneColors('neutral')}
+                  style={getToneColors(isServingFromServerRdap ? 'ok' : 'neutral')}
                 >
-                  点开由浏览器直连 RIR RDAP（不缓存）
+                  {isServingFromServerRdap
+                    ? '服务端 RDAP 机构级脱敏直出'
+                    : '点开由浏览器直连 RIR RDAP（不缓存）'}
                 </span>
               </div>
 
               <div className="flex items-center gap-2">
-                {rdapExpanded && rdapResult && !rdapLoading ? (
+                {rdapExpanded && !rdapLoading && (rdapResult || !hasServerRdapOk) ? (
                   <button
                     type="button"
                     onClick={() => void runDirectRdapLookup(true)}
@@ -1837,7 +2132,13 @@ export function DetailsSection({
                     color: 'var(--ink-primary)',
                   }}
                 >
-                  <span>{rdapExpanded ? '收起注册局详情' : '点开直连查询注册局'}</span>
+                  <span>
+                    {rdapExpanded
+                      ? '收起注册局详情'
+                      : hasServerRdapOk
+                        ? '展开注册局详情'
+                        : '点开直连查询注册局'}
+                  </span>
                   <ChevronDown
                     className={`h-3.5 w-3.5 transition-transform ${rdapExpanded ? 'rotate-180' : ''}`}
                   />
@@ -1852,8 +2153,8 @@ export function DetailsSection({
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     <span>正在从浏览器直连区域互联网注册局（ARIN / RIPE / APNIC / LACNIC / AFRINIC）RDAP…</span>
                   </div>
-                ) : rdapResult ? (
-                  rdapResult.status !== 'ok' ? (
+                ) : effectiveRdapResult ? (
+                  effectiveRdapResult.status !== 'ok' ? (
                     <div
                       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5"
                       style={{
@@ -1865,15 +2166,15 @@ export function DetailsSection({
                         <div className="font-semibold" style={{ color: 'var(--tone-warn)' }}>
                           注册局暂时查不到
                         </div>
-                        {rdapResult.reason ? (
+                        {effectiveRdapResult.reason ? (
                           <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                            {rdapResult.reason}
+                            {effectiveRdapResult.reason}
                           </div>
                         ) : null}
                       </div>
-                      {rdapResult.officialUrl ? (
+                      {effectiveRdapResult.officialUrl ? (
                         <a
-                          href={rdapResult.officialUrl}
+                          href={effectiveRdapResult.officialUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-semibold hover:border-[var(--border-strong)]"
@@ -1894,40 +2195,40 @@ export function DetailsSection({
                         <div className="flex items-baseline justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
                           <span style={{ color: 'var(--ink-muted)' }}>所属注册局</span>
                           <span className="font-mono-qc font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                            {rdapResult.registry === 'registro_br'
+                            {effectiveRdapResult.registry === 'registro_br'
                               ? 'Registro.br (LACNIC)'
-                              : rdapResult.registry.toUpperCase()}
+                              : effectiveRdapResult.registry.toUpperCase()}
                           </span>
                         </div>
                         <div className="flex items-baseline justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
                           <span style={{ color: 'var(--ink-muted)' }}>登记句柄 (Handle)</span>
                           <span className="font-mono-qc font-semibold break-all" style={{ color: 'var(--ink-primary)' }}>
-                            {rdapResult.handle ?? '—'}
+                            {effectiveRdapResult.handle ?? '—'}
                           </span>
                         </div>
                         <div className="flex items-baseline justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
                           <span style={{ color: 'var(--ink-muted)' }}>网段名称 (Name)</span>
                           <span className="font-mono-qc text-right font-semibold break-all" style={{ color: 'var(--ink-primary)' }}>
-                            {rdapResult.name ?? '—'}
+                            {effectiveRdapResult.name ?? '—'}
                           </span>
                         </div>
                         <div className="flex items-baseline justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
                           <span style={{ color: 'var(--ink-muted)' }}>原始分配类型 (Type)</span>
                           <span className="font-mono-qc text-right font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                            {rdapResult.rawType ?? '—'}
+                            {effectiveRdapResult.rawType ?? '—'}
                           </span>
                         </div>
                         <div className="flex items-baseline justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
                           <span style={{ color: 'var(--ink-muted)' }}>记录状态 (Status)</span>
                           <span className="font-mono-qc text-right" style={{ color: 'var(--ink-secondary)' }}>
-                            {rdapResult.rdapStatus.length > 0 ? rdapResult.rdapStatus.join(', ') : '—'}
+                            {effectiveRdapResult.rdapStatus.length > 0 ? effectiveRdapResult.rdapStatus.join(', ') : '—'}
                           </span>
                         </div>
                         <div className="flex items-baseline justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
                           <span style={{ color: 'var(--ink-muted)' }}>登记地址段范围</span>
                           <span className="font-mono-qc text-right" style={{ color: 'var(--ink-primary)' }}>
-                            {rdapResult.range
-                              ? `${formatDisplayIp(rdapResult.range.start, maskIp)} – ${formatDisplayIp(rdapResult.range.end, maskIp)}`
+                            {effectiveRdapResult.range
+                              ? `${formatDisplayIp(effectiveRdapResult.range.start, maskIp)} – ${formatDisplayIp(effectiveRdapResult.range.end, maskIp)}`
                               : '—'}
                           </span>
                         </div>
@@ -1936,8 +2237,8 @@ export function DetailsSection({
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
                         <span style={{ color: 'var(--ink-muted)' }}>直属注册机构（仅取顶层 Org 实体）</span>
                         <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
-                          {rdapResult.directRegistrant
-                            ? rdapResult.directRegistrant.name
+                          {effectiveRdapResult.directRegistrant
+                            ? effectiveRdapResult.directRegistrant.name
                             : '未见独立组织实体（mntner/个人占位已过滤）'}
                         </span>
                       </div>
@@ -1945,20 +2246,20 @@ export function DetailsSection({
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
                         <span style={{ color: 'var(--ink-muted)' }}>精选机构名单与关键词标签</span>
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          {rdapResult.curatedMatch ? (
+                          {effectiveRdapResult.curatedMatch ? (
                             <span
                               className="rounded-full px-2 py-[2px] text-[10.5px] font-semibold"
                               style={getToneColors(
-                                rdapResult.curatedMatch.list === 'cloud_hosting' ? 'bad' : 'warn',
+                                effectiveRdapResult.curatedMatch.list === 'cloud_hosting' ? 'bad' : 'warn',
                               )}
                             >
-                              {rdapResult.curatedMatch.list === 'cloud_hosting'
+                              {effectiveRdapResult.curatedMatch.list === 'cloud_hosting'
                                 ? '已知云/机房名单'
                                 : '已知 IP 租赁名单'}
-                              ：{rdapResult.curatedMatch.entry}
+                              ：{effectiveRdapResult.curatedMatch.entry}
                             </span>
                           ) : null}
-                          {rdapResult.keywordTags.hosting.map((tag) => (
+                          {effectiveRdapResult.keywordTags.hosting.map((tag) => (
                             <span
                               key={`rdap-h-${tag}`}
                               className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
@@ -1967,7 +2268,7 @@ export function DetailsSection({
                               机房词：{tag}
                             </span>
                           ))}
-                          {rdapResult.keywordTags.access.map((tag) => (
+                          {effectiveRdapResult.keywordTags.access.map((tag) => (
                             <span
                               key={`rdap-a-${tag}`}
                               className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
@@ -1976,7 +2277,7 @@ export function DetailsSection({
                               接入词：{tag}
                             </span>
                           ))}
-                          {rdapResult.keywordTags.static.map((tag) => (
+                          {effectiveRdapResult.keywordTags.static.map((tag) => (
                             <span
                               key={`rdap-s-${tag}`}
                               className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
@@ -1985,7 +2286,7 @@ export function DetailsSection({
                               静态标识：{tag}
                             </span>
                           ))}
-                          {rdapResult.rwhoisHint ? (
+                          {effectiveRdapResult.rwhoisHint ? (
                             <span
                               className="rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
                               style={getToneColors('neutral')}
@@ -1993,11 +2294,11 @@ export function DetailsSection({
                               存在 RWhois 下级委派线索
                             </span>
                           ) : null}
-                          {!rdapResult.curatedMatch &&
-                          rdapResult.keywordTags.hosting.length === 0 &&
-                          rdapResult.keywordTags.access.length === 0 &&
-                          rdapResult.keywordTags.static.length === 0 &&
-                          !rdapResult.rwhoisHint ? (
+                          {!effectiveRdapResult.curatedMatch &&
+                          effectiveRdapResult.keywordTags.hosting.length === 0 &&
+                          effectiveRdapResult.keywordTags.access.length === 0 &&
+                          effectiveRdapResult.keywordTags.static.length === 0 &&
+                          !effectiveRdapResult.rwhoisHint ? (
                             <span style={{ color: 'var(--ink-muted)' }}>未命中敏感机构或关键词</span>
                           ) : null}
                         </div>
@@ -2005,11 +2306,13 @@ export function DetailsSection({
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
                         <span style={{ color: 'var(--ink-muted)' }}>
-                          仅展示脱敏结构化字段，不保留联系方式、备注原文或原始 JSON；不缓存、不写入导出卡。
+                          {isServingFromServerRdap
+                            ? '服务端已脱敏提取机构名称、分配类型与关键词标签，绝不保存个人实体、联系方式或 remarks 原文；不写入导出卡。'
+                            : '仅展示脱敏结构化字段，不保留联系方式、备注原文或原始 JSON；不缓存、不写入导出卡。'}
                         </span>
-                        {rdapResult.officialUrl ? (
+                        {effectiveRdapResult.officialUrl ? (
                           <a
-                            href={rdapResult.officialUrl}
+                            href={effectiveRdapResult.officialUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 font-semibold underline underline-offset-3 hover:text-[var(--ink-primary)]"

@@ -7,6 +7,13 @@
  * - 正确放行正常组合（如 Apple Silicon 的 MacIntel + macOS UA、Windows 64 位的 Win32 + Windows UA、Android 的 Linux armv8l）。
  */
 
+export interface WebGpuBasicInfo {
+  supported: boolean;
+  vendor: string | null;
+  architecture: string | null;
+  isFallbackAdapter: boolean | null;
+}
+
 export interface BrowserAuthenticitySignals {
   geolocationPermission: 'denied' | 'prompt' | 'granted' | 'unsupported';
   webdriver: boolean;
@@ -21,6 +28,12 @@ export interface BrowserAuthenticitySignals {
   webglRenderer: string | null;
   canvasHash: string | null;
   webglHash: string | null;
+  /** 同参数连续两次 Canvas 2D 渲染哈希是否一致（null 表示无法采集或被拦截） */
+  canvasConsistent: boolean | null;
+  /** 同参数连续两次 OfflineAudioContext 渲染哈希是否一致（null 表示不支持或超时） */
+  audioConsistent: boolean | null;
+  /** WebGPU 适配器基本非敏感信息（300ms 超时安全降级） */
+  webgpuInfo: WebGpuBasicInfo | null;
 }
 
 type OsCategory = 'windows' | 'macos' | 'ios' | 'android' | 'cros' | 'linux' | 'unknown';
@@ -30,9 +43,25 @@ interface NavigatorUserAgentDataLike {
   getHighEntropyValues?: (hints: string[]) => Promise<{ platform?: string }>;
 }
 
+interface WebGpuAdapterLike {
+  info?: {
+    vendor?: string;
+    architecture?: string;
+    isFallbackAdapter?: boolean;
+  };
+  isFallbackAdapter?: boolean;
+  requestAdapterInfo?: () => Promise<{
+    vendor?: string;
+    architecture?: string;
+  }>;
+}
+
 interface ExtendedNavigator extends Navigator {
   deviceMemory?: number;
   userAgentData?: NavigatorUserAgentDataLike;
+  gpu?: {
+    requestAdapter?: () => Promise<WebGpuAdapterLike | null>;
+  };
 }
 
 const ASYNC_PROBE_TIMEOUT_MS = 300;
@@ -346,7 +375,7 @@ function detectHeadlessHints(userAgent: string): string[] {
   return Array.from(hints);
 }
 
-function collectCanvasHash(): string | null {
+function collectCanvasOnce(): string | null {
   if (typeof document === 'undefined') return null;
   try {
     const canvas = document.createElement('canvas');
@@ -372,6 +401,210 @@ function collectCanvasHash(): string | null {
       return null;
     }
     return fnv1aHash(dataUrl);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 使用完全相同的绘图参数连续渲染两次 Canvas 2D 并比对哈希，
+ * 仅用于本地观测是否存在随机噪声策略，绝不作为风险扣分依据。
+ */
+function collectCanvasConsistency(): {
+  canvasHash: string | null;
+  canvasConsistent: boolean | null;
+} {
+  const first = collectCanvasOnce();
+  if (!first) {
+    return { canvasHash: null, canvasConsistent: null };
+  }
+  const second = collectCanvasOnce();
+  if (!second) {
+    return { canvasHash: first, canvasConsistent: null };
+  }
+  return {
+    canvasHash: first,
+    canvasConsistent: first === second,
+  };
+}
+
+interface OfflineAudioBufferLike {
+  getChannelData?: (channel: number) => ArrayLike<number>;
+}
+
+interface OfflineAudioContextLike {
+  destination: unknown;
+  createOscillator: () => {
+    type?: string;
+    frequency?: {
+      value?: number;
+      setValueAtTime?: (val: number, time: number) => void;
+    };
+    connect: (target: unknown) => void;
+    start: (when?: number) => void;
+  };
+  createDynamicsCompressor?: () => {
+    threshold?: { setValueAtTime?: (val: number, time: number) => void };
+    knee?: { setValueAtTime?: (val: number, time: number) => void };
+    ratio?: { setValueAtTime?: (val: number, time: number) => void };
+    attack?: { setValueAtTime?: (val: number, time: number) => void };
+    release?: { setValueAtTime?: (val: number, time: number) => void };
+    connect: (target: unknown) => void;
+  };
+  startRendering: () => Promise<OfflineAudioBufferLike> | void;
+  oncomplete?: ((ev: { renderedBuffer?: OfflineAudioBufferLike }) => void) | null;
+}
+
+type OfflineAudioCtor = new (
+  channels: number,
+  length: number,
+  sampleRate: number,
+) => OfflineAudioContextLike;
+
+function getOfflineAudioCtor(): OfflineAudioCtor | null {
+  const scope = (typeof window !== 'undefined' ? window : globalThis) as unknown as Record<
+    string,
+    unknown
+  >;
+  const ctor = scope.OfflineAudioContext ?? scope.webkitOfflineAudioContext;
+  return typeof ctor === 'function' ? (ctor as OfflineAudioCtor) : null;
+}
+
+function hashAudioSamples(buffer: OfflineAudioBufferLike | null | undefined): string | null {
+  if (!buffer || typeof buffer.getChannelData !== 'function') return null;
+  const channel = buffer.getChannelData(0);
+  if (!channel || typeof channel.length !== 'number' || channel.length === 0) return null;
+
+  const end = Math.min(channel.length, 256);
+  const start = Math.min(32, Math.max(0, end - 64));
+  const parts: string[] = [];
+  for (let i = start; i < end; i += 1) {
+    const val = Number(channel[i] ?? 0);
+    parts.push(Number.isFinite(val) ? val.toFixed(6) : '0');
+  }
+  return parts.length > 0 ? fnv1aHash(parts.join(',')) : null;
+}
+
+async function renderOfflineAudioOnce(Ctor: OfflineAudioCtor): Promise<string | null> {
+  try {
+    const ctx = new Ctor(1, 2048, 44100);
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    if (osc.frequency?.setValueAtTime) {
+      osc.frequency.setValueAtTime(1000, 0);
+    } else if (osc.frequency) {
+      osc.frequency.value = 1000;
+    }
+
+    if (typeof ctx.createDynamicsCompressor === 'function') {
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold?.setValueAtTime?.(-50, 0);
+      compressor.knee?.setValueAtTime?.(40, 0);
+      compressor.ratio?.setValueAtTime?.(12, 0);
+      compressor.attack?.setValueAtTime?.(0, 0);
+      compressor.release?.setValueAtTime?.(0.25, 0);
+      osc.connect(compressor);
+      compressor.connect(ctx.destination);
+    } else {
+      osc.connect(ctx.destination);
+    }
+
+    osc.start(0);
+
+    const rendered = await new Promise<OfflineAudioBufferLike | null>((resolve) => {
+      ctx.oncomplete = (ev) => {
+        resolve(ev?.renderedBuffer ?? null);
+      };
+      const maybePromise = ctx.startRendering();
+      if (maybePromise && typeof (maybePromise as Promise<OfflineAudioBufferLike>).then === 'function') {
+        (maybePromise as Promise<OfflineAudioBufferLike>)
+          .then((buf) => resolve(buf ?? null))
+          .catch(() => resolve(null));
+      }
+    });
+
+    return hashAudioSamples(rendered);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 同参数连续两次 OfflineAudioContext 离线音频渲染比对（300ms 超时安全降级）。
+ */
+async function collectAudioConsistency(): Promise<boolean | null> {
+  const Ctor = getOfflineAudioCtor();
+  if (!Ctor) return null;
+
+  const runTwice = async (): Promise<boolean | null> => {
+    const first = await renderOfflineAudioOnce(Ctor);
+    if (!first) return null;
+    const second = await renderOfflineAudioOnce(Ctor);
+    if (!second) return null;
+    return first === second;
+  };
+
+  return withTimeout(runTwice(), ASYNC_PROBE_TIMEOUT_MS, null);
+}
+
+/**
+ * 以 300ms 超时安全读取 WebGPU 适配器基本非敏感信息（vendor / architecture / fallback），
+ * 绝不采集细粒度硬件标识或阻断主流程。
+ */
+async function readWebGpuBasicInfo(
+  nav: ExtendedNavigator,
+): Promise<WebGpuBasicInfo | null> {
+  try {
+    const gpu = nav.gpu;
+    if (!gpu || typeof gpu.requestAdapter !== 'function') {
+      return null;
+    }
+    const adapter = await withTimeout(
+      gpu.requestAdapter(),
+      ASYNC_PROBE_TIMEOUT_MS,
+      null,
+    );
+    if (!adapter) {
+      return null;
+    }
+
+    let vendor =
+      typeof adapter.info?.vendor === 'string' && adapter.info.vendor.trim()
+        ? adapter.info.vendor.trim()
+        : null;
+    let architecture =
+      typeof adapter.info?.architecture === 'string' && adapter.info.architecture.trim()
+        ? adapter.info.architecture.trim()
+        : null;
+    const isFallbackAdapter =
+      typeof adapter.info?.isFallbackAdapter === 'boolean'
+        ? adapter.info.isFallbackAdapter
+        : typeof adapter.isFallbackAdapter === 'boolean'
+          ? adapter.isFallbackAdapter
+          : null;
+
+    if (!vendor && !architecture && typeof adapter.requestAdapterInfo === 'function') {
+      const legacyInfo = await withTimeout(
+        adapter.requestAdapterInfo(),
+        Math.min(120, ASYNC_PROBE_TIMEOUT_MS),
+        null,
+      );
+      if (legacyInfo) {
+        if (typeof legacyInfo.vendor === 'string' && legacyInfo.vendor.trim()) {
+          vendor = legacyInfo.vendor.trim();
+        }
+        if (typeof legacyInfo.architecture === 'string' && legacyInfo.architecture.trim()) {
+          architecture = legacyInfo.architecture.trim();
+        }
+      }
+    }
+
+    return {
+      supported: true,
+      vendor,
+      architecture,
+      isFallbackAdapter,
+    };
   } catch {
     return null;
   }
@@ -459,6 +692,9 @@ export async function collectBrowserAuthenticitySignals(): Promise<BrowserAuthen
       webglRenderer: null,
       canvasHash: null,
       webglHash: null,
+      canvasConsistent: null,
+      audioConsistent: null,
+      webgpuInfo: null,
     };
   }
 
@@ -466,10 +702,13 @@ export async function collectBrowserAuthenticitySignals(): Promise<BrowserAuthen
   const userAgent = typeof nav.userAgent === 'string' ? nav.userAgent : '';
   const navPlatform = typeof nav.platform === 'string' ? nav.platform : '';
 
-  const [geolocationPermission, uaDataPlatform] = await Promise.all([
-    queryGeolocationPermission(),
-    readUaDataPlatform(nav),
-  ]);
+  const [geolocationPermission, uaDataPlatform, audioConsistent, webgpuInfo] =
+    await Promise.all([
+      queryGeolocationPermission(),
+      readUaDataPlatform(nav),
+      collectAudioConsistency(),
+      readWebGpuBasicInfo(nav),
+    ]);
 
   const webdriver = nav.webdriver === true;
   const headlessHints = detectHeadlessHints(userAgent);
@@ -497,7 +736,7 @@ export async function collectBrowserAuthenticitySignals(): Promise<BrowserAuthen
       ? nav.deviceMemory
       : null;
 
-  const canvasHash = collectCanvasHash();
+  const { canvasHash, canvasConsistent } = collectCanvasConsistency();
   const { webglRenderer, webglHash } = collectWebglInfo();
 
   return {
@@ -514,5 +753,8 @@ export async function collectBrowserAuthenticitySignals(): Promise<BrowserAuthen
     webglRenderer,
     canvasHash,
     webglHash,
+    canvasConsistent,
+    audioConsistent,
+    webgpuInfo,
   };
 }

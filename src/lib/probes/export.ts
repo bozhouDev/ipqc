@@ -21,7 +21,13 @@ import {
   type PlatformVerdict,
 } from '@/types/ipqc';
 import { resolvePlatformDisplayLabel } from './ai-platforms';
-import { formatDisplayPtr, maskIpAddress, sanitizeIpsInText } from './utils';
+import type { ExtendedIpReport } from './orchestrator';
+import {
+  formatDisplayPtr,
+  maskIpAddress,
+  maskPtrHostname,
+  sanitizeIpsInText,
+} from './utils';
 
 export { maskIpAddress };
 
@@ -85,6 +91,10 @@ export interface StructuredExportSummary {
   asn: string;
   location: string;
   neighborSummary: string;
+  subleaseSummary?: string;
+  asnTrafficSummary?: string;
+  externalConsensusSummary?: string;
+  exposedServicesSummary?: string;
   headline: string;
   pendingDimensions: string[];
   platforms: Record<
@@ -169,13 +179,23 @@ export function sanitizeTextForExport(
   text: string,
   options: {
     primaryIp?: string | null;
+    ptrHostname?: string | null;
     maskPrimaryIp?: boolean;
     maskSecondaryIps?: boolean;
   } = {},
 ): string {
-  return sanitizeIpsInText(text, {
+  if (!text) return text;
+  const maskPrimary = options.maskPrimaryIp ?? true;
+  let scrubbed = text;
+  if (maskPrimary && options.ptrHostname && options.ptrHostname.trim()) {
+    const rawPtr = options.ptrHostname.trim();
+    const maskedPtr = maskPtrHostname(rawPtr, true);
+    const escaped = rawPtr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    scrubbed = scrubbed.replace(new RegExp(escaped, 'gi'), maskedPtr);
+  }
+  return sanitizeIpsInText(scrubbed, {
     primaryIp: options.primaryIp ?? null,
-    maskPrimaryIp: options.maskPrimaryIp ?? true,
+    maskPrimaryIp: maskPrimary,
     maskSecondaryIps: options.maskSecondaryIps ?? true,
   });
 }
@@ -195,7 +215,7 @@ function formatAsn(state: FullScanState): string {
 }
 
 function formatRiskSummary(state: FullScanState): string {
-  const flags = state.ipReport?.flags;
+  const flags = (state.ipReport as ExtendedIpReport | null | undefined)?.flags;
   if (!flags) return '暂无数据';
   const hits: string[] = [];
   if (flags.isTor) hits.push('Tor 出口');
@@ -207,14 +227,61 @@ function formatRiskSummary(state: FullScanState): string {
   if (flags.effectiveDnsblHits && flags.effectiveDnsblHits.length > 0) {
     hits.push(`实时 DNSBL 命中 ${flags.effectiveDnsblHits.length} 家`);
   }
+  if (flags.isWarp) hits.push('Cloudflare WARP 出口');
+  if (flags.isResidentialProxy) hits.push('商业住宅代理信号');
+  if (flags.isSubleased) hits.push('子段外租托管');
   if (flags.isVpn) hits.push(flags.vpnProvider ? `商业 VPN (${flags.vpnProvider})` : 'VPN');
-  if (flags.isProxy) hits.push('代理/中继');
+  if (flags.isProxy && !flags.isWarp && !flags.isResidentialProxy) hits.push('代理/中继');
   if (flags.isRelay) hits.push('Apple 私密转发');
   if (flags.isAbuser && hits.length === 0) hits.push('近期滥用记录');
   if (flags.isDatacenter) {
     hits.push(flags.cloudProvider ? `机房 (${flags.cloudProvider})` : '数据中心/机房');
   }
   return hits.length > 0 ? hits.join(' / ') : '本次查询名单未见命中';
+}
+
+function formatSubleaseLine(report: ExtendedIpReport | null | undefined): string | null {
+  const sub = report?.subleaseInfo;
+  if (!sub) return null;
+  const orgs = [
+    sub.asnOrg ? `ASN: ${sub.asnOrg}` : null,
+    sub.registrantOrg ? `登记: ${sub.registrantOrg}` : null,
+  ]
+    .filter(Boolean)
+    .join(' / ');
+  const detail = sub.evidence || orgs;
+  return detail ? `${sub.label}（${detail}）` : sub.label;
+}
+
+function formatAsnTrafficLine(report: ExtendedIpReport | null | undefined): string | null {
+  const t = report?.asnTraffic;
+  if (!t || (t.humanRatio === null && t.botRatio === null)) return null;
+  const humanStr = t.humanRatio !== null ? `人类 ${(t.humanRatio * 100).toFixed(1)}%` : null;
+  const botStr = t.botRatio !== null ? `机器 ${(t.botRatio * 100).toFixed(1)}%` : null;
+  const stats = [humanStr, botStr].filter(Boolean).join(' · ');
+  return `近 ${t.windowDays} 天 ${stats}（${t.source}）`;
+}
+
+function formatExternalConsensusLine(report: ExtendedIpReport | null | undefined): string | null {
+  const ec = report?.externalConsensus;
+  if (!ec || ec.checkedSources <= 0) return null;
+  const votes: string[] = [];
+  if (ec.proxyVotes > 0) votes.push(`代理 ${ec.proxyVotes}`);
+  if (ec.vpnVotes > 0) votes.push(`VPN ${ec.vpnVotes}`);
+  if (ec.hostingVotes > 0) votes.push(`机房 ${ec.hostingVotes}`);
+  if (ec.abuserVotes > 0) votes.push(`滥用 ${ec.abuserVotes}`);
+  return votes.length > 0
+    ? `${ec.succeededSources}/${ec.checkedSources} 源（${votes.join(' / ')}）`
+    : `${ec.succeededSources}/${ec.checkedSources} 源未见异常标记`;
+}
+
+function formatExposedServicesLine(report: ExtendedIpReport | null | undefined): string | null {
+  const svc = report?.exposedServices;
+  if (!svc || (svc.ports.length === 0 && svc.tags.length === 0)) return null;
+  const portPart =
+    svc.ports.length > 0 ? `近期观测到对外服务端口：${svc.ports.slice(0, 10).join(', ')}` : '';
+  const tagPart = svc.tags.length > 0 ? `标签：${svc.tags.slice(0, 6).join(', ')}` : '';
+  return [portPart, tagPart, '中性快照，不单独判定为机房'].filter(Boolean).join('；');
 }
 
 function getPlatformExportLabel(p: PlatformVerdict): string {
@@ -343,6 +410,7 @@ export function buildAiExportHighlights(
   const sanitize = (input: string) =>
     sanitizeTextForExport(input, {
       primaryIp: rawIp,
+      ptrHostname: state.ipReport?.ptr?.hostname ?? null,
       maskPrimaryIp,
       maskSecondaryIps,
     });
@@ -395,6 +463,7 @@ export function generateMarkdownCard(
   const sanitize = (input: string) =>
     sanitizeTextForExport(input, {
       primaryIp: rawIp,
+      ptrHostname: report?.ptr?.hostname ?? null,
       maskPrimaryIp,
       maskSecondaryIps,
     });
@@ -425,6 +494,12 @@ export function generateMarkdownCard(
     maskSecondaryIps,
   });
 
+  const extReport = report as ExtendedIpReport | null;
+  const subleaseText = formatSubleaseLine(extReport);
+  const asnTrafficText = formatAsnTrafficLine(extReport);
+  const consensusText = formatExternalConsensusLine(extReport);
+  const exposedServicesText = formatExposedServicesLine(extReport);
+
   const lines: string[] = [
     `### IP 质检报告${focusedAi ? ` · ${focusedAi.platformName}` : ''} · \`${displayIp}\`（${modeLabel} · ${reportDate}）`,
     '',
@@ -450,11 +525,15 @@ export function generateMarkdownCard(
       : []),
     `| **网络类型** | ${report?.ipTypeLabel ?? '未知类型'} |`,
     ...(report?.ipTypeEvidence ? [`| **判定依据** | ${sanitize(report.ipTypeEvidence)} |`] : []),
+    ...(subleaseText ? [`| **子段外租核验** | ${sanitize(subleaseText)} |`] : []),
     `| **PTR 反向解析** | ${sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp))} |`,
     `| **登记与定位** | ${report?.nativeCheck.label ?? '无法判定'}${nativeDetail} |`,
-    `| **ASN / 机构** | ${formatAsn(state)} |`,
-    `| **归属地** | ${formatLocation(state)}${geoDiscrepancyNote} |`,
-    `| **风险信号** | ${formatRiskSummary(state)} |`,
+    `| **ASN / 机构** | ${sanitize(formatAsn(state))} |`,
+    ...(asnTrafficText ? [`| **ASN 流量结构** | ${sanitize(asnTrafficText)} |`] : []),
+    `| **归属地** | ${sanitize(formatLocation(state))}${geoDiscrepancyNote} |`,
+    `| **风险信号** | ${sanitize(formatRiskSummary(state))} |`,
+    ...(consensusText ? [`| **多源情报交叉** | ${sanitize(consensusText)} |`] : []),
+    ...(exposedServicesText ? [`| **对外服务端口** | ${sanitize(exposedServicesText)} |`] : []),
     `| **同网段邻居** | ${sanitize(report?.neighbor.summary ?? '暂无数据')} |`,
   ];
 
@@ -582,6 +661,7 @@ export function renderExportCardDataUrl(
   const sanitize = (input: string) =>
     sanitizeTextForExport(input, {
       primaryIp: rawIp,
+      ptrHostname: report?.ptr?.hostname ?? null,
       maskPrimaryIp,
       maskSecondaryIps,
     });
@@ -613,18 +693,22 @@ export function renderExportCardDataUrl(
     ? `IP 纯净度质检 · ${focusedAi.platformName} 环境风控`
     : 'IP 纯净度质检报告';
 
+  const extReport = report as ExtendedIpReport | null;
+  const subleaseText = formatSubleaseLine(extReport);
   const locationText = sanitize(formatLocation(state));
   const asnText = sanitize(formatAsn(state));
   const ptrSummaryLine = `PTR 反向解析：${sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp))}`;
   const evidenceLine = report?.ipTypeEvidence
     ? `判定依据：${sanitize(report.ipTypeEvidence)}`
     : null;
+  const subleaseSummaryLine = subleaseText ? `子段核验：${sanitize(subleaseText)}` : null;
   const factorLines = focusedAi
     ? focusedAi.topRiskFactors.map((f) =>
         f.impact < 0 ? `${f.label} (${f.impact})` : f.label,
       )
     : [
         sanitize(formatRiskSummary(state)),
+        ...(subleaseSummaryLine ? [subleaseSummaryLine] : []),
         ...(evidenceLine ? [evidenceLine] : []),
         ptrSummaryLine,
       ];
@@ -701,6 +785,7 @@ export function generateStructuredSummary(
   const sanitize = (input: string) =>
     sanitizeTextForExport(input, {
       primaryIp: rawIp,
+      ptrHostname: report?.ptr?.hostname ?? null,
       maskPrimaryIp,
       maskSecondaryIps,
     });
@@ -735,6 +820,12 @@ export function generateStructuredSummary(
           gemini: buildStructuredPlatform(state.platforms.gemini),
         };
 
+  const extReport = report as ExtendedIpReport | null;
+  const subleaseText = formatSubleaseLine(extReport);
+  const asnTrafficText = formatAsnTrafficLine(extReport);
+  const consensusText = formatExternalConsensusLine(extReport);
+  const exposedServicesText = formatExposedServicesLine(extReport);
+
   return {
     reportDate: formatReportDate(state.completedAt ?? state.startedAt ?? report?.queriedAt),
     generatedAt: state.completedAt ?? new Date().toISOString(),
@@ -746,9 +837,13 @@ export function generateStructuredSummary(
     ipTypeEvidence: report?.ipTypeEvidence ? sanitize(report.ipTypeEvidence) : null,
     ptr: sanitize(formatDisplayPtr(report?.ptr, maskPrimaryIp)),
     nativeLabel: report?.nativeCheck.label ?? '无法判定',
-    asn: formatAsn(state),
-    location: formatLocation(state),
+    asn: sanitize(formatAsn(state)),
+    location: sanitize(formatLocation(state)),
     neighborSummary: sanitize(report?.neighbor.summary ?? '暂无数据'),
+    ...(subleaseText ? { subleaseSummary: sanitize(subleaseText) } : {}),
+    ...(asnTrafficText ? { asnTrafficSummary: sanitize(asnTrafficText) } : {}),
+    ...(consensusText ? { externalConsensusSummary: sanitize(consensusText) } : {}),
+    ...(exposedServicesText ? { exposedServicesSummary: sanitize(exposedServicesText) } : {}),
     headline: sanitize(state.headline),
     pendingDimensions: getPendingDimensions(state, {
       includeAiPlatforms:

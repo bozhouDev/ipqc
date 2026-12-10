@@ -156,6 +156,9 @@ describe('browser-signals', () => {
         webglRenderer: null,
         canvasHash: null,
         webglHash: null,
+        canvasConsistent: null,
+        audioConsistent: null,
+        webgpuInfo: null,
       });
     });
 
@@ -276,8 +279,146 @@ describe('browser-signals', () => {
       expect(signals.platformConsistency).toBe('mismatch');
       expect(signals.platformMismatchDetail).toContain('MacIntel');
       expect(signals.canvasHash).toBeNull();
+      expect(signals.canvasConsistent).toBeNull();
+      expect(signals.audioConsistent).toBeNull();
+      expect(signals.webgpuInfo).toBeNull();
       expect(signals.webglRenderer).toBe('WebKit WebGL');
       expect(signals.webglHash).toMatch(/^[0-9a-f]{8}$/);
+    });
+
+    it('detects Canvas 2D and OfflineAudioContext twice-same-params consistency and reads WebGPU basic info safely', async () => {
+      const mock2dCtx = {
+        textBaseline: '',
+        fillStyle: '',
+        font: '',
+        fillRect: vi.fn(),
+        fillText: vi.fn(),
+        beginPath: vi.fn(),
+        arc: vi.fn(),
+        fill: vi.fn(),
+      };
+      let canvasDrawCount = 0;
+      class MockOfflineAudioContext {
+        destination = {};
+        createOscillator() {
+          return {
+            type: 'sine',
+            frequency: { value: 440, setValueAtTime: vi.fn() },
+            connect: vi.fn(),
+            start: vi.fn(),
+          };
+        }
+        createDynamicsCompressor() {
+          return {
+            threshold: { setValueAtTime: vi.fn() },
+            knee: { setValueAtTime: vi.fn() },
+            ratio: { setValueAtTime: vi.fn() },
+            attack: { setValueAtTime: vi.fn() },
+            release: { setValueAtTime: vi.fn() },
+            connect: vi.fn(),
+          };
+        }
+        async startRendering() {
+          const samples = new Float32Array(128).fill(0.25);
+          return { getChannelData: () => samples };
+        }
+      }
+
+      vi.stubGlobal('window', {
+        OfflineAudioContext: MockOfflineAudioContext,
+      });
+      vi.stubGlobal('navigator', {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'MacIntel',
+        webdriver: false,
+        cookieEnabled: true,
+        gpu: {
+          requestAdapter: vi.fn(async () => ({
+            info: {
+              vendor: 'apple',
+              architecture: 'metal-3',
+              isFallbackAdapter: false,
+            },
+          })),
+        },
+      });
+      vi.stubGlobal('document', {
+        createElement: vi.fn(() => ({
+          width: 0,
+          height: 0,
+          getContext: vi.fn((type: string) => (type === '2d' ? mock2dCtx : null)),
+          toDataURL: vi.fn(() => {
+            canvasDrawCount += 1;
+            // 两次调用返回不同像素串，模拟随机噪声防指纹扩展
+            return `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ_${canvasDrawCount}`;
+          }),
+        })),
+      });
+
+      const signals = await collectBrowserAuthenticitySignals();
+      expect(signals.canvasConsistent).toBe(false);
+      expect(signals.audioConsistent).toBe(true);
+      expect(signals.webgpuInfo).toEqual({
+        supported: true,
+        vendor: 'apple',
+        architecture: 'metal-3',
+        isFallbackAdapter: false,
+      });
+    });
+
+    it('degrades audio and WebGPU probes to null on 300ms timeout or randomization mismatch', async () => {
+      let audioCall = 0;
+      class NoisyOfflineAudioContext {
+        destination = {};
+        createOscillator() {
+          return {
+            type: 'sine',
+            frequency: { value: 440, setValueAtTime: vi.fn() },
+            connect: vi.fn(),
+            start: vi.fn(),
+          };
+        }
+        async startRendering() {
+          audioCall += 1;
+          const samples = new Float32Array(128).fill(audioCall === 1 ? 0.11 : 0.99);
+          return { getChannelData: () => samples };
+        }
+      }
+
+      vi.stubGlobal('window', {
+        OfflineAudioContext: NoisyOfflineAudioContext,
+      });
+      vi.stubGlobal('navigator', {
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'Win32',
+        gpu: {
+          requestAdapter: vi.fn(() => new Promise(() => {})), // hangs -> 300ms timeout
+        },
+      });
+      vi.stubGlobal('document', {
+        createElement: vi.fn(() => ({
+          getContext: vi.fn(() => ({
+            textBaseline: '',
+            fillStyle: '',
+            font: '',
+            fillRect: vi.fn(),
+            fillText: vi.fn(),
+            beginPath: vi.fn(),
+            arc: vi.fn(),
+            fill: vi.fn(),
+          })),
+          toDataURL: vi.fn(
+            () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk',
+          ),
+        })),
+      });
+
+      const signals = await collectBrowserAuthenticitySignals();
+      expect(signals.canvasConsistent).toBe(true);
+      expect(signals.audioConsistent).toBe(false);
+      expect(signals.webgpuInfo).toBeNull();
     });
   });
 });

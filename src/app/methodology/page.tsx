@@ -19,6 +19,15 @@ import {
   SCORING_TIERS,
   type ScoringRuleGroup,
 } from '@/lib/scoring/rules-metadata';
+import type { DnsblCategory } from '@/types/ipqc';
+
+const METHODOLOGY_DNSBL_CATEGORY_LABELS: Record<DnsblCategory | 'policy_info', string> = {
+  mail_policy: '邮件策略',
+  attack: '攻击扫描',
+  proxy_abuse: '代理滥用',
+  tor_exit: 'Tor 出口',
+  policy_info: '策略说明',
+};
 
 const AI_COLOR_TOKEN_STYLE: Record<
   AiRiskColorToken,
@@ -660,7 +669,7 @@ export default function MethodologyPage() {
               </li>
               <li>
                 <strong style={{ color: 'var(--ink-primary)' }}>缓存分层防连坐</strong>：
-                网段级静态属性（ASN、归属地、机房段）按 IPv4 /24（IPv6 /48）缓存 7–30 天；单 IP 风险（Tor、黑名单、实时 DNSBL）按单 IP（IPv6 /64）缓存 24–72 小时，不因同段单个异常地址误伤整段正常用户。
+                网段级静态属性（ASN、归属地、机房段）按 IPv4 /24（IPv6 /48）缓存 7–30 天；单 IP 风险（Tor、黑名单、实时 DNSBL）按单 IP（IPv6 精确 /128）缓存 24–72 小时，不因同段单个异常地址误伤整段正常用户。
               </li>
             </ul>
           </section>
@@ -682,13 +691,7 @@ export default function MethodologyPage() {
               <div className="grid grid-cols-1 gap-2 pb-4 sm:grid-cols-3">
                 {DNSBL_ZONES_META.map((zone) => {
                   const categoryLabel =
-                    zone.defaultCategory === 'mail_policy'
-                      ? '邮件策略'
-                      : zone.defaultCategory === 'attack'
-                        ? '攻击扫描'
-                        : zone.defaultCategory === 'proxy_abuse'
-                          ? '代理滥用'
-                          : 'Tor 出口';
+                    METHODOLOGY_DNSBL_CATEGORY_LABELS[zone.defaultCategory] ?? '其他';
                   const zoneRules = DNSBL_RULES_TABLE.filter((r) => r.zoneId === zone.id);
                   return (
                     <div

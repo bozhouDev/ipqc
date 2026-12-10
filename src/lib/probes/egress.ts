@@ -339,6 +339,136 @@ export function getObservedIpv6Detail(
   };
 }
 
+export interface SecondaryStackCandidate {
+  ip: string;
+  version: 4 | 6;
+  scope: 'international' | 'domestic_only';
+  source: string;
+}
+
+/**
+ * 从双栈出口探测结果中提取与主报告协议族相反的公网副栈地址（用于自检模式双栈同屏对比）。
+ * 优先选择国际纯协议栈出口；仅当无国际 IPv6 且测得国内双栈 IPv6 时保留为 domestic_only 参考。
+ */
+export function resolveSecondaryStackFromEgress(
+  primaryIp: string | null | undefined,
+  egress: EgressReport | null | undefined,
+): SecondaryStackCandidate | null {
+  if (!primaryIp || !egress || !isPublicIp(primaryIp)) return null;
+
+  const primaryIsV6 = isValidIpv6(primaryIp);
+  const endpoints = egress.endpoints ?? [];
+
+  if (!primaryIsV6) {
+    // 主报告为 IPv4：优先查找国际纯 IPv6 出口，再回退国内双栈站点测得的 IPv6
+    const intlV6Ep =
+      endpoints.find(
+        (e) =>
+          e.id === 'ipv6' &&
+          e.reachable &&
+          e.echoesIp !== false &&
+          e.ip &&
+          isValidIpv6(e.ip) &&
+          isPublicIp(e.ip),
+      ) ??
+      endpoints.find(
+        (e) =>
+          e.category !== 'china' &&
+          e.reachable &&
+          e.echoesIp !== false &&
+          e.ip &&
+          isValidIpv6(e.ip) &&
+          isPublicIp(e.ip),
+      );
+    if (intlV6Ep?.ip && intlV6Ep.ip !== primaryIp) {
+      return {
+        ip: intlV6Ep.ip,
+        version: 6,
+        scope: 'international',
+        source: intlV6Ep.source,
+      };
+    }
+
+    const domesticV6Ep = endpoints.find(
+      (e) =>
+        e.id === 'china_cf' &&
+        e.reachable &&
+        e.echoesIp !== false &&
+        e.ip &&
+        isValidIpv6(e.ip) &&
+        isPublicIp(e.ip),
+    );
+    if (domesticV6Ep?.ip && domesticV6Ep.ip !== primaryIp) {
+      return {
+        ip: domesticV6Ep.ip,
+        version: 6,
+        scope: 'domestic_only',
+        source: domesticV6Ep.source,
+      };
+    }
+
+    if (
+      egress.ipv6 &&
+      isValidIpv6(egress.ipv6) &&
+      isPublicIp(egress.ipv6) &&
+      egress.ipv6 !== primaryIp
+    ) {
+      return {
+        ip: egress.ipv6,
+        version: 6,
+        scope: 'international',
+        source: '双栈域名探测',
+      };
+    }
+    return null;
+  }
+
+  // 主报告为 IPv6：查找国际公网 IPv4 出口
+  const intlV4Ep =
+    endpoints.find(
+      (e) =>
+        e.id === 'ipv4' &&
+        e.reachable &&
+        e.echoesIp !== false &&
+        e.ip &&
+        isValidIpv4(e.ip) &&
+        isPublicIp(e.ip),
+    ) ??
+    endpoints.find(
+      (e) =>
+        e.category !== 'china' &&
+        e.reachable &&
+        e.echoesIp !== false &&
+        e.ip &&
+        isValidIpv4(e.ip) &&
+        isPublicIp(e.ip),
+    );
+  if (intlV4Ep?.ip && intlV4Ep.ip !== primaryIp) {
+    return {
+      ip: intlV4Ep.ip,
+      version: 4,
+      scope: 'international',
+      source: intlV4Ep.source,
+    };
+  }
+
+  if (
+    egress.ipv4 &&
+    isValidIpv4(egress.ipv4) &&
+    isPublicIp(egress.ipv4) &&
+    egress.ipv4 !== primaryIp
+  ) {
+    return {
+      ip: egress.ipv4,
+      version: 4,
+      scope: 'international',
+      source: '双栈域名探测',
+    };
+  }
+
+  return null;
+}
+
 async function fetchIpv4Domain(
   timeoutMs: number,
   fetchImpl: typeof fetch,
