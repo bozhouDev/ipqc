@@ -219,6 +219,9 @@ describe('engine adapters, /64 isolation, circuit breaker, budgets & HTTP endpoi
     // unbound 绝不能有宿主机端口映射 ports:
     expect(compose).toContain('5335');
     expect(compose).toContain('dokploy-network');
+    expect(compose).toContain('PROXYCHECK_API_DAILY_LIMIT');
+    expect(compose).toContain('PROXYCHECK_SHADOW_MODE');
+    expect(compose).toContain('TRUSTED_PROXIES');
     expect(compose).not.toMatch(/^\s*ports\s*:/m);
 
     for (const domain of [

@@ -6,6 +6,39 @@
  * 4. 受总超时与响应体大小上限保护的 HTTP 读取器（覆盖整个 fetch + body 读取过程）
  */
 
+export const UTC_MINUS_7_OFFSET_MS = -7 * 60 * 60 * 1000;
+
+/**
+ * 按固定偏移 UTC-07:00（proxycheck.io 美国山区时间 12:00 AM 重置）计算当日日期键（YYYY-MM-DD）。
+ */
+export function getQuotaDayUtcMinus7(nowMs = Date.now()): string {
+  return new Date(nowMs + UTC_MINUS_7_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * 按固定偏移 UTC-07:00 计算当前小时键（YYYY-MM-DDTHH），用于 shadow 模式按小时峰值统计。
+ */
+export function getQuotaHourUtcMinus7(nowMs = Date.now()): string {
+  return new Date(nowMs + UTC_MINUS_7_OFFSET_MS).toISOString().slice(0, 13);
+}
+
+export function summarizeHourlyDemand(hourlyDemand: Record<string, number>): {
+  peakHourlyDemand: number;
+  peakHour: string | null;
+} {
+  let peakHourlyDemand = 0;
+  let peakHour: string | null = null;
+  for (const [hour, rawCount] of Object.entries(hourlyDemand)) {
+    const count = Number(rawCount);
+    if (!Number.isFinite(count) || count <= 0) continue;
+    if (count > peakHourlyDemand || (count === peakHourlyDemand && peakHour !== null && hour < peakHour)) {
+      peakHourlyDemand = count;
+      peakHour = hour;
+    }
+  }
+  return { peakHourlyDemand, peakHour };
+}
+
 export interface BudgetSnapshot {
   day: string;
   used: number;
@@ -14,23 +47,30 @@ export interface BudgetSnapshot {
 }
 
 export class DailyBudgetTracker {
-  private day: string;
+  private readonly days = new Map<string, string>();
   private readonly counts = new Map<string, number>();
 
-  constructor(private readonly limits: Record<string, number>) {
-    this.day = new Date().toISOString().slice(0, 10);
+  constructor(
+    private readonly limits: Record<string, number>,
+    private readonly dayResolvers: Record<string, (nowMs: number) => string> = {},
+  ) {}
+
+  private resolveDay(source: string, nowMs: number): string {
+    const resolver = this.dayResolvers[source];
+    return resolver ? resolver(nowMs) : new Date(nowMs).toISOString().slice(0, 10);
   }
 
-  private rollDayIfNeeded(nowMs = Date.now()): void {
-    const today = new Date(nowMs).toISOString().slice(0, 10);
-    if (today !== this.day) {
-      this.day = today;
-      this.counts.clear();
+  private rollDayIfNeeded(source: string, nowMs = Date.now()): string {
+    const today = this.resolveDay(source, nowMs);
+    if (this.days.get(source) !== today) {
+      this.days.set(source, today);
+      this.counts.set(source, 0);
     }
+    return today;
   }
 
   public tryConsume(source: string, nowMs = Date.now()): boolean {
-    this.rollDayIfNeeded(nowMs);
+    this.rollDayIfNeeded(source, nowMs);
     const limit = this.limits[source] ?? 1000;
     const used = this.counts.get(source) ?? 0;
     if (used >= limit) return false;
@@ -39,19 +79,24 @@ export class DailyBudgetTracker {
   }
 
   public hasBudget(source: string, nowMs = Date.now()): boolean {
-    this.rollDayIfNeeded(nowMs);
+    this.rollDayIfNeeded(source, nowMs);
     const limit = this.limits[source] ?? 1000;
     const used = this.counts.get(source) ?? 0;
     return used < limit;
   }
 
+  public syncExternalUsage(source: string, day: string, used: number): void {
+    this.days.set(source, day);
+    this.counts.set(source, Math.max(0, Math.floor(used)));
+  }
+
   public getSnapshot(nowMs = Date.now()): Record<string, BudgetSnapshot> {
-    this.rollDayIfNeeded(nowMs);
     const out: Record<string, BudgetSnapshot> = {};
     for (const [source, limit] of Object.entries(this.limits)) {
+      const day = this.rollDayIfNeeded(source, nowMs);
       const used = this.counts.get(source) ?? 0;
       out[source] = {
-        day: this.day,
+        day,
         used,
         limit,
         remaining: Math.max(0, limit - used),
@@ -62,7 +107,7 @@ export class DailyBudgetTracker {
 
   public resetForTest(): void {
     this.counts.clear();
-    this.day = new Date().toISOString().slice(0, 10);
+    this.days.clear();
   }
 }
 
@@ -132,6 +177,10 @@ export class CircuitBreaker {
 
 export class InFlightCoalescer {
   private readonly pending = new Map<string, Promise<unknown>>();
+
+  public get<T>(key: string): Promise<T> | undefined {
+    return this.pending.get(key) as Promise<T> | undefined;
+  }
 
   public run<T>(key: string, task: () => Promise<T>): Promise<T> {
     const existing = this.pending.get(key) as Promise<T> | undefined;
