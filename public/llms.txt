@@ -21,3 +21,8 @@
 - 本站所有 AI 平台检测状态严格限定于当前网络出口与浏览器环境层面，不代表账号历史、注册邮箱、手机号、支付卡发卡行或使用行为，不构成任何平台不封号保证。
 - 本站仅提供客观网络诊断与排查建议，不提供任何代理工具配置或地区限制绕过教程。
 
+## English Pages (Global / GEO)
+
+- [IP Purity Check (English)](https://ipqc.cc/en): Free instant 0–100 IP purity score and fraud risk audit with a transparent public rulebook, residential vs. datacenter ASN verification, native vs. broadcast RIR registration check, 9 real-time DNSBL blacklists, /24 neighbor abuse density, WebRTC/DNS/IPv6 leak tests, and CLI egress inspection (`curl -s https://ipqc.cc/en`).
+- [Claude IP Check (English)](https://ipqc.cc/en/claude): Network-layer and browser-environment Instrument Workbench for Claude and Claude Code — live probes across claude.ai, api.anthropic.com (HTTP 401/403 status diagnostics), platform.claude.com, and console.anthropic.com; 4-card same-score deep evidence (Cloudflare Radar human traffic %, RDAP Dual-ISP vs. subleased hosting, /24 neighbor abuse, Canvas/Audio determinism); 21-item checkup coverage checklist (14 automated + 3 CLI/mobile path syncs + 4 manual checks); 3-path read-only Browser, Claude Code CLI (`ipqc-cli --link`), and Mobile QR sync (`/en/claude?m=`); 100% local error matcher; and passive exit watch.
+- Scope note: All platform checks reflect observable network-exit and browser-environment signals only; they do not evaluate account history, verification status, payment methods, or usage behavior, and provide no guarantee against account restrictions. No proxy configuration or restriction-bypass instructions are provided.

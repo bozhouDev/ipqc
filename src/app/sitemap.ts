@@ -9,12 +9,52 @@ export default function sitemap(): MetadataRoute.Sitemap {
       lastModified: LAST_MODIFIED,
       changeFrequency: 'weekly',
       priority: 1.0,
+      alternates: {
+        languages: {
+          'zh-CN': 'https://ipqc.cc',
+          en: 'https://ipqc.cc/en',
+          'x-default': 'https://ipqc.cc',
+        },
+      },
     },
     {
       url: 'https://ipqc.cc/claude',
       lastModified: LAST_MODIFIED,
       changeFrequency: 'weekly',
       priority: 0.9,
+      alternates: {
+        languages: {
+          'zh-CN': 'https://ipqc.cc/claude',
+          en: 'https://ipqc.cc/en/claude',
+          'x-default': 'https://ipqc.cc/claude',
+        },
+      },
+    },
+    {
+      url: 'https://ipqc.cc/en',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.9,
+      alternates: {
+        languages: {
+          'zh-CN': 'https://ipqc.cc',
+          en: 'https://ipqc.cc/en',
+          'x-default': 'https://ipqc.cc',
+        },
+      },
+    },
+    {
+      url: 'https://ipqc.cc/en/claude',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.9,
+      alternates: {
+        languages: {
+          'zh-CN': 'https://ipqc.cc/claude',
+          en: 'https://ipqc.cc/en/claude',
+          'x-default': 'https://ipqc.cc/claude',
+        },
+      },
     },
     {
       url: 'https://ipqc.cc/chatgpt',

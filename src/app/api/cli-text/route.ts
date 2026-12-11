@@ -6,6 +6,10 @@ import { parseIp, resolveCliEgressRelation } from '@/lib/datasets/ip-utils';
 import type { CliEgressRelation } from '@/types/ipqc';
 import { checkHeavyHttpAccess } from '@/lib/server/heavy-guard';
 import {
+  formatCliMarkdownCardEn,
+  formatCliReportEn,
+} from '@/lib/en/cli-report-en';
+import {
   formatCliMarkdownCard,
   formatCliReport,
   queryIpReport,
@@ -25,10 +29,19 @@ export async function GET(request: Request) {
   const ipParam = url.searchParams.get('ip')?.trim();
   const token = url.searchParams.get('t')?.trim().toLowerCase();
   const format = url.searchParams.get('format')?.trim().toLowerCase();
+  const lang = url.searchParams.get('lang')?.trim().toLowerCase() === 'en' ? 'en' : 'zh';
 
   const guard = checkHeavyHttpAccess(request.headers);
   if (!guard.allowed) {
-    return textNoStore(`${guard.error}\n`, {
+    const errMsg =
+      lang === 'en'
+        ? guard.scope === 'caller'
+          ? 'Too many requests. Please try again later.'
+          : guard.scope === 'refresh'
+            ? 'Refresh rate limit exceeded. Please try again later.'
+            : 'Server heavy-query load is currently high. Please try again later.'
+        : guard.error;
+    return textNoStore(`${errMsg}\n`, {
       status: 429,
       headers: { 'Retry-After': String(guard.retryAfterSec) },
     });
@@ -38,7 +51,12 @@ export async function GET(request: Request) {
   const targetParsed = ipParam ? parseIp(ipParam) : extracted.parsed;
 
   if (!targetParsed) {
-    return textNoStore('无效的 IP 地址参数，请传入合法的公网 IPv4 或 IPv6 地址\n', { status: 400 });
+    return textNoStore(
+      lang === 'en'
+        ? 'Invalid IP address parameter. Provide a valid public IPv4 or IPv6 address.\n'
+        : '无效的 IP 地址参数，请传入合法的公网 IPv4 或 IPv6 地址\n',
+      { status: 400 },
+    );
   }
 
   const callClass = ipParam ? 'ip_lookup' : 'self_check';
@@ -50,7 +68,12 @@ export async function GET(request: Request) {
   });
 
   if (!report) {
-    return textNoStore('无法生成 IP 质检报告，请稍后重试。\n', { status: 500 });
+    return textNoStore(
+      lang === 'en'
+        ? 'Unable to generate IP purity report. Please try again later.\n'
+        : '无法生成 IP 质检报告，请稍后重试。\n',
+      { status: 500 },
+    );
   }
 
   const siteOrigin = resolveSiteOrigin(request);
@@ -148,8 +171,20 @@ export async function GET(request: Request) {
 
   void sendUmamiServerEvent({
     name: 'cli_text_hit',
-    url: ipParam ? '/?mode=lookup' : token ? '/cli' : '/',
+    url:
+      lang === 'en'
+        ? ipParam
+          ? '/en?mode=lookup'
+          : token
+            ? '/en/claude'
+            : '/en'
+        : ipParam
+          ? '/?mode=lookup'
+          : token
+            ? '/cli'
+            : '/',
     data: {
+      lang,
       format: isMarkdown ? 'md' : 'text',
       is_lookup: Boolean(ipParam),
       has_token: Boolean(token),
@@ -160,17 +195,28 @@ export async function GET(request: Request) {
   });
 
   if (isMarkdown) {
-    return textNoStore(formatCliMarkdownCard(report, siteOrigin), {
-      headers: { Vary: 'User-Agent' },
-    });
+    return textNoStore(
+      lang === 'en'
+        ? formatCliMarkdownCardEn(report, siteOrigin)
+        : formatCliMarkdownCard(report, siteOrigin),
+      {
+        headers: { Vary: 'User-Agent' },
+      },
+    );
   }
 
   return textNoStore(
-    formatCliReport(report, {
-      siteOrigin,
-      isExplicitLookup: Boolean(ipParam),
-      cliSessionLinked,
-    }),
-    { headers: { Vary: 'User-Agent' } }
+    lang === 'en'
+      ? formatCliReportEn(report, {
+          siteOrigin,
+          isExplicitLookup: Boolean(ipParam),
+          cliSessionLinked,
+        })
+      : formatCliReport(report, {
+          siteOrigin,
+          isExplicitLookup: Boolean(ipParam),
+          cliSessionLinked,
+        }),
+    { headers: { Vary: 'User-Agent' } },
   );
 }

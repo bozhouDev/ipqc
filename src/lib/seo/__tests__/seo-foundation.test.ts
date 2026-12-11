@@ -64,11 +64,13 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(15);
+    expect(entries).toHaveLength(17);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/claude', priority: 0.9, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/en', priority: 0.9, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/en/claude', priority: 0.9, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/chatgpt', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/gemini', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/cli', priority: 0.8, changeFrequency: 'weekly' },
@@ -129,10 +131,12 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
 
     const rootRule = beforeFiles.find((r) => r.source === '/');
     const cliRule = beforeFiles.find((r) => r.source === '/cli');
+    const enRule = beforeFiles.find((r) => r.source === '/en');
     expect(rootRule?.destination).toBe('/api/cli-text');
     expect(cliRule?.destination).toBe('/api/cli-text');
+    expect(enRule?.destination).toBe('/api/cli-text?lang=en');
 
-    for (const rule of [rootRule, cliRule]) {
+    for (const rule of [rootRule, cliRule, enRule]) {
       expect(rule?.has?.length).toBeGreaterThan(0);
       expect(rule?.missing?.length).toBeGreaterThan(0);
 
@@ -221,6 +225,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     const matcherRe = new RegExp(`^/${matcherPattern}$`);
     expect(matcherRe.test('/')).toBe(true);
     expect(matcherRe.test('/claude')).toBe(true);
+    expect(matcherRe.test('/en')).toBe(true);
+    expect(matcherRe.test('/en/claude')).toBe(true);
     expect(matcherRe.test('/corrections')).toBe(true);
     expect(matcherRe.test('/guides/fake-residential-backbone-ip')).toBe(true);
     expect(matcherRe.test('/api/ip')).toBe(false);
@@ -228,7 +234,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(matcherRe.test('/robots.txt')).toBe(false);
     expect(matcherRe.test('/sitemap.xml')).toBe(false);
 
-    const routes = ['/', '/claude', '/chatgpt', '/gemini', '/cli', '/corrections'];
+    const routes = ['/', '/claude', '/en', '/en/claude', '/chatgpt', '/gemini', '/cli', '/corrections'];
     for (const route of routes) {
       const withIp = middleware(
         new NextRequest(`https://ipqc.cc${route}?ip=1.1.1.1`, {
@@ -247,7 +253,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       expect(withoutIp.headers.get('vary')).toBe('User-Agent');
     }
 
-    // CLI client on / & /cli with ?ip= still preserves X-Robots-Tag: noindex, follow and private no-store
+    // CLI client on / & /cli & /en with ?ip= still preserves X-Robots-Tag: noindex, follow and private no-store
     const curlLookup = middleware(
       new NextRequest('https://ipqc.cc/?ip=1.1.1.1', {
         headers: { 'user-agent': 'curl/8.7.1' },
@@ -256,6 +262,23 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(curlLookup.headers.get('x-robots-tag')).toBe('noindex, follow');
     expect(curlLookup.headers.get('cache-control')).toContain('no-store');
     expect(curlLookup.headers.get('vary')).toBe('User-Agent');
+
+    const curlEnLookup = middleware(
+      new NextRequest('https://ipqc.cc/en', {
+        headers: { 'user-agent': 'curl/8.7.1' },
+      }),
+    );
+    expect(curlEnLookup.headers.get('cache-control')).toContain('no-store');
+    expect(curlEnLookup.headers.get('vary')).toBe('User-Agent');
+
+    const enClaudeInvalid = middleware(
+      new NextRequest('https://ipqc.cc/en/claude?ip=vless%3A%2F%2Fsecret%401.1.1.1%3A443', {
+        headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+      }),
+    );
+    expect(enClaudeInvalid.status).toBe(302);
+    expect(enClaudeInvalid.headers.get('location')).toBe('https://ipqc.cc/en/claude?rejected=1');
+    expect(enClaudeInvalid.headers.get('x-robots-tag')).toBe('noindex, follow');
 
     // Go-http-client / python-requests on / should NOT get CLI private cache-control
     const goClient = middleware(
@@ -363,6 +386,9 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     const llms = fs.readFileSync(llmsPath, 'utf8');
     expect(llms).toContain('https://ipqc.cc/');
     expect(llms).toContain('https://ipqc.cc/claude');
+    expect(llms).toContain('https://ipqc.cc/en');
+    expect(llms).toContain('https://ipqc.cc/en/claude');
+    expect(llms).toContain('## English Pages (Global / GEO)');
     expect(llms).toContain('https://ipqc.cc/chatgpt');
     expect(llms).toContain('https://ipqc.cc/gemini');
     expect(llms).toContain('https://ipqc.cc/cli');

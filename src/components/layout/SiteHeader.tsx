@@ -349,6 +349,18 @@ export function SiteHeader() {
             ) : null}
           </button>
 
+          <Link
+            href={pathname.startsWith('/claude') ? '/en/claude' : '/en'}
+            hrefLang="en"
+            lang="en"
+            aria-label="English version"
+            title="English version"
+            className="font-mono-qc inline-flex h-7 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tracking-tight transition-colors duration-150 hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:h-8 sm:px-2 sm:text-[11.5px]"
+            style={{ color: 'var(--ink-secondary)' }}
+          >
+            EN
+          </Link>
+
           <button
             type="button"
             onClick={(e) => toggleTheme(e)}

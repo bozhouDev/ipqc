@@ -61,6 +61,11 @@ const nextConfig: NextConfig = {
           ...CLI_REWRITE_CONDITIONS,
           destination: '/api/cli-text',
         },
+        {
+          source: '/en',
+          ...CLI_REWRITE_CONDITIONS,
+          destination: '/api/cli-text?lang=en',
+        },
       ],
     };
   },

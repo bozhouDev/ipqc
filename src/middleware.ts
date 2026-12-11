@@ -79,9 +79,9 @@ function buildSanitizeRedirect(redirectUrl: URL): NextResponse {
 export function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
 
-  // 1. curl / wget / HTTPie / xh 访问 `/` 或 `/cli` 的路由重写由 next.config.ts beforeFiles
+  // 1. curl / wget / HTTPie / xh 访问 `/`、`/cli` 或 `/en` 的路由重写由 next.config.ts beforeFiles
   //    以纯相对路径 /api/cli-text 完成；此处放行并补充防缓存与 UA 协商头，由 /api/cli-text 统一处理报错
-  if ((pathname === '/' || pathname === '/cli') && isCliClient(request)) {
+  if ((pathname === '/' || pathname === '/cli' || pathname === '/en') && isCliClient(request)) {
     const cliRes = NextResponse.next();
     cliRes.headers.set('Vary', 'User-Agent');
     cliRes.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -102,7 +102,10 @@ export function middleware(request: NextRequest) {
     const allIps = searchParams.getAll('ip');
     const parsed = allIps.length === 1 ? parseUrlIpQueryParam(allIps[0]) : null;
     const isAiDedicatedPath =
-      pathname === '/claude' || pathname === '/chatgpt' || pathname === '/gemini';
+      pathname === '/claude' ||
+      pathname === '/en/claude' ||
+      pathname === '/chatgpt' ||
+      pathname === '/gemini';
 
     if (!parsed) {
       const redirectUrl = request.nextUrl.clone();
@@ -128,12 +131,19 @@ export function middleware(request: NextRequest) {
     res.headers.set('X-Robots-Tag', 'noindex, follow');
   }
 
-  // 4. `/cli` 页面禁 CDN 缓存防止联动串号；带 ?m= 或 ?t= 令牌时补加 noindex
+  // 4. `/cli` 页面禁 CDN 缓存防止联动串号；带 ?m= 手机同步令牌时补加 noindex
   if (pathname === '/cli') {
     res.headers.set('Cache-Control', 'no-store');
     if (searchParams.has('m') || searchParams.has('t')) {
       res.headers.set('X-Robots-Tag', 'noindex, follow');
     }
+    return res;
+  }
+
+  // 5. `/en/claude` 携带 ?m= 或 ?t= 联动同步令牌时禁缓存并输出 noindex；常规 GET /en/claude 保持可索引
+  if (pathname === '/en/claude' && (searchParams.has('m') || searchParams.has('t'))) {
+    res.headers.set('Cache-Control', 'no-store');
+    res.headers.set('X-Robots-Tag', 'noindex, follow');
     return res;
   }
 
