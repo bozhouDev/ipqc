@@ -831,7 +831,7 @@ export function renderExportCardDataUrl(
       ? `<text x="24" y="272" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="${inkMuted}">${escapeXml(ptrSummaryLine)}</text>`
       : '',
     `<text x="24" y="${height - 40}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">${escapeXml(disclaimerText)}</text>`,
-    `<text x="24" y="${height - 16}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">ipqc.cc · 评分算法公开 · 无代理广告</text>`,
+    `<text x="24" y="${height - 16}" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="${inkMuted}">ipqc.cc · 评分算法公开 · 免验证</text>`,
     `<text x="656" y="${height - 16}" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" fill="${inkMuted}">IP Geolocation by DB-IP</text>`,
     `</svg>`,
   ]

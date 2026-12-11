@@ -330,7 +330,7 @@ export function renderVisitorCardSvg(
     `<line x1="5.8" y1="5.8" x2="15.3" y2="15.3" stroke="#EF4444" stroke-width="2.2" stroke-linecap="round"/>` +
     `<text x="26" y="14.5" font-size="13" font-weight="700" fill="var(--ink)" class="mono">ipqc.cc</text>` +
     `<rect x="86" y="2" width="96" height="17" rx="8.5" fill="var(--chip-bg)"/>` +
-    `<text x="134" y="13.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--chip-ink)">算法公开 · 无广告</text>` +
+    `<text x="134" y="13.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--chip-ink)">算法公开 · 免验证</text>` +
     `</g>` +
     // Core IP + region + type/native line
     `<g clip-path="url(#s-main)">` +
@@ -394,7 +394,7 @@ export function renderPrivateIpCardSvg(options: CardOptions): string {
     `<line x1="5.8" y1="5.8" x2="15.3" y2="15.3" stroke="#EF4444" stroke-width="2.2" stroke-linecap="round"/>` +
     `<text x="26" y="14.5" font-size="13" font-weight="700" fill="var(--ink)" class="mono">ipqc.cc</text>` +
     `<rect x="86" y="2" width="96" height="17" rx="8.5" fill="var(--chip-bg)"/>` +
-    `<text x="134" y="13.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--chip-ink)">算法公开 · 无广告</text>` +
+    `<text x="134" y="13.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--chip-ink)">算法公开 · 免验证</text>` +
     `</g>` +
     `<text x="16" y="60" font-size="16" font-weight="700" fill="var(--ink)">本地/内网地址</text>` +
     `<text x="16" y="80" font-size="11.5" font-weight="500" fill="var(--sub)">当前请求来自局域网或回环地址，暂不评估公网信誉</text>` +
@@ -426,7 +426,7 @@ function buildStaticFallbackSvg(size: CardSize, theme: CardTheme): string {
       `<style>${style}</style>` +
       `<rect x=".75" y=".75" width="318.5" height="70.5" rx="${rx}" fill="var(--b)" stroke="var(--bd)" stroke-width="1.5"/>` +
       `<text x="14" y="29" font-size="12.5" font-weight="700" fill="var(--i)">ipqc.cc · 中文 IP 纯净度质检</text>` +
-      `<text x="14" y="46" font-size="10.5" fill="var(--s)">算法公开 · 无广告</text>` +
+      `<text x="14" y="46" font-size="10.5" fill="var(--s)">算法公开 · 免验证</text>` +
       `<text x="14" y="61" font-size="10.5" font-weight="600" fill="var(--a)">点击查看当前出口完整报告 →</text>` +
       `</svg>`
     );
@@ -437,7 +437,7 @@ function buildStaticFallbackSvg(size: CardSize, theme: CardTheme): string {
     `<style>${style}</style>` +
     `<rect x=".75" y=".75" width="418.5" height="118.5" rx="${rx}" fill="var(--b)" stroke="var(--bd)" stroke-width="1.5"/>` +
     `<text x="20" y="42" font-size="15" font-weight="700" fill="var(--i)">ipqc.cc · 中文 IP 纯净度质检</text>` +
-    `<text x="20" y="68" font-size="12.5" fill="var(--s)">算法公开 · 无广告 · 零存储不留记录</text>` +
+    `<text x="20" y="68" font-size="12.5" fill="var(--s)">算法公开 · 零存储不留记录</text>` +
     `<text x="20" y="96" font-size="12.5" font-weight="600" fill="var(--a)">点击查看当前出口完整报告 →</text>` +
     `</svg>`
   );

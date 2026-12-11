@@ -5,7 +5,7 @@ import { JsonLd } from '@/components/seo/JsonLd';
 
 const PAGE_TITLE = '关于我们';
 const PAGE_DESCRIPTION =
-  '了解 IPQC（ipqc.cc）的创立初衷、中立无广告与不绑定代理商承诺、透明公开评分算法理念与网络检测技术边界。';
+  '了解 IPQC（ipqc.cc）的创立初衷、公开透明评分原则、不商业调分承诺与网络检测技术边界。';
 
 export const metadata: Metadata = {
   title: PAGE_TITLE,
@@ -123,7 +123,7 @@ export default function AboutPage() {
               为什么还要做一个新的 IP 检测站？
             </h2>
             <p className="m-0">
-              现有的 IP 检测工具普遍存在几个让人头疼的问题：要么首页挂满十几个代理商横幅广告，让人怀疑分数是否公正；要么只扔出一个毫无依据的“风控值”，却不说扣分来自哪里、环境哪里存在矛盾；要么一进站就弹出繁琐的人机验证，或者把明显高污染的公共机房段打出虚假高分。
+              现有的 IP 检测工具普遍存在几个让人头疼的问题：要么评分规则不透明、让人怀疑分数是否被暗箱调分；要么只扔出一个毫无依据的“风控值”，却不说扣分来自哪里、环境哪里存在矛盾；要么一进站就弹出繁琐的人机验证，或者把明显高污染的公共机房段打出虚假高分。
             </p>
             <p className="m-0 mt-2.5">
               我们希望用一份像实验室质检报告一样清楚的页面解决这件事：打开即测，首屏 1 秒内给出出口与离线分，用大白话告诉你 IP 干不干净、最多 3 件最值得先排查的环境不一致，并把每一笔扣分的依据与公开数据源摆在明面上。
@@ -136,7 +136,7 @@ export default function AboutPage() {
             </h2>
             <ul className="m-0 list-disc space-y-2 pl-5">
               <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>中立无广告</strong>：不接代理商横幅、不捆绑住宅 IP 销售、不对任何商家网段做商业调分。
+                <strong style={{ color: 'var(--ink-primary)' }}>评分中立独立</strong>：评分完全由公开源码与开源数据集决定，不对任何商家网段开白名单或做商业调分。
               </li>
               <li>
                 <strong style={{ color: 'var(--ink-primary)' }}>公开可复核</strong>：完整公开评分模型、硬上限规则与开源数据集清单，公开记录纠错历史。

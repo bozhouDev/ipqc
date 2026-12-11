@@ -252,7 +252,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           （也常被称为 <strong style={{ color: 'var(--ink-primary)' }}>IP纯净度查询</strong> 或{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>IP检测</strong>
           ）的核心目的，是核实当前公网出口在公开威胁情报库、同{' '}
-          <code className="font-mono-qc">/24</code> 网段邻居以及网络属性上的客观信誉。IPQC 采用全透明的开源加权评分模型，不设黑盒系数、不接代理商广告，在浏览器端与服务端把「IP 本身干不干净」「网络环境有没有泄露」「各站点分流落点」拆开呈现；如需排查特定平台连接特征，可按需前往{' '}
+          <code className="font-mono-qc">/24</code> 网段邻居以及网络属性上的客观信誉。IPQC 采用全透明的开源加权评分模型，不设黑盒系数、不做商业调分，在浏览器端与服务端把「IP 本身干不干净」「网络环境有没有泄露」「各站点分流落点」拆开呈现；如需排查特定平台连接特征，可按需前往{' '}
           <Link href="/claude" className="font-semibold underline underline-offset-3">
             Claude IP 检测
           </Link>

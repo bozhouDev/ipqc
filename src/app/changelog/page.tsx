@@ -145,7 +145,7 @@ const RELEASES = [
     id: '2026-12-09-initial-launch',
     date: '2026-12-09',
     tag: '初始上线',
-    summary: 'IPQC 中文 IP 纯净度检测站上线，无广告、免验证、公开扣分账单。',
+    summary: 'IPQC 中文 IP 纯净度检测站上线，免验证、公开扣分账单。',
     changes: [
       '接入 DB-IP Lite、origin-asn、ipverse、五大 RIR delegated、stamparm/ipsum、bitwire、Spamhaus DROP、SecOps Tor、Joe12387 VPN 与 Apple Private Relay 离线索引，配合实时 DNSBL 与多库地理交叉核验。',
       '对住宅/移动宽带单家邮件类 DNSBL（如 Barracuda）与 Apple Private Relay 实施误报豁免，同时对高命中黑名单与重度污染网段设置硬上限。',

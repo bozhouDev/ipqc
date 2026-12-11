@@ -404,13 +404,13 @@ export async function renderHomeOgImage(): Promise<ImageResponse> {
       accentGlow="rgba(20, 184, 166, 0.14)"
       left={{
         pathLabel: 'ipqc.cc',
-        badgeText: '公开算法 · 零广告',
+        badgeText: '公开算法 · 免验证',
         badgeBg: '#ECFDF5',
         badgeColor: '#047857',
         badgeBorder: '#A7F3D0',
         badgeDot: '#10B981',
         title: 'IP 纯净度检测与查询',
-        subtitle: '全透明公开评分规则 · 零广告免验证',
+        subtitle: '全透明公开评分规则 · 打开即测免验证',
         pills: [
           { dotColor: '#10B981', label: '家宽 / 骨干 / 机房' },
           { dotColor: '#14B8A6', label: '原生 / 广播' },
@@ -1532,7 +1532,7 @@ export async function renderCardOgImage(): Promise<ImageResponse> {
         badgeBorder: '#A7F3D0',
         badgeDot: '#10B981',
         title: '访客 IP 信息卡片',
-        subtitle: '嵌入博客侧边栏、论坛签名与 README · 默认脱敏无广告',
+        subtitle: '嵌入博客侧边栏、论坛签名与 README · 默认脱敏零存储',
         pills: [
           { dotColor: '#10B981', label: '纯离线 1ms 渲染' },
           { dotColor: '#0EA5E9', label: '默认 mask=1 脱敏' },
@@ -1570,7 +1570,7 @@ export async function renderCardOgImage(): Promise<ImageResponse> {
                     borderRadius: 999,
                   }}
                 >
-                  算法公开 · 无广告
+                  算法公开 · 免验证
                 </span>
               </div>
               <div style={{ display: 'flex', fontSize: 20, fontWeight: 700, color: '#0B0C0E' }}>
@@ -1713,7 +1713,7 @@ export async function renderBackboneGuideOgImage(): Promise<ImageResponse> {
           { dotColor: '#10B981', label: '22 组 PTR 归属规则' },
           { dotColor: '#64748B', label: '源码单一真源' },
         ],
-        footnote: '仅基于 IPQC 自建公开基准与规则源码 · 中立无广告',
+        footnote: '仅基于 IPQC 自建公开基准与规则源码 · 算法公开透明',
       }}
       right={
         <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>

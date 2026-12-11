@@ -159,7 +159,7 @@ export function GuideArticleShell({
               {starSectionTitle}
             </h2>
             <span className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-              中立 · 无广告 · 公开算法
+              客观 · 免验证 · 公开算法
             </span>
           </div>
 

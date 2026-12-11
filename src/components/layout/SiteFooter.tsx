@@ -28,7 +28,7 @@ export function SiteFooter() {
             >
               ipqc.cc
             </strong>
-            <span>中立、无广告、评分算法公开的中文 IP 纯净度检测站</span>
+            <span>客观透明、评分算法公开的中文 IP 纯净度检测站</span>
           </div>
 
           <nav aria-label="页脚导航" className="flex flex-wrap items-center gap-x-4 gap-y-1.5">

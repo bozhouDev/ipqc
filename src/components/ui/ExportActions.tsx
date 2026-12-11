@@ -979,7 +979,7 @@ export function ExportActions({
                             color: 'var(--ink-muted)',
                           }}
                         >
-                          <span>ipqc.cc · 评分算法公开 · 无代理广告</span>
+                          <span>ipqc.cc · 评分算法公开 · 免验证</span>
                           <span className="font-mono-qc">IP Geolocation by DB-IP</span>
                         </div>
                       </div>

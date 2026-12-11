@@ -154,7 +154,7 @@ export default function CardPage() {
               style={{ color: 'var(--ink-secondary)' }}
             >
               免费生成可嵌入个人博客侧边栏、技术论坛签名档与 GitHub README 的动态访客 IP 纯净度
-              SVG 徽章。纯离线索引瞬时渲染，默认隐藏末两段 IP，零存储、无广告、自动适配深浅色。
+              SVG 徽章。纯离线索引瞬时渲染，默认隐藏末两段 IP，零存储、免验证、自动适配深浅色。
             </p>
           </div>
           <Link
@@ -184,7 +184,7 @@ export default function CardPage() {
           style={{ color: 'var(--ink-secondary)' }}
         >
           许多站长与技术博主在给博客侧边栏或论坛签名挂 IP 信息挂件时，最担心的往往是三件事：外链图片响应慢把网页拖卡、中间 CDN
-          缓存导致不同访客之间 IP 串号，或者挂件背后夹带代理商横幅与跨站追踪脚本。IPQC 的{' '}
+          缓存导致不同访客之间 IP 串号，或者挂件背后夹带跨站追踪脚本与第三方跟踪像素。IPQC 的{' '}
           <code className="font-mono-qc">/api/card</code>{' '}
           从架构层直接面向这三类痛点做了无状态隔离设计，让每一张动态 SVG 徽章都保持克制、安全且可公开审计。
         </p>
@@ -227,10 +227,10 @@ export default function CardPage() {
 
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
             <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
-              中立无广告：把读者导回透明公开的检测工具
+              评分客观公开：把读者导回透明可复核的检测工具
             </h3>
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
-              IPQC 坚持全站不放广告、不与任何线路商绑定、不收白名单费用。读者在你的博客或
+              IPQC 坚持评分算法全公开、不收白名单费用、不做商业调分。读者在你的博客或
               README 看到离线快检徽章后，点击卡片即可直达{' '}
               <Link href="/" className="font-semibold underline underline-offset-3">
                 IP 纯净度检测

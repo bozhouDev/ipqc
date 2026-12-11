@@ -1,9 +1,9 @@
 /**
- * 纯净度首页测试共用的样本：你本次的真实分流结果（美国搬瓦工公共 VPS 段 + 国内直连 + 国内 IPv6）
+ * 纯净度首页测试共用的脱敏示例样本（美国公共 VPS 段 + 国内直连 + 国内 IPv6）
  */
 import type { EgressReport, FullScanState, IpReport, ProbeResult, WebRtcReport } from '@/types/ipqc';
 
-/** 构造你本次真实样本：美国搬瓦工公共 VPS 段、登记加拿大 */
+/** 构造测试示例样本：美国公共 VPS 段、登记加拿大 */
 export function makeReport(overrides: Partial<IpReport> = {}): IpReport {
   return {
     ip: '203.0.113.16',

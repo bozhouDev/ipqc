@@ -9,7 +9,7 @@ export const SITE_ORGANIZATION_NODE = {
     width: 512,
     height: 512,
   },
-  description: '中立、无广告、评分算法公开的中文 IP 纯净度与网络环境检测站。',
+  description: '客观透明、评分算法公开的中文 IP 纯净度与网络环境检测站。',
   sameAs: ['https://github.com/bozhouDev/ipqc-cli'],
 } as const;
 
