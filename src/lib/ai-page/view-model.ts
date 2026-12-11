@@ -15,12 +15,15 @@ import { createGaugeScale, type GaugeScale } from '@/lib/purity/gauge';
 import { compactIpv6 } from '@/lib/purity/view-model';
 import { AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
 import type {
+  AiEnvCheckItem,
   AiEnvironmentAssessment,
   AiRiskFactor,
   AiRiskTier,
+  CliLinkageFeedback,
   EgressReport,
   IpReport,
   PlatformEndpointProbe,
+  PlatformPrevExit,
   PlatformVerdict,
   PrioritySuggestion,
   WebRtcReport,
@@ -129,13 +132,31 @@ export const AI_FACT_LABELS: ReadonlyArray<{ key: AiFactKey; label: string }> = 
   { key: 'leak', label: '本机泄露' },
 ];
 
+export type TerminalState = 'unchecked' | 'exact' | 'dual_stack' | 'different' | 'unknown';
+
 export interface AiExitRow {
-  key: 'domestic' | 'site' | 'platform' | 'webrtc' | 'ipv6';
+  key: 'domestic' | 'site' | 'platform' | 'webrtc' | 'ipv6' | 'terminal';
   label: string;
   ip: string | null;
   display: string | null;
   note: string;
-  tone: 'normal' | 'bad' | 'pending';
+  tone: 'normal' | 'bad' | 'pending' | 'ok' | 'warn' | 'muted';
+  terminal?: { state: TerminalState };
+}
+
+export type AiExitDriftKind = 'same' | 'country' | 'type' | 'ip_only';
+export type AiExitAgoBucket = '<1h' | '1-24h' | '1-7d' | '7d+';
+
+export interface AiExitDrift {
+  kind: AiExitDriftKind;
+  /** ip_stability 判为 warn 或 fail 时启用柔和提示态 */
+  soft: boolean;
+  text: string;
+  ariaLabel: string;
+  title: string;
+  agoBucket: AiExitAgoBucket;
+  /** same 且非 soft 时不可点 */
+  interactive: boolean;
 }
 
 export interface AiDeduction {
@@ -192,6 +213,10 @@ export interface AiPageInput {
   maskIp: boolean;
   /** 检测完成时间，用于机读行日期 */
   completedAt?: string | null;
+  /** 是否在出口线路对比带末列展示「终端出口」（/claude 身份页开启） */
+  includeTerminal?: boolean;
+  /** 最近一次终端联动回传结果 */
+  cliLinkage?: CliLinkageFeedback | null;
 }
 
 /* ============================================================================
@@ -258,6 +283,209 @@ function checkTone(status: string | undefined): AiTone {
   if (status === 'warn') return 'warn';
   if (status === 'fail') return 'bad';
   return 'neutral';
+}
+
+/** 网络类型短名（用于与上次对比徽章与悬停提示，不出现 IP） */
+function shortIpType(ipType: string | null | undefined): string {
+  switch (ipType) {
+    case 'residential':
+      return '家宽';
+    case 'mobile':
+      return '移动';
+    case 'isp_unverified':
+      return '运营商';
+    case 'datacenter':
+      return '机房';
+    case 'business':
+      return '企业';
+    case 'education':
+      return '教育';
+    default:
+      return '其他';
+  }
+}
+
+/** 相对时间文案 + 埋点分桶 */
+function formatRelativeAgo(seenAt: number, now: number): { label: string; bucket: AiExitAgoBucket } {
+  const diffMs = Math.max(0, now - seenAt);
+  const mins = Math.floor(diffMs / 60_000);
+  const hours = Math.floor(diffMs / 3_600_000);
+  const days = Math.floor(diffMs / 86_400_000);
+
+  let label: string;
+  if (mins < 1) label = '刚刚';
+  else if (mins < 60) label = `${mins} 分钟前`;
+  else if (hours < 24) label = `${hours} 小时前`;
+  else label = `${days} 天前`;
+
+  const bucket: AiExitAgoBucket =
+    hours < 1 ? '<1h' : hours < 24 ? '1-24h' : days <= 7 ? '1-7d' : '7d+';
+  return { label, bucket };
+}
+
+/** 悬停用短时间：MM-DD HH:mm */
+function formatShortTimestamp(ms: number): string {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/**
+ * 纯函数：结合上次出口、本次出口与 7 日稳定性检查，生成归属地行尾「与上次对比」徽章模型。
+ * 没有上次记录时返回 null（首次检测或已清空不渲染、不占位）。
+ */
+export function buildExitDrift(
+  prev: PlatformPrevExit | null | undefined,
+  current: {
+    ip: string | null | undefined;
+    countryCode: string | null | undefined;
+    ipType: string | null | undefined;
+  },
+  stability: AiEnvCheckItem | undefined,
+  uniqueIps7d: number,
+  now: number = Date.now(),
+): AiExitDrift | null {
+  if (!prev || !prev.ip || !current.ip) return null;
+
+  const { label: ago, bucket: agoBucket } = formatRelativeAgo(prev.seenAt, now);
+  const agoPrefix = ago === '刚刚' ? '刚刚' : `${ago}`;
+  const prevIpNorm = prev.ip.trim().toLowerCase();
+  const currIpNorm = current.ip.trim().toLowerCase();
+  const prevCc = prev.countryCode?.trim().toUpperCase() || null;
+  const currCc = current.countryCode?.trim().toUpperCase() || null;
+  const prevType = shortIpType(prev.ipType);
+  const currType = shortIpType(current.ipType);
+
+  let kind: AiExitDriftKind;
+  if (prevIpNorm === currIpNorm) {
+    kind = 'same';
+  } else if (prevCc && currCc && prevCc !== currCc) {
+    kind = 'country';
+  } else if (prev.ipType && current.ipType && prevType !== currType) {
+    kind = 'type';
+  } else {
+    kind = 'ip_only';
+  }
+
+  const soft = stability?.status === 'warn' || stability?.status === 'fail';
+  const countPrefix = uniqueIps7d > 1 ? `7 日 ${uniqueIps7d} 个出口` : '近 7 日出口有变动';
+
+  const prevCountryZh = countryName(prevCc, prev.countryName) || '未知地区';
+  const currCountryZh = countryName(currCc) || '未知地区';
+  const prevTimeStr = formatShortTimestamp(prev.seenAt);
+  const title = `上次${prevTimeStr ? `（${prevTimeStr}）` : ''}：${prevCountryZh} · ${prevType}　本次：${currCountryZh} · ${currType}`;
+
+  let text: string;
+  let ariaLabel: string;
+
+  if (soft) {
+    if (kind === 'same') {
+      text = `${countPrefix} · 本次与${agoPrefix}相同 ↓`;
+      ariaLabel = `近 7 天出现 ${uniqueIps7d || '多个'} 个出口，本次与${agoPrefix}那次检测相同。查看 7 日出口记录`;
+    } else if (kind === 'country') {
+      text = `${countPrefix} · 较${agoPrefix} ${prevCc} → ${currCc} ↓`;
+      ariaLabel = `近 7 天出现 ${uniqueIps7d || '多个'} 个出口，出口与上次不同：${agoPrefix}在${prevCountryZh}，本次在${currCountryZh}。查看 7 日出口记录`;
+    } else if (kind === 'type') {
+      text = `${countPrefix} · 较${agoPrefix} ${prevType} → ${currType} ↓`;
+      ariaLabel = `近 7 天出现 ${uniqueIps7d || '多个'} 个出口，出口类型与上次不同：${agoPrefix}为${prevType}，本次为${currType}。查看 7 日出口记录`;
+    } else {
+      text = `${countPrefix} · 较${agoPrefix}换了 IP ↓`;
+      ariaLabel = `近 7 天出现 ${uniqueIps7d || '多个'} 个出口，本次换了出口 IP（同地区）。查看 7 日出口记录`;
+    }
+  } else if (kind === 'same') {
+    text = ago === '刚刚' ? '与刚才相同' : `与 ${ago}相同`;
+    ariaLabel = ago === '刚刚' ? '出口与刚才那次检测相同' : `出口与 ${ago}那次检测相同`;
+  } else if (kind === 'country') {
+    text = ago === '刚刚' ? `较刚才 ${prevCc} → ${currCc} ↓` : `较 ${ago} ${prevCc} → ${currCc} ↓`;
+    ariaLabel = `出口与上次不同：${agoPrefix}在${prevCountryZh}，本次在${currCountryZh}。查看 7 日出口记录`;
+  } else if (kind === 'type') {
+    text = ago === '刚刚' ? `较刚才 ${prevType} → ${currType} ↓` : `较 ${ago} ${prevType} → ${currType} ↓`;
+    ariaLabel = `出口与上次不同：${agoPrefix}为${prevType}，本次为${currType}。查看 7 日出口记录`;
+  } else {
+    text = ago === '刚刚' ? '较刚才 换了 IP · 同地区 ↓' : `较 ${ago} 换了 IP · 同地区 ↓`;
+    ariaLabel = `出口与上次不同：${agoPrefix}换了出口 IP，仍在${currCountryZh}。查看 7 日出口记录`;
+  }
+
+  return {
+    kind,
+    soft,
+    text,
+    ariaLabel,
+    title,
+    agoBucket,
+    interactive: soft || kind !== 'same',
+  };
+}
+
+/** 终端联动回传 → 出口对比带末列 5 态行模型 */
+export function buildTerminalExitRow(
+  cliLinkage: CliLinkageFeedback | null | undefined,
+  maskIp: boolean,
+): AiExitRow {
+  if (!cliLinkage) {
+    return {
+      key: 'terminal',
+      label: '终端出口',
+      ip: null,
+      display: null,
+      note: '',
+      tone: 'pending',
+      terminal: { state: 'unchecked' },
+    };
+  }
+
+  const cliIp = cliLinkage.cliIp ?? null;
+  const rel =
+    cliLinkage.egressRelation ??
+    (cliLinkage.status === 'matched'
+      ? 'exact'
+      : cliLinkage.status === 'mismatch'
+        ? 'different'
+        : 'unknown');
+
+  if (rel === 'exact' && cliIp) {
+    return {
+      key: 'terminal',
+      label: '终端出口',
+      ip: cliIp,
+      display: showIp(cliIp, maskIp),
+      note: '与本站出口一致',
+      tone: 'ok',
+      terminal: { state: 'exact' },
+    };
+  }
+  if (rel === 'dual_stack_same_asn' && cliIp) {
+    return {
+      key: 'terminal',
+      label: '终端出口',
+      ip: cliIp,
+      display: showIp(cliIp, maskIp),
+      note: '同网络 · v4/v6 不同',
+      tone: 'normal',
+      terminal: { state: 'dual_stack' },
+    };
+  }
+  if (rel === 'different' && cliIp) {
+    return {
+      key: 'terminal',
+      label: '终端出口',
+      ip: cliIp,
+      display: showIp(cliIp, maskIp),
+      note: '与本站出口不同',
+      tone: 'warn',
+      terminal: { state: 'different' },
+    };
+  }
+  return {
+    key: 'terminal',
+    label: '终端出口',
+    ip: cliIp,
+    display: cliIp ? showIp(cliIp, maskIp) : '已回传',
+    note: '信息不全，未判定',
+    tone: 'muted',
+    terminal: { state: 'unknown' },
+  };
 }
 
 /* ============================================================================
@@ -584,6 +812,9 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
     const v6 =
       egress?.endpoints.find((e) => e.category !== 'china' && Boolean(e.ip?.includes(':')))?.ip ?? egress?.ipv6 ?? null;
     exits.push({ key: 'ipv6', label: '国外 IPv6', ip: v6, display: showIp(v6, maskIp), note: '跨界', tone: 'bad' });
+  }
+  if (input.includeTerminal || input.cliLinkage) {
+    exits.push(buildTerminalExitRow(input.cliLinkage, maskIp));
   }
 
   const route: AiPageView['route'] = !verdict

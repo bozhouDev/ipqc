@@ -8,6 +8,10 @@ import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 export interface FaqSourceLink {
   label: string;
   url: string;
+  /** 外部非官方延伸参考可附加 nofollow（拼接在 noopener noreferrer 之后） */
+  rel?: 'nofollow';
+  /** 可选分组：basis = 检测依据，further = 延伸阅读（第三方，与本站结论无关） */
+  group?: 'basis' | 'further';
 }
 
 export interface FaqEntry {
@@ -163,31 +167,67 @@ export function FaqAccordion({
                 </p>
                 {isOpen && ((item.sources && item.sources.length > 0) || item.updatedAt) ? (
                   <div
-                    className="-mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-5 pb-5 text-[12px] leading-[1.6] sm:pr-14 sm:pl-[62px]"
+                    className="-mt-2 flex flex-col gap-1 px-5 pb-5 text-[12px] leading-[1.6] sm:pr-14 sm:pl-[62px]"
                     style={{ color: 'var(--ink-muted)' }}
                   >
-                    {item.sources && item.sources.length > 0 ? (
-                      <>
-                        <span>参考来源：</span>
-                        {item.sources.map((src, sIdx) => (
+                    {item.sources && item.sources.length > 0 ? (() => {
+                      const hasGroups = item.sources.some((s) => Boolean(s.group));
+                      const renderLinks = (list: FaqSourceLink[]) =>
+                        list.map((src, sIdx) => (
                           <span key={src.url} className="inline-flex items-center gap-2">
                             <a
                               href={src.url}
                               target="_blank"
-                              rel="noopener noreferrer"
+                              rel={
+                                src.rel === 'nofollow'
+                                  ? 'noopener noreferrer nofollow'
+                                  : 'noopener noreferrer'
+                              }
                               className="underline underline-offset-3 transition-colors hover:text-[var(--ink-primary)]"
                               style={{ color: 'var(--ink-secondary)' }}
                             >
                               {src.label}
                             </a>
-                            {sIdx < item.sources!.length - 1 ? (
-                              <span aria-hidden="true">·</span>
-                            ) : null}
+                            {sIdx < list.length - 1 ? <span aria-hidden="true">·</span> : null}
                           </span>
-                        ))}
-                      </>
-                    ) : null}
-                    {item.updatedAt ? (
+                        ));
+
+                      if (!hasGroups) {
+                        return (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span>参考来源：</span>
+                            {renderLinks(item.sources)}
+                            {item.updatedAt ? (
+                              <span className="font-mono-qc">（更新日期：{item.updatedAt}）</span>
+                            ) : null}
+                          </div>
+                        );
+                      }
+
+                      const basisLinks = item.sources.filter((s) => s.group !== 'further');
+                      const furtherLinks = item.sources.filter((s) => s.group === 'further');
+                      return (
+                        <>
+                          {basisLinks.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span>检测依据：</span>
+                              {renderLinks(basisLinks)}
+                            </div>
+                          ) : null}
+                          {furtherLinks.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span>延伸阅读（第三方，与本站结论无关）：</span>
+                              {renderLinks(furtherLinks)}
+                              {item.updatedAt ? (
+                                <span className="font-mono-qc">（更新日期：{item.updatedAt}）</span>
+                              ) : null}
+                            </div>
+                          ) : item.updatedAt ? (
+                            <span className="font-mono-qc">（更新日期：{item.updatedAt}）</span>
+                          ) : null}
+                        </>
+                      );
+                    })() : item.updatedAt ? (
                       <span className="font-mono-qc">（更新日期：{item.updatedAt}）</span>
                     ) : null}
                   </div>

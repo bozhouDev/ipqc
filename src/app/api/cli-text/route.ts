@@ -100,22 +100,26 @@ export async function GET(request: Request) {
         }
       }
 
-      session.cliIp = cliIp;
-      session.cliCountry =
-        cliReport.geo.primary.countryName ??
-        cliReport.geo.primary.countryCode ??
-        extracted.cfCountry ??
-        null;
-      session.cliAsn = cliReport.asn.asn
-        ? `AS${cliReport.asn.asn}${cliReport.asn.org ? ` ${cliReport.asn.org}` : ''}`
-        : null;
-      session.cliAsnNumber = cliAsnNumber;
-      session.cliCountryCode = cliCountryCode;
-      session.cliScore = cliReport.score.value;
-      session.cliIpType = cliReport.ipTypeLabel;
-      session.cliUserAgent = request.headers.get('user-agent')?.slice(0, 120) ?? null;
-      session.cliHitAt = new Date().toISOString();
-      await storage.saveCliSession(session);
+      const terminalPatch = {
+        browserAsn: session.browserAsn ?? null,
+        browserCountryCode: session.browserCountryCode ?? null,
+        cliIp,
+        cliCountry:
+          cliReport.geo.primary.countryName ??
+          cliReport.geo.primary.countryCode ??
+          extracted.cfCountry ??
+          null,
+        cliAsn: cliReport.asn.asn
+          ? `AS${cliReport.asn.asn}${cliReport.asn.org ? ` ${cliReport.asn.org}` : ''}`
+          : null,
+        cliAsnNumber,
+        cliCountryCode,
+        cliScore: cliReport.score.value,
+        cliIpType: cliReport.ipTypeLabel,
+        cliUserAgent: request.headers.get('user-agent')?.slice(0, 120) ?? null,
+        cliHitAt: new Date().toISOString(),
+      };
+      await storage.patchCliSessionTerminal(token, terminalPatch);
 
       const egressRelation = resolveCliEgressRelation({
         browserIp: session.browserIp,

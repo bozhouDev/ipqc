@@ -5,39 +5,53 @@ import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 
-export const metadata: Metadata = {
-  title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测',
-  description:
-    '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致，排查 Claude Code、Codex 与 Gemini CLI 命令行分流异常。',
-  keywords: [
-    'claude code ip检测',
-    '终端出口对比',
-    'curl ip检测',
-    'cli ip检测',
-    'codex cli ip',
-    'gemini cli ip',
-    '网页与终端出口不一致',
-    'ipqc',
-  ],
-  alternates: {
-    canonical: '/cli',
-  },
-  openGraph: {
-    type: 'website',
-    locale: 'zh_CN',
-    siteName: 'IPQC',
-    url: 'https://ipqc.cc/cli',
-    title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测 | IPQC',
+interface CliPageProps {
+  searchParams?: Promise<{ m?: string | string[]; t?: string | string[] }>;
+}
+
+const MOBILE_TOKEN_RE = /^[a-z0-9]{6,16}$/i;
+
+export async function generateMetadata({ searchParams }: CliPageProps): Promise<Metadata> {
+  const params = searchParams ? await searchParams : {};
+  const rawM = Array.isArray(params.m) ? params.m[0] : params.m;
+  const rawT = Array.isArray(params.t) ? params.t[0] : params.t;
+  const hasSessionParam = Boolean(rawM?.trim() || rawT?.trim());
+
+  return {
+    title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测',
     description:
       '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致，排查 Claude Code、Codex 与 Gemini CLI 命令行分流异常。',
-  },
-  twitter: {
-    card: 'summary_large_image',
-    title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测 | IPQC',
-    description:
-      '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致。',
-  },
-};
+    keywords: [
+      'claude code ip检测',
+      '终端出口对比',
+      'curl ip检测',
+      'cli ip检测',
+      'codex cli ip',
+      'gemini cli ip',
+      '网页与终端出口不一致',
+      'ipqc',
+    ],
+    ...(hasSessionParam ? { robots: { index: false, follow: true } } : {}),
+    alternates: {
+      canonical: '/cli',
+    },
+    openGraph: {
+      type: 'website',
+      locale: 'zh_CN',
+      siteName: 'IPQC',
+      url: 'https://ipqc.cc/cli',
+      title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测 | IPQC',
+      description:
+        '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致，排查 Claude Code、Codex 与 Gemini CLI 命令行分流异常。',
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: '网页 vs 终端出口对比 - Claude Code CLI IP 检测 | IPQC',
+      description:
+        '生成 2 分钟有效的只读 curl 对比命令，10 秒核对浏览器与终端 CLI 出口 IP 是否一致。',
+    },
+  };
+}
 
 const CLI_FAQS: FaqEntry[] = [
   {
@@ -127,7 +141,12 @@ const CLI_JSON_LD: Record<string, unknown> = {
   ],
 };
 
-export default function CliPage() {
+export default async function CliPage({ searchParams }: CliPageProps = {}) {
+  const params = searchParams ? await searchParams : {};
+  const rawM = Array.isArray(params.m) ? params.m[0] : params.m;
+  const trimmedM = rawM?.trim() ?? '';
+  const mobileToken = MOBILE_TOKEN_RE.test(trimmedM) ? trimmedM.toLowerCase() : null;
+
   return (
     <PageShell>
       <JsonLd data={CLI_JSON_LD} />
@@ -164,7 +183,7 @@ export default function CliPage() {
         </div>
       </section>
 
-      <CliWorkbenchPageClient />
+      <CliWorkbenchPageClient mobileToken={mobileToken} />
 
       {/* Practical Diagnostic Guide (~1,200+ words total page coverage) */}
       <section

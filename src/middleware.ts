@@ -85,7 +85,12 @@ export function middleware(request: NextRequest) {
     const cliRes = NextResponse.next();
     cliRes.headers.set('Vary', 'User-Agent');
     cliRes.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    if (searchParams.has('ip') || searchParams.has('rejected')) {
+    if (
+      searchParams.has('ip') ||
+      searchParams.has('rejected') ||
+      searchParams.has('m') ||
+      searchParams.has('t')
+    ) {
       cliRes.headers.set('X-Robots-Tag', 'noindex, follow');
     }
     return cliRes;
@@ -123,9 +128,12 @@ export function middleware(request: NextRequest) {
     res.headers.set('X-Robots-Tag', 'noindex, follow');
   }
 
-  // 4. `/cli` 页面禁 CDN 缓存防止联动串号
+  // 4. `/cli` 页面禁 CDN 缓存防止联动串号；带 ?m= 或 ?t= 令牌时补加 noindex
   if (pathname === '/cli') {
     res.headers.set('Cache-Control', 'no-store');
+    if (searchParams.has('m') || searchParams.has('t')) {
+      res.headers.set('X-Robots-Tag', 'noindex, follow');
+    }
     return res;
   }
 

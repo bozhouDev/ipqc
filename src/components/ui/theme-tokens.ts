@@ -510,11 +510,12 @@ export function maskIpsInText(text: string, masked: boolean): string {
     /\b(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g,
     (match) => formatDisplayIp(match, true),
   );
-  // IPv6 (至少包含 2 个冒号的十六进制段，避免误伤时间格式 14:28:09)
+  // IPv6（兼容压缩 :: 形式如 2400:3200::1，同时避开时间格式 14:28:09 与纯冒号）
   out = out.replace(
-    /\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b/g,
+    /(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![0-9a-fA-F:])/g,
     (match) => {
       if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(match)) return match;
+      if (!/[0-9a-fA-F]/.test(match)) return match;
       return formatDisplayIp(match, true);
     },
   );

@@ -64,7 +64,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(14);
+    expect(entries).toHaveLength(15);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -80,6 +80,11 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       },
       {
         url: 'https://ipqc.cc/guides/ip-purity-score-levels',
+        priority: 0.7,
+        changeFrequency: 'monthly',
+      },
+      {
+        url: 'https://ipqc.cc/guides/claude-stability-layers',
         priority: 0.7,
         changeFrequency: 'monthly',
       },
@@ -363,6 +368,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/cli');
     expect(llms).toContain('https://ipqc.cc/card');
     expect(llms).toContain('https://ipqc.cc/guides/fake-residential-backbone-ip');
+    expect(llms).toContain('https://ipqc.cc/guides/claude-stability-layers');
     expect(llms).toContain('https://ipqc.cc/methodology');
     expect(llms).not.toContain('能用');
     expect(llms).not.toContain('保证不封');

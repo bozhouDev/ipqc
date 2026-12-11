@@ -24,11 +24,15 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
-import { AiPageHome } from '@/components/ai-page/AiPageHome';
+import { AiPageHome, type TerminalEntrySource } from '@/components/ai-page/AiPageHome';
 import { AiEnvironmentMatrix } from '@/components/inspector/AiEnvironmentMatrix';
 import { AiRiskHeroCard } from '@/components/inspector/AiRiskHeroCard';
 import { ChineseEnvSignalsCard } from '@/components/inspector/ChineseEnvSignalsCard';
-import { ClaudeStatusCard } from '@/components/inspector/ClaudeStatusCard';
+import {
+  ClaudeStatusCard,
+  deriveClaudeStatusView,
+} from '@/components/inspector/ClaudeStatusCard';
+import { useClaudeStatus } from '@/components/inspector/use-claude-status';
 import {
   InspectionWorkbench,
   type DedicatedRenderContext,
@@ -39,6 +43,9 @@ import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
 import { ExportActions } from '@/components/ui/ExportActions';
 import { trackEvent } from '@/lib/analytics/client';
 import { InfoTip } from '@/components/ui/InfoTip';
+import { jumpTo } from '@/lib/ai-page/jump';
+import type { TriageResult, TriageSymptomId } from '@/lib/ai-page/triage';
+import { buildExitDrift, buildTerminalExitRow } from '@/lib/ai-page/view-model';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -54,6 +61,7 @@ import { collectBrowserAuthenticitySignals } from '@/lib/probes/browser-signals'
 import { resolvePlatformLocaleAlignment } from '@/lib/probes/locale-alignment';
 import { resolveEffectivePlatformIpReport } from '@/lib/probes/orchestrator';
 import {
+  peekLatestPlatformExit,
   readPlatformStability,
   recordPlatformExit,
 } from '@/lib/probes/platform-history';
@@ -69,6 +77,7 @@ import type {
   PlatformEndpointProbe,
   PlatformEndpointStatus,
   PlatformId,
+  PlatformPrevExit,
   PlatformStabilitySummary,
   PlatformVerdict,
 } from '@/types/ipqc';
@@ -1088,10 +1097,35 @@ function AiPlatformDedicatedBody({
 
   const [mounted, setMounted] = useState(false);
   const [cliLinkage, setCliLinkage] = useState<CliLinkageFeedback | null>(null);
+  const [fallbackPrevExit, setFallbackPrevExit] = useState<PlatformPrevExit | null>(null);
 
   useEffect(() => {
     setMounted(true);
-  }, []);
+    if (!isLookup) {
+      const latest = peekLatestPlatformExit(platform);
+      if (latest) {
+        setFallbackPrevExit({
+          ip: latest.ip,
+          countryCode: latest.countryCode,
+          countryName: latest.countryName,
+          ipType: latest.ipType,
+          asn: latest.asn,
+          seenAt: latest.lastSeenAt,
+        });
+      }
+    }
+  }, [isLookup, platform]);
+
+  const effectiveCliLinkage = state.cliLinkage?.[platform] ?? cliLinkage;
+  const isClaudeIdentity = layout === 'identity' && !isLookup && platform === 'claude';
+  const claudeStatus = useClaudeStatus(mounted && isClaudeIdentity);
+  const claudeStatusView = useMemo(
+    () =>
+      isClaudeIdentity
+        ? deriveClaudeStatusView(claudeStatus.payload, claudeStatus.isLoading)
+        : null,
+    [isClaudeIdentity, claudeStatus.payload, claudeStatus.isLoading],
+  );
   const [fallbackBrowserSignals, setFallbackBrowserSignals] =
     useState<BrowserAuthenticitySignals | null>(null);
   const [fallbackStability, setFallbackStability] =
@@ -1172,6 +1206,17 @@ function AiPlatformDedicatedBody({
       recordedCompletedAtRef.current !== `${platform}:${state.completedAt}:${exitIp}`
     ) {
       recordedCompletedAtRef.current = `${platform}:${state.completedAt}:${exitIp}`;
+      const beforeWrite = peekLatestPlatformExit(platform);
+      if (beforeWrite && !fallbackPrevExit) {
+        setFallbackPrevExit({
+          ip: beforeWrite.ip,
+          countryCode: beforeWrite.countryCode,
+          countryName: beforeWrite.countryName,
+          ipType: beforeWrite.ipType,
+          asn: beforeWrite.asn,
+          seenAt: beforeWrite.lastSeenAt,
+        });
+      }
       recordPlatformExit(platform, {
         ip: exitIp,
         countryCode: verdict?.seenCountry ?? platformReport?.geo.primary.countryCode ?? null,
@@ -1281,11 +1326,11 @@ function AiPlatformDedicatedBody({
       timezoneAlignment: tzAlignment,
       languageAlignment: langAlignment,
       browserSignals: effectiveBrowserSignals,
-      cliLinkage,
+      cliLinkage: effectiveCliLinkage,
       platformStability: effectiveStability,
     });
   }, [
-    cliLinkage,
+    effectiveCliLinkage,
     clientLocaleInfo,
     effectiveBrowserSignals,
     effectiveStability,
@@ -1333,6 +1378,7 @@ function AiPlatformDedicatedBody({
 
   const handleHistoryCleared = useCallback(() => {
     setHistoryCleared(true);
+    setFallbackPrevExit(null);
     onClearPlatformStability?.(platform);
   }, [onClearPlatformStability, platform]);
 
@@ -1341,6 +1387,13 @@ function AiPlatformDedicatedBody({
   const cliCopy = PLATFORM_CLI_COPY[platform];
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOpenAdvanced = () => setAdvancedOpen(true);
+    window.addEventListener('ipqc:open-advanced', onOpenAdvanced);
+    return () => window.removeEventListener('ipqc:open-advanced', onOpenAdvanced);
+  }, []);
+
   const hasEndpointAnomaly = Boolean(
     verdict?.diagnostics &&
       (verdict.diagnostics.routingConsistent === false ||
@@ -1348,6 +1401,109 @@ function AiPlatformDedicatedBody({
         verdict.endpoints?.some((e) => e.status === 'restricted' || e.status === 'blocked')),
   );
   const showAdvanced = advancedOpen || hasEndpointAnomaly;
+
+  const effectivePrevExit: PlatformPrevExit | null =
+    isLookup || historyCleared
+      ? null
+      : state.platformPrevExit && platform in state.platformPrevExit
+        ? (state.platformPrevExit[platform] ?? null)
+        : fallbackPrevExit;
+
+  const exitDrift = useMemo(() => {
+    if (!isClaudeIdentity || !mounted || !effectivePrevExit) return null;
+    if (!hasRealIpReport || !platformReport || state.phase !== 'complete') {
+      return 'pending' as const;
+    }
+    const stabilityCheck = effectiveAssessment?.checks.find((c) => c.key === 'ip_stability');
+    return buildExitDrift(
+      effectivePrevExit,
+      {
+        ip: verdict?.seenIp ?? verdict?.targetIp ?? platformReport.ip,
+        countryCode: verdict?.seenCountry ?? platformReport.geo.primary.countryCode ?? null,
+        ipType: platformReport.ipType ?? null,
+      },
+      stabilityCheck,
+      effectiveStability?.uniqueIps7d ?? 0,
+    );
+  }, [
+    isClaudeIdentity,
+    mounted,
+    effectivePrevExit,
+    hasRealIpReport,
+    platformReport,
+    state.phase,
+    effectiveAssessment?.checks,
+    verdict?.seenIp,
+    verdict?.targetIp,
+    verdict?.seenCountry,
+    effectiveStability?.uniqueIps7d,
+  ]);
+
+  const driftTrackedRunRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!exitDrift || exitDrift === 'pending' || !platformReport?.ip) return;
+    const runId = `${platform}|${state.startedAt ?? 'run'}|${platformReport.ip}`;
+    if (driftTrackedRunRef.current === runId) return;
+    driftTrackedRunRef.current = runId;
+    trackEvent('drift_view', {
+      page: platform,
+      kind: exitDrift.kind,
+      soft: exitDrift.soft,
+      ago_bucket: exitDrift.agoBucket,
+      action: 'shown',
+    });
+  }, [exitDrift, platform, platformReport?.ip, state.startedAt]);
+
+  const handleDriftClick = useCallback(() => {
+    if (exitDrift && exitDrift !== 'pending') {
+      trackEvent('drift_view', {
+        page: platform,
+        kind: exitDrift.kind,
+        soft: exitDrift.soft,
+        ago_bucket: exitDrift.agoBucket,
+        action: 'click',
+      });
+    }
+    setAdvancedOpen(true);
+    jumpTo(`qc-history-${platform}`, { waitMs: 320, block: 'center' });
+  }, [exitDrift, platform]);
+
+  const handleTrackTerminalClick = useCallback(
+    (source: TerminalEntrySource) => {
+      const termRow = buildTerminalExitRow(effectiveCliLinkage, maskIp);
+      const viewport =
+        typeof window !== 'undefined' && window.innerWidth >= 768 ? 'desktop' : 'mobile';
+      trackEvent('exit_terminal_click', {
+        page: platform,
+        source,
+        term_state: termRow.terminal?.state ?? 'unchecked',
+        viewport,
+      });
+    },
+    [effectiveCliLinkage, maskIp, platform],
+  );
+
+  const handleOpenTerminal = useCallback(
+    (source: TerminalEntrySource) => {
+      handleTrackTerminalClick(source);
+      onOpenCliModal(source);
+    },
+    [handleTrackTerminalClick, onOpenCliModal],
+  );
+
+  const handleTriageOpen = useCallback(
+    (symptom: TriageSymptomId, source: 'chip' | 'hash', result: TriageResult) => {
+      trackEvent('triage_open', {
+        page: platform,
+        symptom,
+        source,
+        scan_state: result.scanState,
+        official: result.officialState,
+        signal_warn: result.signalWarnCount,
+      });
+    },
+    [platform],
+  );
 
   // 环境体检 3×3 + 本机信号：旧卡片布局和身份页布局共用
   const envSection = mounted ? (
@@ -1444,49 +1600,54 @@ function AiPlatformDedicatedBody({
       />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-7">
-          {isLookup ? (
-            <LookupTargetFactsCard report={platformReport} maskIp={maskIp} />
-          ) : (
-            <div
-              className="flex h-full flex-col rounded-xl border p-4"
-              style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
-            >
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[13.5px] font-bold">
-                  <Terminal className="h-4 w-4" style={{ color: 'var(--active-tone)' }} />
-                  <span>{cliCopy.title}</span>
+        {layout === 'identity' && !isLookup ? null : (
+          <div className="lg:col-span-7">
+            {isLookup ? (
+              <LookupTargetFactsCard report={platformReport} maskIp={maskIp} />
+            ) : (
+              <div
+                className="flex h-full flex-col rounded-xl border p-4"
+                style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13.5px] font-bold">
+                    <Terminal className="h-4 w-4" style={{ color: 'var(--active-tone)' }} />
+                    <span>{cliCopy.title}</span>
+                  </div>
+                  <Link
+                    href="/cli"
+                    className="shrink-0 text-[11.5px] font-medium whitespace-nowrap underline underline-offset-3"
+                    style={{ color: 'var(--ink-secondary)' }}
+                  >
+                    完整页 →
+                  </Link>
                 </div>
-                <Link
-                  href="/cli"
-                  className="shrink-0 text-[11.5px] font-medium whitespace-nowrap underline underline-offset-3"
+                <p
+                  className="m-0 mb-3 text-[12px] leading-[1.55]"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
-                  完整页 →
-                </Link>
+                  {cliCopy.subtitle}
+                </p>
+                <CliLinkageWidget
+                  platform={platform}
+                  browserIp={displayIpRaw}
+                  browserGeo={geoSummary}
+                  browserScore={report?.score.value ?? null}
+                  browserGradeLabel={report?.score.label ?? null}
+                  maskIp={maskIp}
+                  variant="compact"
+                  autoStart
+                  onLinkageResult={handleLinkageResult}
+                />
               </div>
-              <p
-                className="m-0 mb-3 text-[12px] leading-[1.55]"
-                style={{ color: 'var(--ink-secondary)' }}
-              >
-                {cliCopy.subtitle}
-              </p>
-              <CliLinkageWidget
-                platform={platform}
-                browserIp={displayIpRaw}
-                browserGeo={geoSummary}
-                browserScore={report?.score.value ?? null}
-                browserGradeLabel={report?.score.label ?? null}
-                maskIp={maskIp}
-                variant="compact"
-                autoStart
-                onLinkageResult={handleLinkageResult}
-              />
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
-        <div className="lg:col-span-5">
+        <div
+          id={`qc-history-${platform}`}
+          className={`qc-jump ${layout === 'identity' && !isLookup ? 'lg:col-span-12' : 'lg:col-span-5'}`}
+        >
           <PlatformStabilityCard
             platform={platform}
             platformName={platformName}
@@ -1502,14 +1663,14 @@ function AiPlatformDedicatedBody({
     </>
   );
 
-  // 分享 / 复制 Markdown / 网页 vs 终端（两种布局共用）
+  // 分享 / 复制 Markdown / 网页 vs 终端（旧卡片布局用）
   const exportSection = mounted ? (
       <ExportActions
         scanState={enrichedExportState}
         isLookupMode={isLookup}
         disabled={!hasRealIpReport || isScanning}
         focusPlatform={platform}
-        onOpenCliModal={!isLookup ? onOpenCliModal : undefined}
+        onOpenCliModal={!isLookup ? () => onOpenCliModal('footer') : undefined}
       />
     ) : (
       <div
@@ -1589,7 +1750,7 @@ function AiPlatformDedicatedBody({
         statusLine={ctx.statusLine}
         onToggleMask={onToggleMaskIp}
         onRetest={onRetest}
-        statusSlot={mounted && platform === 'claude' ? <ClaudeStatusCard /> : null}
+        statusSlot={null}
         envSlot={envSection}
         exportSlot={
           mounted ? (
@@ -1598,7 +1759,6 @@ function AiPlatformDedicatedBody({
               isLookupMode={isLookup}
               disabled={!hasRealIpReport || isScanning}
               focusPlatform={platform}
-              onOpenCliModal={onOpenCliModal}
               bare
             />
           ) : null
@@ -1606,6 +1766,15 @@ function AiPlatformDedicatedBody({
         advancedSlot={advancedContent}
         advancedOpen={showAdvanced}
         onToggleAdvanced={toggleAdvanced}
+        drift={exitDrift}
+        onDriftClick={handleDriftClick}
+        cliLinkage={effectiveCliLinkage}
+        onCliLinkageUpdate={handleLinkageResult}
+        onTrackTerminalClick={handleTrackTerminalClick}
+        onOpenTerminal={handleOpenTerminal}
+        statusView={claudeStatusView}
+        statusLoading={claudeStatus.isLoading}
+        onTriageOpen={handleTriageOpen}
       />
     );
   }
@@ -2034,7 +2203,7 @@ export function ClaudeWorkbench({
       <AiLookupRejectedBanner platformName="Claude" rejectedLookupIp={rejectedIp} />
       <InspectionWorkbench
         heading="Claude IP 检测"
-        subheading="一键排查 Claude AI IP 纯净度、家宽/机房属性、9 维环境风控与 Claude Code 终端出口一致性"
+        subheading="Claude IP 检测与多端环境体检：查清出口纯净度、家宽/机房、4 域名分流、浏览器指纹与 Claude Code / 手机端出口一致性"
         initialLookupIp={null}
         focusPlatform="claude"
         showSearchBar={false}

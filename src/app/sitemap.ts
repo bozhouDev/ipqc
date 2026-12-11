@@ -53,6 +53,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 0.7,
     },
     {
+      url: 'https://ipqc.cc/guides/claude-stability-layers',
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.7,
+    },
+    {
       url: 'https://ipqc.cc/methodology',
       lastModified: LAST_MODIFIED,
       changeFrequency: 'weekly',

@@ -1,12 +1,11 @@
 'use client';
 
 /**
- * AI 专页「环境身份页」主卡：左侧书脊放五档环境分仪表，右侧放地址、一句话结论和六条固定事实，底部机读行
+ * AI 专页「环境身份页」主卡（方向 B 仪器工作台升级版）：
+ * - 左侧书脊：五档环境分仪表 + 档位说明 +（/claude）21 格体检覆盖度条与官方状态指示灯；
+ * - 右侧正文：IP 地址与打码复制 + 归属地与漂移徽章 + 一句话结论 +（/claude）同分不同命四连证 + 六条固定事实 +（/claude）三端路径直览；
+ * - 底部：机读行（含覆盖度摘要）。
  *
- * 和首页纯净度身份页同一套外观（qc- 类、动效、打码、复制），区别：
- * - 仪表是 AI 环境分的五档刻度，分数只来自 AI 评估（检测完成前仪表空转，绝不借用纯净度分）；
- * - 档位、档名取引擎给的 tier，不按分数重算；
- * - 事实是 地区支持 / 接口连通 / 网络类型 / IP 纯净度 / 线路一致 / 本机泄露。
  * 档位色只在指针落定后写入（--qc-tier），扫动过程中书脊保持中性灰。
  */
 import Link from 'next/link';
@@ -14,19 +13,30 @@ import { useCallback, useState, type CSSProperties } from 'react';
 import { CountUp, ScrambleText, TypeLine } from '@/components/purity/motion';
 import { hasRevealedGaugeRun, ScoreGauge } from '@/components/purity/ScoreGauge';
 import { TONE_CLASS } from '@/components/purity/IdentityCard';
+import type { EvidenceCardItem, ThreePathSummary } from '@/lib/ai-page/checkup-model';
 import {
   AI_FACT_LABELS,
   AI_GAUGE_SCALE,
   AI_GAUGE_TIERS,
   AI_INK_COLORS,
   AI_SEGMENT_COLORS,
+  type AiExitDrift,
   type AiPageView,
 } from '@/lib/ai-page/view-model';
+import { ExitDriftBadge } from './ExitDriftBadge';
 
 export type AiIdentityPhase = 'loading' | 'ready' | 'error';
 
 /** 仪表两端的小字 */
 const GAUGE_ENDS: readonly [string, string] = ['受限', '自然'];
+
+export interface AiCoverageMeta {
+  done: number;
+  total: number;
+  autoDone: number;
+  interactiveLeft: number;
+  manualLeft: number;
+}
 
 interface AiIdentityCardProps {
   phase: AiIdentityPhase;
@@ -46,6 +56,21 @@ interface AiIdentityCardProps {
   onToggleMask: () => void;
   onWhy: () => void;
   onRetry: () => void;
+  /** 归属地行尾「与上次对比」轻徽章（无历史时不传或 null） */
+  drift?: AiExitDrift | 'pending' | null;
+  onDriftClick?: () => void;
+  /** 方向 B（仅 /claude 挂载后）：21 项体检覆盖度（绝不影响 0-100 分） */
+  coverage?: AiCoverageMeta | null;
+  onCoverageClick?: () => void;
+  /** 方向 B（仅 /claude 挂载后）：书脊底部精简官方状态灯 */
+  officialStatus?: { tone: 'ok' | 'warn' | 'bad' | 'neutral'; label: string } | null;
+  onOfficialStatusClick?: () => void;
+  /** 方向 B（仅 /claude 挂载后）：同分不同命四连证 */
+  evidenceCards?: EvidenceCardItem[];
+  /** 方向 B（仅 /claude 挂载后）：三端路径直览 */
+  paths?: ThreePathSummary | null;
+  onGotoPath?: (target: 'term' | 'phone') => void;
+  isScanning?: boolean;
 }
 
 export function AiIdentityCard({
@@ -62,12 +87,23 @@ export function AiIdentityCard({
   onToggleMask,
   onWhy,
   onRetry,
+  drift,
+  onDriftClick,
+  coverage,
+  onCoverageClick,
+  officialStatus,
+  onOfficialStatusClick,
+  evidenceCards,
+  paths,
+  onGotoPath,
+  isScanning = false,
 }: AiIdentityCardProps) {
   // 指针落定的那次检测；从缓存秒开、已揭晓过的检测直接视为已落定
   const [settledRun, setSettledRun] = useState<string | null>(() =>
     hasRevealedGaugeRun(runKey) ? runKey : null,
   );
   const handleSettled = useCallback((key: string) => setSettledRun(key), []);
+  const [openEvidenceIdx, setOpenEvidenceIdx] = useState<number | null>(null);
 
   const value = phase === 'ready' ? view.score : null;
   const tier = phase === 'ready' ? view.tierIndex : null;
@@ -104,18 +140,28 @@ export function AiIdentityCard({
     settled ? 'is-done' : '',
     settled && tier === AI_GAUGE_TIERS.length - 1 ? 'is-celebrate' : '',
     settled && tier === 0 ? 'is-danger' : '',
+    coverage ? 'is-workbench' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
   const isLongIp = Boolean(displayIp && displayIp.includes(':') && displayIp.length > 20);
   const showFacts = phase === 'ready' && view.facts.length > 0;
+  const activeEvidence =
+    openEvidenceIdx !== null && evidenceCards ? (evidenceCards[openEvidenceIdx] ?? null) : null;
+
+  const mrzText =
+    settled && view.mrz
+      ? coverage
+        ? `${view.mrz.replace(/<+$/, '')}<<COV${coverage.done}<${coverage.total}<<<<<<`
+        : view.mrz
+      : null;
 
   return (
     <section className={cardClass} style={cardStyle} aria-label={`${platformName} 环境检测结果`} data-nosnippet>
       <div className="qc-scan" aria-hidden="true" />
 
-      {/* ---- 书脊：五档环境分仪表 + 档位说明 ---- */}
+      {/* ---- 书脊：五档环境分仪表 + 档位说明 + 覆盖度条 + 官方状态 ---- */}
       <div className="qc-spine">
         <ScoreGauge
           value={value}
@@ -144,6 +190,47 @@ export function AiIdentityCard({
               </button>
             </>
           ) : null}
+
+          {/* 方向 B：21 格体检覆盖度条（只出覆盖度，绝不改分） */}
+          {coverage && phase !== 'error' ? (
+            <button
+              type="button"
+              className="qc-cov"
+              onClick={onCoverageClick}
+              title="只出体检覆盖度，不参与 0-100 网络环境分计算；点击查看体检清单"
+            >
+              <span className="qc-cov-top">
+                <span>体检覆盖度</span>
+                <span>
+                  <b>{coverage.done}</b>/{coverage.total} 项
+                </span>
+              </span>
+              <span className="qc-cov-bar" aria-hidden="true">
+                {Array.from({ length: coverage.total }).map((_, idx) => {
+                  const cls =
+                    idx < coverage.autoDone
+                      ? 'is-a'
+                      : idx < coverage.done
+                        ? 'is-m'
+                        : '';
+                  return <i key={idx} className={cls} />;
+                })}
+              </span>
+            </button>
+          ) : null}
+
+          {/* 方向 B：书脊底部官方状态指示灯（仅客户端挂载且状态返回后显示） */}
+          {officialStatus ? (
+            <button
+              type="button"
+              className="qc-sp-status"
+              onClick={onOfficialStatusClick}
+              title="查看 Claude 官方服务状态详情"
+            >
+              <span className={`qc-dot-live is-${officialStatus.tone}`} aria-hidden="true" />
+              <span>官方状态 · {officialStatus.label}</span>
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -151,8 +238,13 @@ export function AiIdentityCard({
       <div className="qc-main">
         <div className="qc-body">
           <div className="qc-kicker">
-            <span>{platformName} 环境检测 · 你的出口</span>
-            {checked && checked.total > 0 ? (
+            <span>{coverage ? `${platformName} 环境体检台 · 你的出口` : `${platformName} 环境检测 · 你的出口`}</span>
+            {coverage && phase === 'ready' ? (
+              <span className="qc-kicker-r">
+                已自动测 <b>{coverage.autoDone}</b> 项 · <b>{coverage.interactiveLeft}</b> 项待核对 ·{' '}
+                <b>{coverage.manualLeft}</b> 项人工确认
+              </span>
+            ) : checked && checked.total > 0 ? (
               <span>
                 已核验 <b><CountUp value={checked.done} /></b> / {checked.total} 项
                 {view.endpoints.length > 0 ? (
@@ -196,9 +288,14 @@ export function AiIdentityCard({
             )}
           </div>
 
-          {/* 归属地 · ASN */}
+          {/* 归属地 · ASN + 与上次对比徽章 */}
           {locLine ? (
-            <div className="qc-loc">{locLine}</div>
+            <div className={`qc-loc${drift ? ' has-drift' : ''}`}>
+              <span className="qc-loc-t" title={drift ? locLine : undefined}>
+                {locLine}
+              </span>
+              <ExitDriftBadge drift={drift} onClick={onDriftClick} />
+            </div>
           ) : phase === 'loading' ? (
             <span className="qc-sk" style={{ width: '46%', marginTop: 8 }} aria-hidden="true" />
           ) : null}
@@ -230,22 +327,68 @@ export function AiIdentityCard({
           )}
         </div>
 
-        {/* 六条固定事实：顺序永远不变 */}
+        {/* 方向 B：同分不同命四连证（点击展开来源、时间窗口与诚实边界） */}
+        {phase === 'ready' && evidenceCards && evidenceCards.length > 0 ? (
+          <div className="qc-ev-wrap">
+            <div className="qc-ev-strip" aria-label="同分不同命：四项深层证据">
+              {evidenceCards.map((item, idx) => {
+                const isOpen = openEvidenceIdx === idx;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`qc-ev-b${isOpen ? ' is-on' : ''}`}
+                    aria-expanded={isOpen}
+                    onClick={() => setOpenEvidenceIdx((prev) => (prev === idx ? null : idx))}
+                  >
+                    <span className="qc-ev-k">
+                      <span className={`qc-ev-dot is-${item.tone}`} aria-hidden="true" />
+                      <span>{item.headline}</span>
+                    </span>
+                    <span className="qc-ev-s">{item.subtitle} · 来源与边界</span>
+                  </button>
+                );
+              })}
+            </div>
+            {activeEvidence ? (
+              <div className="qc-ev-pop" role="region" aria-label={`${activeEvidence.headline} 证据说明`}>
+                <div>
+                  <b>来源</b>
+                  {activeEvidence.source}
+                  {activeEvidence.href ? (
+                    <a href={activeEvidence.href} className="qc-lookup" style={{ marginLeft: 8 }}>
+                      看判定口径 ↓
+                    </a>
+                  ) : null}
+                </div>
+                <div>
+                  <b>时间窗口</b>
+                  {activeEvidence.windowLabel}
+                </div>
+                <div className="is-cant">
+                  <b>说明不了什么</b>
+                  {activeEvidence.cannotTell}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* 六条固定事实：顺序永远不变（保留 SSR 骨架与双 ISP / 首页纯净度链接） */}
         <dl className="qc-facts" key={runKey ?? phase}>
           {showFacts
             ? view.facts.map((f, i) => (
                 <div
                   key={f.key}
-                  className={`qc-fact is-in ${TONE_CLASS[f.tone]}`}
+                  id={`qc-fact-${f.key}`}
+                  className={`qc-fact qc-jump is-in ${TONE_CLASS[f.tone]}`}
                   style={{ '--i': i } as CSSProperties}
                 >
                   <dt>{f.label}</dt>
                   <dd>
                     <span className="qc-dot" aria-hidden="true" />
                     {f.href?.startsWith('#') ? (
-                      // 本页锚点用原生 <a>：浏览器会触发 hashchange，常见问题折叠面板据此自动展开
                       <a href={f.href} title="这是什么意思？看页面下方的解释">
-                        {/* 用"↓"表示跳到本页下方；不用问号，免得"已核实"读起来像存疑 */}
                         {f.value} ↓
                       </a>
                     ) : f.href ? (
@@ -271,12 +414,75 @@ export function AiIdentityCard({
                 </div>
               ))}
         </dl>
+
+        {/* 方向 B：三条使用路径一行直览（① 浏览器 ② Claude Code 终端 ③ 手机 App） */}
+        {phase === 'ready' && paths ? (
+          <div className="qc-paths" aria-label="三条使用路径出口对照">
+            <div className="qc-paths-h">
+              <span>三条使用路径 · 出口对照</span>
+              <span>{paths.checkedCount}/3 已测</span>
+            </div>
+
+            <div className={`qc-path is-${paths.browser.tone}`}>
+              <div className="qc-path-h">
+                <b>① 浏览器</b>
+                <span className={`qc-pill is-${paths.browser.tone}`}>自动</span>
+              </div>
+              <div className="qc-path-v">{paths.browser.headline}</div>
+              <div className="qc-path-s">{paths.browser.detail}</div>
+            </div>
+
+            <div className={`qc-path is-${paths.terminal.checked ? paths.terminal.tone : 'neutral'}`}>
+              <div className="qc-path-h">
+                <b>② Claude Code 终端</b>
+                <span className={`qc-pill is-${paths.terminal.checked ? paths.terminal.tone : 'neutral'}`}>
+                  {paths.terminal.checked ? '已回传' : '未核对'}
+                </span>
+              </div>
+              <div className={`qc-path-v${paths.terminal.checked ? '' : ' is-muted'}`}>
+                {paths.terminal.headline}
+              </div>
+              <div className="qc-path-s">{paths.terminal.detail}</div>
+              {onGotoPath ? (
+                <button
+                  type="button"
+                  className={`qc-path-btn${paths.terminal.checked ? '' : ' is-pri'}`}
+                  onClick={() => onGotoPath('term')}
+                >
+                  {paths.terminal.checked ? '查看终端详情 →' : '一键核对 →'}
+                </button>
+              ) : null}
+            </div>
+
+            <div className={`qc-path is-${paths.mobile.checked ? paths.mobile.tone : 'neutral'}`}>
+              <div className="qc-path-h">
+                <b>③ 手机 App</b>
+                <span className={`qc-pill is-${paths.mobile.checked ? paths.mobile.tone : 'neutral'}`}>
+                  {paths.mobile.checked ? '已回传' : '未测'}
+                </span>
+              </div>
+              <div className={`qc-path-v${paths.mobile.checked ? '' : ' is-muted'}`}>
+                {paths.mobile.headline}
+              </div>
+              <div className="qc-path-s">{paths.mobile.detail}</div>
+              {onGotoPath ? (
+                <button
+                  type="button"
+                  className="qc-path-btn"
+                  onClick={() => onGotoPath('phone')}
+                >
+                  {paths.mobile.checked ? '查看手机详情 →' : '扫码同步 →'}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {/* 机读行：落定后逐字打出 */}
       <TypeLine
         className="qc-mrz"
-        text={settled ? view.mrz : null}
+        text={mrzText}
         runKey={runKey}
         placeholder={phase === 'loading' || scoring ? `IPQC<<${platformName.toUpperCase()}<< 正在核验 …` : ' '}
       />

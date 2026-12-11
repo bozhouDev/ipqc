@@ -1,4 +1,4 @@
-import { extractClientIp, jsonNoStore } from '@/lib/server/security';
+import { extractClientIp, jsonNoStore, textNoStore } from '@/lib/server/security';
 import type { WhoamiResponse } from '@/types/ipqc';
 
 export const runtime = 'nodejs';
@@ -6,6 +6,10 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   const extracted = extractClientIp(request.headers);
+  const url = new URL(request.url);
+  if (url.searchParams.get('f') === 'ip') {
+    return textNoStore(`${extracted.parsed.normalized}\n`);
+  }
 
   const payload: WhoamiResponse = {
     ip: extracted.parsed.normalized,

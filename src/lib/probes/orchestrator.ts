@@ -26,10 +26,13 @@ import type {
   FullScanState,
   HistoryEntry,
   IpReport,
+  PlatformPrevExit,
   PlatformStabilitySummary,
   PlatformVerdict,
   ProbeResult,
   ScanMode,
+  ScanTimingSummary,
+  ScanUnitId,
   SubleaseInfo,
   SubleaseStatus,
   WhoamiResponse,
@@ -79,6 +82,7 @@ import {
 } from './locale-alignment';
 import {
   clearPlatformHistory,
+  peekLatestPlatformExit,
   readPlatformStability,
   recordPlatformExit,
 } from './platform-history';
@@ -351,6 +355,8 @@ export interface ScanRunOptions {
   skipEgress?: boolean;
   skipAi?: boolean;
   egressProfile?: 'home' | 'ai';
+  /** 分流到独立 Claude 出口时，在轻量 offline 秒出后后台升级为完整情报（仅 /claude 开启） */
+  enrichSplitPlatformExit?: boolean;
 }
 
 export interface ScanOrchestrator {
@@ -794,13 +800,36 @@ export function createScanOrchestrator(
     controller.signal.addEventListener('abort', () => fastIpController.abort(), { once: true });
 
     const priorHistory: HistoryEntry[] = loadHistory(options.storage);
+    const priorPlatformExits: Partial<Record<AiPlatformKey, PlatformPrevExit | null>> = {};
+    for (const platform of AI_PLATFORMS) {
+      const latest = peekLatestPlatformExit(platform, options.storage);
+      priorPlatformExits[platform] = latest
+        ? {
+            ip: latest.ip,
+            countryCode: latest.countryCode,
+            countryName: latest.countryName,
+            ipType: latest.ipType,
+            asn: latest.asn,
+            seenAt: latest.lastSeenAt,
+          }
+        : null;
+    }
     const startedAt = nowIso();
+    const scanStartMs = Date.now();
+    let reportArrivedMs: number | null = null;
+    const unitDoneAt = new Map<ScanUnitId, number>();
+    const markUnitDone = (unit: ScanUnitId) => {
+      unitDoneAt.set(unit, Date.now());
+    };
 
     emit({
       ...createInitialScanState('self', null),
       phase: 'initializing',
       progress: 5,
       startedAt,
+      platformPrevExit: priorPlatformExits,
+      cliLinkage: {},
+      scanTiming: null,
       headline: '',
     });
 
@@ -816,6 +845,7 @@ export function createScanOrchestrator(
     // 跨出口独立离线信誉缓存：当某 AI 平台回显了与本站不同的公网 IP B 时，异步查 /api/ip/${B}?offline=1
     const extraEgressReports = new Map<string, IpReport | null>();
     const extraEgressInflight = new Map<string, Promise<void>>();
+    const extraEgressFullAttempted = new Set<string>();
     // 双栈同屏副栈离线信誉缓存：当 egress 测出与主报告相反协议族的另一公网 IP 时，请求一次 ?offline=1
     const secondaryStackReports = new Map<string, IpReport | null>();
     const secondaryStackInflight = new Map<string, Promise<void>>();
@@ -891,18 +921,52 @@ export function createScanOrchestrator(
     };
 
     /**
-     * 若平台回显出口 B 与本站主出口 A 不同，发起轻量 /api/ip/${B}?offline=1 独立核实 B 的信誉
+     * 若平台回显出口 B 与本站主出口 A 不同，先发起轻量 /api/ip/${B}?offline=1 秒出离线信誉；
+     * 当 upgradeFull=true（仅 /claude 主分流出口）时，后台非阻塞升级一次完整 /api/ip/${B}，
+     * 补齐 RDAP / Cloudflare Radar / 在线 DNSBL 等全量证据（失败时保留离线报告不回退）。
      */
     const ensureExtraEgressVerified = (
       seenIp: string | null | undefined,
       primarySiteIp: string | null,
       timeoutMs: number = apiTimeoutMs,
+      upgradeFull: boolean = false,
     ): Promise<void> | null => {
       const canonicalSeen = canonicalizeTargetIp(seenIp);
       const canonicalPrimary = canonicalizeTargetIp(primarySiteIp);
       if (!canonicalSeen || !isPublicIp(canonicalSeen)) return null;
       if (!canonicalPrimary || canonicalSeen === canonicalPrimary) return null;
-      if (extraEgressReports.has(canonicalSeen)) return null;
+
+      const triggerFullUpgrade = () => {
+        if (!upgradeFull || extraEgressFullAttempted.has(canonicalSeen)) return;
+        extraEgressFullAttempted.add(canonicalSeen);
+        void fetchJsonApi<IpReport>(
+          `/api/ip/${encodeURIComponent(canonicalSeen)}`,
+          controller.signal,
+          Math.max(apiTimeoutMs, 6500),
+        )
+          .then((fullRep) => {
+            if (runId !== activeRunId) return;
+            const repCanonical = canonicalizeTargetIp(fullRep?.ip);
+            if (
+              fullRep &&
+              !fullRep.isPrivate &&
+              isPublicIp(fullRep.ip) &&
+              repCanonical === canonicalSeen
+            ) {
+              extraEgressReports.set(canonicalSeen, fullRep);
+              // 若主扫描已收口（completionPersisted=true），保持 complete 并仅重算平台评估，绝不退回 probing 或清空评分
+              recomputeDerivedAndEmit({}, completionPersisted);
+            }
+          })
+          .catch(() => {
+            // 降级保留已有的 offline 报告
+          });
+      };
+
+      if (extraEgressReports.has(canonicalSeen)) {
+        triggerFullUpgrade();
+        return null;
+      }
       const inflight = extraEgressInflight.get(canonicalSeen);
       if (inflight) return inflight;
 
@@ -920,6 +984,9 @@ export function createScanOrchestrator(
               : null;
           extraEgressReports.set(canonicalSeen, validRep);
           recomputeDerivedAndEmit();
+          if (validRep) {
+            triggerFullUpgrade();
+          }
         })
         .catch(() => {
           if (runId !== activeRunId) return;
@@ -1167,7 +1234,14 @@ export function createScanOrchestrator(
           rawChatGpt?.platformTrace?.ip ??
           null;
         if (primarySiteIp) {
-          if (claudeSeenIp) ensureExtraEgressVerified(claudeSeenIp, primarySiteIp);
+          if (claudeSeenIp) {
+            ensureExtraEgressVerified(
+              claudeSeenIp,
+              primarySiteIp,
+              apiTimeoutMs,
+              Boolean(runOpts.enrichSplitPlatformExit),
+            );
+          }
           if (chatgptSeenIp) ensureExtraEgressVerified(chatgptSeenIp, primarySiteIp);
 
           // 次级子域名（api.anthropic.com / platform.claude.com / console.anthropic.com / api.openai.com / platform.openai.com）
@@ -1433,6 +1507,23 @@ export function createScanOrchestrator(
         }
       }
 
+      let scanTiming: ScanTimingSummary | null = next.scanTiming ?? null;
+      if (finalize && !scanTiming) {
+        let lastUnit: ScanUnitId = 'ip_report';
+        let latestDoneAt = -1;
+        for (const [unit, ts] of unitDoneAt.entries()) {
+          if (ts >= latestDoneAt) {
+            latestDoneAt = ts;
+            lastUnit = unit;
+          }
+        }
+        scanTiming = {
+          totalMs: Math.max(0, Date.now() - scanStartMs),
+          reportMs: reportArrivedMs,
+          lastUnit,
+        };
+      }
+
       next = {
         ...next,
         phase,
@@ -1441,6 +1532,9 @@ export function createScanOrchestrator(
         headline,
         historyDiff,
         platformStability,
+        platformPrevExit: priorPlatformExits,
+        cliLinkage: { ...cliLinkageByPlatform },
+        scanTiming,
         aiAssessments,
         extraEgressReports: Object.fromEntries(extraEgressReports),
         completedAt,
@@ -1478,6 +1572,9 @@ export function createScanOrchestrator(
         if (!rep || rep.isPrivate || !isPublicIp(rep.ip)) return;
         // 若完整在线报告已先返回，绝不用离线报告回退覆盖
         if (fullReportArrived) return;
+        if (reportArrivedMs === null) {
+          reportArrivedMs = Math.max(0, Date.now() - scanStartMs);
+        }
         recomputeDerivedAndEmit({
           ipReport: rep,
           targetIp: rep.ip,
@@ -1493,7 +1590,11 @@ export function createScanOrchestrator(
           if (runId !== activeRunId) return;
           if (rep && !rep.isPrivate && isPublicIp(rep.ip)) {
             fullReportArrived = true;
+            if (reportArrivedMs === null) {
+              reportArrivedMs = Math.max(0, Date.now() - scanStartMs);
+            }
             doneUnits.add('ipReport');
+            markUnitDone('ip_report');
             recomputeDerivedAndEmit({
               ipReport: rep,
               targetIp: rep.ip,
@@ -1514,7 +1615,11 @@ export function createScanOrchestrator(
               isPublicIp(bareRep.ip)
             ) {
               fullReportArrived = true;
+              if (reportArrivedMs === null) {
+                reportArrivedMs = Math.max(0, Date.now() - scanStartMs);
+              }
               doneUnits.add('ipReport');
+              markUnitDone('ip_report');
               recomputeDerivedAndEmit({
                 ipReport: bareRep,
                 targetIp: bareRep.ip,
@@ -1524,10 +1629,12 @@ export function createScanOrchestrator(
             }
           }
           doneUnits.add('ipReport');
+          markUnitDone('ip_report');
           recomputeDerivedAndEmit();
         })
         .catch(() => {
           doneUnits.add('ipReport');
+          markUnitDone('ip_report');
           recomputeDerivedAndEmit();
         });
 
@@ -1551,6 +1658,7 @@ export function createScanOrchestrator(
     const identityAndIpTask = (async () => {
       const whoami = await fetchJsonApi<WhoamiResponse>('/api/whoami', controller.signal);
       doneUnits.add('whoami');
+      markUnitDone('whoami');
       if (runId !== activeRunId) return;
 
       const whoamiIsPublic = Boolean(whoami && !whoami.isPrivate && isPublicIp(whoami.ip));
@@ -1587,6 +1695,7 @@ export function createScanOrchestrator(
         lastEnvSnapshot = null;
       }
       doneUnits.add('environment');
+      markUnitDone('environment');
       if (runId !== activeRunId) return;
       if (envSnapshot) {
         const envReport = evaluateEnvironment(envSnapshot, {
@@ -1608,10 +1717,12 @@ export function createScanOrchestrator(
       try {
         const signals = await browserSignalsCollector();
         doneUnits.add('browserSignals');
+        markUnitDone('browser_signals');
         if (runId !== activeRunId) return;
         recomputeDerivedAndEmit({ browserSignals: signals });
       } catch {
         doneUnits.add('browserSignals');
+        markUnitDone('browser_signals');
         if (runId !== activeRunId) return;
         recomputeDerivedAndEmit();
       }
@@ -1632,6 +1743,7 @@ export function createScanOrchestrator(
         })
           .then(async (bundle) => {
             doneUnits.add('egress');
+            markUnitDone('egress');
             if (runId !== activeRunId) return;
             recomputeDerivedAndEmit({ egress: bundle.probe });
 
@@ -1653,6 +1765,7 @@ export function createScanOrchestrator(
           })
           .catch(() => {
             doneUnits.add('egress');
+            markUnitDone('egress');
             recomputeDerivedAndEmit();
           });
 
@@ -1669,11 +1782,13 @@ export function createScanOrchestrator(
         })
           .then((result) => {
             doneUnits.add('webrtc');
+            markUnitDone('webrtc');
             if (runId !== activeRunId) return;
             recomputeDerivedAndEmit({ webrtc: result });
           })
           .catch(() => {
             doneUnits.add('webrtc');
+            markUnitDone('webrtc');
             recomputeDerivedAndEmit();
           });
 
@@ -1688,11 +1803,13 @@ export function createScanOrchestrator(
         })
           .then((result) => {
             doneUnits.add('dns');
+            markUnitDone('dns');
             if (runId !== activeRunId) return;
             recomputeDerivedAndEmit({ dns: result });
           })
           .catch(() => {
             doneUnits.add('dns');
+            markUnitDone('dns');
             recomputeDerivedAndEmit();
           });
 
@@ -1707,10 +1824,12 @@ export function createScanOrchestrator(
           .then((raw) => {
             rawClaude = raw;
             doneUnits.add('claude');
+            markUnitDone('claude');
             recomputeDerivedAndEmit();
           })
           .catch(() => {
             doneUnits.add('claude');
+            markUnitDone('claude');
             recomputeDerivedAndEmit();
           });
 
@@ -1724,10 +1843,12 @@ export function createScanOrchestrator(
           .then((raw) => {
             rawChatGpt = raw;
             doneUnits.add('chatgpt');
+            markUnitDone('chatgpt');
             recomputeDerivedAndEmit();
           })
           .catch(() => {
             doneUnits.add('chatgpt');
+            markUnitDone('chatgpt');
             recomputeDerivedAndEmit();
           });
 
@@ -1743,10 +1864,12 @@ export function createScanOrchestrator(
           .then((raw) => {
             rawGemini = raw;
             doneUnits.add('gemini');
+            markUnitDone('gemini');
             recomputeDerivedAndEmit();
           })
           .catch(() => {
             doneUnits.add('gemini');
+            markUnitDone('gemini');
             recomputeDerivedAndEmit();
           });
 
@@ -1768,9 +1891,11 @@ export function createScanOrchestrator(
     }
     if (extraEgressInflight.size > 0 && runId === activeRunId) {
       await Promise.allSettled([...extraEgressInflight.values()]);
+      markUnitDone('extra_egress');
     }
     if (secondaryStackInflight.size > 0 && runId === activeRunId) {
       await Promise.allSettled([...secondaryStackInflight.values()]);
+      markUnitDone('extra_egress');
     }
 
     if (runId !== activeRunId) return state;
@@ -1809,8 +1934,20 @@ export function createScanOrchestrator(
       ...cliLinkageByPlatform,
       [platform]: feedback,
     };
-    if (state.mode === 'lookup' || !state.ipReport || state.phase !== 'complete') {
+    const nextCliLinkage: Partial<Record<AiPlatformKey, CliLinkageFeedback>> = {
+      ...(state.cliLinkage ?? {}),
+      [platform]: feedback,
+    };
+    if (state.mode === 'lookup') {
       return state;
+    }
+    if (!state.ipReport || state.phase !== 'complete') {
+      const next: FullScanState = {
+        ...state,
+        cliLinkage: nextCliLinkage,
+      };
+      emit(next);
+      return next;
     }
     const updated = computeAssessmentForPlatform(
       platform,
@@ -1818,13 +1955,17 @@ export function createScanOrchestrator(
       lastExtraEgressReports,
       lastEnvSnapshot,
     );
-    if (!updated) return state;
     const next: FullScanState = {
       ...state,
-      aiAssessments: {
-        ...(state.aiAssessments ?? {}),
-        [platform]: updated,
-      },
+      cliLinkage: nextCliLinkage,
+      ...(updated
+        ? {
+            aiAssessments: {
+              ...(state.aiAssessments ?? {}),
+              [platform]: updated,
+            },
+          }
+        : {}),
     };
     emit(next);
     return next;
@@ -1836,6 +1977,9 @@ export function createScanOrchestrator(
     const targets: readonly AiPlatformKey[] = platform ? [platform] : AI_PLATFORMS;
     const nextStability: Partial<Record<AiPlatformKey, PlatformStabilitySummary>> = {
       ...(state.platformStability ?? {}),
+    };
+    const nextPrevExit: Partial<Record<AiPlatformKey, PlatformPrevExit | null>> = {
+      ...(state.platformPrevExit ?? {}),
     };
     for (const p of targets) {
       const verdict = state.platforms[p];
@@ -1849,11 +1993,13 @@ export function createScanOrchestrator(
           (effectiveReport.ipType === 'datacenter' || effectiveReport.flags.isDatacenter),
       );
       nextStability[p] = readPlatformStability(p, isDc, Date.now(), options.storage);
+      nextPrevExit[p] = null;
     }
 
     let next: FullScanState = {
       ...state,
       platformStability: nextStability,
+      platformPrevExit: nextPrevExit,
     };
 
     if (state.ipReport && state.phase === 'complete') {

@@ -353,19 +353,33 @@ export interface ClaudeStatusCardProps {
   initialPayload?: ClaudeServiceStatusPayload | null;
   disableAutoFetch?: boolean;
   defaultOpen?: boolean;
+  /** 外部受控状态（由 useClaudeStatus 提升后与症状分诊条共用，避免重复发请求） */
+  controlled?: {
+    payload: ClaudeServiceStatusPayload | null;
+    isLoading: boolean;
+    onRefresh: () => void;
+  };
 }
 
 export function ClaudeStatusCard({
   initialPayload = null,
   disableAutoFetch = false,
   defaultOpen = false,
+  controlled,
 }: ClaudeStatusCardProps) {
-  const [payload, setPayload] = useState<ClaudeServiceStatusPayload | null>(initialPayload);
-  const [isLoading, setIsLoading] = useState<boolean>(!initialPayload && !disableAutoFetch);
+  const [internalPayload, setInternalPayload] = useState<ClaudeServiceStatusPayload | null>(
+    initialPayload,
+  );
+  const [internalIsLoading, setInternalIsLoading] = useState<boolean>(
+    !initialPayload && !disableAutoFetch && !controlled,
+  );
   const [userExpanded, setUserExpanded] = useState<boolean | null>(
     defaultOpen ? true : null,
   );
   const inFlightRef = useRef<AbortController | null>(null);
+
+  const payload = controlled ? controlled.payload : internalPayload;
+  const isLoading = controlled ? controlled.isLoading : internalIsLoading;
 
   const fetchStatus = useCallback(async () => {
     inFlightRef.current?.abort();
@@ -373,14 +387,14 @@ export function ClaudeStatusCard({
     inFlightRef.current = controller;
     const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
-    setIsLoading(true);
+    setInternalIsLoading(true);
     try {
       const res = await fetch(CLAUDE_STATUS_ENDPOINT, {
         cache: 'no-store',
         signal: controller.signal,
       });
       if (!res.ok) {
-        setPayload({
+        setInternalPayload({
           ok: false,
           sourceUrl: DEFAULT_STATUS_PAGE_URL,
           fetchedAt: new Date().toISOString(),
@@ -397,9 +411,9 @@ export function ClaudeStatusCard({
       }
       const data: unknown = await res.json();
       if (isValidClaudeStatusPayload(data)) {
-        setPayload(data);
+        setInternalPayload(data);
       } else {
-        setPayload({
+        setInternalPayload({
           ok: false,
           sourceUrl: DEFAULT_STATUS_PAGE_URL,
           fetchedAt: new Date().toISOString(),
@@ -417,7 +431,7 @@ export function ClaudeStatusCard({
       if (controller.signal.aborted && inFlightRef.current !== controller) {
         return;
       }
-      setPayload({
+      setInternalPayload({
         ok: false,
         sourceUrl: DEFAULT_STATUS_PAGE_URL,
         fetchedAt: new Date().toISOString(),
@@ -433,13 +447,13 @@ export function ClaudeStatusCard({
     } finally {
       clearTimeout(timeoutId);
       if (inFlightRef.current === controller) {
-        setIsLoading(false);
+        setInternalIsLoading(false);
       }
     }
   }, []);
 
   useEffect(() => {
-    if (disableAutoFetch) return;
+    if (disableAutoFetch || controlled) return;
     void fetchStatus();
     const intervalId = setInterval(() => {
       void fetchStatus();
@@ -449,7 +463,15 @@ export function ClaudeStatusCard({
       clearInterval(intervalId);
       inFlightRef.current?.abort();
     };
-  }, [disableAutoFetch, fetchStatus]);
+  }, [disableAutoFetch, controlled, fetchStatus]);
+
+  const handleRefresh = useCallback(() => {
+    if (controlled) {
+      controlled.onRefresh();
+    } else {
+      void fetchStatus();
+    }
+  }, [controlled, fetchStatus]);
 
   const view = useMemo(
     () => deriveClaudeStatusView(payload, isLoading),
@@ -554,7 +576,7 @@ export function ClaudeStatusCard({
           {!disableAutoFetch ? (
             <button
               type="button"
-              onClick={() => void fetchStatus()}
+              onClick={handleRefresh}
               disabled={isLoading}
               aria-label="刷新 Claude 官方状态"
               className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border transition-colors hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-50"

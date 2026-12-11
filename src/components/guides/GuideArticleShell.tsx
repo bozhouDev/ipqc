@@ -21,6 +21,8 @@ export interface GuideArticleShellProps {
   dataBasisLabel: string;
   protectKey: string;
   jsonLd: Record<string, unknown>;
+  /** 摘要盒顶部小标签（默认「核心实证结论」） */
+  leadLabel?: string;
   leadSummary: ReactNode;
   children: ReactNode;
   faqTitle: string;
@@ -42,6 +44,7 @@ export function GuideArticleShell({
   dataBasisLabel,
   protectKey,
   jsonLd,
+  leadLabel = '核心实证结论',
   leadSummary,
   children,
   faqTitle,
@@ -128,7 +131,7 @@ export function GuideArticleShell({
               className="mb-1.5 text-[11.5px] font-bold tracking-[0.04em] uppercase"
               style={{ color: 'var(--tone-tier5)' }}
             >
-              核心实证结论
+              {leadLabel}
             </div>
             {leadSummary}
           </div>

@@ -96,6 +96,15 @@ export function bucketScanLatencyMs(ms: number): string {
   return '>6s';
 }
 
+export function bucketScanTotalMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return 'unknown';
+  if (ms < 3000) return '<3s';
+  if (ms < 5000) return '3-5s';
+  if (ms < 8000) return '5-8s';
+  if (ms < 12000) return '8-12s';
+  return '12s+';
+}
+
 export function bucketHistoryCount(count: number): string {
   if (count <= 0) return '0';
   if (count <= 3) return '1-3';
@@ -184,14 +193,17 @@ export function trackEvent(
   if (typeof window === 'undefined') return;
   try {
     const merged: Record<string, UmamiScalar> = {};
-    if (options.includeFirstTouch) {
-      for (const [k, v] of Object.entries(getFirstTouchAttributes())) {
-        merged[k] = v;
-      }
-    }
+    // 事件自身字段排在前面，避免 cleanData 的 12 键上限把 latency_bucket / revisit_bucket 截掉
     for (const [k, v] of Object.entries(data)) {
       if (v === null || v === undefined) continue;
       merged[k] = v;
+    }
+    if (options.includeFirstTouch) {
+      for (const [k, v] of Object.entries(getFirstTouchAttributes())) {
+        if (!(k in merged)) {
+          merged[k] = v;
+        }
+      }
     }
 
     postToRelay({

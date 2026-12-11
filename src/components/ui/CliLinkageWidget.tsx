@@ -75,6 +75,21 @@ export function buildClaudeCodePrompt(commandText: string): string {
   ].join('\n');
 }
 
+/** 仅用于 /claude：整合只读终端回传、api.anthropic.com 直测与脱敏环境变量名自查 */
+export function buildClaudeCodeDiagnosePrompt(commandText: string): string {
+  return [
+    '请帮我做一次只读的网络出口核对，2 分钟内完成。全程不要修改任何文件、环境变量、配置或系统设置，也不要安装任何东西。',
+    '1. 运行下面这条命令。它把本终端访问 ipqc.cc 的出口回传给我正在看的网页，用来和浏览器的出口对比：',
+    commandText,
+    '2. 运行下面这条命令，查看本终端访问 api.anthropic.com 时的出口地区，以及不带密钥请求时的状态码：',
+    ANTHROPIC_DIRECT_CHECK_CMD,
+    '3. 运行下面这条命令。它只列出已设置的变量名，不显示变量值（值里可能含账号或密码），请不要用其他方式输出变量值：',
+    "printenv | cut -d= -f1 | grep -iE '^((https?|all|no)_proxy|anthropic_base_url)$'",
+    '最后用三行总结：终端访问 ipqc.cc 的出口国家；访问 api.anthropic.com 的出口国家和状态码；第 3 步列出了哪些变量名（没有就写"无"）。只陈述结果，不要给修改建议，我会回网页自己对照。',
+    '注意：请在我这台电脑的终端里运行。如果你运行在云端环境，测到的是云端机器的出口，不是我的电脑。',
+  ].join('\n');
+}
+
 export function CliLinkageWidget({
   platform,
   browserIp,
@@ -685,7 +700,14 @@ export function CliLinkageWidget({
               <button
                 type="button"
                 disabled={loading || !session}
-                onClick={() => copyText(buildClaudeCodePrompt(commandText), 'claude-code')}
+                onClick={() =>
+                  copyText(
+                    platform === 'claude'
+                      ? buildClaudeCodeDiagnosePrompt(commandText)
+                      : buildClaudeCodePrompt(commandText),
+                    'claude-code',
+                  )
+                }
                 className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 style={{
                   borderColor: copiedClaudeCode

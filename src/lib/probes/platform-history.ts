@@ -126,6 +126,18 @@ function writeStore(store: PlatformHistoryStore, storage: StorageLike | null): v
 }
 
 /**
+ * 只读读取指定平台最近一条本地出口记录（不写入存储，供「与上次对比」使用）。
+ */
+export function peekLatestPlatformExit(
+  platform: TrackedPlatform,
+  storage: StorageLike | null = getDefaultStorage(),
+): PlatformExitRecord | null {
+  const store = readStore(storage);
+  const records = store[platform] ?? [];
+  return records[0] ?? null;
+}
+
+/**
  * 记录一次平台出口观察结果到浏览器本地存储。
  *
  * - 拒绝私网、回环、保留及非法 IP；

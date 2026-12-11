@@ -967,12 +967,41 @@ export type CliEgressRelation =
   | 'different'
   | 'unknown';
 
+/** 终端只读深度核对回传（仅含出口、TUN 与允许列表内的变量名，绝不含变量值或凭证） */
+export interface CliDeepReport {
+  anthropicIp?: string | null;
+  anthropicLoc?: string | null;
+  anthropicColo?: string | null;
+  noproxyIp?: string | null;
+  noproxyCountryCode?: string | null;
+  noproxyCountryName?: string | null;
+  cliIpv6?: string | null;
+  proxyEnvNames?: string[];
+  noProxyHasLocalhost?: boolean | null;
+  baseUrlIsOfficial?: boolean | null;
+  reportedAt: string;
+}
+
+/** 手机端扫码同步回传（仅含手机浏览器出口与可选 Claude trace 出口） */
+export interface MobileSyncReport {
+  mobileIp: string | null;
+  mobileCountry?: string | null;
+  mobileCountryCode?: string | null;
+  mobileIpType?: string | null;
+  mobileAsn?: string | null;
+  mobileClaudeIp?: string | null;
+  mobileClaudeCountry?: string | null;
+  mobileClaudeColo?: string | null;
+  mobileHitAt: string;
+}
+
 export interface CliLinkageFeedback {
   status: 'idle' | 'matched' | 'mismatch';
   browserIp: string | null;
   cliIp: string | null;
   egressRelation?: CliEgressRelation;
   checkedAt?: number;
+  deep?: CliDeepReport | null;
 }
 
 export type AiRiskTier = 'minimal' | 'low' | 'elevated' | 'high' | 'critical';
@@ -1147,6 +1176,10 @@ export interface CliSession {
   command: string;
   /** 在本机直接透明探测 api.anthropic.com 状态码的命令（绝不使用 curl | bash） */
   anthropicCommand: string;
+  /** 终端深度只读核对扩展字段（回传后存在） */
+  cliDeep?: CliDeepReport | null;
+  /** 手机端扫码同步回传结果（独立于终端字段） */
+  mobileSync?: MobileSyncReport | null;
 }
 
 // ============================================================================
@@ -1229,6 +1262,37 @@ export type ScanMode = 'self' | 'lookup';
 
 export type ScanPhase = 'idle' | 'initializing' | 'probing' | 'complete' | 'error';
 
+/** 上一次检测时该平台的出口（在本次写入之前读出，用于首屏「与上次对比」） */
+export interface PlatformPrevExit {
+  ip: string;
+  countryCode: string | null;
+  countryName: string | null;
+  ipType: string | null;
+  asn: number | null;
+  /** 上次检测时间（写入前那条记录的 lastSeenAt） */
+  seenAt: number;
+}
+
+/** 单次全检各并发探测单元标识（用于记录最晚收口单元 scan_timing） */
+export type ScanUnitId =
+  | 'whoami'
+  | 'ip_report'
+  | 'environment'
+  | 'browser_signals'
+  | 'egress'
+  | 'webrtc'
+  | 'dns'
+  | 'claude'
+  | 'chatgpt'
+  | 'gemini'
+  | 'extra_egress';
+
+export interface ScanTimingSummary {
+  totalMs: number;
+  reportMs: number | null;
+  lastUnit: ScanUnitId;
+}
+
 export interface FullScanState {
   mode: ScanMode;
   targetIp: string | null;
@@ -1254,6 +1318,12 @@ export interface FullScanState {
   aiAssessments?: Partial<Record<AiPlatformKey, AiEnvironmentAssessment>>;
   /** 分平台 7 日本地出口 IP 稳定性摘要 */
   platformStability?: Partial<Record<AiPlatformKey, PlatformStabilitySummary>>;
+  /** 本次写入前读出的上一次各平台出口（供「与上次对比」使用） */
+  platformPrevExit?: Partial<Record<AiPlatformKey, PlatformPrevExit | null>>;
+  /** 各平台最近一次终端联动回传结果（持久化于 state，缓存恢复时保持一致） */
+  cliLinkage?: Partial<Record<AiPlatformKey, CliLinkageFeedback>>;
+  /** 本次自检收口耗时与最晚完成单元（纯性能观测，不含任何 IP） */
+  scanTiming?: ScanTimingSummary | null;
   /** 跨平台独立出口 IP 轻量核验缓存（以规范化 IP 为键，供 UI 与评估复用） */
   extraEgressReports?: Record<string, IpReport | null>;
   startedAt: string | null;

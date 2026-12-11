@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import postgres, { type Sql } from 'postgres';
 import type {
+  CliDeepReport,
   DnsblSummaryStats,
   DnsblZoneResult,
   ExternalConsensusInfo,
@@ -9,6 +10,7 @@ import type {
   ExternalSourceVote,
   FeedbackKind,
   FeedbackPlatform,
+  MobileSyncReport,
   PtrStatus,
   RegistryLookupResult,
   VpnLabelKind,
@@ -131,6 +133,8 @@ export interface StoredCliSession {
   cliIpType: string | null;
   cliUserAgent: string | null;
   cliHitAt: string | null;
+  cliDeep?: CliDeepReport | null;
+  mobileSync?: MobileSyncReport | null;
 }
 
 export interface StoredFeedback {
@@ -158,6 +162,7 @@ interface PersistedJsonStore {
 }
 
 const MAX_MEMORY_ENTRIES = 5000;
+const MAX_CLI_SESSIONS = 2000;
 const NETWORK_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 天（网段级 /24 或 /48）
 const RISK_TTL_MS = 36 * 60 * 60 * 1000; // 36 小时（单 IP 或 /64）
 export const SHARED_UPSTREAM_MAX_AGE_MS = 72 * 60 * 60 * 1000; // 两层共享上限：上游观测后 72 小时
@@ -361,10 +366,16 @@ function isValidPtrCacheRecord(rec: unknown): rec is PtrCacheRecord {
 }
 
 const PG_RETRY_COOLDOWN_MS = 15_000;
+const CLEANUP_INTERVAL_MS = 15 * 60 * 1000; // 每 15 分钟批量物理清理过期缓存与 CLI 会话
+const CLEANUP_BATCH_LIMIT = 500;
+const DEFAULT_JSON_FLUSH_DELAY_MS = 1500;
 
 export interface StorageServiceOptions {
   pgRetryCooldownMs?: number;
   postgresFactory?: (url: string) => Sql;
+  cacheDir?: string;
+  flushDelayMs?: number;
+  enableJsonFlushInTest?: boolean;
 }
 
 export class StorageService {
@@ -374,6 +385,8 @@ export class StorageService {
   private pgRetryAfter = 0;
   private readonly pgRetryCooldownMs: number;
   private readonly postgresFactory?: (url: string) => Sql;
+  private readonly flushDelayMs: number;
+  private readonly enableJsonFlushInTest: boolean;
 
   private readonly networkMem = new Map<string, CacheEntry<NetworkCacheRecord>>();
   private readonly riskMem = new Map<string, CacheEntry<IpRiskCacheRecord>>();
@@ -384,14 +397,22 @@ export class StorageService {
 
   private readonly filePath: string;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: StorageServiceOptions = {}) {
     this.pgRetryCooldownMs = options.pgRetryCooldownMs ?? PG_RETRY_COOLDOWN_MS;
     this.postgresFactory = options.postgresFactory;
+    this.flushDelayMs = options.flushDelayMs ?? DEFAULT_JSON_FLUSH_DELAY_MS;
+    this.enableJsonFlushInTest = options.enableJsonFlushInTest ?? false;
     const cacheDir =
-      process.env.IPQC_CACHE_DIR?.trim() || path.join(process.cwd(), '.cache');
+      options.cacheDir?.trim() ||
+      process.env.IPQC_CACHE_DIR?.trim() ||
+      path.join(process.cwd(), '.cache');
     this.filePath = path.join(cacheDir, 'ipqc-store.json');
     this.loadJsonFallback();
+    if (process.env.NODE_ENV !== 'test') {
+      this.startCleanupSchedule();
+    }
   }
 
   private loadJsonFallback(): void {
@@ -439,12 +460,113 @@ export class StorageService {
     }
   }
 
+  private pruneExpiredMemory(now: number = Date.now()): {
+    removedCache: number;
+    removedSessions: number;
+  } {
+    let removedCache = 0;
+    for (const [k, v] of this.networkMem.entries()) {
+      if (v.expiresAt <= now) {
+        this.networkMem.delete(k);
+        removedCache += 1;
+      }
+    }
+    for (const [k, v] of this.riskMem.entries()) {
+      if (v.expiresAt <= now || isSharedRiskCacheExpired(v.value, now)) {
+        this.riskMem.delete(k);
+        removedCache += 1;
+      }
+    }
+    for (const [k, v] of this.ptrMem.entries()) {
+      if (v.expiresAt <= now || !isValidPtrCacheRecord(v.value)) {
+        this.ptrMem.delete(k);
+        removedCache += 1;
+      }
+    }
+    for (const [k, v] of this.neighborPtrMem.entries()) {
+      if (v.expiresAt <= now || !isValidNeighborPtrCacheRecord(v.value)) {
+        this.neighborPtrMem.delete(k);
+        removedCache += 1;
+      }
+    }
+
+    let removedSessions = 0;
+    for (const [k, v] of this.cliSessions.entries()) {
+      if (v.expiresAt <= now) {
+        this.cliSessions.delete(k);
+        removedSessions += 1;
+      }
+    }
+    return { removedCache, removedSessions };
+  }
+
+  public startCleanupSchedule(intervalMs: number = CLEANUP_INTERVAL_MS): void {
+    if (this.cleanupTimer) return;
+    const safeInterval = Math.max(1000, Math.floor(intervalMs));
+    this.cleanupTimer = setInterval(() => {
+      void this.cleanupExpiredBatch().catch(() => {});
+    }, safeInterval);
+    if (typeof this.cleanupTimer === 'object' && 'unref' in this.cleanupTimer) {
+      this.cleanupTimer.unref();
+    }
+  }
+
+  public stopCleanupSchedule(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+  }
+
+  /**
+   * 批量物理清理已过期的缓存与 2 分钟 CLI 会话：
+   * - 内存态：清理各 LRU Map 与 cliSessions 中已到期条目，并在降级 JSON 模式下同步触发重写；
+   * - Postgres 态：对 ipqc_cache 与 ipqc_cli_sessions 执行有界分批 DELETE，确保过期行真正从表里删除。
+   */
+  public async cleanupExpiredBatch(
+    limit: number = CLEANUP_BATCH_LIMIT,
+    now: number = Date.now(),
+  ): Promise<number> {
+    const safeLimit = Math.max(1, Math.floor(limit));
+    const { removedCache, removedSessions } = this.pruneExpiredMemory(now);
+    const removedMem = removedCache + removedSessions;
+
+    if (removedCache > 0 && !this.pgReady) {
+      this.scheduleJsonFlush();
+    }
+
+    const sql = await this.ensurePostgres();
+    if (!sql) return removedMem;
+
+    let removedPg = 0;
+    try {
+      const r1 = await sql`
+        DELETE FROM ipqc_cache
+        WHERE cache_key IN (
+          SELECT cache_key FROM ipqc_cache WHERE expires_at <= NOW() LIMIT ${safeLimit}
+        )
+      `;
+      const r2 = await sql`
+        DELETE FROM ipqc_cli_sessions
+        WHERE token IN (
+          SELECT token FROM ipqc_cli_sessions WHERE expires_at <= NOW() LIMIT ${safeLimit}
+        )
+      `;
+      removedPg = (r1.count ?? 0) + (r2.count ?? 0);
+    } catch {
+      // 清理失败不影响主查询路径
+    }
+    return removedMem + removedPg;
+  }
+
   private scheduleJsonFlush(): void {
-    if (this.pgReady || process.env.NODE_ENV === 'test') return;
+    if (this.pgReady) return;
+    if (process.env.NODE_ENV === 'test' && !this.enableJsonFlushInTest) return;
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       try {
+        this.pruneExpiredMemory(Date.now());
         const dir = path.dirname(this.filePath);
         fs.mkdirSync(dir, { recursive: true });
         const payload: PersistedJsonStore = {
@@ -468,7 +590,7 @@ export class StorageService {
       } catch {
         // 只读文件系统或权限受限时静默保留纯内存态
       }
-    }, 1500);
+    }, this.flushDelayMs);
     if (typeof this.flushTimer === 'object' && 'unref' in this.flushTimer) {
       this.flushTimer.unref();
     }
@@ -500,11 +622,19 @@ export class StorageService {
             )
           `;
           await client`
+            CREATE INDEX IF NOT EXISTS idx_ipqc_cache_expires
+            ON ipqc_cache (expires_at)
+          `;
+          await client`
             CREATE TABLE IF NOT EXISTS ipqc_cli_sessions (
               token TEXT PRIMARY KEY,
               payload JSONB NOT NULL,
               expires_at TIMESTAMPTZ NOT NULL
             )
+          `;
+          await client`
+            CREATE INDEX IF NOT EXISTS idx_ipqc_cli_sessions_expires
+            ON ipqc_cli_sessions (expires_at)
           `;
           await client`
             CREATE TABLE IF NOT EXISTS ipqc_feedback (
@@ -864,7 +994,7 @@ export class StorageService {
   }
 
   // -------------------------------------------------------------------------
-  // CLI 联动临时会话（2 分钟有效）
+  // CLI 联动临时会话（2 分钟有效；读取严格执行 TTL，多实例通过 Postgres JSONB 按通道原子更新）
   // -------------------------------------------------------------------------
   public async saveCliSession(session: StoredCliSession): Promise<void> {
     this.pruneCliSessions();
@@ -886,29 +1016,138 @@ export class StorageService {
   }
 
   public async getCliSession(token: string): Promise<StoredCliSession | null> {
-    const mem = this.cliSessions.get(token);
-    if (mem) return mem;
-
+    const now = Date.now();
     const sql = await this.ensurePostgres();
-    if (!sql) return null;
-    try {
-      const rows = await sql<{ payload: StoredCliSession }[]>`
-        SELECT payload FROM ipqc_cli_sessions WHERE token = ${token} LIMIT 1
-      `;
-      if (rows.length > 0) {
-        this.cliSessions.set(token, rows[0].payload);
-        return rows[0].payload;
+    if (sql) {
+      try {
+        const rows = await sql<{ payload: StoredCliSession }[]>`
+          SELECT payload FROM ipqc_cli_sessions
+          WHERE token = ${token} AND expires_at > NOW()
+          LIMIT 1
+        `;
+        if (rows.length > 0 && rows[0].payload.expiresAt > now) {
+          this.pruneCliSessions();
+          this.cliSessions.set(token, rows[0].payload);
+          return rows[0].payload;
+        }
+        this.cliSessions.delete(token);
+        return null;
+      } catch {
+        // Postgres 短暂抖动时回退到本地内存并同样严格校验 TTL
       }
-    } catch {
-      // ignore
     }
-    return null;
+
+    const mem = this.cliSessions.get(token);
+    if (!mem) return null;
+    if (now > mem.expiresAt) {
+      this.cliSessions.delete(token);
+      return null;
+    }
+    return mem;
+  }
+
+  /** 按终端通道原子合并写回，绝不覆盖同会话中已写入的 mobileSync */
+  public async patchCliSessionTerminal(
+    token: string,
+    patch: Partial<
+      Pick<
+        StoredCliSession,
+        | 'browserAsn'
+        | 'browserCountryCode'
+        | 'cliIp'
+        | 'cliCountry'
+        | 'cliAsn'
+        | 'cliAsnNumber'
+        | 'cliCountryCode'
+        | 'cliScore'
+        | 'cliIpType'
+        | 'cliUserAgent'
+        | 'cliHitAt'
+        | 'cliDeep'
+      >
+    >,
+  ): Promise<StoredCliSession | null> {
+    const now = Date.now();
+    const sql = await this.ensurePostgres();
+    if (sql) {
+      try {
+        const rows = await sql<{ payload: StoredCliSession }[]>`
+          UPDATE ipqc_cli_sessions
+          SET payload = payload || ${sql.json(patch as unknown as postgres.JSONValue)}
+          WHERE token = ${token} AND expires_at > NOW()
+          RETURNING payload
+        `;
+        if (rows.length > 0 && rows[0].payload.expiresAt > now) {
+          this.pruneCliSessions();
+          this.cliSessions.set(token, rows[0].payload);
+          return rows[0].payload;
+        }
+        this.cliSessions.delete(token);
+        return null;
+      } catch {
+        // fallback below
+      }
+    }
+
+    const existing = this.cliSessions.get(token);
+    if (!existing || now > existing.expiresAt) {
+      this.cliSessions.delete(token);
+      return null;
+    }
+    const merged: StoredCliSession = { ...existing, ...patch };
+    this.pruneCliSessions();
+    this.cliSessions.set(token, merged);
+    return merged;
+  }
+
+  /** 按手机通道原子写回 mobileSync，绝不覆盖同会话中已写入的终端字段 */
+  public async patchCliSessionMobile(
+    token: string,
+    mobileSync: MobileSyncReport,
+  ): Promise<StoredCliSession | null> {
+    const now = Date.now();
+    const sql = await this.ensurePostgres();
+    if (sql) {
+      try {
+        const rows = await sql<{ payload: StoredCliSession }[]>`
+          UPDATE ipqc_cli_sessions
+          SET payload = jsonb_set(payload, '{mobileSync}', ${sql.json(mobileSync as unknown as postgres.JSONValue)}, true)
+          WHERE token = ${token} AND expires_at > NOW()
+          RETURNING payload
+        `;
+        if (rows.length > 0 && rows[0].payload.expiresAt > now) {
+          this.pruneCliSessions();
+          this.cliSessions.set(token, rows[0].payload);
+          return rows[0].payload;
+        }
+        this.cliSessions.delete(token);
+        return null;
+      } catch {
+        // fallback below
+      }
+    }
+
+    const existing = this.cliSessions.get(token);
+    if (!existing || now > existing.expiresAt) {
+      this.cliSessions.delete(token);
+      return null;
+    }
+    const merged: StoredCliSession = { ...existing, mobileSync };
+    this.pruneCliSessions();
+    this.cliSessions.set(token, merged);
+    return merged;
   }
 
   private pruneCliSessions(): void {
-    const cutoff = Date.now() - 10 * 60 * 1000; // 过期 10 分钟后回收内存
+    const now = Date.now();
     for (const [k, v] of this.cliSessions.entries()) {
-      if (v.expiresAt < cutoff) this.cliSessions.delete(k);
+      if (v.expiresAt <= now) this.cliSessions.delete(k);
+    }
+    // 硬上限保护：即使遭遇分布式高频刷令牌，也按 FIFO 淘汰最早条目，锁死内存上界（约 2MB）
+    while (this.cliSessions.size >= MAX_CLI_SESSIONS) {
+      const oldest = this.cliSessions.keys().next().value;
+      if (!oldest) break;
+      this.cliSessions.delete(oldest);
     }
   }
 

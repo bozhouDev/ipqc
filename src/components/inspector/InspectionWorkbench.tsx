@@ -41,6 +41,7 @@ import {
   bucketFirstPaintMs,
   bucketRevisitDays,
   bucketScanLatencyMs,
+  bucketScanTotalMs,
   resolveAnalyticsPage,
   trackEvent,
 } from '@/lib/analytics/client';
@@ -65,6 +66,8 @@ import type {
   PlatformId,
 } from '@/types/ipqc';
 
+export type CliModalSource = 'exit_column' | 'triage_cli' | 'recheck' | 'hash' | 'footer';
+
 export interface DedicatedRenderContext {
   state: FullScanState;
   /** 经过私网纵深拦截的有效 IP 报告（阶段 0 / 错误态时为 null） */
@@ -81,7 +84,7 @@ export interface DedicatedRenderContext {
   geoSummary: string | null;
   actualBasis: string | null;
   onInspectScore: () => void;
-  onOpenCliModal: () => void;
+  onOpenCliModal: (source?: CliModalSource) => void;
   onRetest: () => void;
   onUpdateCliLinkage?: (platform: AiPlatformKey, feedback: CliLinkageFeedback) => void;
   onClearPlatformStability?: (platform?: AiPlatformKey) => void;
@@ -149,7 +152,11 @@ export function InspectionWorkbench({
   const scanOptions = useMemo(
     () =>
       focusPlatform
-        ? { skipAi: false, egressProfile: 'ai' as const }
+        ? {
+            skipAi: false,
+            egressProfile: 'ai' as const,
+            enrichSplitPlatformExit: focusPlatform === 'claude',
+          }
         : { skipAi: true, egressProfile: 'home' as const },
     [focusPlatform],
   );
@@ -319,6 +326,42 @@ export function InspectionWorkbench({
     analyticsPage,
     focusPlatform,
   ]);
+
+  // D1 计时埋点：仅在本次会话实际跑完一轮自检时发一次（从 10 分钟缓存恢复时不发）
+  const sawLiveScanRef = useRef<string | null>(null);
+  const timingTrackedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (state.startedAt && (state.phase === 'initializing' || state.phase === 'probing')) {
+      sawLiveScanRef.current = state.startedAt;
+    }
+  }, [state.phase, state.startedAt]);
+
+  useEffect(() => {
+    if (
+      focusPlatform !== 'claude' ||
+      state.mode !== 'self' ||
+      state.phase !== 'complete' ||
+      !report ||
+      !state.startedAt ||
+      !state.scanTiming ||
+      sawLiveScanRef.current !== state.startedAt ||
+      timingTrackedRef.current === state.startedAt
+    ) {
+      return;
+    }
+    timingTrackedRef.current = state.startedAt;
+    trackEvent('scan_timing', {
+      page: 'claude',
+      probe_set: 'all_ai',
+      total_bucket: bucketScanTotalMs(state.scanTiming.totalMs),
+      report_bucket:
+        state.scanTiming.reportMs !== null
+          ? bucketFirstPaintMs(state.scanTiming.reportMs)
+          : 'unknown',
+      last_unit: state.scanTiming.lastUnit,
+      outcome: report.dataFreshness?.degraded ? 'offline_fallback' : 'full',
+    });
+  }, [focusPlatform, state.mode, state.phase, state.startedAt, state.scanTiming, report]);
 
   useEffect(() => {
     if (state.phase !== 'error' || !state.startedAt || errorTrackedRef.current === state.startedAt) {
@@ -696,10 +739,16 @@ export function InspectionWorkbench({
     [maskIp, showToast, analyticsPage],
   );
 
-  const openCliModal = useCallback(() => {
-    setCliModalOpen(true);
-    trackEvent('cli_modal_open', { page: analyticsPage });
-  }, [analyticsPage]);
+  const openCliModal = useCallback(
+    (source?: CliModalSource) => {
+      setCliModalOpen(true);
+      trackEvent('cli_modal_open', {
+        page: analyticsPage,
+        ...(source ? { source } : {}),
+      });
+    },
+    [analyticsPage],
+  );
 
   const handleCopyIp = async () => {
     if (!displayIpRaw) return;

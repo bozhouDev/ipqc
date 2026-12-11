@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Wifi,
 } from 'lucide-react';
-import { useState, type ComponentType } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import { InfoTip } from '@/components/ui/InfoTip';
 import { maskIpsInText } from '@/components/ui/theme-tokens';
 import type { AiEnvCheckItem, AiEnvCheckKey } from '@/types/ipqc';
@@ -115,6 +115,18 @@ export function AiEnvironmentMatrix({
   const [openKey, setOpenKey] = useState<AiEnvCheckKey | null>(defaultOpenKey);
   const readyChecks = !isLoading && checks && checks.length > 0 ? checks : null;
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOpenCheck = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: AiEnvCheckKey }>).detail;
+      if (detail?.key) {
+        setOpenKey(detail.key);
+      }
+    };
+    window.addEventListener('ipqc:open-check', onOpenCheck);
+    return () => window.removeEventListener('ipqc:open-check', onOpenCheck);
+  }, []);
+
   const passCount = readyChecks ? readyChecks.filter((c) => c.status === 'pass').length : 0;
   const warnCount = readyChecks
     ? readyChecks.filter((c) => c.status === 'warn' || c.status === 'notice').length
@@ -205,7 +217,8 @@ export function AiEnvironmentMatrix({
               return (
                 <div
                   key={item.key}
-                  className="rounded-xl border transition-colors"
+                  id={`qc-chk-${item.key}`}
+                  className="qc-jump rounded-xl border transition-colors"
                   style={{
                     borderColor: isOpen ? 'var(--border-strong)' : st.border,
                     background: 'var(--bg-paper)',
