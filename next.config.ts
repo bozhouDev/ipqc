@@ -64,7 +64,7 @@ const nextConfig: NextConfig = {
         {
           source: '/en',
           ...CLI_REWRITE_CONDITIONS,
-          destination: '/api/cli-text?lang=en',
+          destination: '/api/cli-text/en',
         },
       ],
     };

@@ -134,7 +134,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     const enRule = beforeFiles.find((r) => r.source === '/en');
     expect(rootRule?.destination).toBe('/api/cli-text');
     expect(cliRule?.destination).toBe('/api/cli-text');
-    expect(enRule?.destination).toBe('/api/cli-text?lang=en');
+    expect(enRule?.destination).toBe('/api/cli-text/en');
 
     for (const rule of [rootRule, cliRule, enRule]) {
       expect(rule?.has?.length).toBeGreaterThan(0);

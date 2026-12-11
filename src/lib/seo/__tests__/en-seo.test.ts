@@ -11,6 +11,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
+import { GET as getCliTextEn } from '@/app/api/cli-text/en/route';
 import { GET as getCliText } from '@/app/api/cli-text/route';
 import EnClaudeOgImage from '@/app/en/claude/opengraph-image';
 import EnClaudePage, {
@@ -164,7 +165,7 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     const beforeFiles = Array.isArray(rewrites) ? rewrites : (rewrites?.beforeFiles ?? []);
     const enRule = beforeFiles.find((r) => r.source === '/en');
     expect(enRule).toBeDefined();
-    expect(enRule?.destination).toBe('/api/cli-text?lang=en');
+    expect(enRule?.destination).toBe('/api/cli-text/en');
 
     const matches = (ua: string) =>
       Boolean(matchHas({ headers: { 'user-agent': ua } }, {}, enRule?.has, enRule?.missing));
@@ -349,6 +350,17 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     expect(enCliBody).toContain('https://ipqc.cc/en/claude');
     expect(enCliBody).not.toMatch(/v1\.\d|ai-v\d/i);
     expect(enCliBody).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const enRewriteRes = await getCliTextEn(
+      new Request('https://ipqc.cc/en?ip=45.76.1.1', {
+        headers: { 'user-agent': 'curl/8.7.1', host: 'ipqc.cc' },
+      }),
+    );
+    expect(enRewriteRes.status).toBe(200);
+    const enRewriteBody = await enRewriteRes.text();
+    expect(enRewriteBody).toContain('Target IP   : 45.76.1.1');
+    expect(enRewriteBody).toContain('https://ipqc.cc/en');
+    expect(enRewriteBody).not.toMatch(/[\u4e00-\u9fff]/);
 
     const enBadIpRes = await getCliText(
       new Request(
