@@ -98,6 +98,12 @@ sudo /opt/ipqc/bin/update-app.sh
 
 ---
 
+## 参考与致谢
+
+- 本项目中 Claude 相关的封号风险体检维度与稳定性排查框架参考了 [claudeasy.com](https://claudeasy.com/) 的实践整理，特此致谢。
+
+---
+
 ## 数据署名与开源许可
 
 - 地理定位包含 DB-IP Lite 数据：[IP Geolocation by DB-IP](https://db-ip.com/)（CC BY 4.0）。
