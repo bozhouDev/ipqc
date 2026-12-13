@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   BrowserAuthenticitySignals,
   FullScanState,
@@ -140,6 +140,58 @@ const normalBrowserSignals: BrowserAuthenticitySignals = {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('orchestrator', () => {
+  it('carries the previous self scan interval through completion and ignores intervening IP lookups', async () => {
+    const storage = createMemoryStorage();
+    const selfIp = '203.0.113.16';
+    const lookupIp = '1.1.1.1';
+    const mockFetch: typeof fetch = async (input) => {
+      const url = input.toString();
+      if (url.endsWith('/api/whoami')) {
+        return Response.json({
+          ip: selfIp,
+          version: 4,
+          isPrivate: false,
+          detectedVia: 'cf-connecting-ip',
+          timestamp: new Date().toISOString(),
+        } satisfies WhoamiResponse);
+      }
+      if (url.includes(`/api/ip/${selfIp}`)) return Response.json(makeIpReport());
+      if (url.includes(`/api/ip/${lookupIp}`)) return Response.json(makeIpReport({ ip: lookupIp }));
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+    const completed: FullScanState[] = [];
+    const orch = createScanOrchestrator({
+      fetchImpl: mockFetch,
+      storage,
+      collectEnvironmentSnapshot: async () => cnBrowserSnapshot,
+      collectBrowserSignals: async () => normalBrowserSignals,
+      onUpdate: (state) => {
+        if (state.phase === 'complete') completed.push(state);
+      },
+    });
+    const opts = { skipAi: true, skipDns: true, skipWebRtc: true, skipEgress: true };
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-07T12:00:00.000Z'));
+      expect(await orch.startSelfScan(opts)).toMatchObject({ phase: 'complete', selfRevisitDays: null });
+      const firstHistory = loadHistory(storage);
+      expect(firstHistory).toHaveLength(1);
+
+      vi.setSystemTime(new Date('2026-12-09T11:59:00.000Z'));
+      expect(await orch.lookupIp(lookupIp)).toMatchObject({ phase: 'complete', mode: 'lookup' });
+      expect(completed.at(-1)).not.toHaveProperty('selfRevisitDays');
+      expect(loadHistory(storage)).toEqual(firstHistory);
+
+      vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
+      await orch.startSelfScan(opts);
+      expect(loadHistory(storage)).toHaveLength(2);
+      expect(completed.at(-1)).toMatchObject({ mode: 'self', selfRevisitDays: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('blocks 127.0.0.1 completely: zero /api/ip/127.0.0.1 calls, never emits 127.0.0.1 or 证据不足 in any snapshot', async () => {
     const snapshots: FullScanState[] = [];
     const fetchedUrls: string[] = [];

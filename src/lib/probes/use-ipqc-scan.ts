@@ -18,12 +18,7 @@ import type {
   FullScanState,
   HistoryEntry,
 } from '@/types/ipqc';
-import {
-  clearHistory,
-  getRevisitMetrics,
-  loadHistory,
-  type RevisitMetrics,
-} from './history';
+import { clearHistory, loadHistory } from './history';
 import {
   createInitialScanState,
   createScanOrchestrator,
@@ -34,12 +29,19 @@ import {
 export const SCAN_SESSION_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_LOOKUP_CACHE_ENTRIES = 10;
 
+type LiveScanEvent = 'first_report' | 'completed';
+
+interface ScanListener {
+  onUpdate: (state: FullScanState) => void;
+  onLiveEvent: (event: LiveScanEvent, state: FullScanState) => boolean;
+}
+
 interface CachedScanEntry {
   key: string;
   orchestrator: ScanOrchestrator;
   state: FullScanState;
   cachedAt: number;
-  listeners: Set<(next: FullScanState) => void>;
+  listeners: Set<ScanListener>;
 }
 
 const sessionScanCache = new Map<string, CachedScanEntry>();
@@ -122,7 +124,7 @@ function createCachedEntry(
   initialMode: 'self' | 'lookup',
   initialLookupIp: string | null,
 ): CachedScanEntry {
-  const listeners = new Set<(next: FullScanState) => void>();
+  const listeners = new Set<ScanListener>();
   const entry: CachedScanEntry = {
     key,
     state: createInitialScanState(initialMode, initialLookupIp),
@@ -133,6 +135,7 @@ function createCachedEntry(
 
   entry.orchestrator = createScanOrchestrator({
     onUpdate: (nextState) => {
+      const previousState = entry.state;
       entry.state = nextState;
       if (nextState.phase === 'complete' && nextState.ipReport) {
         entry.cachedAt = Date.now();
@@ -146,7 +149,19 @@ function createCachedEntry(
         entry.cachedAt = 0;
       }
       for (const listener of entry.listeners) {
-        listener(nextState);
+        listener.onUpdate(nextState);
+      }
+      if (!nextState.ipReport) return;
+
+      // 只有编排器的实时状态推进会触发事件。秒开缓存和完成后的报告补充不会重复上报。
+      const emitLiveEvent = (event: LiveScanEvent) => {
+        for (const listener of entry.listeners) {
+          if (listener.onLiveEvent(event, nextState)) break;
+        }
+      };
+      if (!previousState.ipReport) emitLiveEvent('first_report');
+      if (previousState.phase !== 'complete' && nextState.phase === 'complete') {
+        emitLiveEvent('completed');
       }
     },
   });
@@ -205,12 +220,13 @@ export interface UseIpqcScanOptions {
   autoStart?: boolean;
   /** 可选传递给 startSelfScan 的控制参数 */
   scanOptions?: ScanRunOptions;
+  /** 同一轮实时检测的每种事件只通知一个订阅者，缓存恢复不触发 */
+  onLiveScanEvent?: (event: LiveScanEvent, state: FullScanState) => void;
 }
 
 export interface UseIpqcScanResult {
   state: FullScanState;
   history: HistoryEntry[];
-  revisitMetrics: RevisitMetrics;
   startSelfScan: (opts?: ScanRunOptions) => Promise<FullScanState>;
   lookupIp: (ip: string, opts?: { refresh?: boolean }) => Promise<FullScanState>;
   rescan: (opts?: ScanRunOptions) => Promise<FullScanState>;
@@ -224,7 +240,7 @@ export interface UseIpqcScanResult {
 }
 
 export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult {
-  const { initialLookupIp = null, autoStart = true } = options;
+  const { initialLookupIp = null, autoStart = true, onLiveScanEvent } = options;
   const initialMode = initialLookupIp ? 'lookup' : 'self';
   const targetCacheKey = resolveCacheKey(initialLookupIp, options.scanOptions);
 
@@ -238,33 +254,29 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
     return createInitialScanState(initialMode, initialLookupIp);
   });
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [revisitMetrics, setRevisitMetrics] = useState<RevisitMetrics>({
-    has_history: false,
-    days_since_last: null,
-    total_scans: 0,
-  });
 
   const activeEntryRef = useRef<CachedScanEntry | null>(null);
   const scanOptionsRef = useRef<ScanRunOptions | undefined>(options.scanOptions);
   scanOptionsRef.current = options.scanOptions;
+  const onLiveScanEventRef = useRef(onLiveScanEvent);
+  onLiveScanEventRef.current = onLiveScanEvent;
 
   const refreshHistoryFromStorage = useCallback(() => {
     setHistory(loadHistory());
-    setRevisitMetrics(getRevisitMetrics());
   }, []);
 
-  const listenerRef = useRef<(nextState: FullScanState) => void>(() => {});
-  listenerRef.current = (nextState: FullScanState) => {
-    setState(nextState);
-    if (nextState.phase === 'complete') {
-      setHistory(loadHistory());
-      setRevisitMetrics(getRevisitMetrics());
-    }
-  };
-
-  const stableListener = useCallback((nextState: FullScanState) => {
-    listenerRef.current(nextState);
-  }, []);
+  const [stableListener] = useState<ScanListener>(() => ({
+    onUpdate(nextState) {
+      setState(nextState);
+      if (nextState.phase === 'complete') refreshHistoryFromStorage();
+    },
+    onLiveEvent(event, nextState) {
+      const handler = onLiveScanEventRef.current;
+      if (!handler) return false;
+      handler(event, nextState);
+      return true;
+    },
+  }));
 
   const attachEntry = useCallback(
     (entry: CachedScanEntry) => {
@@ -438,7 +450,6 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
   return {
     state,
     history,
-    revisitMetrics,
     startSelfScan,
     lookupIp,
     rescan,

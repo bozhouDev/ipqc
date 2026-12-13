@@ -1326,6 +1326,8 @@ export interface FullScanState {
   scanTiming?: ScanTimingSummary | null;
   /** 跨平台独立出口 IP 轻量核验缓存（以规范化 IP 为键，供 UI 与评估复用） */
   extraEgressReports?: Record<string, IpReport | null>;
+  /** 本轮自检开始时距上次自检完成的天数；没有有效历史时为 null */
+  selfRevisitDays?: number | null;
   startedAt: string | null;
   completedAt: string | null;
   error?: string | null;

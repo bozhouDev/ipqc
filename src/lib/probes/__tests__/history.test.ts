@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bucketRevisitDays } from '@/lib/analytics/client';
 import type { IpReport } from '@/types/ipqc';
 import {
   HISTORY_STORAGE_KEY,
@@ -7,7 +8,7 @@ import {
   createHistoryEntry,
   findComparisonBaseline,
   getHistoryEntryEnvBadges,
-  getRevisitMetrics,
+  getRevisitDays,
   loadHistory,
   saveHistoryEntry,
   type StorageLike,
@@ -161,14 +162,26 @@ describe('history', () => {
     expect(loadHistory(storage)).toHaveLength(0);
   });
 
+  it('uses elapsed days from the latest valid pre-scan record without rounding across bucket boundaries', () => {
+    const startedMs = Date.parse('2026-12-09T12:00:00.000Z');
+    const record = (timestamp: string) => createHistoryEntry(makeIpReport(), { timestamp });
+    const older = record('2026-12-01T12:00:00.000Z');
+    const malformed = record('invalid');
+    const future = record('2026-12-10T12:00:00.000Z');
+
+    expect(bucketRevisitDays(getRevisitDays([], startedMs))).toBe('first');
+    expect(bucketRevisitDays(getRevisitDays([future, malformed], startedMs))).toBe('first');
+    expect(bucketRevisitDays(getRevisitDays([
+      future, older, malformed, record('2026-12-08T12:00:00.001Z'),
+    ], startedMs))).toBe('<1d');
+    expect(bucketRevisitDays(getRevisitDays([
+      record('2026-12-08T12:00:00.000Z'),
+    ], startedMs))).toBe('1-7d');
+    expect(bucketRevisitDays(getRevisitDays([older], startedMs))).toBe('7d+');
+  });
+
   it('computes baselineLabel, score delta, real dimensionChanges and skips missing legacy fields', () => {
     const storage = createMemoryStorage();
-    expect(getRevisitMetrics(storage)).toEqual({
-      has_history: false,
-      days_since_last: null,
-      total_scans: 0,
-    });
-
     const prevWithDims = createHistoryEntry(
       makeIpReport({
         ip: '45.76.1.1',
@@ -184,10 +197,6 @@ describe('history', () => {
       },
     );
     saveHistoryEntry(prevWithDims, storage);
-
-    const metrics = getRevisitMetrics(storage, Date.parse('2026-12-09T12:00:00.000Z'));
-    expect(metrics.has_history).toBe(true);
-    expect(metrics.days_since_last).toBe(2);
 
     const curr = createHistoryEntry(makeIpReport(), {
       timestamp: '2026-12-09T12:00:00.000Z',

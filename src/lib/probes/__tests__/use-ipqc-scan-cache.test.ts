@@ -139,29 +139,33 @@ describe('useIpqcScan browser session cache across tab switches', () => {
       const id = ++createdCount;
       let state: FullScanState = makeCompleteState('203.0.113.10');
       state = { ...state, phase: 'idle', ipReport: null, targetIp: null };
+      const emit = (next: FullScanState) => {
+        state = next;
+        opts.onUpdate?.(state);
+        return state;
+      };
+      const finishRun = (next: FullScanState) => {
+        emit({ ...next, phase: 'initializing', ipReport: null, completedAt: null });
+        emit({ ...next, phase: 'probing', completedAt: null });
+        return emit(next);
+      };
 
       const orch: ScanOrchestrator = {
         getState: () => state,
         startSelfScan: async (runOpts?: ScanRunOptions) => {
           startSelfScanCalls.push({ id, opts: runOpts });
-          const next = makeCompleteState(
+          return finishRun(makeCompleteState(
             runOpts?.egressProfile === 'ai' ? '203.0.113.20' : '203.0.113.10',
             'self',
-          );
-          state = next;
-          opts.onUpdate?.(next);
-          return next;
+          ));
         },
         lookupIp: async (ip: string, runOpts?: { refresh?: boolean }) => {
           lookupCalls.push({ id, ip, opts: runOpts });
-          const next = makeCompleteState(ip, 'lookup');
-          state = next;
-          opts.onUpdate?.(next);
-          return next;
+          return finishRun(makeCompleteState(ip, 'lookup'));
         },
         rescan: async (runOpts?: ScanRunOptions) => orch.startSelfScan(runOpts),
         updateCliLinkage: () => state,
-        clearPlatformStability: () => state,
+        clearPlatformStability: () => emit({ ...state }),
         abort: () => {
           abortCalls.push(id);
         },
@@ -262,5 +266,42 @@ describe('useIpqcScan browser session cache across tab switches', () => {
     expect(homeAgain).toBe(homeEntry);
     expect(__scanSessionCacheForTest.isReusableComplete(homeAgain)).toBe(true);
     expect(homeAgain.state.ipReport?.ip).toBe('203.0.113.10');
+  });
+
+  it('emits each live scan event once and never replays it when returning to completed cache', async () => {
+    const { __scanSessionCacheForTest } = await import('../use-ipqc-scan');
+    const onLiveEvent = vi.fn(() => true);
+    const otherLiveListener = vi.fn(() => true);
+    const listener = { onUpdate: vi.fn(), onLiveEvent };
+    const home = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    home.listeners.add({ onUpdate: vi.fn(), onLiveEvent: () => false });
+    home.listeners.add(listener);
+    home.listeners.add({ onUpdate: vi.fn(), onLiveEvent: otherLiveListener });
+
+    await home.orchestrator.startSelfScan();
+    expect(onLiveEvent).toHaveBeenCalledTimes(2);
+    expect(onLiveEvent).toHaveBeenNthCalledWith(1, 'first_report', expect.objectContaining({
+      mode: 'self', phase: 'probing',
+    }));
+    expect(onLiveEvent).toHaveBeenNthCalledWith(2, 'completed', home.state);
+    expect(otherLiveListener).not.toHaveBeenCalled();
+    home.listeners.clear();
+
+    const lookup = __scanSessionCacheForTest.acquire('lookup:1.1.1.1', 'lookup', '1.1.1.1');
+    lookup.listeners.add(listener);
+    await lookup.orchestrator.lookupIp('1.1.1.1');
+    expect(onLiveEvent).toHaveBeenCalledTimes(4);
+    expect(onLiveEvent).toHaveBeenLastCalledWith('completed', lookup.state);
+    lookup.listeners.delete(listener);
+
+    const restoredHome = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    expect(restoredHome).toBe(home);
+    restoredHome.listeners.add(listener);
+    restoredHome.orchestrator.clearPlatformStability();
+    expect(onLiveEvent).toHaveBeenCalledTimes(4);
+
+    await restoredHome.orchestrator.startSelfScan({ refresh: true });
+    expect(onLiveEvent).toHaveBeenCalledTimes(6);
+    expect(onLiveEvent).toHaveBeenLastCalledWith('completed', restoredHome.state);
   });
 });

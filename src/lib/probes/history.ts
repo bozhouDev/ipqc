@@ -27,12 +27,6 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
-export interface RevisitMetrics {
-  has_history: boolean;
-  days_since_last: number | null;
-  total_scans: number;
-}
-
 function getDefaultStorage(): StorageLike | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -320,31 +314,17 @@ export function findComparisonBaseline(
 }
 
 /**
- * 输出用于 Umami 回访埋点的本地指标（plan.md 6.1：has_history / days_since_last）
+ * 从本轮开始时读出的自检历史计算回访间隔。指定 IP 查询不写入这份历史。
  */
-export function getRevisitMetrics(
-  storage: StorageLike | null = getDefaultStorage(),
-  nowMs: number = Date.now(),
-): RevisitMetrics {
-  const history = loadHistory(storage);
-  if (history.length === 0) {
-    return {
-      has_history: false,
-      days_since_last: null,
-      total_scans: 0,
-    };
+export function getRevisitDays(history: HistoryEntry[], startedMs: number): number | null {
+  let latestMs = -Infinity;
+  for (const entry of history) {
+    const timestamp = Date.parse(entry.timestamp);
+    if (timestamp <= startedMs && timestamp > latestMs) {
+      latestMs = timestamp;
+    }
   }
-  const latestMs = Date.parse(history[0].timestamp);
-  const diffDays =
-    !Number.isNaN(latestMs) && nowMs >= latestMs
-      ? Number(((nowMs - latestMs) / (1000 * 60 * 60 * 24)).toFixed(2))
-      : 0;
-
-  return {
-    has_history: true,
-    days_since_last: diffDays,
-    total_scans: history.length,
-  };
+  return Number.isFinite(latestMs) ? (startedMs - latestMs) / (24 * 60 * 60 * 1000) : null;
 }
 
 /**

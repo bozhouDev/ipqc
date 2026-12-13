@@ -72,6 +72,7 @@ import {
   computeHistoryDiff,
   createHistoryEntry,
   findComparisonBaseline,
+  getRevisitDays,
   loadHistory,
   saveHistoryEntry,
   type StorageLike,
@@ -799,7 +800,10 @@ export function createScanOrchestrator(
     const fastIpController = new AbortController();
     controller.signal.addEventListener('abort', () => fastIpController.abort(), { once: true });
 
+    const scanStartMs = Date.now();
+    const startedAt = new Date(scanStartMs).toISOString();
     const priorHistory: HistoryEntry[] = loadHistory(options.storage);
+    const selfRevisitDays = getRevisitDays(priorHistory, scanStartMs);
     const priorPlatformExits: Partial<Record<AiPlatformKey, PlatformPrevExit | null>> = {};
     for (const platform of AI_PLATFORMS) {
       const latest = peekLatestPlatformExit(platform, options.storage);
@@ -814,8 +818,6 @@ export function createScanOrchestrator(
           }
         : null;
     }
-    const startedAt = nowIso();
-    const scanStartMs = Date.now();
     let reportArrivedMs: number | null = null;
     const unitDoneAt = new Map<ScanUnitId, number>();
     const markUnitDone = (unit: ScanUnitId) => {
@@ -827,6 +829,7 @@ export function createScanOrchestrator(
       phase: 'initializing',
       progress: 5,
       startedAt,
+      selfRevisitDays,
       platformPrevExit: priorPlatformExits,
       cliLinkage: {},
       scanTiming: null,

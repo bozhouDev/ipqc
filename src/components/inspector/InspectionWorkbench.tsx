@@ -161,10 +161,10 @@ export function InspectionWorkbench({
     [focusPlatform],
   );
 
+  const analyticsPage = resolveAnalyticsPage(pathname);
   const {
     state,
     history,
-    revisitMetrics,
     startSelfScan,
     lookupIp,
     rescan,
@@ -174,14 +174,53 @@ export function InspectionWorkbench({
     initialLookupIp,
     autoStart: true,
     scanOptions,
+    onLiveScanEvent(event, liveState) {
+      const liveReport = liveState.ipReport;
+      if (
+        !liveReport ||
+        !liveState.startedAt ||
+        (liveState.mode === 'self' && isPrivateOrLoopbackIp(liveReport.ip))
+      ) {
+        return;
+      }
+
+      const startedMs = Date.parse(liveState.startedAt);
+      if (event === 'first_report') {
+        trackEvent('scan_first_paint', {
+          page: analyticsPage,
+          mode: liveState.mode,
+          first_paint_bucket: bucketFirstPaintMs(Date.now() - startedMs),
+        });
+        return;
+      }
+
+      const completedMs = liveState.completedAt ? Date.parse(liveState.completedAt) : Date.now();
+      const hasUnavailable = focusPlatform
+        ? (['claude', 'chatgpt', 'gemini'] as const).some(
+            (id) => liveState.platforms[id]?.status === 'unavailable',
+          )
+        : undefined;
+      trackEvent(
+        'scan_completed',
+        {
+          page: analyticsPage,
+          mode: liveState.mode,
+          score_grade: liveReport.score.grade,
+          ip_type: liveReport.ipType,
+          ip_type_reason: liveReport.ipTypeReasonCode ?? 'unknown',
+          ptr_status: liveReport.ptr?.status ?? 'not_queried',
+          has_split_egress: Boolean(liveState.egress?.data?.splitRoutingDetected),
+          ...(hasUnavailable !== undefined ? { has_unavailable: hasUnavailable } : {}),
+          latency_bucket: bucketScanLatencyMs(completedMs - startedMs),
+          ...(liveState.mode === 'self'
+            ? { revisit_bucket: bucketRevisitDays(liveState.selfRevisitDays ?? null) }
+            : {}),
+        },
+        { includeFirstTouch: true },
+      );
+    },
   });
 
-  const analyticsPage = resolveAnalyticsPage(pathname);
-  // 若从会话级缓存直接秒开已完成结果，跳过重复上报 scan_first_paint / scan_completed
-  const initialCachedRunId =
-    state.phase === 'complete' && state.startedAt ? state.startedAt : null;
-  const firstPaintTrackedRef = useRef<string | null>(initialCachedRunId);
-  const completedTrackedRef = useRef<string | null>(initialCachedRunId);
   const errorTrackedRef = useRef<string | null>(null);
   const urlLookupTrackedRef = useRef<string | null>(null);
 
@@ -264,68 +303,6 @@ export function InspectionWorkbench({
     urlLookupTrackedRef.current = initialLookupIp;
     trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'url_param' });
   }, [initialLookupIp, analyticsPage]);
-
-  useEffect(() => {
-    if (!hasRealIpReport || !state.startedAt || firstPaintTrackedRef.current === state.startedAt) {
-      return;
-    }
-    firstPaintTrackedRef.current = state.startedAt;
-    const startedMs = Date.parse(state.startedAt);
-    const elapsed = Number.isNaN(startedMs) ? -1 : Date.now() - startedMs;
-    trackEvent('scan_first_paint', {
-      page: analyticsPage,
-      mode: state.mode,
-      first_paint_bucket: bucketFirstPaintMs(elapsed),
-    });
-  }, [hasRealIpReport, state.startedAt, state.mode, analyticsPage]);
-
-  useEffect(() => {
-    if (
-      state.phase !== 'complete' ||
-      !report ||
-      !state.startedAt ||
-      completedTrackedRef.current === state.startedAt
-    ) {
-      return;
-    }
-    completedTrackedRef.current = state.startedAt;
-    const startedMs = Date.parse(state.startedAt);
-    const completedMs = state.completedAt ? Date.parse(state.completedAt) : Date.now();
-    const elapsed =
-      Number.isNaN(startedMs) || Number.isNaN(completedMs) ? -1 : completedMs - startedMs;
-    const hasUnavailable = focusPlatform
-      ? (['claude', 'chatgpt', 'gemini'] as const).some(
-          (id) => state.platforms[id]?.status === 'unavailable',
-        )
-      : undefined;
-    trackEvent(
-      'scan_completed',
-      {
-        page: analyticsPage,
-        mode: state.mode,
-        score_grade: report.score.grade,
-        ip_type: report.ipType,
-        ip_type_reason: report.ipTypeReasonCode ?? 'unknown',
-        ptr_status: report.ptr?.status ?? 'not_queried',
-        has_split_egress: Boolean(state.egress?.data?.splitRoutingDetected),
-        ...(hasUnavailable !== undefined ? { has_unavailable: hasUnavailable } : {}),
-        latency_bucket: bucketScanLatencyMs(elapsed),
-        revisit_bucket: bucketRevisitDays(revisitMetrics.days_since_last),
-      },
-      { includeFirstTouch: true },
-    );
-  }, [
-    state.phase,
-    state.startedAt,
-    state.completedAt,
-    state.mode,
-    state.egress?.data?.splitRoutingDetected,
-    state.platforms,
-    report,
-    revisitMetrics.days_since_last,
-    analyticsPage,
-    focusPlatform,
-  ]);
 
   // D1 计时埋点：仅在本次会话实际跑完一轮自检时发一次（从 10 分钟缓存恢复时不发）
   const sawLiveScanRef = useRef<string | null>(null);
