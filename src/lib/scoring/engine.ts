@@ -1600,6 +1600,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       : null);
 
   const flags: RiskFlags = {
+    ...(isAnycastInfra ? { infrastructureKind: isPublicAnycastDns ? 'public_dns' : 'anycast_cdn' } : {}),
     isTor,
     isVpn: isVpn || isVpnBackboneAsn,
     isProxy,

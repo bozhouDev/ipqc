@@ -4,6 +4,18 @@ import type { FullScanState, ProbeResult, WebRtcReport } from '@/types/ipqc';
 import { V6, makeReport, makeSplitState, probe } from './fixtures';
 
 describe('purity view model', () => {
+  it('explains shared infrastructure before location and preserves unscored list hits', () => {
+    const report = makeReport();
+    report.flags.infrastructureKind = 'public_dns';
+    expect(buildFacts(report)[0].value).toContain('公共 DNS');
+    expect(buildVerdict(report)).toContain('不同节点');
+    delete report.flags.infrastructureKind;
+    report.dnsblStats = { applicable: 9, succeeded: 8, failed: 1, listed: 1 };
+    expect(buildVerdict(report)).toContain('未计入扣分');
+    expect(buildFacts(report)[2].value).not.toContain('0 命中');
+    report.dnsblStats = undefined;
+    expect(buildVerdict(report)).toContain('实时名单暂未核实');
+  });
   it('builds an IP-only verdict for the real split sample', () => {
     expect(buildVerdict(makeReport())).toBe('美国机房 IP（IT7 Networks 公共 VPS 段），黑名单干净，登记在加拿大、定位在美国。');
   });

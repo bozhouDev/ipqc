@@ -89,6 +89,7 @@ export function PurityHome(props: PurityHomeProps) {
     if (!mounted || !report) return null;
     const flag = countryCodeToFlag(report.geo.primary.countryCode);
     const asn = [report.asn.asn ? `AS${report.asn.asn}` : null, report.asn.org].filter(Boolean).join(' ');
+    if (report.flags.infrastructureKind) return [asn, '全球多节点'].filter(Boolean).join(' · ');
     return [`${flag} ${geoSummary ?? ''}`.trim(), asn].filter(Boolean).join(' · ');
   }, [mounted, report, geoSummary]);
 

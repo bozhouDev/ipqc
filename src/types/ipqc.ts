@@ -433,6 +433,8 @@ export interface NeighborPollution {
 }
 
 export interface RiskFlags {
+  /** 已识别的共享基础设施，不按个人用户的单一物理位置解读。 */
+  infrastructureKind?: 'public_dns' | 'anycast_cdn';
   isTor: boolean;
   isVpn: boolean;
   isProxy: boolean;

@@ -153,9 +153,7 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
       )}
       {report && (
         <>
-          {report.score.breakdown.some(
-            (item) => item.id === 'datacenter_type' && item.label.includes('Anycast'),
-          ) && (
+          {report.flags.infrastructureKind && (
             <p className={s.advice}>
               {en
                 ? 'Public Anycast or CDN infrastructure. Database locations do not identify a single user.'

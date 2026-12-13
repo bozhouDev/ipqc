@@ -156,6 +156,9 @@ function orgHint(report: IpReport): string {
 
 /** 网络类型事实 */
 function networkFact(report: IpReport): PurityFact {
+  if (report.flags.infrastructureKind) {
+    return { key: 'network', label: '网络类型', value: report.flags.infrastructureKind === 'public_dns' ? '公共 DNS · Anycast' : 'Anycast / CDN', tone: 'neutral' };
+  }
   if (report.ipTypeReasonCode === 'curated_leasing_entity') {
     const entity = shortOrg(report.flags.curatedLeasingEntityName || orgHint(report));
     return {
@@ -212,6 +215,9 @@ function blacklistFact(report: IpReport): PurityFact {
   }
   if (hits > 0) {
     return { key: 'blacklist', label: '黑名单', value: checked > 0 ? `${checked} 家 · ${hits} 类命中` : `${hits} 类命中`, tone: 'bad' };
+  }
+  if (stats?.listed && hits === 0) {
+    return { key: 'blacklist', label: '黑名单', value: `${stats.listed} 项记录 · 未扣分`, tone: 'neutral' };
   }
   if (checked >= 3) {
     return { key: 'blacklist', label: '黑名单', value: `${checked} 家 · 0 命中`, tone: 'ok' };
@@ -310,6 +316,10 @@ export function buildVerdict(report: IpReport): string | null {
   if (report.score.value === null || report.score.insufficientEvidence) {
     return '这个地址可用证据不足，暂不出总分。';
   }
+  if (report.flags.infrastructureKind) {
+    const role = report.flags.infrastructureKind === 'public_dns' ? '公共 DNS 解析服务' : 'Anycast / CDN 共享基础设施';
+    return `这是${role}。各地可能接入不同节点，定位库中的城市不能用来判断实际使用者的位置。`;
+  }
   const country = countryZh(report.geo.primary.countryCode);
   const noun = typeNoun(report);
   const hint = orgHint(report);
@@ -323,6 +333,9 @@ export function buildVerdict(report: IpReport): string | null {
   const clauses: string[] = [];
   if (f.isTor) clauses.push(hits > 0 ? `命中公开 Tor 出口名单和 ${hits} 类黑名单` : '命中公开 Tor 出口名单');
   else if (hits > 0) clauses.push(`命中 ${hits} 类黑名单`);
+  else if (report.dnsblStats?.listed) clauses.push('有未计入扣分的名单记录');
+  else if (!report.dnsblStats?.succeeded) clauses.push('实时名单暂未核实');
+  else if (report.dnsblStats.failed) clauses.push('已查名单未见命中，部分未响应');
   else clauses.push('黑名单干净');
 
   if (report.neighbor.level === 'heavy' || report.neighbor.level === 'elevated') clauses.push('同网段污染较重');
