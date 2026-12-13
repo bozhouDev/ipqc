@@ -19,6 +19,8 @@ const EN_NAV_LINKS = [
 ] as const;
 
 const EN_FOOTER_LINKS = [
+  { href: '/en/residential-ip-check', label: 'Residential IP check' },
+  { href: '/en/ip-leak-test', label: 'IP leak test' },
   { href: '/en', label: 'IP Purity' },
   { href: '/en/claude', label: 'Claude Check' },
   { href: '/card', label: 'IP Card' },

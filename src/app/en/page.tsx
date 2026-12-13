@@ -251,6 +251,10 @@ export default async function EnHomePage({
         </header>
 
         {/* Interactive Live Workbench */}
+        <nav aria-label="More IP tests" className="mb-3 flex flex-wrap gap-4 text-sm font-medium text-[var(--tone-tier4)]">
+          <Link href="/en/residential-ip-check">Residential or datacenter?</Link>
+          <Link href="/en/ip-leak-test">WebRTC, DNS &amp; IPv6 leak test</Link>
+        </nav>
         <EnPurityWorkbench initialIp={initialIp} />
 
         {/* Technical Methodology & Deep-Dive SEO Guide */}

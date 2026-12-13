@@ -12,6 +12,11 @@ export const UMAMI_CACHE_STORAGE_KEY = 'ipqc:umami-cache';
 
 export type AnalyticsPageId =
   | 'home'
+  | 'en_home'
+  | 'en_claude'
+  | 'tools'
+  | 'compare'
+  | 'benchmarks'
   | 'claude'
   | 'chatgpt'
   | 'gemini'
@@ -52,6 +57,16 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
   switch (clean) {
     case '/':
       return 'home';
+    case '/en':
+      return 'en_home';
+    case '/en/claude':
+      return 'en_claude';
+    case '/tools':
+      return 'tools';
+    case '/compare':
+      return 'compare';
+    case '/benchmarks':
+      return 'benchmarks';
     case '/claude':
       return 'claude';
     case '/chatgpt':

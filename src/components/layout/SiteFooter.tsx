@@ -1,6 +1,9 @@
 import Link from 'next/link';
 
 const FOOTER_LINKS = [
+  { href: '/tools', label: '全部工具' },
+  { href: '/compare', label: '网络对比' },
+  { href: '/benchmarks', label: '评分实测' },
   { href: '/card', label: 'IP 卡片' },
   { href: '/methodology', label: '评分方法' },
   { href: '/changelog', label: '更新日志' },

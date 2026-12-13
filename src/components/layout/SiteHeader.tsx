@@ -15,9 +15,12 @@ const DESKTOP_NAV = [
   { href: '/chatgpt', label: 'ChatGPT' },
   { href: '/gemini', label: 'Gemini' },
   { href: '/cli', label: '终端对比' },
+  { href: '/tools', label: '全部工具' },
 ];
 
-const MOBILE_MORE_AI_ITEMS = [
+const MOBILE_MORE_ITEMS = [
+  { href: '/tools', label: '全部工具', sub: '家宽验收 · 出口 · DNS · IPv6' },
+  { href: '/compare', label: '网络变化对比', sub: '固定正常状态，换网后复测' },
   { href: '/chatgpt', label: 'ChatGPT 专检', sub: '网站出口 · OpenAI 地区检查' },
   { href: '/gemini', label: 'Gemini 专检', sub: 'App / API 双轨地区名单' },
 ];
@@ -168,7 +171,9 @@ export function SiteHeader() {
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
                 onClick={() => {
-                  if (item.href !== '/') {
+                  if (item.href === '/tools') {
+                    trackEvent('tool_action', { tool: 'tools', action: 'header' });
+                  } else if (item.href !== '/') {
                     trackEvent('ai_nav_click', {
                       from: resolveAnalyticsPage(pathname),
                       to: item.href.slice(1),
@@ -176,7 +181,7 @@ export function SiteHeader() {
                     });
                   }
                 }}
-                className="relative whitespace-nowrap rounded-full px-3.5 py-1.5 text-[14px] transition-colors duration-150 hover:text-[var(--ink-primary)]"
+                className="relative whitespace-nowrap rounded-full px-2 py-1.5 text-[13px] lg:px-3.5 lg:text-[14px] transition-colors duration-150 hover:text-[var(--ink-primary)]"
                 style={{
                   background: active ? 'var(--bg-subtle)' : 'transparent',
                   color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)',
@@ -254,7 +259,7 @@ export function SiteHeader() {
                   boxShadow: 'var(--shadow-float)',
                 }}
               >
-                {MOBILE_MORE_AI_ITEMS.map((sub) => {
+                {MOBILE_MORE_ITEMS.map((sub) => {
                   const active = pathname.startsWith(sub.href);
                   return (
                     <Link
@@ -263,6 +268,10 @@ export function SiteHeader() {
                       role="menuitem"
                       onClick={() => {
                         setAiMenuOpen(false);
+                        if (sub.href === '/tools' || sub.href === '/compare') {
+                          trackEvent('tool_action', { tool: sub.href.slice(1), action: 'header' });
+                          return;
+                        }
                         trackEvent('ai_nav_click', {
                           from: resolveAnalyticsPage(pathname),
                           to: sub.href.slice(1),
@@ -350,7 +359,8 @@ export function SiteHeader() {
           </button>
 
           <Link
-            href={pathname.startsWith('/claude') ? '/en/claude' : '/en'}
+            href={pathname === '/residential-ip-check' ? '/en/residential-ip-check'
+              : pathname.startsWith('/claude') ? '/en/claude' : '/en'}
             hrefLang="en"
             lang="en"
             aria-label="English version"

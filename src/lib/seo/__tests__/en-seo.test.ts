@@ -312,7 +312,8 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
       path.join(process.cwd(), 'src', 'components', 'layout', 'SiteHeader.tsx'),
       'utf8',
     );
-    expect(headerSrc).toContain("href={pathname.startsWith('/claude') ? '/en/claude' : '/en'}");
+    expect(headerSrc).toContain("pathname.startsWith('/claude') ? '/en/claude' : '/en'");
+    expect(headerSrc).toContain("pathname === '/residential-ip-check' ? '/en/residential-ip-check'");
     expect(headerSrc).toContain('hrefLang="en"');
     expect(headerSrc).toContain('aria-label="English version"');
   });

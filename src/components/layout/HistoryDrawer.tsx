@@ -108,6 +108,10 @@ export function HistoryDrawer() {
                 >
                   本地质检历史对比
                 </h3>
+                <Link href="/compare" onClick={closeHistory}
+                  className="text-sm font-semibold text-[var(--tone-tier4)] hover:underline">
+                  固定正常状态，逐项对比
+                </Link>
                 <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
                   仅保存在当前浏览器本地，不上传服务器 · 换节点或调整设置后可随时比对前后变化
                 </p>
