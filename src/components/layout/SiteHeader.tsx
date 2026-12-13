@@ -302,6 +302,12 @@ export function SiteHeader() {
             lang="en"
             aria-label="English version"
             title="English version"
+            onClick={() =>
+              trackEvent('lang_switch', {
+                from_page: resolveAnalyticsPage(pathname),
+                to_lang: 'en',
+              })
+            }
             className="font-mono-qc inline-flex h-7 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tracking-tight transition-colors duration-150 hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:h-8 sm:px-2 sm:text-[11.5px]"
             style={{ color: 'var(--ink-secondary)' }}
           >

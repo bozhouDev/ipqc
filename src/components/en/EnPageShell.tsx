@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { UiProvider, useUi } from '@/components/layout/ToastProvider';
+import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 
 const EN_NAV_LINKS = [
   { href: '/en', label: 'IP Purity' },
@@ -156,6 +157,12 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
             lang="zh-CN"
             aria-label="Switch to Chinese version"
             title="Switch to Chinese version"
+            onClick={() =>
+              trackEvent('lang_switch', {
+                from_page: resolveAnalyticsPage(pathname),
+                to_lang: 'zh',
+              })
+            }
             className="inline-flex h-7 items-center justify-center rounded-full border px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] sm:h-8 sm:px-3"
             style={{
               borderColor: 'var(--border-default)',

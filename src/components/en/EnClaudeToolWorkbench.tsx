@@ -41,6 +41,12 @@ import {
   type EnClaudeStatusView,
   type EnClaudeViewModel,
 } from '@/lib/en/claude-en-view';
+import { trackEvent } from '@/lib/analytics/client';
+import {
+  buildErrorMatcherPayload,
+  buildExitWatchPayload,
+  resolvePathsShell,
+} from '@/lib/analytics/workbench-events';
 import { countryCodeToEnName, formatIpTypeEn } from '@/lib/en/formatters';
 import { generateQrCode } from '@/lib/ai-page/qr-svg';
 import { jumpTo } from '@/lib/ai-page/jump';
@@ -77,7 +83,8 @@ interface WatchLogEntry {
 
 export interface EnClaudeToolWorkbenchProps {
   activeTab: EnWorkbenchTab;
-  onTabChange: (tab: EnWorkbenchTab) => void;
+  onTabChange: (tab: EnWorkbenchTab, source?: 'click' | 'jump') => void;
+  onTriageOpen?: (symptom: TriageSymptomId, source: 'chip' | 'hash') => void;
   model: EnClaudeCheckupModel;
   manualChecks: EnManualChecksMap;
   onToggleManualCheck: (id: EnManualCheckKey) => void;
@@ -169,6 +176,7 @@ function formatRiskLabelEn(risk: PlatformStabilitySummary['hoppingRisk'] | undef
 export function EnClaudeToolWorkbench({
   activeTab,
   onTabChange,
+  onTriageOpen,
   model,
   manualChecks,
   onToggleManualCheck,
@@ -219,6 +227,11 @@ export function EnClaudeToolWorkbench({
   const [watchEvents, setWatchEvents] = useState<WatchLogEntry[]>([]);
   const watchInFlightRef = useRef(false);
   const lastWatchNonceRef = useRef(0);
+  const lastErrorMatchSigRef = useRef<string | null>(null);
+  const watchingRef = useRef(watching);
+  watchingRef.current = watching;
+  const watchEventsRef = useRef(watchEvents);
+  watchEventsRef.current = watchEvents;
 
   // Respect hash-driven or quick-symptom triage requests
   useEffect(() => {
@@ -229,23 +242,48 @@ export function EnClaudeToolWorkbench({
     if (match) {
       setErrorInput(match.sampleText);
       setActivePresetId(match.id);
-      onTabChange('errors');
+      if (activeTab !== 'errors') {
+        onTabChange('errors', 'jump');
+      }
       window.setTimeout(() => {
         errorTextareaRef.current?.focus();
       }, 90);
     }
-  }, [selectedTriagePreset, onTabChange]);
+  }, [selectedTriagePreset, activeTab, onTabChange]);
 
-  const copyText = useCallback(async (text: string, key: 'cmd' | 'prompt' | 'qrlink') => {
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
-    } catch {
-      // Clipboard blocked in restricted browser contexts
-    }
-  }, []);
+  const copyText = useCallback(
+    async (text: string, key: 'cmd' | 'prompt' | 'qrlink') => {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopiedKey(key);
+        if (key === 'cmd') {
+          trackEvent('cli_cmd_copy', {
+            page: 'en_claude',
+            lang: 'en',
+            source: 'workbench',
+            kind: cmdMode === 'ipqc-cli' ? 'ipqc_cli' : cmdMode,
+          });
+          trackEvent('paths_cmd_copy', {
+            page: 'en_claude',
+            lang: 'en',
+            shell: resolvePathsShell(cmdMode, osKind),
+          });
+        } else if (key === 'prompt') {
+          trackEvent('cli_cmd_copy', {
+            page: 'en_claude',
+            lang: 'en',
+            source: 'workbench',
+            kind: 'claude_code',
+          });
+        }
+        window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+      } catch {
+        // Clipboard blocked in restricted browser contexts
+      }
+    },
+    [cmdMode, osKind]
+  );
 
   const handleSelectQuickSymptom = useCallback(
     (presetId: string) => {
@@ -253,16 +291,23 @@ export function EnClaudeToolWorkbench({
       if (!preset) return;
       setActivePresetId(preset.id);
       setErrorInput(preset.sampleText);
-      onTabChange('errors');
+      onTabChange('errors', 'jump');
+      if (
+        preset.triageSymptom === '403' ||
+        preset.triageSymptom === 'captcha' ||
+        preset.triageSymptom === 'cli'
+      ) {
+        onTriageOpen?.(preset.triageSymptom, 'chip');
+      }
       window.setTimeout(() => {
         errorTextareaRef.current?.focus();
       }, 80);
     },
-    [onTabChange]
+    [onTabChange, onTriageOpen]
   );
 
   const handleOpenPasteError = useCallback(() => {
-    onTabChange('errors');
+    onTabChange('errors', 'jump');
     window.setTimeout(() => {
       errorTextareaRef.current?.focus();
     }, 80);
@@ -318,6 +363,40 @@ export function EnClaudeToolWorkbench({
     cliDeep,
     maskIp,
   ]);
+
+  // Privacy-safe error matcher telemetry: enum rule_id / preset / has_match ONLY (zero pasted raw text)
+  useEffect(() => {
+    const trimmed = errorInput.trim();
+    if (!trimmed) {
+      lastErrorMatchSigRef.current = null;
+      return;
+    }
+    const matchedPreset =
+      activePresetId ??
+      EN_ERROR_PRESETS.find((p) => p.sampleText === errorInput)?.id ??
+      null;
+    const payload = buildErrorMatcherPayload({
+      page: 'en_claude',
+      lang: 'en',
+      matchedRuleIds: matchedErrorCards.map((c) => c.id),
+      preset: matchedPreset,
+    });
+    const sig = `${payload.preset ?? 'custom'}|${payload.rule_id}|${payload.has_match}`;
+    if (lastErrorMatchSigRef.current === sig) return;
+
+    const emit = () => {
+      if (lastErrorMatchSigRef.current === sig) return;
+      lastErrorMatchSigRef.current = sig;
+      trackEvent('error_matcher_run', payload);
+    };
+
+    if (matchedPreset) {
+      emit();
+      return;
+    }
+    const timer = window.setTimeout(emit, 500);
+    return () => window.clearTimeout(timer);
+  }, [errorInput, activePresetId, matchedErrorCards]);
 
   // Passive Exit Watch probe — hits /api/whoami ONLY (never touches Anthropic endpoints)
   const runPassiveExitProbe = useCallback(
@@ -403,15 +482,36 @@ export function EnClaudeToolWorkbench({
   );
 
   const toggleWatch = useCallback(() => {
-    setWatching((prev) => {
-      const next = !prev;
-      if (next) {
-        window.setTimeout(() => {
-          void runPassiveExitProbe('start');
-        }, 0);
-      }
-      return next;
-    });
+    const next = !watchingRef.current;
+    watchingRef.current = next;
+    setWatching(next);
+    if (next) {
+      trackEvent(
+        'exit_watch_action',
+        buildExitWatchPayload({
+          page: 'en_claude',
+          lang: 'en',
+          action: 'start',
+          driftDetected: false,
+          beats: 0,
+        })
+      );
+      window.setTimeout(() => {
+        void runPassiveExitProbe('start');
+      }, 0);
+    } else {
+      const currentEvents = watchEventsRef.current;
+      trackEvent(
+        'exit_watch_action',
+        buildExitWatchPayload({
+          page: 'en_claude',
+          lang: 'en',
+          action: 'stop',
+          driftDetected: currentEvents.some((e) => e.kind === 'drift'),
+          beats: currentEvents.filter((e) => e.kind !== 'error').length,
+        })
+      );
+    }
   }, [runPassiveExitProbe]);
 
   useEffect(() => {
@@ -484,6 +584,16 @@ export function EnClaudeToolWorkbench({
     a.download = 'ipqc-claude-en-exit-watch.json';
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    trackEvent(
+      'exit_watch_action',
+      buildExitWatchPayload({
+        page: 'en_claude',
+        lang: 'en',
+        action: 'export_json',
+        driftDetected: watchEvents.some((e) => e.kind === 'drift'),
+        beats: watchEvents.filter((e) => e.kind !== 'error').length,
+      })
+    );
   }, [maskIp, watchBaseline, watchLatest, platformStability, watchEvents]);
 
   const jumpToDimension = useCallback((jumpId: string) => {
@@ -566,7 +676,7 @@ export function EnClaudeToolWorkbench({
           role="tab"
           aria-selected={activeTab === 'checklist'}
           className={`qc-wb-tab ${activeTab === 'checklist' ? 'is-active' : ''}`}
-          onClick={() => onTabChange('checklist')}
+          onClick={() => onTabChange('checklist', 'click')}
         >
           Checkup List
           <span className="qc-wb-tab-n">
@@ -579,7 +689,7 @@ export function EnClaudeToolWorkbench({
           role="tab"
           aria-selected={activeTab === 'sync'}
           className={`qc-wb-tab ${activeTab === 'sync' ? 'is-active' : ''}`}
-          onClick={() => onTabChange('sync')}
+          onClick={() => onTabChange('sync', 'click')}
         >
           3-Path Sync (CLI &amp; Phone)
           <span className="qc-wb-tab-n">({syncDoneCount}/3)</span>
@@ -590,7 +700,7 @@ export function EnClaudeToolWorkbench({
           role="tab"
           aria-selected={activeTab === 'errors'}
           className={`qc-wb-tab ${activeTab === 'errors' ? 'is-active' : ''}`}
-          onClick={() => onTabChange('errors')}
+          onClick={() => onTabChange('errors', 'click')}
         >
           Error Matcher
           {matchedErrorCards.length > 0 && (
@@ -603,7 +713,7 @@ export function EnClaudeToolWorkbench({
           role="tab"
           aria-selected={activeTab === 'watch'}
           className={`qc-wb-tab ${activeTab === 'watch' ? 'is-active' : ''}`}
-          onClick={() => onTabChange('watch')}
+          onClick={() => onTabChange('watch', 'click')}
         >
           <span className="inline-flex items-center gap-1.5">
             {watching && (
@@ -750,7 +860,7 @@ export function EnClaudeToolWorkbench({
                           <button
                             type="button"
                             onClick={() => {
-                              onTabChange('sync');
+                              onTabChange('sync', 'jump');
                               jumpTo(isMobile ? 'qc-phone-box' : 'qc-term-box', {
                                 waitMs: 80,
                                 block: 'center',
@@ -1342,7 +1452,7 @@ export function EnClaudeToolWorkbench({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    onTabChange('sync');
+                                    onTabChange('sync', 'jump');
                                     jumpTo('qc-term-box', {
                                       waitMs: 80,
                                       block: 'center',

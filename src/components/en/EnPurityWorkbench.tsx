@@ -38,6 +38,12 @@ import {
   parseUserTargetInput,
 } from '@/components/ui/theme-tokens';
 import {
+  bucketFirstPaintMs,
+  bucketRevisitDays,
+  bucketScanLatencyMs,
+  trackEvent,
+} from '@/lib/analytics/client';
+import {
   countryCodeToEnName,
   syncSessionExitDiff,
   type PreviousExitDiff,
@@ -385,7 +391,53 @@ export function EnPurityWorkbench({
     initialLookupIp: initialIp,
     autoStart: true,
     scanOptions: { skipAi: false, egressProfile: 'home' },
+    onLiveScanEvent(event, liveState) {
+      const scanReport = liveState.ipReport;
+      if (
+        !scanReport ||
+        !liveState.startedAt ||
+        (liveState.mode === 'self' && isPrivateOrLoopbackIp(scanReport.ip))
+      ) {
+        return;
+      }
+
+      const startedMs = Date.parse(liveState.startedAt);
+      if (event === 'first_report') {
+        trackEvent('scan_first_paint', {
+          page: 'en_home',
+          lang: 'en',
+          mode: liveState.mode,
+          first_paint_bucket: bucketFirstPaintMs(Date.now() - startedMs),
+        });
+        return;
+      }
+
+      const completedMs = liveState.completedAt
+        ? Date.parse(liveState.completedAt)
+        : Date.now();
+      trackEvent(
+        'scan_completed',
+        {
+          page: 'en_home',
+          lang: 'en',
+          mode: liveState.mode,
+          score_grade: scanReport.score.grade,
+          ip_type: scanReport.ipType,
+          ip_type_reason: scanReport.ipTypeReasonCode ?? 'unknown',
+          ptr_status: scanReport.ptr?.status ?? 'not_queried',
+          has_split_egress: Boolean(liveState.egress?.data?.splitRoutingDetected),
+          latency_bucket: bucketScanLatencyMs(completedMs - startedMs),
+          ...(liveState.mode === 'self'
+            ? { revisit_bucket: bucketRevisitDays(liveState.selfRevisitDays ?? null) }
+            : {}),
+        },
+        { includeFirstTouch: true },
+      );
+    },
   });
+
+  const errorTrackedRef = useRef<string | null>(null);
+  const urlLookupTrackedRef = useRef<string | null>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -417,6 +469,33 @@ export function EnPurityWorkbench({
   const isLookup = Boolean(initialIp) || state.mode === 'lookup';
   const liveReport = mounted ? state.ipReport : null;
 
+  useEffect(() => {
+    if (!initialIp || urlLookupTrackedRef.current === initialIp) return;
+    urlLookupTrackedRef.current = initialIp;
+    trackEvent('ip_lookup_submit', {
+      page: 'en_home',
+      lang: 'en',
+      source: 'url_param',
+    });
+  }, [initialIp]);
+
+  useEffect(() => {
+    if (
+      state.phase !== 'error' ||
+      !state.startedAt ||
+      errorTrackedRef.current === state.startedAt
+    ) {
+      return;
+    }
+    errorTrackedRef.current = state.startedAt;
+    trackEvent('scan_error', {
+      page: 'en_home',
+      lang: 'en',
+      mode: state.mode,
+      stage: !liveReport ? 'ip_report' : 'probes',
+    });
+  }, [state.phase, state.startedAt, state.mode, liveReport]);
+
   const view: EnPurityView = useMemo(
     () => buildEnPurityView(state, liveReport, { maskIp }),
     [state, liveReport, maskIp],
@@ -445,6 +524,14 @@ export function EnPurityWorkbench({
       try {
         await navigator.clipboard.writeText(text);
         setCopiedKey(key);
+        if (key === 'markdown' || key === 'markdown-card') {
+          trackEvent('share_export', {
+            page: 'en_home',
+            lang: 'en',
+            format: 'markdown_copy',
+            mask_ip: true,
+          });
+        }
         showToast(toastMessage, 'success');
         setTimeout(() => {
           setCopiedKey((curr) => (curr === key ? null : curr));
@@ -464,6 +551,11 @@ export function EnPurityWorkbench({
       const raw = searchInput.trim();
       if (!raw) {
         if (isLookup) {
+          trackEvent('retest_click', {
+            page: 'en_home',
+            lang: 'en',
+            mode: 'back_to_self',
+          });
           router.push('/en');
         }
         return;
@@ -478,6 +570,12 @@ export function EnPurityWorkbench({
           );
           return;
         }
+        urlLookupTrackedRef.current = directIp;
+        trackEvent('ip_lookup_submit', {
+          page: 'en_home',
+          lang: 'en',
+          source: 'search_bar',
+        });
         router.push(`/en?ip=${encodeURIComponent(directIp)}`);
         return;
       }
@@ -519,6 +617,12 @@ export function EnPurityWorkbench({
         if (candidates.length > 1) {
           setResolvedCandidates({ hostname: host, ips: candidates });
         }
+        urlLookupTrackedRef.current = candidates[0];
+        trackEvent('ip_lookup_submit', {
+          page: 'en_home',
+          lang: 'en',
+          source: 'search_bar',
+        });
         router.push(`/en?ip=${encodeURIComponent(candidates[0])}`);
       } catch {
         setSearchError('Domain resolution request failed. Check your network and try again.');
@@ -661,7 +765,14 @@ export function EnPurityWorkbench({
             {isLookup && (
               <button
                 type="button"
-                onClick={() => router.push('/en')}
+                onClick={() => {
+                  trackEvent('retest_click', {
+                    page: 'en_home',
+                    lang: 'en',
+                    mode: 'back_to_self',
+                  });
+                  router.push('/en');
+                }}
                 className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[13px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
                 style={{
                   borderColor: 'var(--border-default)',
@@ -692,7 +803,15 @@ export function EnPurityWorkbench({
               <button
                 key={cand}
                 type="button"
-                onClick={() => router.push(`/en?ip=${encodeURIComponent(cand)}`)}
+                onClick={() => {
+                  urlLookupTrackedRef.current = cand;
+                  trackEvent('ip_lookup_submit', {
+                    page: 'en_home',
+                    lang: 'en',
+                    source: 'search_bar',
+                  });
+                  router.push(`/en?ip=${encodeURIComponent(cand)}`);
+                }}
                 className="font-mono-qc cursor-pointer rounded-md border px-2 py-0.5 transition-colors hover:bg-[var(--bg-subtle)]"
                 style={{
                   borderColor: 'var(--border-default)',
@@ -775,7 +894,18 @@ export function EnPurityWorkbench({
                 </p>
                 <button
                   type="button"
-                  onClick={() => (initialIp ? lookupIp(initialIp) : rescan())}
+                  onClick={() => {
+                    trackEvent('retest_click', {
+                      page: 'en_home',
+                      lang: 'en',
+                      mode: initialIp ? 'lookup' : state.mode,
+                    });
+                    if (initialIp) {
+                      lookupIp(initialIp);
+                    } else {
+                      rescan();
+                    }
+                  }}
                   className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-semibold"
                   style={{
                     background: 'var(--bg-inverse)',
@@ -912,7 +1042,15 @@ export function EnPurityWorkbench({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setMaskIp((v) => !v)}
+                        onClick={() => {
+                          const next = !maskIp;
+                          setMaskIp(next);
+                          trackEvent('hide_ip_toggle', {
+                            page: 'en_home',
+                            lang: 'en',
+                            enabled: next,
+                          });
+                        }}
                         className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
                         style={{
                           borderColor: 'var(--border-default)',
@@ -957,9 +1095,18 @@ export function EnPurityWorkbench({
 
                       <button
                         type="button"
-                        onClick={() =>
-                          isLookup && initialIp ? lookupIp(initialIp) : rescan()
-                        }
+                        onClick={() => {
+                          trackEvent('retest_click', {
+                            page: 'en_home',
+                            lang: 'en',
+                            mode: isLookup && initialIp ? 'lookup' : state.mode,
+                          });
+                          if (isLookup && initialIp) {
+                            lookupIp(initialIp);
+                          } else {
+                            rescan();
+                          }
+                        }}
                         className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
                         style={{
                           borderColor: 'var(--border-default)',
@@ -1695,7 +1842,14 @@ export function EnPurityWorkbench({
                     </p>
                     <button
                       type="button"
-                      onClick={() => router.push('/en')}
+                      onClick={() => {
+                        trackEvent('retest_click', {
+                          page: 'en_home',
+                          lang: 'en',
+                          mode: 'back_to_self',
+                        });
+                        router.push('/en');
+                      }}
                       className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] font-semibold transition-colors hover:bg-[var(--bg-paper)]"
                       style={{
                         borderColor: 'var(--border-default)',

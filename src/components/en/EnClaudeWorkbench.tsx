@@ -50,6 +50,17 @@ import {
   formatStatusTimestampEn,
   type EnClaudeViewModel,
 } from '@/lib/en/claude-en-view';
+import {
+  bucketFirstPaintMs,
+  bucketRevisitDays,
+  bucketScanLatencyMs,
+  bucketScanTotalMs,
+  trackEvent,
+} from '@/lib/analytics/client';
+import {
+  normalizeWorkbenchTab,
+  shouldEmitScanTiming,
+} from '@/lib/analytics/workbench-events';
 import { countryCodeToEnName, syncSessionExitDiff } from '@/lib/en/formatters';
 import { jumpTo } from '@/lib/ai-page/jump';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
@@ -63,7 +74,11 @@ import {
   type PlatformStabilitySummary,
 } from '@/lib/probes/platform-history';
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
-import { countryCodeToFlag, formatDisplayIp } from '@/components/ui/theme-tokens';
+import {
+  countryCodeToFlag,
+  formatDisplayIp,
+  isPrivateOrLoopbackIp,
+} from '@/components/ui/theme-tokens';
 import type {
   AiEnvironmentAssessment,
   CliLinkageFeedback,
@@ -180,6 +195,13 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
   const [mobileSync, setMobileSync] = useState<EnCheckupMobileSync>(null);
   const creatingSessionRef = useRef(false);
   const desktopBaselineIpRef = useRef<string | null>(null);
+  const lastReportedCliKeyRef = useRef<string | null>(null);
+  const sawLiveScanRef = useRef<string | null>(null);
+  const timingTrackedRef = useRef<string | null>(null);
+  const errorTrackedRef = useRef<string | null>(null);
+  const hashHandledRef = useRef<string | null>(null);
+  const manualChecksRef = useRef<EnManualChecksMap>(manualChecks);
+  manualChecksRef.current = manualChecks;
 
   // Local 7-day history + previous run snapshot (peeked BEFORE writing current run)
   const [prevHistoryRecord, setPrevHistoryRecord] = useState<PlatformExitRecord | null>(null);
@@ -195,6 +217,53 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       skipAi: false,
       egressProfile: 'ai',
       enrichSplitPlatformExit: true,
+    },
+    onLiveScanEvent(event, liveState) {
+      const scanReport = liveState.ipReport;
+      if (
+        !scanReport ||
+        !liveState.startedAt ||
+        (liveState.mode === 'self' && isPrivateOrLoopbackIp(scanReport.ip))
+      ) {
+        return;
+      }
+
+      const startedMs = Date.parse(liveState.startedAt);
+      if (event === 'first_report') {
+        trackEvent('scan_first_paint', {
+          page: 'en_claude',
+          lang: 'en',
+          mode: liveState.mode,
+          first_paint_bucket: bucketFirstPaintMs(Date.now() - startedMs),
+        });
+        return;
+      }
+
+      const completedMs = liveState.completedAt
+        ? Date.parse(liveState.completedAt)
+        : Date.now();
+      const hasUnavailable = (['claude', 'chatgpt', 'gemini'] as const).some(
+        (id) => liveState.platforms[id]?.status === 'unavailable',
+      );
+      trackEvent(
+        'scan_completed',
+        {
+          page: 'en_claude',
+          lang: 'en',
+          mode: liveState.mode,
+          score_grade: scanReport.score.grade,
+          ip_type: scanReport.ipType,
+          ip_type_reason: scanReport.ipTypeReasonCode ?? 'unknown',
+          ptr_status: scanReport.ptr?.status ?? 'not_queried',
+          has_split_egress: Boolean(liveState.egress?.data?.splitRoutingDetected),
+          has_unavailable: hasUnavailable,
+          latency_bucket: bucketScanLatencyMs(completedMs - startedMs),
+          ...(liveState.mode === 'self'
+            ? { revisit_bucket: bucketRevisitDays(liveState.selfRevisitDays ?? null) }
+            : {}),
+        },
+        { includeFirstTouch: true },
+      );
     },
   });
 
@@ -237,8 +306,69 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
     }
   }, [phase, isScanning, report?.ip, state.completedAt]);
 
+  // Track live scan start & emit scan_timing once per real live self-scan (never on 10-min cache restore)
+  useEffect(() => {
+    if (state.startedAt && (state.phase === 'initializing' || state.phase === 'probing')) {
+      sawLiveScanRef.current = state.startedAt;
+    }
+  }, [state.phase, state.startedAt]);
+
+  useEffect(() => {
+    if (
+      !shouldEmitScanTiming({
+        isSelfMode: state.mode === 'self',
+        isComplete: state.phase === 'complete',
+        hasReport: Boolean(report),
+        startedAt: state.startedAt,
+        hasScanTiming: Boolean(state.scanTiming),
+        sawLiveScanStartedAt: sawLiveScanRef.current,
+        lastTrackedStartedAt: timingTrackedRef.current,
+      }) ||
+      !report ||
+      !state.startedAt ||
+      !state.scanTiming
+    ) {
+      return;
+    }
+    timingTrackedRef.current = state.startedAt;
+    trackEvent('scan_timing', {
+      page: 'en_claude',
+      lang: 'en',
+      probe_set: 'all_ai',
+      total_bucket: bucketScanTotalMs(state.scanTiming.totalMs),
+      report_bucket:
+        state.scanTiming.reportMs !== null
+          ? bucketFirstPaintMs(state.scanTiming.reportMs)
+          : 'unknown',
+      last_unit: state.scanTiming.lastUnit,
+      outcome: report.dataFreshness?.degraded ? 'offline_fallback' : 'full',
+    });
+  }, [state.mode, state.phase, state.startedAt, state.scanTiming, report]);
+
+  useEffect(() => {
+    if (
+      state.phase !== 'error' ||
+      !state.startedAt ||
+      errorTrackedRef.current === state.startedAt
+    ) {
+      return;
+    }
+    errorTrackedRef.current = state.startedAt;
+    trackEvent('scan_error', {
+      page: 'en_claude',
+      lang: 'en',
+      mode: state.mode,
+      stage: !report ? 'ip_report' : 'probes',
+    });
+  }, [state.phase, state.startedAt, state.mode, report]);
+
   // Reset completion clock on fresh scan
   const handleRetryScan = useCallback(() => {
+    trackEvent('retest_click', {
+      page: 'en_claude',
+      lang: 'en',
+      mode: 'self',
+    });
     setCompletedAtIso(null);
     recordedRunRef.current = null;
     setScanRunKey((k) => k + 1);
@@ -248,6 +378,29 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       enrichSplitPlatformExit: true,
     });
   }, [rescan]);
+
+  const handleToggleMaskIp = useCallback(() => {
+    const next = !maskIp;
+    setMaskIp(next);
+    trackEvent('hide_ip_toggle', {
+      page: 'en_claude',
+      lang: 'en',
+      enabled: next,
+    });
+  }, [maskIp]);
+
+  const handleWorkbenchTabChange = useCallback(
+    (nextTab: EnWorkbenchTab, source: 'click' | 'jump' = 'click') => {
+      setWorkbenchTab(nextTab);
+      trackEvent('workbench_tab_switch', {
+        page: 'en_claude',
+        lang: 'en',
+        tab: normalizeWorkbenchTab(nextTab),
+        source,
+      });
+    },
+    []
+  );
 
   const cliLinkage = useMemo(
     () =>
@@ -362,6 +515,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         expiresInSec?: number;
       };
       desktopBaselineIpRef.current = verdict?.seenIp || report?.ip || null;
+      lastReportedCliKeyRef.current = null;
       setCliDeep(null);
       setMobileSync(null);
       setCliSession({
@@ -406,11 +560,34 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         if (!res.ok) return;
         const payload = (await res.json()) as {
           expiresInSec?: number;
+          cliIp?: string | null;
+          isSameEgress?: boolean | null;
           cliDeep?: EnCheckupCliDeep;
           mobileSync?: EnCheckupMobileSync;
         };
         if (payload.cliDeep) {
           setCliDeep(payload.cliDeep);
+        }
+        if (payload.cliDeep || payload.cliIp) {
+          const sig = `${cliSession.token}|${payload.cliDeep?.anthropicIp ?? payload.cliIp ?? ''}|${payload.cliDeep?.reportedAt ?? ''}`;
+          if (lastReportedCliKeyRef.current !== sig) {
+            lastReportedCliKeyRef.current = sig;
+            const refExit = desktopBaselineIpRef.current;
+            const cliExit = payload.cliDeep?.anthropicIp ?? payload.cliIp ?? null;
+            const sameEgress =
+              typeof payload.isSameEgress === 'boolean'
+                ? payload.isSameEgress
+                : cliExit && refExit
+                  ? cliExit === refExit
+                  : undefined;
+            trackEvent('cli_linkage_result', {
+              page: 'en_claude',
+              lang: 'en',
+              source: 'workbench',
+              kind: payload.cliDeep ? 'deep' : 'simple',
+              ...(typeof sameEgress === 'boolean' ? { same_egress: sameEgress } : {}),
+            });
+          }
         }
         if (payload.mobileSync) {
           setMobileSync(payload.mobileSync);
@@ -467,46 +644,81 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
     }
   }, [verdict?.seenIp, report?.ip, cliDeep]);
 
+  const triageContextRef = useRef<{
+    scanState: 'loading' | 'probing' | 'ready' | 'error';
+    official: 'loading' | 'ok' | 'incident' | 'unknown';
+    signalWarn: number;
+  }>({
+    scanState: 'loading',
+    official: 'loading',
+    signalWarn: 0,
+  });
+
+  const handleTriageOpen = useCallback(
+    (symptom: TriageSymptomId, source: 'chip' | 'hash') => {
+      const ctx = triageContextRef.current;
+      trackEvent('triage_open', {
+        page: 'en_claude',
+        lang: 'en',
+        symptom,
+        source,
+        scan_state: ctx.scanState,
+        official: ctx.official,
+        signal_warn: ctx.signalWarn,
+      });
+    },
+    []
+  );
+
   // Handle #terminal & #triage-* hash deep linking
   const applyHashRoute = useCallback(
-    (rawHash: string) => {
+    (rawHash: string, fromChange = false) => {
       const h = rawHash.replace(/^#/, '').toLowerCase();
       if (!h) return;
+      if (!fromChange && hashHandledRef.current === h) return;
       if (h === 'terminal' || h === 'qc-term-box') {
-        setWorkbenchTab('sync');
+        hashHandledRef.current = h;
+        handleWorkbenchTabChange('sync', 'jump');
         if (!cliSession && !creatingSessionRef.current) {
           void createOrRefreshSession();
         }
         jumpTo('qc-term-box', { waitMs: 120, block: 'center', flash: true });
       } else if (h === 'phone' || h === 'qc-phone-box') {
-        setWorkbenchTab('sync');
+        hashHandledRef.current = h;
+        handleWorkbenchTabChange('sync', 'jump');
         if (!cliSession && !creatingSessionRef.current) {
           void createOrRefreshSession();
         }
         jumpTo('qc-phone-box', { waitMs: 120, block: 'center', flash: true });
       } else if (h === 'triage-403') {
+        hashHandledRef.current = h;
         setTriagePreset({ symptom: '403', nonce: Date.now() });
-        setWorkbenchTab('errors');
+        handleWorkbenchTabChange('errors', 'jump');
+        handleTriageOpen('403', 'hash');
         jumpTo('qc-workbench', { waitMs: 100, block: 'start' });
       } else if (h === 'triage-captcha') {
+        hashHandledRef.current = h;
         setTriagePreset({ symptom: 'captcha', nonce: Date.now() });
-        setWorkbenchTab('errors');
+        handleWorkbenchTabChange('errors', 'jump');
+        handleTriageOpen('captcha', 'hash');
         jumpTo('qc-workbench', { waitMs: 100, block: 'start' });
       } else if (h === 'triage-cli') {
+        hashHandledRef.current = h;
         setTriagePreset({ symptom: 'cli', nonce: Date.now() });
-        setWorkbenchTab('errors');
+        handleWorkbenchTabChange('errors', 'jump');
+        handleTriageOpen('cli', 'hash');
         jumpTo('qc-workbench', { waitMs: 100, block: 'start' });
       }
     },
-    [cliSession, createOrRefreshSession]
+    [cliSession, createOrRefreshSession, handleTriageOpen, handleWorkbenchTabChange]
   );
 
   useEffect(() => {
     if (!mounted) return;
     if (window.location.hash) {
-      applyHashRoute(window.location.hash);
+      applyHashRoute(window.location.hash, false);
     }
-    const onHash = () => applyHashRoute(window.location.hash);
+    const onHash = () => applyHashRoute(window.location.hash, true);
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, [mounted, applyHashRoute]);
@@ -537,10 +749,19 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
   }, []);
 
   const handleToggleManualCheck = useCallback((id: EnManualCheckKey) => {
-    setManualChecks((prev) => {
-      const next = { ...prev, [id]: !prev[id] };
-      saveManualChecks(next);
-      return next;
+    const prev = manualChecksRef.current;
+    const checked = !prev[id];
+    const next: EnManualChecksMap = { ...prev, [id]: checked };
+    manualChecksRef.current = next;
+    saveManualChecks(next);
+    setManualChecks(next);
+    const doneCount = Object.values(next).filter(Boolean).length;
+    trackEvent('manual_check_toggle', {
+      page: 'en_claude',
+      lang: 'en',
+      item_id: id,
+      checked,
+      done_count: doneCount,
     });
   }, []);
 
@@ -756,6 +977,12 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
     try {
       await navigator.clipboard.writeText(md);
       setCopiedMd(true);
+      trackEvent('share_export', {
+        page: 'en_claude',
+        lang: 'en',
+        format: 'markdown_copy',
+        mask_ip: true,
+      });
       window.setTimeout(() => setCopiedMd(false), 2000);
     } catch {
       // Clipboard blocked
@@ -764,7 +991,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
 
   const handleGotoPath = useCallback(
     (target: 'term' | 'phone') => {
-      setWorkbenchTab('sync');
+      handleWorkbenchTabChange('sync', 'jump');
       if (!cliSession && !creatingSessionRef.current) {
         void createOrRefreshSession();
       }
@@ -774,7 +1001,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         flash: true,
       });
     },
-    [cliSession, createOrRefreshSession]
+    [cliSession, createOrRefreshSession, handleWorkbenchTabChange]
   );
 
   const handleClearHistory = useCallback(() => {
@@ -799,6 +1026,25 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
     officialSummary.tone === 'bad'
       ? officialSummary.tone
       : 'neutral';
+
+  triageContextRef.current = {
+    scanState:
+      heroPhase === 'loading'
+        ? 'loading'
+        : isScanning
+          ? 'probing'
+          : heroPhase === 'error'
+            ? 'error'
+            : 'ready',
+    official: statusHook.isLoading
+      ? 'loading'
+      : statusView.incidents.length > 0
+        ? 'incident'
+        : statusToneNormalized === 'ok'
+          ? 'ok'
+          : 'unknown',
+    signalWarn: checkupModel?.issueCount ?? 0,
+  };
 
   const statusUpdatedIso = asStringField(statusView, [
     'officialUpdatedAt',
@@ -862,7 +1108,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setMaskIp((v) => !v)}
+            onClick={handleToggleMaskIp}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
             {maskIp ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
@@ -1006,7 +1252,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
             : null
         }
         onCopy={() => void handleCopyIp()}
-        onToggleMask={() => setMaskIp((m) => !m)}
+        onToggleMask={handleToggleMaskIp}
         onWhy={() => {
           setDedOpen(true);
           jumpTo('qc-why-claude', { waitMs: 60, block: 'center', flash: true });
@@ -1019,7 +1265,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         }}
         coverage={coverageMeta}
         onCoverageClick={() => {
-          setWorkbenchTab('checklist');
+          handleWorkbenchTabChange('checklist', 'jump');
           jumpTo('qc-workbench', { waitMs: 60, block: 'start' });
         }}
         officialStatus={
@@ -1077,7 +1323,8 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         <div data-nosnippet>
           <EnClaudeToolWorkbench
             activeTab={workbenchTab}
-            onTabChange={setWorkbenchTab}
+            onTabChange={handleWorkbenchTabChange}
+            onTriageOpen={handleTriageOpen}
             model={checkupModel}
             manualChecks={manualChecks}
             onToggleManualCheck={handleToggleManualCheck}

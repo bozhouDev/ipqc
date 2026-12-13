@@ -10,6 +10,11 @@
  */
 import Link from 'next/link';
 import { trackEvent } from '@/lib/analytics/client';
+import {
+  buildErrorMatcherPayload,
+  buildExitWatchPayload,
+  resolvePathsShell,
+} from '@/lib/analytics/workbench-events';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DerivedClaudeStatusView } from '@/components/inspector/ClaudeStatusCard';
 import { formatDisplayIp, isPrivateOrLoopbackIp } from '@/components/ui/theme-tokens';
@@ -59,7 +64,7 @@ interface ClaudeToolWorkbenchProps {
   isScanning: boolean;
   maskIp: boolean;
   activeTab: WorkbenchTabId;
-  onTabChange: (tab: WorkbenchTabId) => void;
+  onTabChange: (tab: WorkbenchTabId, source?: 'click' | 'jump') => void;
   checkup: ClaudeCheckupModel;
   manualChecks: ManualCheckState;
   onToggleManual: (id: ManualCheckId) => void;
@@ -139,6 +144,13 @@ export function ClaudeToolWorkbench({
   const [watchChecking, setWatchChecking] = useState(false);
   const watchLastIpRef = useRef<string | null>(null);
   const watchSeqRef = useRef(0);
+  const watchOnRef = useRef(watchOn);
+  watchOnRef.current = watchOn;
+  const watchBeatsRef = useRef(watchBeats);
+  watchBeatsRef.current = watchBeats;
+  const watchLogRef = useRef(watchLog);
+  watchLogRef.current = watchLog;
+  const lastErrorMatchSigRef = useRef<string | null>(null);
 
   const showIp = useCallback(
     (ip: string | null | undefined) => (ip ? formatDisplayIp(ip, maskIp) : '—'),
@@ -153,13 +165,20 @@ export function ClaudeToolWorkbench({
       if (key === 'cmd' || key === 'cc') {
         trackEvent('cli_cmd_copy', { page: 'claude', source: 'workbench', kind: key === 'cc' ? 'claude_code' : cmdMode });
       }
+      if (key === 'cmd') {
+        trackEvent('paths_cmd_copy', {
+          page: 'claude',
+          lang: 'zh',
+          shell: resolvePathsShell(cmdMode, os),
+        });
+      }
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       setCopyFailed(true);
       setCopiedKey(null);
     }
-  }, [cmdMode]);
+  }, [cmdMode, os]);
 
   useEffect(
     () => () => {
@@ -280,35 +299,56 @@ export function ClaudeToolWorkbench({
   );
 
   const toggleWatch = useCallback(() => {
-    setWatchOn((prev) => {
-      const next = !prev;
-      if (next) {
-        // 严格以本站 /api/whoami 实测建立值守基准，绝不拿分流的 Claude 出口混作基准避免误报跳变
-        watchLastIpRef.current = null;
-        setWatchBeats(0);
-        watchSeqRef.current += 1;
-        setWatchLog([
-          {
-            id: watchSeqRef.current,
-            time: nowHms(),
-            kind: 'start',
-            title: '开启被动值守',
-            note: '正在通过本站 /api/whoami 建立同口径基准出口…',
-            tone: 'neutral',
-          },
-        ]);
-        void probeExitOnce('建立本站值守基准');
-      } else {
-        appendWatchLog({
-          kind: 'stop',
-          title: '已停止值守',
-          note: `本次共记录 ${watchBeats} 次心跳`,
+    const next = !watchOnRef.current;
+    watchOnRef.current = next;
+    setWatchOn(next);
+    if (next) {
+      // 严格以本站 /api/whoami 实测建立值守基准，绝不拿分流的 Claude 出口混作基准避免误报跳变
+      watchLastIpRef.current = null;
+      setWatchBeats(0);
+      watchSeqRef.current += 1;
+      setWatchLog([
+        {
+          id: watchSeqRef.current,
+          time: nowHms(),
+          kind: 'start',
+          title: '开启被动值守',
+          note: '正在通过本站 /api/whoami 建立同口径基准出口…',
           tone: 'neutral',
-        });
-      }
-      return next;
-    });
-  }, [appendWatchLog, probeExitOnce, watchBeats]);
+        },
+      ]);
+      trackEvent(
+        'exit_watch_action',
+        buildExitWatchPayload({
+          page: 'claude',
+          lang: 'zh',
+          action: 'start',
+          driftDetected: false,
+          beats: 0,
+        }),
+      );
+      void probeExitOnce('建立本站值守基准');
+    } else {
+      const beats = watchBeatsRef.current;
+      const driftDetected = watchLogRef.current.some((e) => e.kind === 'changed');
+      appendWatchLog({
+        kind: 'stop',
+        title: '已停止值守',
+        note: `本次共记录 ${beats} 次心跳`,
+        tone: 'neutral',
+      });
+      trackEvent(
+        'exit_watch_action',
+        buildExitWatchPayload({
+          page: 'claude',
+          lang: 'zh',
+          action: 'stop',
+          driftDetected,
+          beats,
+        }),
+      );
+    }
+  }, [appendWatchLog, probeExitOnce]);
 
   useEffect(() => {
     if (!watchOn || typeof window === 'undefined') return;
@@ -350,7 +390,17 @@ export function ClaudeToolWorkbench({
     a.download = 'ipqc-claude-exit-watch.json';
     a.click();
     URL.revokeObjectURL(url);
-  }, [formatWatchDetail, maskIp, watchLog]);
+    trackEvent(
+      'exit_watch_action',
+      buildExitWatchPayload({
+        page: 'claude',
+        lang: 'zh',
+        action: 'export_json',
+        driftDetected: watchLog.some((e) => e.kind === 'changed'),
+        beats: watchBeats,
+      }),
+    );
+  }, [formatWatchDetail, maskIp, watchBeats, watchLog]);
 
   // 终端命令与本地 QR（ISO 标准 4 模块静区；令牌过期时停用命令与二维码）
   const sessionExpired = Boolean(cliSession && secondsLeft <= 0);
@@ -384,6 +434,37 @@ export function ClaudeToolWorkbench({
       }),
     [errorText, phase, isScanning, view, assessment, verdict, report, statusView, statusLoading, cliSession?.cliDeep, maskIp],
   );
+
+  // 报错对照器零隐私埋点：仅上报命中的规则/预设枚举与 has_match，严禁上传任何粘贴原文
+  useEffect(() => {
+    const trimmed = errorText.trim();
+    if (!trimmed) {
+      lastErrorMatchSigRef.current = null;
+      return;
+    }
+    const matchedPreset = ERROR_PRESETS.find((p) => p.sampleText === errorText)?.id ?? null;
+    const payload = buildErrorMatcherPayload({
+      page: 'claude',
+      lang: 'zh',
+      matchedRuleIds: matchedErrors.map((c) => c.id),
+      preset: matchedPreset,
+    });
+    const sig = `${payload.preset ?? 'custom'}|${payload.rule_id}|${payload.has_match}`;
+    if (lastErrorMatchSigRef.current === sig) return;
+
+    const emit = () => {
+      if (lastErrorMatchSigRef.current === sig) return;
+      lastErrorMatchSigRef.current = sig;
+      trackEvent('error_matcher_run', payload);
+    };
+
+    if (matchedPreset) {
+      emit();
+      return;
+    }
+    const timer = window.setTimeout(emit, 500);
+    return () => window.clearTimeout(timer);
+  }, [errorText, matchedErrors]);
 
   // Tab 角标计算
   const leftChecks = Math.max(0, checkup.coverageTotal - checkup.coverageDone);
@@ -463,7 +544,7 @@ export function ClaudeToolWorkbench({
           <button
             type="button"
             className="qc-lookup qc-tri-more"
-            onClick={() => onTabChange('err')}
+            onClick={() => onTabChange('err', 'jump')}
           >
             粘贴报错原文对照 →
           </button>
@@ -481,7 +562,7 @@ export function ClaudeToolWorkbench({
               role="tab"
               aria-selected={isOn}
               className={`qc-wb-tab${isOn ? ' is-on' : ''}`}
-              onClick={() => onTabChange(t.id)}
+              onClick={() => onTabChange(t.id, 'click')}
             >
               <span className="qc-wb-tt">{t.title}</span>
               <span className="qc-wb-ts">{t.sub}</span>

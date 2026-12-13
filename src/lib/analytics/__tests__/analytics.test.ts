@@ -24,6 +24,8 @@ describe('analytics privacy & Umami first-party relay', () => {
     );
     expect(cleanQuery('?ip=2606:4700::1')).toBe('?mode=lookup');
     expect(cleanQuery('?foo=bar&t=xyz')).toBe('');
+    expect(cleanQuery('?m=abc12345&utm_source=qr')).toBe('?utm_source=qr');
+    expect(cleanQuery('?m=abc12345')).toBe('');
     expect(cleanQuery('?ip=73.158.20.5&ref=ipqc-toolkit&agent=claude-code')).toBe(
       '?mode=lookup&utm_source=ipqc-toolkit&utm_medium=ai_tool&utm_campaign=claude-code',
     );

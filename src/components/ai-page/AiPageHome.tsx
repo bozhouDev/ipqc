@@ -142,6 +142,8 @@ export function AiPageHome(props: AiPageHomeProps) {
   const [cliError, setCliError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const lastReportedCliKeyRef = useRef<string | null>(null);
+  const manualChecksRef = useRef<ManualCheckState>(manualChecks);
+  manualChecksRef.current = manualChecks;
 
   useEffect(() => {
     if (!mounted || platform !== 'claude') return;
@@ -151,13 +153,42 @@ export function AiPageHome(props: AiPageHomeProps) {
     }
   }, [mounted, platform]);
 
-  const handleToggleManual = useCallback((id: ManualCheckId) => {
-    setManualChecks((prev) => {
-      const next = { ...prev, [id]: !prev[id] };
+  const handleTabChange = useCallback(
+    (nextTab: WorkbenchTabId, source: 'click' | 'jump' = 'click') => {
+      setActiveTab(nextTab);
+      if (platform === 'claude') {
+        trackEvent('workbench_tab_switch', {
+          page: 'claude',
+          lang: 'zh',
+          tab: nextTab,
+          source,
+        });
+      }
+    },
+    [platform],
+  );
+
+  const handleToggleManual = useCallback(
+    (id: ManualCheckId) => {
+      const prev = manualChecksRef.current;
+      const checked = !prev[id];
+      const next: ManualCheckState = { ...prev, [id]: checked };
+      manualChecksRef.current = next;
       saveManualChecks(next);
-      return next;
-    });
-  }, []);
+      setManualChecks(next);
+      if (platform === 'claude') {
+        const doneCount = Object.values(next).filter(Boolean).length;
+        trackEvent('manual_check_toggle', {
+          page: 'claude',
+          lang: 'zh',
+          item_id: id,
+          checked,
+          done_count: doneCount,
+        });
+      }
+    },
+    [platform],
+  );
 
   // 合并上层与本地工作台会话拿到的终端联动结果
   const effectiveCliLinkage: CliLinkageFeedback | null = useMemo(() => {
@@ -481,23 +512,23 @@ export function AiPageHome(props: AiPageHomeProps) {
       if (target === 'term') {
         props.onTrackTerminalClick?.(source);
       }
-      setActiveTab('paths');
+      handleTabChange('paths', 'jump');
       jumpTo(target === 'phone' ? 'qc-phone-box' : 'qc-term-box', {
         waitMs: 120,
         block: 'center',
       });
     },
-    [props.onTrackTerminalClick],
+    [handleTabChange, props.onTrackTerminalClick],
   );
 
   const handleCoverageClick = useCallback(() => {
-    setActiveTab('check');
+    handleTabChange('check', 'jump');
     jumpTo('qc-workbench', { waitMs: 80, block: 'start', flash: false });
-  }, []);
+  }, [handleTabChange]);
 
   const handlePresetErrorClick = useCallback(
     (preset: ErrorPresetChip) => {
-      setActiveTab('err');
+      handleTabChange('err', 'jump');
       setErrorText(preset.sampleText);
       trackEvent('claude_preset_select', { preset: preset.id });
       if (preset.triageSymptom && props.onTriageOpen) {
@@ -518,6 +549,7 @@ export function AiPageHome(props: AiPageHomeProps) {
     },
     [
       assessment,
+      handleTabChange,
       isScanning,
       maskIp,
       phase,
@@ -541,6 +573,7 @@ export function AiPageHome(props: AiPageHomeProps) {
     statusLoading: Boolean(props.statusLoading),
     maskIp,
     onTriageOpen: props.onTriageOpen,
+    onTabChange: handleTabChange,
   });
   hashDepsRef.current = {
     phase,
@@ -552,6 +585,7 @@ export function AiPageHome(props: AiPageHomeProps) {
     statusLoading: Boolean(props.statusLoading),
     maskIp,
     onTriageOpen: props.onTriageOpen,
+    onTabChange: handleTabChange,
   };
 
   useEffect(() => {
@@ -569,8 +603,8 @@ export function AiPageHome(props: AiPageHomeProps) {
         if (preset) {
           setErrorText(preset.sampleText);
         }
-        setActiveTab('err');
         const deps = hashDepsRef.current;
+        deps.onTabChange('err', 'jump');
         const result = buildTriage({
           symptom,
           phase: deps.phase,
@@ -590,7 +624,7 @@ export function AiPageHome(props: AiPageHomeProps) {
       if (hash === 'terminal') {
         if (!fromChange && hashHandledRef.current === hash) return;
         hashHandledRef.current = hash;
-        setActiveTab('paths');
+        hashDepsRef.current.onTabChange('paths', 'jump');
         jumpTo('qc-term-box', { waitMs: 260, block: 'center' });
       }
     };
@@ -690,7 +724,7 @@ export function AiPageHome(props: AiPageHomeProps) {
           isScanning={isScanning}
           maskIp={maskIp}
           activeTab={activeTab}
-          onTabChange={setActiveTab}
+          onTabChange={handleTabChange}
           checkup={checkupModel}
           manualChecks={manualChecks}
           onToggleManual={handleToggleManual}

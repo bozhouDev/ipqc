@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Smartphone,
 } from 'lucide-react';
+import { trackEvent } from '@/lib/analytics/client';
 import { countryCodeToEnName, formatIpTypeEn } from '@/lib/en/formatters';
 import { resolveFastPublicIpv4 } from '@/lib/probes/egress';
 import { parseCloudflareTrace } from '@/lib/probes/utils';
@@ -62,6 +63,16 @@ export function EnMobileSyncView({ token }: EnMobileSyncViewProps) {
   const [maskIp, setMaskIp] = useState(false);
   const [snapshot, setSnapshot] = useState<MobileSyncSnapshot | null>(null);
   const runIdRef = useRef(0);
+  const viewTrackedRef = useRef(false);
+
+  useEffect(() => {
+    if (viewTrackedRef.current) return;
+    viewTrackedRef.current = true;
+    trackEvent('mobile_sync_view', {
+      page: 'en_claude',
+      lang: 'en',
+    });
+  }, []);
 
   const runMobileSync = useCallback(async () => {
     if (!isTokenValid) {

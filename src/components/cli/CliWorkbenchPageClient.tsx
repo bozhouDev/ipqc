@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
 import { countryCodeToFlag, isPrivateOrLoopbackIp } from '@/components/ui/theme-tokens';
+import { trackEvent } from '@/lib/analytics/client';
 import { resolveFastPublicIpv4 } from '@/lib/probes/egress';
 import { parseCloudflareTrace } from '@/lib/probes/utils';
 import type { IpReport, MobileSyncReport, WhoamiResponse } from '@/types/ipqc';
@@ -100,6 +101,16 @@ export function CliWorkbenchPageClient({ mobileToken = null }: CliWorkbenchPageC
   }, [mobileToken]);
 
   const mobileRetryAbortRef = useRef<AbortController | null>(null);
+  const mobileViewTrackedRef = useRef(false);
+
+  useEffect(() => {
+    if (!mobileToken || mobileViewTrackedRef.current) return;
+    mobileViewTrackedRef.current = true;
+    trackEvent('mobile_sync_view', {
+      page: 'cli',
+      lang: 'zh',
+    });
+  }, [mobileToken]);
 
   const runMobileSync = useCallback(async (token: string, externalSignal?: AbortSignal) => {
     mobileRetryAbortRef.current?.abort();

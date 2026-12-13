@@ -1,4 +1,6 @@
-import { parseIp } from '@/lib/datasets/ip-utils';
+import { extractUmamiClientIp, sendUmamiServerEvent } from '@/lib/analytics/umami-server';
+import { buildCliSessionSyncPayload } from '@/lib/analytics/workbench-events';
+import { parseIp, resolveCliEgressRelation } from '@/lib/datasets/ip-utils';
 import {
   parseSafeEnvNames,
   parseSafeTraceSnippet,
@@ -135,6 +137,24 @@ export async function POST(
     if (!updated) {
       return jsonNoStore({ error: '会话令牌已过期，请回电脑端刷新二维码重试' }, { status: 410 });
     }
+    const mobileEgressRelation = resolveCliEgressRelation({
+      browserIp: updated.browserIp,
+      cliIp: claudeIp ?? resolvedMobileIp,
+      browserAsn: updated.browserAsn,
+      cliAsn: mobileReport?.asn.asn ?? null,
+      browserCountryCode: updated.browserCountryCode,
+      cliCountryCode: mobileSync.mobileClaudeCountry ?? mobileSync.mobileCountryCode,
+    });
+    void sendUmamiServerEvent({
+      name: 'cli_session_sync',
+      url: '/api/cli-session',
+      data: buildCliSessionSyncPayload({
+        channel: 'mobile',
+        egressRelation: mobileEgressRelation,
+      }),
+      clientIp: extractUmamiClientIp(request.headers),
+      userAgent: request.headers.get('user-agent'),
+    });
     return jsonNoStore({
       ok: true,
       mobileSync,
@@ -216,6 +236,25 @@ export async function POST(
   if (!updated) {
     return jsonNoStore({ error: '会话令牌已过期，请回网页刷新令牌' }, { status: 410 });
   }
+
+  const cliEgressRelation = resolveCliEgressRelation({
+    browserIp: updated.browserIp,
+    cliIp: updated.cliIp,
+    browserAsn: updated.browserAsn,
+    cliAsn: updated.cliAsnNumber,
+    browserCountryCode: updated.browserCountryCode,
+    cliCountryCode: updated.cliCountryCode,
+  });
+  void sendUmamiServerEvent({
+    name: 'cli_session_sync',
+    url: '/api/cli-session',
+    data: buildCliSessionSyncPayload({
+      channel: 'cli_deep',
+      egressRelation: cliEgressRelation,
+    }),
+    clientIp: extractUmamiClientIp(request.headers),
+    userAgent: request.headers.get('user-agent'),
+  });
 
   if (wantsPlainText(request)) {
     const summary = [
