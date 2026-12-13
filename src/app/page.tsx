@@ -271,6 +271,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           className="m-0 mt-2.5 text-[13px] leading-[1.75]"
           style={{ color: 'var(--ink-secondary)' }}
         >
+          想核对商家交付的线路，可以用{' '}
+          <Link href="/residential-ip-check" className="font-semibold underline underline-offset-3">住宅 IP 检测</Link>
+          生成验收单。不同网站看到的地址不一样时，用{' '}
+          <Link href="/ip-outbound-test" className="font-semibold underline underline-offset-3">多站出口对比</Link>
+          区分双栈和分流。
           判定「是不是真家宽」时，IPQC 不会因为机构名里带着电信或运营商字样就直接标成住宅宽带。像{' '}
           <code className="font-mono-qc">AS2914</code>（NTT America）、
           <code className="font-mono-qc">AS3356</code>（Level 3）与{' '}

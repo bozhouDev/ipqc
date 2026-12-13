@@ -45,6 +45,7 @@ export interface PurityHomeProps {
   exportSlot: ReactNode;
   /** 完整证据明细（DetailsSection） */
   detailsSlot: ReactNode;
+  taskSlot?: ReactNode;
   detailsOpen: boolean;
   onToggleDetails: () => void;
   /** "为什么是 N 分"：滚到账单 */
@@ -147,7 +148,7 @@ export function PurityHome(props: PurityHomeProps) {
         maskIp={maskIp}
         copied={copiedIp}
         errorText={state.error}
-        notice={notice}
+        notice={<>{notice}{props.taskSlot}</>}
         onCopy={props.onCopyIp}
         onToggleMask={props.onToggleMask}
         onWhy={props.onWhy}

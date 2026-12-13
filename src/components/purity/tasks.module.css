@@ -1,0 +1,117 @@
+.wrap {
+  margin-top: 14px;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+}
+.actions a,
+.actions button,
+.handoff button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 7px 13px;
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  font: 600 13px/1.45 var(--font-sans);
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.actions button:disabled {
+  opacity: 0.56;
+  cursor: wait;
+}
+.actions svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  stroke-width: 1.8;
+}
+.actions :is(button, a):hover,
+.handoff button:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+.actions :is(button, a):first-child,
+.actions button[aria-expanded='true'] {
+  background: var(--tone-tier4-bg);
+  color: var(--tone-tier4);
+  border-color: color-mix(in srgb, var(--tone-tier4) 20%, transparent);
+}
+.actions a:focus-visible,
+.actions button:focus-visible {
+  outline: 2px solid var(--vivid-tier4);
+  outline-offset: 2px;
+}
+.handoff {
+  background: var(--tone-tier4-bg);
+  padding: 14px;
+  border-radius: 12px;
+  color: var(--ink-primary);
+  font-size: 14px;
+  line-height: 1.65;
+  margin-top: 10px;
+}
+.handoff p {
+  margin: 4px 0 8px;
+}
+.handoff a,
+.explain a {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.handoff code {
+  display: block;
+  font: 13px/1.65 var(--font-mono);
+  overflow-wrap: anywhere;
+  margin: 8px 0;
+  user-select: all;
+}
+.explain {
+  padding: 14px 16px;
+  margin-top: 12px;
+  font-size: 14px;
+  background: var(--bg-elevated);
+  border-radius: 12px;
+  color: var(--ink-secondary);
+}
+.explain b {
+  color: var(--ink-primary);
+}
+.explain p + p {
+  margin-top: 6px;
+}
+.explain > button {
+  color: var(--tone-tier4);
+  cursor: pointer;
+  font-weight: 600;
+  margin-top: 8px;
+}
+@media (max-width: 650px) {
+  .actions {
+    gap: 6px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .actions button,
+  .actions a {
+    padding: 7px 4px;
+    min-height: 40px;
+  }
+}
+@media (max-width: 350px) {
+  .actions a,
+  .actions button {
+    font-size: 12px;
+    gap: 4px;
+  }
+}

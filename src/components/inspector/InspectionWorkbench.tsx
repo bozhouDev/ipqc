@@ -31,6 +31,7 @@ import {
   type ReactNode,
 } from 'react';
 import { DetailsSection } from '@/components/inspector/DetailsSection';
+import { HomeTasks } from '@/components/purity/HomeTasks';
 import { PurityHome } from '@/components/purity/PurityHome';
 import { useUi } from '@/components/layout/ToastProvider';
 import { BookmarkBanner } from '@/components/ui/BookmarkBanner';
@@ -1230,6 +1231,7 @@ export function InspectionWorkbench({
             onBackToSelf={handleBackToSelf}
             onLookupIp={handleLookupExitIp}
             onOpenSearch={openSearch}
+            taskSlot={mounted && report ? <HomeTasks state={state} /> : null}
             searchSlot={searchArea}
             aiLinksSlot={aiLinksNav}
             exportSlot={homeExportSlot}
