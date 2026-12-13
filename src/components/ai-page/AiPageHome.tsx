@@ -10,6 +10,8 @@
  * 以数据或 slot 传进来，ChatGPT / Gemini 仍走旧布局，不受影响。
  */
 import Link from 'next/link';
+import { ClaudeTasks } from './ClaudeTasks';
+import { trackEvent } from '@/lib/analytics/client';
 import {
   useCallback,
   useEffect,
@@ -26,7 +28,6 @@ import { countryCodeToFlag, formatDisplayIp } from '@/components/ui/theme-tokens
 import {
   buildClaudeCheckupModel,
   buildEvidenceCards,
-  CLAUDE_MANUAL_CHECKS,
   EMPTY_MANUAL_CHECKS,
   ERROR_PRESETS,
   loadManualChecks,
@@ -288,9 +289,8 @@ export function AiPageHome(props: AiPageHomeProps) {
       done: checkupModel.coverageDone,
       total: checkupModel.coverageTotal,
       autoDone: checkupModel.autoMeasuredCount,
-      interactiveLeft:
-        checkupModel.interactiveRows.length - checkupModel.interactiveDoneCount,
-      manualLeft: CLAUDE_MANUAL_CHECKS.length - checkupModel.manualDoneCount,
+      interactiveDone: checkupModel.interactiveDoneCount,
+      manualDone: checkupModel.manualDoneCount,
     };
   }, [checkupModel]);
 
@@ -413,6 +413,10 @@ export function AiPageHome(props: AiPageHomeProps) {
           const sig = `${data.token}|${data.cliIp}|${data.cliDeep?.reportedAt ?? ''}`;
           if (lastReportedCliKeyRef.current !== sig) {
             lastReportedCliKeyRef.current = sig;
+            trackEvent('cli_linkage_result', {
+              page: 'claude', source: 'workbench', kind: data.cliDeep ? 'deep' : 'simple',
+              ...(typeof data.isSameEgress === 'boolean' ? { same_egress: data.isSameEgress } : {}),
+            });
             onCliLinkageUpdateRef.current?.({
               status: data.isSameEgress === false ? 'mismatch' : 'matched',
               browserIp: data.browserIp,
@@ -495,6 +499,7 @@ export function AiPageHome(props: AiPageHomeProps) {
     (preset: ErrorPresetChip) => {
       setActiveTab('err');
       setErrorText(preset.sampleText);
+      trackEvent('claude_preset_select', { preset: preset.id });
       if (preset.triageSymptom && props.onTriageOpen) {
         const result = buildTriage({
           symptom: preset.triageSymptom,
@@ -641,6 +646,19 @@ export function AiPageHome(props: AiPageHomeProps) {
         onRetry={props.onRetest}
         drift={props.drift}
         onDriftClick={props.onDriftClick}
+        quickTasks={platform === 'claude' && mounted && phase === 'ready' ? (
+          <ClaudeTasks
+            purity={report?.score.value ?? null}
+            environment={view.score}
+            scanning={isScanning}
+            differentExit={!!verdict?.usesDifferentEgress}
+            verdict={verdict ?? null}
+            terminalChecked={Boolean(checkupModel?.paths.terminal.checked)}
+            onError={handlePresetErrorClick}
+            onWhy={handleWhy}
+            onTerminal={() => handleGotoPath('term')}
+          />
+        ) : null}
         coverage={coverageMeta}
         onCoverageClick={handleCoverageClick}
         evidenceCards={evidenceCards}

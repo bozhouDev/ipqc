@@ -9,7 +9,7 @@
  * 档位色只在指针落定后写入（--qc-tier），扫动过程中书脊保持中性灰。
  */
 import Link from 'next/link';
-import { useCallback, useState, type CSSProperties } from 'react';
+import { useCallback, useState, type CSSProperties, type ReactNode } from 'react';
 import { CountUp, ScrambleText, TypeLine } from '@/components/purity/motion';
 import { hasRevealedGaugeRun, ScoreGauge } from '@/components/purity/ScoreGauge';
 import { TONE_CLASS } from '@/components/purity/IdentityCard';
@@ -34,8 +34,8 @@ export interface AiCoverageMeta {
   done: number;
   total: number;
   autoDone: number;
-  interactiveLeft: number;
-  manualLeft: number;
+  interactiveDone: number;
+  manualDone: number;
 }
 
 interface AiIdentityCardProps {
@@ -70,6 +70,7 @@ interface AiIdentityCardProps {
   /** 方向 B（仅 /claude 挂载后）：三端路径直览 */
   paths?: ThreePathSummary | null;
   onGotoPath?: (target: 'term' | 'phone') => void;
+  quickTasks?: ReactNode;
   isScanning?: boolean;
 }
 
@@ -96,6 +97,7 @@ export function AiIdentityCard({
   evidenceCards,
   paths,
   onGotoPath,
+  quickTasks,
   isScanning = false,
 }: AiIdentityCardProps) {
   // 指针落定的那次检测；从缓存秒开、已揭晓过的检测直接视为已落定
@@ -241,8 +243,8 @@ export function AiIdentityCard({
             <span>{coverage ? `${platformName} 环境体检台 · 你的出口` : `${platformName} 环境检测 · 你的出口`}</span>
             {coverage && phase === 'ready' ? (
               <span className="qc-kicker-r">
-                已自动测 <b>{coverage.autoDone}</b> 项 · <b>{coverage.interactiveLeft}</b> 项待核对 ·{' '}
-                <b>{coverage.manualLeft}</b> 项人工确认
+                自动 <b>{coverage.autoDone}</b> · 联动 <b>{coverage.interactiveDone}</b> · 手动{' '}
+                <b>{coverage.manualDone}</b> · 待核对 <b>{coverage.total - coverage.done}</b>
               </span>
             ) : checked && checked.total > 0 ? (
               <span>
@@ -325,6 +327,7 @@ export function AiIdentityCard({
               <span className="qc-sk is-verdict2" aria-hidden="true" />
             </>
           )}
+          {quickTasks}
         </div>
 
         {/* 方向 B：同分不同命四连证（点击展开来源、时间窗口与诚实边界） */}
@@ -456,7 +459,7 @@ export function AiIdentityCard({
 
             <div className={`qc-path is-${paths.mobile.checked ? paths.mobile.tone : 'neutral'}`}>
               <div className="qc-path-h">
-                <b>③ 手机 App</b>
+                <b>③ 另一台设备</b>
                 <span className={`qc-pill is-${paths.mobile.checked ? paths.mobile.tone : 'neutral'}`}>
                   {paths.mobile.checked ? '已回传' : '未测'}
                 </span>
@@ -464,14 +467,14 @@ export function AiIdentityCard({
               <div className={`qc-path-v${paths.mobile.checked ? '' : ' is-muted'}`}>
                 {paths.mobile.headline}
               </div>
-              <div className="qc-path-s">{paths.mobile.detail}</div>
+              <div className="qc-path-s">{paths.mobile.checked ? paths.mobile.detail : '用另一台设备的浏览器核对出口，无法直接测量 App。'}</div>
               {onGotoPath ? (
                 <button
                   type="button"
                   className="qc-path-btn"
                   onClick={() => onGotoPath('phone')}
                 >
-                  {paths.mobile.checked ? '查看手机详情 →' : '扫码同步 →'}
+                  {paths.mobile.checked ? '查看手机详情 →' : '跨设备核对 →'}
                 </button>
               ) : null}
             </div>

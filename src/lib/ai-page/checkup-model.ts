@@ -895,12 +895,12 @@ export function buildClaudeCheckupModel(input: {
     },
     {
       id: 'mobile_match',
-      name: '手机 App 出口',
+      name: '另一台设备的浏览器出口',
       done: mobileDone,
       tone: mobileTone,
       value: mobileDone ? `${mobileShort} (${showIp(mobileEffectiveIp)})` : '',
       actionTarget: 'phone',
-      actionLabel: '去扫码',
+      actionLabel: '跨设备核对',
     },
   ];
 

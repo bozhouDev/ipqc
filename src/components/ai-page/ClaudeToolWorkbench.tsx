@@ -9,6 +9,7 @@
  * - Tab 4：出口值守 — 主动开启的被动监测（只请求本站 /api/whoami，监听 visibilitychange / online / 心跳）
  */
 import Link from 'next/link';
+import { trackEvent } from '@/lib/analytics/client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DerivedClaudeStatusView } from '@/components/inspector/ClaudeStatusCard';
 import { formatDisplayIp, isPrivateOrLoopbackIp } from '@/components/ui/theme-tokens';
@@ -127,6 +128,7 @@ export function ClaudeToolWorkbench({
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [os, setOs] = useState<TerminalOs>('unix');
   const [cmdMode, setCmdMode] = useState<'deep' | 'simple'>('deep');
+  const [copyFailed, setCopyFailed] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -146,13 +148,18 @@ export function ClaudeToolWorkbench({
   const copyText = useCallback(async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
+      setCopyFailed(false);
       setCopiedKey(key);
+      if (key === 'cmd' || key === 'cc') {
+        trackEvent('cli_cmd_copy', { page: 'claude', source: 'workbench', kind: key === 'cc' ? 'claude_code' : cmdMode });
+      }
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
+      setCopyFailed(true);
       setCopiedKey(null);
     }
-  }, []);
+  }, [cmdMode]);
 
   useEffect(
     () => () => {
@@ -630,7 +637,7 @@ export function ClaudeToolWorkbench({
             <div className="qc-p-head">
               <div>
                 <h3>三端核对 · 浏览器之外的两条路</h3>
-                <p>浏览器那一条已自动测完；终端跑一次只读命令、手机扫一次码，结果都会实时点亮首屏路径卡。</p>
+                <p>当前浏览器自动检测。要比对终端，请在运行 Claude Code 的设备上执行只读命令。要比对另一台设备，请在那台设备打开同步链接。</p>
               </div>
               <span className="qc-pill is-neutral">
                 会话令牌 {cliSession ? (secondsLeft > 0 ? `${formatCountdown(secondsLeft)} 后失效` : '已过期') : '准备中…'}
@@ -646,6 +653,7 @@ export function ClaudeToolWorkbench({
               </div>
             ) : null}
 
+            {copyFailed && <p role="alert" className="qc-inline-warn">复制失败，请选中需要的命令或链接手动复制。</p>}
             <div className="qc-tm">
               {/* 左卡：Claude Code 终端只读诊断 */}
               <div id="qc-term-box" className="qc-tm-box qc-jump">
@@ -834,7 +842,7 @@ export function ClaudeToolWorkbench({
               {/* 右卡：手机 App 扫码同步（纯本地 SVG 二维码） */}
               <div id="qc-phone-box" className="qc-tm-box qc-jump">
                 <div className="qc-tm-top">
-                  <h4>③ 手机 App · 扫码测一次</h4>
+                  <h4>③ 另一台设备 · 浏览器对比</h4>
                   <span className="qc-pill is-neutral">本地生成 · 零外链</span>
                 </div>
 
@@ -857,7 +865,7 @@ export function ClaudeToolWorkbench({
                     <p style={{ margin: '0 0 6px' }}>
                       {sessionExpired
                         ? '当前 2 分钟令牌已失效，请点击刷新获取新二维码：'
-                        : '用手机相机扫码打开，在手机浏览器里自动测一次出口并合并到电脑端：'}
+                        : '让另一台设备扫描二维码或打开同步链接，测得的浏览器出口会显示在这里。'}
                     </p>
                     {mobileSyncUrl ? (
                       <code className="qc-qr-url">
@@ -890,7 +898,7 @@ export function ClaudeToolWorkbench({
                 </div>
 
                 <p className="qc-tm-note">
-                  诚实边界：手机浏览器的出口约等于 App 出口，前提是系统级网络通道；如果客户端按 App 分流，两者不一定一致。
+                  只测浏览器。按应用分流时，手机 App 可能使用不同出口。请勿公开分享同步链接。
                 </p>
 
                 {cliSession?.mobileSync ? (
@@ -925,7 +933,7 @@ export function ClaudeToolWorkbench({
                     ) : null}
                   </div>
                 ) : (
-                  <p className="qc-ck-foot">等待手机扫码打开同步页，成功后会自动亮起首屏 ③ 号路径卡。</p>
+                  <p className="qc-ck-foot">等待另一台设备打开同步页。</p>
                 )}
               </div>
             </div>
@@ -947,6 +955,7 @@ export function ClaudeToolWorkbench({
               <div>
                 <textarea
                   className="qc-er-ta"
+                  onPaste={() => trackEvent('claude_task_open', { task: 'local_paste' })}
                   value={errorText}
                   onChange={(e) => onErrorTextChange(e.target.value)}
                   placeholder="把 Claude 网页、App 或 Claude Code 的报错原文粘贴到这里，或点下方常见样例…"
