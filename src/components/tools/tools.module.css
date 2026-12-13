@@ -44,10 +44,17 @@
   color: var(--ink-secondary);
   font-size: 12px;
 }
+.crumb a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .crumb {
   gap: 5px;
   flex-wrap: wrap;
 }
+.page h1 { scroll-margin-top: 76px; }
+.guideLink { margin-inline-start: 0.5em; font-size: 14px; font-weight: 550; white-space: nowrap; color: var(--tone-tier4); }
 .intro {
   margin: 0 0 24px;
   color: var(--ink-secondary);

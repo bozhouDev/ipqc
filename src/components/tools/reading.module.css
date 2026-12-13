@@ -1,0 +1,119 @@
+.reading {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr);
+  align-items: start;
+  gap: 40px;
+  margin-top: 36px;
+  padding-top: 28px;
+  border-top: 1px solid var(--border-default);
+  color: var(--ink-secondary);
+  font-size: 14px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.reading h2,
+.reading h3,
+.reading summary {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+.reading h2 {
+  margin: 0 0 12px;
+  scroll-margin-top: 76px;
+}
+.reading h3 {
+  margin: 6px 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.reading ol {
+  margin: 0;
+  padding-left: 1.4em;
+  list-style-type: decimal;
+}
+.reading li {
+  padding-left: 4px;
+}
+.reading li::marker {
+  color: var(--tone-tier4);
+  font-weight: 600;
+}
+.reading li + li,
+.reading p + p {
+  margin-top: 9px;
+}
+.reading figure {
+  margin: 18px 0 12px;
+  border-left: 3px solid var(--tone-tier4);
+  border-radius: 0 12px 12px 0;
+  background: var(--tone-tier4-bg);
+  padding: 15px 18px;
+}
+.reading figcaption {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-weight: 600;
+  color: var(--tone-tier4);
+  font-size: 13px;
+}
+.reading time {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+.reading details + a {
+  margin-top: 14px;
+}
+.reading a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tone-tier4);
+  font-weight: 550;
+}
+.reading details {
+  border-bottom: 1px solid var(--border-default);
+}
+.reading summary {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 46px;
+  padding: 12px 0;
+  cursor: pointer;
+  line-height: 1.6;
+}
+.reading summary::-webkit-details-marker {
+  display: none;
+}
+.reading summary:hover,
+.reading details[open] summary {
+  color: var(--tone-tier4);
+}
+.reading summary:focus-visible {
+  outline: 2px solid var(--vivid-tier4);
+  outline-offset: 3px;
+}
+.reading svg {
+  flex-shrink: 0;
+}
+.reading details[open] svg {
+  transform: rotate(180deg);
+}
+.reading details p {
+  padding-bottom: 14px;
+}
+@media (max-width: 760px) {
+  .reading {
+    grid-template-columns: 1fr;
+    margin-top: 16px;
+    gap: 22px;
+    padding-top: 20px;
+  }
+  .reading figure {
+    padding: 13px 15px;
+  }
+}

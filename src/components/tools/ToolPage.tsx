@@ -6,6 +6,8 @@ import { PageShell } from '@/components/layout/PageShell';
 import { EnPageShell } from '@/components/en/EnPageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { localizedTools, tools, type ToolId } from '@/lib/tools/catalog';
+import { ToolReading } from './ToolReading';
+import type { ReadingId } from '@/lib/tools/reading';
 import s from './tools.module.css';
 
 export function toolMetadata(id: string, title: string, description: string): Metadata {
@@ -46,28 +48,51 @@ export function ToolShell({
   intro,
   children,
 }: {
-  id: string;
+  id: ReadingId | 'tools';
   title: string;
   intro: string;
   children: ReactNode;
 }) {
   const en = id.startsWith('en/');
+  const crumbs = [
+    { name: en ? 'IPQC' : '首页', href: en ? '/en' : '/' },
+    ...(!en && id !== 'tools' ? [{ name: '全部工具', href: '/tools' }] : []),
+    { name: title, href: '/' + id },
+  ];
   const content = (
     <div className={s.page}>
+      <JsonLd
+        data={{
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: crumbs.map(({ name, href }, i) => ({
+            '@type': 'ListItem',
+            position: i + 1,
+            name,
+            item: 'https://ipqc.cc' + href,
+          })),
+        }}
+      />
       <nav className={s.crumb} aria-label={en ? 'Breadcrumb' : '面包屑'}>
-        <Link href={en ? '/en' : '/'}>{en ? 'IPQC' : '首页'}</Link>
-        {id !== 'tools' && !en && (
-          <>
-            <ChevronRight size={14} />
-            <Link href="/tools">全部工具</Link>
-          </>
-        )}
-        <ChevronRight size={14} />
-        <span>{title}</span>
+        {crumbs.slice(0, -1).map(({ name, href }) => (
+          <Link key={href} href={href}>
+            {name}
+            <ChevronRight size={14} aria-hidden />
+          </Link>
+        ))}
+        <span aria-current="page">{title}</span>
       </nav>
-      <h1>{title}</h1>
-      <p className={s.intro}>{intro}</p>
+      <h1 id="tool-start">{title}</h1>
+      <p className={s.intro}>
+        {intro}
+        {id !== 'tools' && (
+          <a className={s.guideLink} href="#result-guide">
+            {en ? 'How to read results' : '怎么看结果？'}
+          </a>
+        )}
+      </p>
       {children}
+      {id !== 'tools' && <ToolReading id={id} />}
     </div>
   );
   return en ? (
@@ -125,12 +150,6 @@ export function ToolPage({ id, children }: { id: ToolId; children: ReactNode }) 
                 <ArrowUpRight size={15} />
               </Link>
             ))}
-          {id === 'residential-ip-check' && (
-            <Link href="/guides/fake-residential-backbone-ip">
-              怎么区分家宽和骨干网？
-              <ArrowUpRight size={15} />
-            </Link>
-          )}
           {en ? (
             <Link href="/en">
               IP purity report
