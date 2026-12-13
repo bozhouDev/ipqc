@@ -1,0 +1,281 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { formatDisplayIp, maskIpsInText } from '@/components/ui/theme-tokens';
+import { trackEvent } from '@/lib/analytics/client';
+import { resolveDnsProviderName } from '@/lib/probes/dns';
+import { getObservedIpv6Detail } from '@/lib/probes/egress';
+import type { ToolId } from '@/lib/tools/catalog';
+import { groupExits, networkReport, type NetworkResult } from '@/lib/tools/network';
+import { Fact, Finding, PrivateSummary, Retry } from './Controls';
+import s from './tools.module.css';
+
+export function NetworkTool({ id }: { id: ToolId }) {
+  const en = id === 'en/ip-leak-test';
+  const [round, setRound] = useState(0);
+  const [hidden, setHidden] = useState(true);
+  const [data, setData] = useState<NetworkResult>();
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void networkReport(id, controller.signal, setData)
+      .then((value) => {
+        if (controller.signal.aborted) return;
+        setData(value);
+        setBusy(false);
+        trackEvent('tool_result', { tool: id, state: 'finished' });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setBusy(false);
+        setError(true);
+      });
+    return () => controller.abort();
+  }, [round, id]);
+  const show = (addr?: string | null) =>
+    addr ? formatDisplayIp(addr, hidden) : en ? 'Not observed' : '未测得';
+  const { address, egress, country, dns, rtc } = data ?? {};
+  const v6 = getObservedIpv6Detail(egress, country);
+  const dnsCount = dns?.resolvers.length ?? 0;
+  const rtcText =
+    !rtc || rtc.status === 'unknown' || rtc.noticeReason === 'empty_http_exit_list'
+      ? en
+        ? 'WebRTC comparison unavailable'
+        : '本次 WebRTC 证据不足'
+      : rtc.noticeReason === 'protocol_family_mismatch'
+        ? en
+          ? 'Different IP families, comparison inconclusive'
+          : '协议族不同，无法直接比对'
+        : rtc.status === 'ok'
+          ? en
+            ? 'Observed WebRTC addresses match HTTP'
+            : '已测 WebRTC 公网地址与网页出口一致'
+          : rtc.status === 'notice'
+            ? en
+              ? 'Check the split routing observations'
+              : '请核对分流是否符合预期'
+            : en
+              ? 'Additional public addresses observed'
+              : '观察到额外的公网地址';
+  const summary = [
+    rtc && rtcText,
+    dns && (en ? `DNS resolvers observed: ${dnsCount}` : `观测到 ${dnsCount} 个 DNS 解析器`),
+    (en || id === 'ipv6-test') &&
+      (en ? 'IPv6: ' + v6.scope.replace('_', ' ') : 'IPv6 · ' + v6.statusLabel),
+    'https://ipqc.cc/' + id,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return (
+    <div className={s.panel} data-nosnippet>
+      <div className={s.toolbar}>
+        <span>
+          {en ? 'HTTP exit' : '网页出口'}　<strong>{data ? show(address) : '…'}</strong> {country}
+        </span>
+        <button type="button" className={s.link} onClick={() => setHidden(!hidden)}>
+          {en ? (hidden ? 'Reveal IPs' : 'Hide IPs') : hidden ? '显示地址' : '打码'}
+        </button>
+        <Retry
+          busy={busy}
+          en={en}
+          onClick={() => {
+            setData(undefined);
+            setBusy(true);
+            setError(false);
+            setRound((r) => r + 1);
+            trackEvent('tool_action', { tool: id, action: 'retest' });
+          }}
+        />
+      </div>
+      {busy && (
+        <p className={s.pending} role="status">
+          {en ? 'Waiting for network observations…' : '正在等待网络回显…'}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className={s.caution}>
+          {en
+            ? 'Incomplete test. Retry on a stable connection.'
+            : '部分探测未完成，请检查网络后重试。'}
+        </p>
+      )}
+      {id === 'ip-outbound-test' && egress && (
+        <Exits data={egress} busy={busy || error} show={show} />
+      )}
+      {!busy && !error && (id === 'ipv6-test' || en) && (
+        <>
+          <Finding
+            title={
+              en
+                ? v6.scope === 'international'
+                  ? 'IPv6 observed on an IPv6-only endpoint'
+                  : v6.ip
+                    ? 'IPv6 observed on a regional endpoint only'
+                    : 'No IPv6 observed'
+                : v6.statusLabel
+            }
+            tone={v6.ip && v6.scope === 'international' ? 'good' : 'muted'}
+          >
+            {en
+              ? 'This test reflects the current browser and connection only.'
+              : maskIpsInText(v6.summary, hidden)}
+          </Finding>
+          <dl>
+            <Fact label="IPv4">{show(egress?.ipv4)}</Fact>
+            <Fact
+              label={en ? 'IPv6-only' : 'IPv6 专用站'}
+              detail="ipv6.icanhazip.com / api6.ipify.org"
+            >
+              {show(egress?.endpoints.find((e) => e.id === 'ipv6')?.ip)}
+            </Fact>
+            <Fact label={en ? 'Regional IPv6' : '国内双栈站 IPv6'} detail="www.cloudflare-cn.com">
+              {show(egress?.endpoints.find((e) => e.id === 'china_cf')?.ip)}
+            </Fact>
+          </dl>
+        </>
+      )}
+      {rtc && (
+        <>
+          <Finding
+            title={rtcText}
+            tone={rtc.status === 'ok' ? 'good' : rtc.status === 'critical' ? 'warn' : 'muted'}
+          >
+            {en
+              ? 'Only compare addresses of the same family. Different paths may be intentional.'
+              : maskIpsInText(rtc.conclusion, hidden)}
+          </Finding>
+          <dl>
+            <Fact label="HTTP IPv4">{show(egress?.ipv4)}</Fact>
+            <Fact label="HTTP IPv6">{show(egress?.ipv6)}</Fact>
+            <Fact label={en ? 'Global STUN' : '国外 STUN'}>
+              {rtc.globalStunIps.map(show).join(' · ') || show(null)}
+            </Fact>
+            <Fact label={en ? 'Mainland China STUN' : '国内 STUN'}>
+              {rtc.chinaStunIps.map(show).join(' · ') || show(null)}
+            </Fact>
+            <Fact label={en ? 'Public replies' : '返回公网地址的节点'}>
+              {rtc.candidates.filter((c) => c.status === 'ok' && c.ips.length).length} /{' '}
+              {rtc.candidates.length}
+            </Fact>
+          </dl>
+        </>
+      )}
+      {dns && (
+        <>
+          <Finding
+            title={
+              en
+                ? `DNS resolvers observed: ${dnsCount}`
+                : dnsCount
+                  ? `本次观察到 ${dnsCount} 个解析器`
+                  : '未获得有效 DNS 回显'
+            }
+            tone={dns.hasLeak && country ? 'warn' : 'muted'}
+          >
+            {en
+              ? 'Experimental. Resolver addresses belong to servers. A missing response is inconclusive.'
+              : !country && dnsCount
+                ? '缺少网页出口地区，暂时无法跨区比对。'
+                : maskIpsInText(dns.conclusion, hidden)}
+          </Finding>
+          <dl>
+            {dns.resolvers.map((item, i) => (
+              <Fact
+                key={i}
+                label={en ? item.isp || 'Resolver' : resolveDnsProviderName(item)}
+                detail={item.source}
+              >
+                {show(item.ip)} {item.country}
+              </Fact>
+            ))}
+          </dl>
+        </>
+      )}
+      {!busy && !error && id !== 'ip-outbound-test' && (
+        <PrivateSummary text={summary} tool={id} en={en} />
+      )}
+    </div>
+  );
+}
+
+function Exits({
+  data,
+  busy,
+  show,
+}: {
+  data: NonNullable<NetworkResult['egress']>;
+  busy: boolean;
+  show: (ip: string | null) => string;
+}) {
+  const [split, setSplit] = useState(false);
+  const [echoOnly, setEchoOnly] = useState(true);
+  const { count, measured, different, comparable, hasDomestic } = groupExits(data, split);
+  const title = different
+    ? '相同协议下观察到不同出口'
+    : comparable
+      ? '组内可比出口一致'
+      : '没有足够的同族回显可比较';
+  const description = `${measured} 个站点回显了 ${count} 个地址，${split ? '国内站点单独比较' : '按 IPv4 和 IPv6 分别比较'}。`;
+  const rows = data.endpoints.filter(
+    (ep) => !echoOnly || (ep.ip && ep.reachable && ep.echoesIp !== false),
+  );
+  return (
+    <>
+      <div className={s.switches} aria-label="预期网络" role="group">
+        <button type="button" aria-pressed={!split} onClick={() => setSplit(false)}>
+          预期统一出口
+        </button>
+        <button type="button" aria-pressed={split} onClick={() => setSplit(true)}>
+          预期国内分流
+        </button>
+      </div>
+      <Finding
+        title={busy ? '正在汇总各站点的出口' : title}
+        tone={busy || !comparable ? 'muted' : different ? 'warn' : 'good'}
+      >
+        {description}
+        {split && !hasDomestic && '国内站点暂无公网回显。'}
+      </Finding>
+      <div className={s.toolbar}>
+        <strong>站点回显</strong>
+        <label>
+          <input
+            type="checkbox"
+            checked={echoOnly}
+            onChange={(e) => setEchoOnly(e.target.checked)}
+          />{' '}
+          仅看有地址的站点
+        </label>
+      </div>
+      <dl>
+        {rows.map((ep) => (
+          <Fact
+            key={ep.id}
+            label={ep.label}
+            detail={
+              ep.reachable
+                ? [ep.country, ep.latencyMs ? ep.latencyMs + ' ms' : null]
+                    .filter(Boolean)
+                    .join(' · ')
+                : null
+            }
+          >
+            {ep.reachable
+              ? ep.echoesIp === false || !ep.ip
+                ? '仅确认连通'
+                : show(ep.ip)
+              : '未取得回显'}
+          </Fact>
+        ))}
+      </dl>
+      {!rows.length && <p className={s.advice}>暂无符合条件的站点。</p>}
+      {!busy && (
+        <PrivateSummary
+          tool="outbound"
+          text={[title, description, 'https://ipqc.cc/ip-outbound-test'].join('\n')}
+        />
+      )}
+    </>
+  );
+}

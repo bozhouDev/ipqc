@@ -706,7 +706,7 @@ export function evaluateGate4ReverseDns(
     name,
     status: 'unknown',
     reasonCode: 'ptr_ownership_unverified',
-    summary: 'PTR 未命中受控运营商家宽归属表（仅凭证件外主机名或邻居一致数不单独通过）',
+    summary: '反向解析未匹配已核实的家庭宽带域名，不能仅凭主机名或邻居记录确认',
     evidence: [
       'FCrDNS 正向回验通过，但未收录于受控运营商家宽 PTR 归属表',
       ...(ptr.template ? [`模板：${ptr.template}`] : []),

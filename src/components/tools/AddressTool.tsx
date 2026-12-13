@@ -1,0 +1,439 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { Search } from 'lucide-react';
+import {
+  addressReport,
+  checkResidential,
+  countryResult,
+  publicAddress,
+  summarizeLists,
+} from '@/lib/tools/address';
+import { trackEvent } from '@/lib/analytics/client';
+import type { ToolId } from '@/lib/tools/catalog';
+import { queryBrowserRdap } from '@/lib/probes/rdap';
+import { formatDisplayIp } from '@/components/ui/theme-tokens';
+import type { IpReport, RegistryLookupResult } from '@/types/ipqc';
+import { Fact, Finding, PrivateSummary, Retry } from './Controls';
+import s from './tools.module.css';
+
+export function AddressTool({ id, initial }: { id: ToolId; initial: string | null }) {
+  const en = id.startsWith('en/');
+  const [input, setInput] = useState('');
+  const [target, setTarget] = useState(initial);
+  const [round, setRound] = useState(0);
+  const [invalid, setInvalid] = useState(false);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof addressReport>>>();
+  const [error, setError] = useState('');
+  const [hidden, setHidden] = useState(true);
+  const busy = !error && !result;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const mode = target ? 'lookup' : 'self';
+    void addressReport(target, round > 0, controller.signal, en)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setResult(data);
+        trackEvent('tool_result', {
+          tool: id,
+          mode,
+          state: data.report.dataFreshness.degraded ? 'partial' : 'ready',
+        });
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setError(
+          err instanceof Error && err.name === 'Error' && err.message
+            ? err.message
+            : en
+              ? 'The lookup did not finish. Check your connection and retry.'
+              : '这次查询未完成，请检查连接后重试。',
+        );
+        trackEvent('tool_result', { tool: id, mode, state: 'error' });
+      });
+    return () => controller.abort();
+  }, [id, target, round, en]);
+
+  function inspect(raw: string | null, refresh = false) {
+    const ip = raw === null ? null : publicAddress(raw);
+    if (raw !== null && !ip) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    setError('');
+    setResult(undefined);
+    setTarget(ip);
+    setInput('');
+    setHidden(true);
+    setRound((n) => (refresh || ip === target ? n + 1 : 0));
+    // Keep manually entered addresses out of the page URL and external referrers.
+    if (window.location.search.includes('ip=')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('ip');
+      window.history.replaceState(window.history.state, '', url);
+    }
+    trackEvent('tool_action', { tool: id, action: refresh ? 'retest' : ip ? 'lookup' : 'self' });
+  }
+
+  const report = result?.report;
+  return (
+    <div className={s.panel} data-nosnippet>
+      <form
+        className={s.form}
+        onSubmit={(e) => {
+          e.preventDefault();
+          inspect(input);
+        }}
+      >
+        <input
+          aria-label={en ? 'Public IP address' : '要核验的公网 IP'}
+          value={input}
+          onChange={(e) => {
+            setInput(e.target.value);
+            setInvalid(false);
+          }}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={en ? 'Enter a public IPv4 or IPv6' : '输入其他公网 IPv4 或 IPv6'}
+          aria-invalid={invalid}
+          maxLength={96}
+        />
+        <button type="submit" className={s.primary} disabled={busy && (!input || input === target)}>
+          <Search size={16} />
+          {en ? 'Check' : '查询'}
+        </button>
+      </form>
+      {invalid && (
+        <p className={s.caution} role="alert">
+          {en
+            ? 'Enter a public IP only. URLs, credentials and private addresses are not accepted.'
+            : '请仅输入公网 IP。不要粘贴账号、密码、节点链接或内网地址。'}
+        </p>
+      )}
+      <div className={s.toolbar}>
+        <span>
+          {target
+            ? en
+              ? 'IP lookup'
+              : '指定查询'
+            : result?.origin === 'echo'
+              ? en
+                ? 'External echo'
+                : '公网回显'
+              : en
+                ? 'This connection'
+                : '当前出口'}
+          {report && (
+            <>
+              　<strong>{formatDisplayIp(report.ip, hidden)}</strong>{' '}
+              <button type="button" className={s.link} onClick={() => setHidden(!hidden)}>
+                {en ? (hidden ? 'Show' : 'Hide') : hidden ? '显示' : '打码'}
+              </button>
+            </>
+          )}
+        </span>
+        {target && (
+          <button type="button" className={s.link} onClick={() => inspect(null)}>
+            {en ? 'Check my IP' : '检测本机'}
+          </button>
+        )}
+        <Retry busy={busy} en={en} onClick={() => inspect(target, true)} />
+      </div>
+      {busy && (
+        <p className={s.pending} role="status">
+          {en ? 'Checking network ownership and reputation…' : '正在核对网络归属与信誉记录…'}
+        </p>
+      )}
+      {error && (
+        <p className={s.caution} role="alert">
+          {error}
+        </p>
+      )}
+      {report && (
+        <>
+          {report.score.breakdown.some(
+            (item) => item.id === 'datacenter_type' && item.label.includes('Anycast'),
+          ) && (
+            <p className={s.advice}>
+              {en
+                ? 'Public Anycast or CDN infrastructure. Database locations do not identify a single user.'
+                : '公共 Anycast 或 CDN 基础设施。定位库记录不代表单一用户的实际所在地。'}
+            </p>
+          )}
+          {report.dataFreshness.degraded && (
+            <p className={s.caution}>
+              {en
+                ? 'Some online sources are unavailable.'
+                : '部分在线数据不可用。缺失项无法作为通过依据。'}
+            </p>
+          )}
+          {id.endsWith('residential-ip-check') ? (
+            <Residential key={report.ip} report={report} en={en} />
+          ) : id === 'native-ip-check' ? (
+            <Native report={report} />
+          ) : (
+            <Reputation report={report} vps={id === 'vps-ip-check'} />
+          )}
+          <div className={s.time}>
+            {en ? 'Report time' : '报告时间'}　
+            {new Date(report.queriedAt).toLocaleString(en ? 'en-US' : 'zh-CN')} ·{' '}
+            {report.cacheStatus === 'hit'
+              ? en
+                ? 'cached'
+                : '含缓存'
+              : en
+                ? 'IP lookup'
+                : 'IP 查询'}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Residential({ report, en }: { report: IpReport; en: boolean }) {
+  const [registry, setRegistry] = useState<RegistryLookupResult>();
+  const [checking, setChecking] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function verify() {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setChecking(true);
+    try {
+      const data = await queryBrowserRdap(report.ip, {
+        signal: controller.signal,
+        fetchImpl: (input, init) =>
+          fetch(input, {
+            ...init,
+            redirect: 'error',
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+          }),
+      });
+      if (!controller.signal.aborted) setRegistry(data);
+    } finally {
+      if (!controller.signal.aborted) setChecking(false);
+    }
+  }
+  const result = checkResidential(report, registry);
+  const gates = Object.values(result.gates);
+  const conflict = result.failedGates.length > 0;
+  const unknown = !conflict && result.unknownGates.length > 0;
+  const title = en
+    ? conflict
+      ? 'Evidence conflicts with a residential claim'
+      : unknown
+        ? 'Residential status is unconfirmed'
+        : 'All four checks support residential access'
+    : conflict
+      ? '现有证据不支持家宽承诺'
+      : unknown
+        ? '还不能确认是住宅宽带'
+        : '四项证据均支持住宅接入';
+  const advice = en
+    ? 'Ask the provider for the access type and allocation evidence. An IP cannot prove exclusive use.'
+    : '请商家核对接入类型和网段分配依据。仅凭这个 IP 无法证明独享或具体装机地点。';
+  const names = en
+    ? ['Network role', 'Allocation', 'Registry record', 'Reverse DNS']
+    : ['网络角色', '网段归属', '登记内容', '反向解析'];
+  const status = en
+    ? { pass: 'Supports', fail: 'Conflicts', unknown: 'Unknown' }
+    : { pass: '支持', fail: '冲突', unknown: '未确认' };
+  const enDetails = [
+    report.ipTypeReasonCode === 'backbone_transit'
+      ? 'Backbone network'
+      : report.ipType.replaceAll('_', ' '),
+    'Registrant compared with the network operator',
+    'Network purpose and registration clues',
+    'Hostname ownership and forward confirmation',
+  ];
+  const summary = [
+    en ? 'IPQC · Residential check' : 'IPQC · 住宅验收单',
+    title,
+    ...gates.map((g, i) => names[i] + ' · ' + status[g.status]),
+    advice,
+    en ? 'https://ipqc.cc/en/residential-ip-check' : 'https://ipqc.cc/residential-ip-check',
+  ].join('\n');
+  return (
+    <>
+      <Finding title={title} tone={conflict ? 'warn' : unknown ? 'muted' : 'good'}>
+        {report.asn.asn && 'AS' + report.asn.asn + ' · '}
+        {report.asn.org || '—'}　{en ? 'Reputation' : '纯净度'} {report.score.value ?? '—'} / 100
+      </Finding>
+      <dl>
+        {gates.map((g, i) => (
+          <Fact
+            key={g.gate}
+            label={names[i]}
+            tone={g.status === 'pass' ? 'good' : g.status === 'fail' ? 'warn' : 'muted'}
+            detail={en ? enDetails[i] : g.summary}
+          >
+            {status[g.status]}
+          </Fact>
+        ))}
+      </dl>
+      {(registry ?? report.registry)?.status !== 'ok' && (
+        <div className={s.inset}>
+          <p>
+            {en
+              ? 'Optional lookup sends this IP directly to its official registry. An unavailable response stays unknown.'
+              : '可从浏览器直连对应注册局补查。注册局会收到查询 IP，未响应的项目仍保留为未确认。'}
+          </p>
+          <button type="button" className={s.secondary} disabled={checking} onClick={verify}>
+            {en
+              ? checking
+                ? 'Checking…'
+                : 'Check public registry'
+              : checking
+                ? '正在核对…'
+                : '补查注册局'}
+          </button>
+          {registry && !checking && (
+            <p role="status">{en ? 'Registry unavailable.' : '未取得有效登记记录，可稍后重试。'}</p>
+          )}
+        </div>
+      )}
+      <p className={s.advice}>{advice}</p>
+      <PrivateSummary tool="residential" text={summary} en={en} />
+    </>
+  );
+}
+
+function Native({ report }: { report: IpReport }) {
+  const title = countryResult(report);
+  const n = report.nativeCheck;
+  const note = '登记地和使用地是两种记录。即使同国，也不能单独证明原生或住宅接入。';
+  return (
+    <>
+      <Finding title={title}>{note}</Finding>
+      <dl>
+        <Fact label="注册记录" detail={n.source}>
+          {n.registeredCountry ?? '未知'}
+        </Fact>
+        {report.geo.sources.map((geo, i) => (
+          <Fact
+            key={i}
+            label={geo.source}
+            tone={
+              geo.countryCode && n.registeredCountry && geo.countryCode !== n.registeredCountry
+                ? 'warn'
+                : undefined
+            }
+          >
+            {[geo.countryCode, geo.region, geo.city].filter(Boolean).join(' · ') || '缺少定位'}
+          </Fact>
+        ))}
+        <Fact label="网络归属">
+          {report.asn.org || '未知'} · {report.ipTypeLabel}
+        </Fact>
+      </dl>
+      <PrivateSummary
+        tool="native"
+        text={['IPQC · 登记地核对', title, note, 'https://ipqc.cc/native-ip-check'].join('\n')}
+      />
+    </>
+  );
+}
+
+function Reputation({ report, vps }: { report: IpReport; vps: boolean }) {
+  const { zones, listed, answered, failed, offline, offlineHits, text } = summarizeLists(report);
+  const [hitsOnly, setHitsOnly] = useState(false);
+  const matches = listed + offlineHits;
+  const title = matches
+    ? `有 ${matches} 项名单记录需要核对`
+    : !answered
+      ? '实时名单未取得有效回复'
+      : '已响应的名单中未见命中';
+  const n = report.neighbor;
+  const neighbor =
+    report.version === 4 && n.level !== 'unknown' && n.cidr24
+      ? `同段 256 个地址有 ${n.flaggedCount} 个被标记`
+      : '缺少可比的 IPv4 网段数据';
+  return (
+    <>
+      <Finding title={title} tone={matches ? 'warn' : answered && !failed ? 'good' : 'muted'}>
+        {text}
+        {failed > 0 && `另有 ${failed} 项查询失败或被拒绝。`}
+      </Finding>
+      {vps && (
+        <dl>
+          <Fact label="交付网络" detail={report.asn.org}>
+            {report.flags.cloudProvider || report.ipTypeLabel}
+          </Fact>
+          <Fact label="定位与登记" detail={countryResult(report)}>
+            {[report.geo.primary.countryCode, report.geo.primary.city]
+              .filter(Boolean)
+              .join(' · ') || '缺少定位'}
+          </Fact>
+          <Fact label="网段背景" detail="邻居有记录不代表本机有相同记录。">
+            {neighbor}
+          </Fact>
+          <Fact label="反向解析">
+            {report.ptr?.status === 'found' ? '存在 PTR 记录' : '未确认 PTR 记录'}
+          </Fact>
+        </dl>
+      )}
+      <div className={s.toolbar}>
+        <strong>黑名单明细</strong>
+        <label>
+          <input
+            type="checkbox"
+            checked={hitsOnly}
+            onChange={(e) => setHitsOnly(e.target.checked)}
+          />{' '}
+          只看命中
+        </label>
+      </div>
+      <dl>
+        {zones
+          .filter((z) => !hitsOnly || z.status === 'listed')
+          .map((z) => (
+            <Fact
+              key={z.zoneId}
+              label={z.name}
+              tone={z.status === 'listed' ? 'warn' : z.status === 'clean' ? 'good' : 'muted'}
+              detail={
+                z.status === 'listed'
+                  ? z.category === 'mail_policy'
+                    ? '邮件策略记录，单独核对用途'
+                    : z.meaning
+                  : null
+              }
+            >
+              {
+                {
+                  listed: '命中',
+                  clean: '未命中',
+                  refused: '拒绝查询',
+                  error: '无有效回复',
+                  unsupported: '不适用',
+                }[z.status]
+              }
+            </Fact>
+          ))}
+        {offline
+          .filter(([, hit]) => !hitsOnly || hit)
+          .map(([name, hit]) => (
+            <Fact key={name} label={name} tone={hit ? 'warn' : 'muted'}>
+              {hit == null ? '暂无数据' : hit ? '命中' : '未命中'} · 离线
+            </Fact>
+          ))}
+      </dl>
+      {hitsOnly && !matches && <p className={s.advice}>没有命中项。未响应的名单仍需单独确认。</p>}
+      <PrivateSummary
+        tool={vps ? 'vps' : 'blacklist'}
+        text={[
+          vps ? 'IPQC · VPS 验收单' : 'IPQC · 黑名单摘要',
+          title,
+          text,
+          ...(vps ? [countryResult(report), neighbor] : []),
+          'https://ipqc.cc/' + (vps ? 'vps-ip-check' : 'ip-blacklist-check'),
+        ].join('\n')}
+      />
+    </>
+  );
+}

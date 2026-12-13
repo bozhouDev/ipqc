@@ -19,6 +19,7 @@ import type {
 } from '@/types/ipqc';
 
 export const HISTORY_STORAGE_KEY = 'ipqc:history:v1';
+export const BASELINE_STORAGE_KEY = 'ipqc:normal:v1';
 export const MAX_HISTORY_ENTRIES = 30;
 
 export interface StorageLike {
@@ -171,10 +172,27 @@ export function saveHistoryEntry(
   return next;
 }
 
+export function readBaseline(storage: StorageLike | null = getDefaultStorage()): HistoryEntry | null {
+  try {
+    const value: unknown = JSON.parse(storage?.getItem(BASELINE_STORAGE_KEY) ?? 'null');
+    return isValidHistoryEntry(value) && Number.isFinite(Date.parse(value.timestamp)) ? value : null;
+  } catch { return null; }
+}
+
+export function setBaseline(entry: HistoryEntry | null, storage: StorageLike | null = getDefaultStorage()): boolean {
+  if (!storage) return false;
+  try {
+    if (entry) storage.setItem(BASELINE_STORAGE_KEY, JSON.stringify(entry));
+    else storage.removeItem(BASELINE_STORAGE_KEY);
+    return true;
+  } catch { return false; }
+}
+
 export function clearHistory(storage: StorageLike | null = getDefaultStorage()): void {
   if (!storage) return;
   try {
     storage.removeItem(HISTORY_STORAGE_KEY);
+    storage.removeItem(BASELINE_STORAGE_KEY);
   } catch {
     // 忽略存储异常
   }

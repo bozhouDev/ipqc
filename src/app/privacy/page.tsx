@@ -175,7 +175,7 @@ export default function PrivacyPage() {
                 候选中文字体 Canvas 测宽、浏览器语音列表、货币格式样例（CNY / USD）、国旗 Emoji 字宽比对
               </strong>
               、Canvas 2D 与 OfflineAudioContext 两次渲染一致性比对、WebGPU 适配器基本非敏感信息、DNS 解析回显以及本地历史对比记录，全部仅在你的浏览器本地内存中实时运算处理，绝不上传本站服务器；历史对比记录仅存储在浏览器本地{' '}
-              <code className="font-mono-qc">localStorage</code> 中（你可随时一键清空）。当你在搜索框粘贴代理分享链接（如{' '}
+              <code className="font-mono-qc">localStorage</code> 中。你主动固定的正常状态单独保留一份，含出口 IP 和检测摘要，可取消固定，清空历史也会一并删除。当你在搜索框粘贴代理分享链接（如{' '}
               <code className="font-mono-qc">vless://</code>、<code className="font-mono-qc">trojan://</code>、
               <code className="font-mono-qc">vmess://</code>、<code className="font-mono-qc">ss://</code>、
               <code className="font-mono-qc">socks5://</code>、<code className="font-mono-qc">hysteria2://</code>）或带参数的网页 URL 时，浏览器会在本地内存中先剥离并彻底丢弃密码、UUID、查询参数与备注，仅提取纯 IP 或纯公网域名用于后续查询，绝不将节点凭据写入页面标题、历史记录或发往服务端。本站服务器不会收集、上传或关联你的设备指纹档案，也不会在{' '}

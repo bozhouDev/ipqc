@@ -220,6 +220,8 @@ export async function resolveFastPublicIpv4(
 }
 
 export interface EgressProbeOptions {
+  /** 专项页仅查双栈和国内回显，避免额外访问无关站点。 */
+  stackOnly?: boolean;
   /** 单项异步探测超时，默认 4500ms（4000–5000ms 区间，照顾代理 RTT） */
   timeoutMs?: number;
   /** 后端 /api/whoami 观测到的访问本站出口 IP（可选，用于汇总对比） */
@@ -1804,7 +1806,7 @@ export async function runEgressProbe(
     return { endpoints, domesticDirectIpv6 };
   };
 
-  const tasks: Array<() => Promise<void>> = [
+  const stackTasks: Array<() => Promise<void>> = [
     async () => {
       ipv4Res = { ...(await fetchIpv4Domain(timeoutMs, fetchImpl, signal)), group: 'core' };
     },
@@ -1829,6 +1831,9 @@ export async function runEgressProbe(
         signal,
       );
     },
+  ];
+  const tasks = options.stackOnly ? stackTasks : [
+    ...stackTasks,
     ...VERIFIED_JSON_IP_PROBES.map((cfg, idx) => async () => {
       jsonIpResults[idx] = await fetchJsonIpEndpoint(cfg, timeoutMs, fetchImpl, signal);
     }),
