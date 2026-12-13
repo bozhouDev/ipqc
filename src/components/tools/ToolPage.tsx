@@ -10,47 +10,96 @@ import { ToolReading } from './ToolReading';
 import type { ReadingId } from '@/lib/tools/reading';
 import s from './tools.module.css';
 
-export function toolMetadata(id: string, title: string, description: string): Metadata {
+type ToolEntryWithSeo = {
+  title: string;
+  intro: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  keywords?: readonly string[];
+};
+
+export function toolMetadata(
+  id: string,
+  title: string,
+  description: string,
+  options?: { keywords?: readonly string[]; noindex?: boolean },
+): Metadata {
   const path = '/' + id;
   const en = id.startsWith('en/');
+  const ogImage = en ? '/en/opengraph-image' : '/opengraph-image';
   const sibling = localizedTools[id as ToolId];
-  const zhPath = en ? '/' + sibling : path;
+  const languages =
+    id === 'benchmarks' || id === 'en/benchmarks'
+      ? {
+          'zh-CN': '/benchmarks',
+          en: '/en/benchmarks',
+          'x-default': '/benchmarks',
+        }
+      : sibling
+        ? {
+            'zh-CN': en ? '/' + sibling : path,
+            en: en ? path : '/' + sibling,
+            'x-default': en ? '/' + sibling : path,
+          }
+        : undefined;
   return {
     title,
     description,
+    ...(options?.keywords ? { keywords: [...options.keywords] } : {}),
+    ...(options?.noindex ? { robots: { index: false, follow: true } } : {}),
     alternates: {
       canonical: path,
-      ...(sibling
-        ? {
-            languages: {
-              'zh-CN': zhPath,
-              en: en ? path : '/' + sibling,
-              'x-default': zhPath,
-            },
-          }
-        : {}),
+      ...(languages ? { languages } : {}),
     },
     openGraph: {
       type: 'website',
-      title,
+      title: `${title} | IPQC`,
       description,
-      url: path,
+      url: `https://ipqc.cc${path}`,
       locale: en ? 'en_US' : 'zh_CN',
       siteName: 'IPQC',
+      images: [
+        {
+          url: ogImage,
+          width: 1200,
+          height: 630,
+          alt: `${title} | IPQC`,
+        },
+      ],
     },
-    twitter: { card: 'summary', title, description },
+    twitter: {
+      card: 'summary_large_image',
+      title: `${title} | IPQC`,
+      description,
+      images: [ogImage],
+    },
   };
+}
+
+export function toolPageMetadata(id: ToolId, options?: { noindex?: boolean }): Metadata {
+  const info = tools[id] as ToolEntryWithSeo;
+  return toolMetadata(
+    id,
+    info.seoTitle ?? info.title,
+    info.seoDescription ?? info.intro,
+    {
+      keywords: info.keywords,
+      noindex: options?.noindex,
+    },
+  );
 }
 
 export function ToolShell({
   id,
   title,
   intro,
+  leadFaq,
   children,
 }: {
-  id: ReadingId | 'tools';
+  id: ReadingId | 'tools' | 'en/benchmarks';
   title: string;
   intro: string;
+  leadFaq?: [string, string];
   children: ReactNode;
 }) {
   const en = id.startsWith('en/');
@@ -59,6 +108,12 @@ export function ToolShell({
     ...(!en && id !== 'tools' ? [{ name: '全部工具', href: '/tools' }] : []),
     { name: title, href: '/' + id },
   ];
+  const zhHref =
+    id === 'en/ip-leak-test'
+      ? '/webrtc-leak-test'
+      : id === 'en/benchmarks'
+        ? '/benchmarks'
+        : '/residential-ip-check';
   const content = (
     <div className={s.page}>
       <JsonLd
@@ -92,13 +147,11 @@ export function ToolShell({
         )}
       </p>
       {children}
-      {id !== 'tools' && <ToolReading id={id} />}
+      {id !== 'tools' && <ToolReading id={id} leadFaq={leadFaq} />}
     </div>
   );
   return en ? (
-    <EnPageShell zhHref={id === 'en/ip-leak-test' ? '/webrtc-leak-test' : '/residential-ip-check'}>
-      {content}
-    </EnPageShell>
+    <EnPageShell zhHref={zhHref}>{content}</EnPageShell>
   ) : (
     <PageShell>{content}</PageShell>
   );
@@ -108,7 +161,12 @@ export function ToolPage({ id, children }: { id: ToolId; children: ReactNode }) 
   const info = tools[id];
   const en = id.startsWith('en/');
   return (
-    <ToolShell id={id} title={info.title} intro={info.intro}>
+    <ToolShell
+      id={id}
+      title={info.title}
+      intro={info.intro}
+      leadFaq={[info.question, info.answer]}
+    >
       <JsonLd
         data={{
           '@context': 'https://schema.org',
@@ -119,6 +177,14 @@ export function ToolPage({ id, children }: { id: ToolId; children: ReactNode }) 
           operatingSystem: 'Any',
           url: 'https://ipqc.cc/' + id,
           inLanguage: en ? 'en' : 'zh-CN',
+          isAccessibleForFree: true,
+          offers: {
+            '@type': 'Offer',
+            price: '0',
+            priceCurrency: en ? 'USD' : 'CNY',
+          },
+          isPartOf: { '@id': 'https://ipqc.cc/#website' },
+          provider: { '@id': 'https://ipqc.cc/#organization' },
         }}
       />
       <div className={s.columns}>

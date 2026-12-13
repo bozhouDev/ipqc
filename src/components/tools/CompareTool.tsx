@@ -38,6 +38,8 @@ export function CompareTool() {
   const [choice, setChoice] = useState('');
   const [onlyChanges, setOnlyChanges] = useState(false);
   const [reveal, setReveal] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const busy = state.phase !== 'complete' && state.phase !== 'error';
 
   useEffect(() => {
@@ -100,7 +102,7 @@ export function CompareTool() {
           }}
         />
       </div>
-      {busy && (
+      {mounted && busy && (
         <p className={s.pending} role="status">
           正在核对本次网络…
         </p>
@@ -184,8 +186,7 @@ export function CompareTool() {
               {onlyChanges && !changed.length && <p className={s.advice}>没有发现已确认的变化。</p>}
               <p className={s.time}>
                 {unknown ? `${unknown} 项缺少同口径数据。旧记录可能没有保存这些项目。` : ''}
-                评分版本 {before.modelVersion ?? '未知'} / {current.modelVersion ?? '未知'}
-                ，跨版本不比较分数。地址默认打码，变化按完整地址判断。
+                评分规则口径不同时自动标记分数不可比。地址默认打码，变化按完整地址判断。
               </p>
               {!same && (
                 <PrivateSummary

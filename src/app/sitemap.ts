@@ -5,6 +5,8 @@ const LAST_MODIFIED = '2026-12-11';
 const TOOL_UPDATE = '2026-12-13';
 
 export default function sitemap(): MetadataRoute.Sitemap {
+  const slugs = [...new Set([...toolPages, 'en/benchmarks'])];
+
   return [
     {
       url: 'https://ipqc.cc',
@@ -47,7 +49,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/en/claude',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.9,
       alternates: {
@@ -60,13 +62,13 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/chatgpt',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.8,
     },
     {
       url: 'https://ipqc.cc/gemini',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.8,
     },
@@ -90,13 +92,13 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/guides/ip-purity-score-levels',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'monthly',
       priority: 0.7,
     },
     {
       url: 'https://ipqc.cc/guides/claude-stability-layers',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'monthly',
       priority: 0.7,
     },
@@ -136,18 +138,32 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: 'monthly',
       priority: 0.3,
     },
-    ...toolPages.map((slug) => ({
+    ...slugs.map((slug) => ({
       url: 'https://ipqc.cc/' + slug,
       lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly' as const,
       priority: 0.7,
-      ...(slug.endsWith('residential-ip-check') ? {
-        alternates: { languages: {
-          'zh-CN': 'https://ipqc.cc/residential-ip-check',
-          en: 'https://ipqc.cc/en/residential-ip-check',
-          'x-default': 'https://ipqc.cc/residential-ip-check',
-        } },
-      } : {}),
+      ...(slug.endsWith('residential-ip-check')
+        ? {
+            alternates: {
+              languages: {
+                'zh-CN': 'https://ipqc.cc/residential-ip-check',
+                en: 'https://ipqc.cc/en/residential-ip-check',
+                'x-default': 'https://ipqc.cc/residential-ip-check',
+              },
+            },
+          }
+        : slug === 'benchmarks' || slug === 'en/benchmarks'
+          ? {
+              alternates: {
+                languages: {
+                  'zh-CN': 'https://ipqc.cc/benchmarks',
+                  en: 'https://ipqc.cc/en/benchmarks',
+                  'x-default': 'https://ipqc.cc/benchmarks',
+                },
+              },
+            }
+          : {}),
     })),
   ];
 }

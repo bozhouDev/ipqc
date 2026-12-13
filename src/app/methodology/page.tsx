@@ -46,7 +46,7 @@ const AI_COLOR_TOKEN_STYLE: Record<
 
 const PAGE_TITLE = '公开评分方法与数据源说明';
 const PAGE_DESCRIPTION =
-  '完整公开 IPQC IP 纯净度评分规则、AI 环境风控评估模型与数据源合规边界：扣分细则、硬上限封顶、WebRTC/时区/本机信号口径、proxycheck 映射、四态匿名网络与自有库隔离原则。';
+  '完整公开 IPQC IP 纯净度评分规则、AI 环境风控模型与数据源边界：扣分细则、硬上限封顶、WebRTC/时区口径、proxycheck 映射、匿名网络四态与自有库隔离。';
 
 export const metadata: Metadata = {
   title: PAGE_TITLE,
@@ -674,7 +674,11 @@ export default function MethodologyPage() {
               八、典型样本 IP 实测对照
             </h2>
             <p className="m-0 mb-3 text-[12.5px]" style={{ color: 'var(--ink-secondary)' }}>
-              点击下方公开样本，可直接以真实引擎结果验证不同网络类型的扣分账单与档位差异：
+              点击下方公开样本，可直接以真实引擎结果验证不同网络类型的扣分账单与档位差异，也可前往{' '}
+              <Link href="/benchmarks" className="font-semibold underline underline-offset-3">
+                IP 评分基准测试
+              </Link>{' '}
+              查看 14 类网络共 68 个固定样本的离线复核汇总：
             </p>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
               {SAMPLE_IP_PRESETS.map((sample) => (

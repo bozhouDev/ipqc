@@ -21,6 +21,7 @@ const EN_NAV_LINKS = [
 const EN_FOOTER_LINKS = [
   { href: '/en/residential-ip-check', label: 'Residential IP check' },
   { href: '/en/ip-leak-test', label: 'IP leak test' },
+  { href: '/en/benchmarks', label: 'Benchmarks' },
   { href: '/en', label: 'IP Purity' },
   { href: '/en/claude', label: 'Claude Check' },
   { href: '/card', label: 'IP Card' },
@@ -42,6 +43,10 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
       document.documentElement.classList.contains('dark');
     setTheme(isDark ? 'dark' : 'light');
   }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = 'en';
+  }, [pathname]);
 
   const toggleTheme = (e?: ReactMouseEvent<HTMLButtonElement>) => {
     const next = theme === 'dark' ? 'light' : 'dark';

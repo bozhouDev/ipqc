@@ -13,10 +13,9 @@ import {
 import { formatPurityGradeEn } from '@/lib/en/formatters';
 import { SCORING_CONSTANTS, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 
-const DEFAULT_TITLE =
-  'IP Purity Check (2026) – Free IP Fraud Score, Residential vs Datacenter & Leak Test | IPQC';
+const DEFAULT_TITLE = 'IP Purity Check (2026) – Free IP Fraud & Leak Test | IPQC';
 const DEFAULT_DESCRIPTION =
-  'Free instant IP purity check and fraud risk audit with a transparent public rulebook. Verify residential vs. datacenter ASN, native vs. broadcast RIR registration, 9 real-time DNSBLs, /24 neighbor abuse, and WebRTC/DNS leaks.';
+  'Free instant IP purity check and fraud risk audit with a public rulebook: residential vs. datacenter ASN, RIR native check, 9 DNSBLs, and WebRTC/DNS leaks.';
 
 export const EN_HOME_FAQS: FaqEntry[] = [
   {
@@ -251,10 +250,6 @@ export default async function EnHomePage({
         </header>
 
         {/* Interactive Live Workbench */}
-        <nav aria-label="More IP tests" className="mb-3 flex flex-wrap gap-4 text-sm font-medium text-[var(--tone-tier4)]">
-          <Link href="/en/residential-ip-check">Residential or datacenter?</Link>
-          <Link href="/en/ip-leak-test">WebRTC, DNS &amp; IPv6 leak test</Link>
-        </nav>
         <EnPurityWorkbench initialIp={initialIp} />
 
         {/* Technical Methodology & Deep-Dive SEO Guide */}
@@ -263,6 +258,21 @@ export default async function EnHomePage({
           className="mt-10 space-y-8 border-t pt-8"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
+          <nav
+            aria-label="More IP tests"
+            className="flex flex-wrap gap-4 text-sm font-medium text-[var(--tone-tier4)]"
+          >
+            <Link href="/en/residential-ip-check" className="underline-offset-4 hover:underline">
+              Residential or datacenter?
+            </Link>
+            <Link href="/en/ip-leak-test" className="underline-offset-4 hover:underline">
+              WebRTC, DNS &amp; IPv6 leak test
+            </Link>
+            <Link href="/en/benchmarks" className="underline-offset-4 hover:underline">
+              68-IP open benchmarks
+            </Link>
+          </nav>
+
           {/* Section 1: 6-Tier Scale & Rulebook */}
           <section className="space-y-4">
             <div className="flex items-center gap-2">
@@ -293,8 +303,17 @@ export default async function EnHomePage({
               <strong style={{ color: 'var(--ink-primary)' }}>Risk Index (100 minus Purity Score)</strong>{' '}
               so security teams used to traditional fraud scales can compare results side by side.
               For example, a score of 85 translates to a Risk Index of 15 (Clean tier), whereas a
-              score of 25 translates to a Risk Index of 75 (Critical Risk tier). All six grade
-              boundaries are generated directly from our public scoring engine configuration:
+              score of 25 translates to a Risk Index of 75 (Critical Risk tier). Inspect scored
+              reference samples in our{' '}
+              <Link
+                href="/en/benchmarks"
+                className="font-semibold underline underline-offset-4"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                68-IP open benchmarks
+              </Link>
+              . All six grade boundaries are generated directly from our public scoring engine
+              configuration:
             </p>
 
             <div
@@ -409,7 +428,15 @@ export default async function EnHomePage({
                 Simply labeling any ASN registered to a telecom company as &ldquo;Residential&rdquo;
                 creates false confidence. Many IP brokers lease unused consumer IPv4 allocations
                 and announce or reassign them for proxy infrastructure. IPQC cross-checks four
-                distinct ownership tiers before assigning a residential badge:
+                distinct ownership tiers (also available in our standalone{' '}
+                <Link
+                  href="/en/residential-ip-check"
+                  className="font-semibold underline underline-offset-4"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  residential vs. datacenter IP check
+                </Link>
+                ) before assigning a residential badge:
               </p>
               <ul className="space-y-2 text-[13.5px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
                 <li>
@@ -497,7 +524,16 @@ export default async function EnHomePage({
               <p className="text-[14px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
                 IP reputation alone cannot spot a broken routing setup. In self-check mode, IPQC
                 simultaneously probes domestic, international, and AI service endpoints directly
-                from your browser to detect outbound mismatches alongside four transport checks:
+                from your browser to detect outbound mismatches alongside four transport checks, or
+                you can run a dedicated{' '}
+                <Link
+                  href="/en/ip-leak-test"
+                  className="font-semibold underline underline-offset-4"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  WebRTC, DNS, and IPv6 leak test
+                </Link>
+                :
               </p>
               <ul className="space-y-1.5 text-[13.5px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
                 <li className="flex items-start gap-2">

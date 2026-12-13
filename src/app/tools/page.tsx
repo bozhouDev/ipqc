@@ -17,13 +17,29 @@ import {
   Terminal,
   Waypoints,
 } from 'lucide-react';
+import { JsonLd } from '@/components/seo/JsonLd';
 import { ToolShell, toolMetadata } from '@/components/tools/ToolPage';
 import { tools } from '@/lib/tools/catalog';
 import s from '@/components/tools/tools.module.css';
 
-const title = '网络检测工具';
-const intro = '查一个地址，排查当前网络，或者复测上次正常的线路。';
-export const metadata = toolMetadata('tools', title, intro);
+const title = 'IP 与网络检测工具箱 - 家宽、原生、黑名单与泄露查询';
+const description =
+  'IPQC 网络检测工具箱：涵盖家宽住宅、原生广播、DNSBL 黑名单与 VPS 验收，多站出口、IPv6 与 WebRTC/DNS 泄露测试，以及变化对比、AI 与终端排查、基准与卡片。';
+const intro =
+  '按当前需求选对应入口：核验一个公网 IP 的网络资质与黑名单、检查当前浏览器的出口分流与泄露、排查 AI 服务或终端差异，或查看公开评分基准。';
+export const metadata = toolMetadata('tools', title, description, {
+  keywords: [
+    '网络检测工具',
+    'IP 检测工具箱',
+    '家宽 IP 检测',
+    '原生 IP 检测',
+    'IP 黑名单查询',
+    'WebRTC 泄露检测',
+    'DNS 泄露检测',
+    'IPv6 检测',
+    'IP 变化对比',
+  ],
+});
 
 const groups = [
   {
@@ -65,8 +81,57 @@ const groups = [
 ] as const;
 
 export default function Page() {
+  const allItems = groups.flatMap((g) =>
+    g.items.map((item) => {
+      const [key, , detail] = item;
+      const name = item.length === 4 ? item[3] : tools[item[0]].name;
+      return {
+        name,
+        detail,
+        url: key ? `https://ipqc.cc/${key}` : 'https://ipqc.cc/',
+      };
+    }),
+  );
+
   return (
     <ToolShell id="tools" title={title} intro={intro}>
+      <JsonLd
+        data={{
+          '@context': 'https://schema.org',
+          '@graph': [
+            {
+              '@type': 'CollectionPage',
+              '@id': 'https://ipqc.cc/tools#collection',
+              name: title,
+              description,
+              url: 'https://ipqc.cc/tools',
+              inLanguage: 'zh-CN',
+              isPartOf: { '@id': 'https://ipqc.cc/#website' },
+              publisher: { '@id': 'https://ipqc.cc/#organization' },
+              mainEntity: { '@id': 'https://ipqc.cc/tools#list' },
+            },
+            {
+              '@type': 'ItemList',
+              '@id': 'https://ipqc.cc/tools#list',
+              name: 'IPQC 网络与 IP 检测工具清单',
+              numberOfItems: allItems.length,
+              itemListElement: allItems.map((item, idx) => ({
+                '@type': 'ListItem',
+                position: idx + 1,
+                name: item.name,
+                description: item.detail,
+                url: item.url,
+              })),
+            },
+          ],
+        }}
+      />
+      <section className={s.group} aria-labelledby="tools-scene-guide">
+        <h2 id="tools-scene-guide">按场景选工具</h2>
+        <p style={{ margin: '8px 0 0', color: 'var(--ink-secondary)', fontSize: 14, lineHeight: 1.8 }}>
+          刚拿到新线路或服务器时，先从「核验一个 IP」检查网络角色、RIR 登记国、DNSBL 名单与同网段邻居；遇到特定网页异常或跨区问题，用「检查这条线路」核对多站出口、IPv6 双栈及 WebRTC/DNS 回显；需要定位大模型接口或命令行差异时，进入「排查使用异常」对比网页、终端或上次正常基线；复查评分口径与可分享展示，则可查看公开基准样本与访客卡片。
+        </p>
+      </section>
       {groups.map((g) => (
         <section className={s.group} key={g.name}>
           <h2>{g.name}</h2>

@@ -26,6 +26,24 @@ const MOBILE_MORE_ITEMS = [
   { href: '/gemini', label: 'Gemini 专检', sub: 'App / API 双轨地区名单' },
 ];
 
+const TOOL_NAV_ROUTES = new Set([
+  '/tools',
+  '/residential-ip-check',
+  '/native-ip-check',
+  '/ip-blacklist-check',
+  '/vps-ip-check',
+  '/ip-outbound-test',
+  '/webrtc-leak-test',
+  '/dns-leak-test',
+  '/ipv6-test',
+  '/compare',
+  '/benchmarks',
+]);
+
+function isToolNavActive(pathname: string): boolean {
+  return TOOL_NAV_ROUTES.has(pathname) || pathname.startsWith('/tools/');
+}
+
 export function SiteHeader() {
   const pathname = usePathname() || '/';
   const { openHistory, openBookmark, isBookmarked, historyVersion, showToast } = useUi();
@@ -47,6 +65,10 @@ export function SiteHeader() {
 
   useEffect(() => {
     setAiMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    document.documentElement.lang = 'zh-CN';
   }, [pathname]);
 
   useEffect(() => {
@@ -164,7 +186,11 @@ export function SiteHeader() {
         <nav aria-label="主导航" className="ml-1 hidden items-center gap-0.5 md:flex">
           {DESKTOP_NAV.map((item) => {
             const active =
-              item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
+              item.href === '/'
+                ? pathname === '/'
+                : item.href === '/tools'
+                  ? isToolNavActive(pathname)
+                  : pathname.startsWith(item.href);
             return (
               <Link
                 key={item.href}
@@ -360,8 +386,15 @@ export function SiteHeader() {
           </button>
 
           <Link
-            href={pathname === '/residential-ip-check' ? '/en/residential-ip-check'
-              : pathname.startsWith('/claude') ? '/en/claude' : '/en'}
+            href={
+              pathname === '/residential-ip-check' ? '/en/residential-ip-check'
+                : pathname === '/benchmarks' ? '/en/benchmarks'
+                : pathname === '/webrtc-leak-test' ||
+                    pathname === '/dns-leak-test' ||
+                    pathname === '/ipv6-test'
+                  ? '/en/ip-leak-test'
+                  : pathname.startsWith('/claude') ? '/en/claude' : '/en'
+            }
             hrefLang="en"
             lang="en"
             aria-label="English version"

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveAnalyticsPage } from '../client';
 import { getFirstTouchAttributes, parseFirstTouchFromUrl } from '../first-touch';
 import { hasOptOutCookie, isClientOptedOut, readCookieValue } from '../opt-out';
 import { cleanData, cleanUmamiBody, containsIpLiteral } from '../payload';
@@ -272,5 +273,20 @@ describe('analytics privacy & Umami first-party relay', () => {
     const toolHdrs = toolInit.headers as Record<string, string>;
     expect(toolHdrs['user-agent']).toBe(FALLBACK_BROWSER_UA);
     expect(toolHdrs['x-pw-client-ip']).toBeUndefined();
+  });
+
+  it('resolves all tool and localized benchmark paths in resolveAnalyticsPage', () => {
+    expect(resolveAnalyticsPage('/residential-ip-check')).toBe('residential_ip_check');
+    expect(resolveAnalyticsPage('/native-ip-check')).toBe('native_ip_check');
+    expect(resolveAnalyticsPage('/ip-blacklist-check')).toBe('ip_blacklist_check');
+    expect(resolveAnalyticsPage('/vps-ip-check')).toBe('vps_ip_check');
+    expect(resolveAnalyticsPage('/ip-outbound-test')).toBe('ip_outbound_test');
+    expect(resolveAnalyticsPage('/webrtc-leak-test')).toBe('webrtc_leak_test');
+    expect(resolveAnalyticsPage('/dns-leak-test')).toBe('dns_leak_test');
+    expect(resolveAnalyticsPage('/ipv6-test')).toBe('ipv6_test');
+    expect(resolveAnalyticsPage('/en/residential-ip-check')).toBe('en_residential_ip_check');
+    expect(resolveAnalyticsPage('/en/ip-leak-test')).toBe('en_ip_leak_test');
+    expect(resolveAnalyticsPage('/en/benchmarks')).toBe('en_benchmarks');
+    expect(resolveAnalyticsPage('/en/benchmarks/')).toBe('en_benchmarks');
   });
 });

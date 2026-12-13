@@ -58,7 +58,14 @@ export async function generateMetadata({
       'claude ip纯净度检测',
       'ipqc',
     ],
-    alternates: { canonical: '/claude' },
+    alternates: {
+      canonical: '/claude',
+      languages: {
+        'zh-CN': '/claude',
+        en: '/en/claude',
+        'x-default': '/claude',
+      },
+    },
     openGraph: {
       type: 'website',
       locale: 'zh_CN',
@@ -325,7 +332,15 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
               ：同网段存在密集黑名单扫描节点，或{' '}
               <code className="font-mono-qc">claude.ai</code>、
               <code className="font-mono-qc">api.anthropic.com</code>、控制台及 IPv6
-              落到不同国家出口，都会显著拉升风控风险分。
+              落到不同国家出口，都会显著拉升风控风险分（可用{' '}
+              <Link href="/ip-outbound-test" className="font-semibold underline underline-offset-3">
+                多站出口对比
+              </Link>{' '}
+              与{' '}
+              <Link href="/ipv6-test" className="font-semibold underline underline-offset-3">
+                IPv6 检测
+              </Link>{' '}
+              逐项核实）。
             </p>
           </article>
 
@@ -356,8 +371,11 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
                 <strong style={{ color: 'var(--ink-primary)' }}>
                   海外 STUN WebRTC 泄露与 DNS 泄露
                 </strong>
-                ：当页面通过海外 STUN 节点拿到非预期候选地址，或 DNS
-                递归解析落回不一致地区时，环境自洽度会急剧下降；
+                ：当页面通过海外 STUN 节点拿到非预期候选地址（可做专项{' '}
+                <Link href="/webrtc-leak-test" className="font-semibold underline underline-offset-3">
+                  WebRTC 泄露检测
+                </Link>
+                ），或 DNS 递归解析落回不一致地区时，环境自洽度会急剧下降；
               </li>
               <li>
                 <strong style={{ color: 'var(--ink-primary)' }}>

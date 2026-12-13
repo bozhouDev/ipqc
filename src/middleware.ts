@@ -96,6 +96,16 @@ export function getLegacyEntryRedirect(pathname: string): string | null {
   return null;
 }
 
+export function withLocaleHeader(request: NextRequest): Headers {
+  const requestHeaders = new Headers(request.headers);
+  const { pathname } = request.nextUrl;
+  requestHeaders.set(
+    'x-ipqc-locale',
+    pathname === '/en' || pathname.startsWith('/en/') ? 'en' : 'zh-CN',
+  );
+  return requestHeaders;
+}
+
 export function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
 
@@ -109,7 +119,9 @@ export function middleware(request: NextRequest) {
   // 1. curl / wget / HTTPie / xh 访问 `/`、`/cli` 或 `/en` 的路由重写由 next.config.ts beforeFiles
   //    以纯相对路径 /api/cli-text 完成；此处放行并补充防缓存与 UA 协商头，由 /api/cli-text 统一处理报错
   if ((pathname === '/' || pathname === '/cli' || pathname === '/en') && isCliClient(request)) {
-    const cliRes = NextResponse.next();
+    const cliRes = NextResponse.next({
+      request: { headers: withLocaleHeader(request) },
+    });
     cliRes.headers.set('Vary', 'User-Agent');
     cliRes.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     if (
@@ -150,7 +162,9 @@ export function middleware(request: NextRequest) {
     }
   }
 
-  const res = NextResponse.next();
+  const res = NextResponse.next({
+    request: { headers: withLocaleHeader(request) },
+  });
   res.headers.set('Vary', 'User-Agent');
 
   // 3. 全站带 ?ip= 或 ?rejected= 的查询态参数页在响应头统一加 noindex, follow，与页面 metadata 形成双保险

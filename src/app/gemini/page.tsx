@@ -238,7 +238,15 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
             </p>
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
               因此，本页在 9 维环境体检与 Gemini IP 检测专属模型中，对{' '}
-              <strong>IPv6 双栈状态</strong>、<strong>跨区广播 IP</strong> 与{' '}
+              <strong>IPv6 双栈状态</strong>（可单独使用{' '}
+              <Link href="/ipv6-test" className="font-semibold underline underline-offset-3">
+                IPv6 检测
+              </Link>{' '}
+              核对双栈出口）、<strong>跨区广播 IP</strong>（可用{' '}
+              <Link href="/native-ip-check" className="font-semibold underline underline-offset-3">
+                原生 IP 检测
+              </Link>{' '}
+              对照 RIR 登记国与地理库定位）与{' '}
               <strong>多地理库国家分歧</strong> 设定了更敏感的权重与硬上限，若需核对基础黑名单与纯净度档位可前往{' '}
               <Link href="/" className="font-semibold underline underline-offset-3">
                 IP 纯净度检测

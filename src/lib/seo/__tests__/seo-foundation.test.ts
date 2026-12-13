@@ -4,7 +4,12 @@ import path from 'node:path';
 import { NextRequest } from 'next/server';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+let mockPathname = '/';
+vi.mock('next/navigation', () => ({
+  usePathname: () => mockPathname,
+}));
 import CardOgImage from '@/app/card/opengraph-image';
 import CardTwitterImage from '@/app/card/twitter-image';
 import ChatGptOgImage from '@/app/chatgpt/opengraph-image';
@@ -30,6 +35,8 @@ import { metadata as termsMetadata } from '@/app/terms/page';
 import robots from '@/app/robots';
 import sitemap from '@/app/sitemap';
 import { SiteFooter } from '@/components/layout/SiteFooter';
+import { SiteHeader } from '@/components/layout/SiteHeader';
+import { UiProvider } from '@/components/layout/ToastProvider';
 import { ChatGptSignalTable } from '@/components/seo/ChatGptSignalTable';
 import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
 import { GeminiDualTrackTable } from '@/components/seo/GeminiDualTrackTable';
@@ -48,7 +55,7 @@ import {
   SITE_ORGANIZATION_NODE,
   SITE_WEBSITE_NODE,
 } from '@/lib/seo/site-schema';
-import { config as middlewareConfig, middleware } from '@/middleware';
+import { config as middlewareConfig, middleware, withLocaleHeader } from '@/middleware';
 import nextConfig from '../../../../next.config';
 
 const require = createRequire(import.meta.url);
@@ -64,7 +71,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(30);
+    expect(entries).toHaveLength(31);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -100,12 +107,27 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
         'residential-ip-check', 'native-ip-check', 'ip-blacklist-check', 'vps-ip-check',
         'ip-outbound-test', 'webrtc-leak-test', 'dns-leak-test', 'ipv6-test',
         'en/residential-ip-check', 'en/ip-leak-test', 'tools', 'compare', 'benchmarks',
+        'en/benchmarks',
       ].map((path) => ({ url: 'https://ipqc.cc/' + path, priority: 0.7, changeFrequency: 'weekly' })),
     ];
 
     expect(entries.map((item) => item.url)).toEqual(expected.map((item) => item.url));
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/dns-leak-test');
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/benchmarks');
 
-    const refreshed = new Set(['/', '/claude', '/cli', '/en', '/methodology', '/guides/fake-residential-backbone-ip']);
+    const refreshed = new Set([
+      '/',
+      '/claude',
+      '/chatgpt',
+      '/gemini',
+      '/cli',
+      '/en',
+      '/en/claude',
+      '/methodology',
+      '/guides/fake-residential-backbone-ip',
+      '/guides/ip-purity-score-levels',
+      '/guides/claude-stability-layers',
+    ]);
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
       const updated = i >= 17 || refreshed.has(new URL(entry.url).pathname);
@@ -295,6 +317,100 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     );
     expect(goClient.headers.get('cache-control')).toBeNull();
     expect(goClient.headers.get('vary')).toBe('User-Agent');
+    expect(goClient.headers.get('x-middleware-request-x-ipqc-locale')).toBe('zh-CN');
+
+    // x-ipqc-locale request header propagation & spoof resistance for native SSR <html lang>
+    const localeChecks = [
+      { path: '/', expected: 'zh-CN' },
+      { path: '/benchmarks', expected: 'zh-CN' },
+      { path: '/english', expected: 'zh-CN' },
+      { path: '/en', expected: 'en' },
+      { path: '/en/benchmarks', expected: 'en' },
+      { path: '/en/claude', expected: 'en' },
+    ];
+    for (const { path: checkPath, expected } of localeChecks) {
+      const req = new NextRequest(`https://ipqc.cc${checkPath}`, {
+        headers: {
+          'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0',
+          'x-ipqc-locale': expected === 'en' ? 'zh-CN' : 'en',
+        },
+      });
+      expect(withLocaleHeader(req).get('x-ipqc-locale')).toBe(expected);
+      const res = middleware(req);
+      expect(res.headers.get('x-middleware-request-x-ipqc-locale')).toBe(expected);
+      expect(res.headers.get('x-middleware-override-headers')).toContain('x-ipqc-locale');
+    }
+    expect(curlLookup.headers.get('x-middleware-request-x-ipqc-locale')).toBe('zh-CN');
+    expect(curlEnLookup.headers.get('x-middleware-request-x-ipqc-locale')).toBe('en');
+
+    const rootLayoutSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'layout.tsx'),
+      'utf8',
+    );
+    expect(rootLayoutSrc).toContain("from 'next/headers'");
+    expect(rootLayoutSrc).toContain('async function RootLayout');
+    expect(rootLayoutSrc).toContain("get('x-ipqc-locale')");
+    expect(rootLayoutSrc).toContain("lang={locale === 'en' ? 'en' : 'zh-CN'}");
+
+    const enLayoutSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'en', 'layout.tsx'),
+      'utf8',
+    );
+    expect(enLayoutSrc).toContain('<div lang="en" data-locale="en">');
+    expect(enLayoutSrc).toContain("document.documentElement.lang='en';");
+  });
+
+  it('SiteHeader highlights /tools across all tool/compare/benchmark routes and maps EN switcher targets', () => {
+    const toolActiveRoutes = [
+      '/tools',
+      '/residential-ip-check',
+      '/native-ip-check',
+      '/ip-blacklist-check',
+      '/vps-ip-check',
+      '/ip-outbound-test',
+      '/webrtc-leak-test',
+      '/dns-leak-test',
+      '/ipv6-test',
+      '/compare',
+      '/benchmarks',
+    ];
+    for (const route of toolActiveRoutes) {
+      mockPathname = route;
+      const html = renderToStaticMarkup(
+        React.createElement(UiProvider, null, React.createElement(SiteHeader)),
+      );
+      expect(html, `${route} should mark /tools nav link active`).toMatch(
+        /<a[^>]*aria-current="page"[^>]*href="\/tools"|<a[^>]*href="\/tools"[^>]*aria-current="page"/,
+      );
+    }
+
+    mockPathname = '/';
+    const homeHeaderHtml = renderToStaticMarkup(
+      React.createElement(UiProvider, null, React.createElement(SiteHeader)),
+    );
+    expect(homeHeaderHtml).not.toMatch(
+      /<a[^>]*aria-current="page"[^>]*href="\/tools"|<a[^>]*href="\/tools"[^>]*aria-current="page"/,
+    );
+
+    const switcherCases = [
+      { from: '/', expectedEnHref: '/en' },
+      { from: '/claude', expectedEnHref: '/en/claude' },
+      { from: '/residential-ip-check', expectedEnHref: '/en/residential-ip-check' },
+      { from: '/benchmarks', expectedEnHref: '/en/benchmarks' },
+      { from: '/webrtc-leak-test', expectedEnHref: '/en/ip-leak-test' },
+      { from: '/dns-leak-test', expectedEnHref: '/en/ip-leak-test' },
+      { from: '/ipv6-test', expectedEnHref: '/en/ip-leak-test' },
+    ];
+    for (const { from, expectedEnHref } of switcherCases) {
+      mockPathname = from;
+      const html = renderToStaticMarkup(
+        React.createElement(UiProvider, null, React.createElement(SiteHeader)),
+      );
+      expect(html, `${from} EN switcher should link to ${expectedEnHref}`).toContain(
+        `href="${expectedEnHref}"`,
+      );
+    }
+    mockPathname = '/';
   });
 
   it('JsonLd escapes < to \\u003c and FaqAccordion wraps questions in <h3>', () => {
@@ -403,6 +519,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/guides/fake-residential-backbone-ip');
     expect(llms).toContain('https://ipqc.cc/guides/claude-stability-layers');
     expect(llms).toContain('https://ipqc.cc/methodology');
+    expect(llms).toContain('https://ipqc.cc/dns-leak-test');
+    expect(llms).toContain('https://ipqc.cc/en/benchmarks');
     expect(llms).not.toContain('能用');
     expect(llms).not.toContain('保证不封');
     expect(llms).not.toContain('保活');

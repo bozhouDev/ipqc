@@ -22,6 +22,7 @@ import EnHomeOgImage from '@/app/en/opengraph-image';
 import { generateMetadata as generateEnHomeMetadata } from '@/app/en/page';
 import EnHomeTwitterImage from '@/app/en/twitter-image';
 import sitemap from '@/app/sitemap';
+import { EnPageShell } from '@/components/en/EnPageShell';
 import { FaqAccordion } from '@/components/ui/FaqAccordion';
 import {
   buildEnClaudeCheckupModel,
@@ -307,6 +308,26 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
       en: 'https://ipqc.cc/en/claude',
       'x-default': 'https://ipqc.cc/claude',
     });
+    expect(byUrl.get('https://ipqc.cc/residential-ip-check')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/residential-ip-check',
+      en: 'https://ipqc.cc/en/residential-ip-check',
+      'x-default': 'https://ipqc.cc/residential-ip-check',
+    });
+    expect(byUrl.get('https://ipqc.cc/en/residential-ip-check')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/residential-ip-check',
+      en: 'https://ipqc.cc/en/residential-ip-check',
+      'x-default': 'https://ipqc.cc/residential-ip-check',
+    });
+    expect(byUrl.get('https://ipqc.cc/benchmarks')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/benchmarks',
+      en: 'https://ipqc.cc/en/benchmarks',
+      'x-default': 'https://ipqc.cc/benchmarks',
+    });
+    expect(byUrl.get('https://ipqc.cc/en/benchmarks')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/benchmarks',
+      en: 'https://ipqc.cc/en/benchmarks',
+      'x-default': 'https://ipqc.cc/benchmarks',
+    });
 
     const headerSrc = fs.readFileSync(
       path.join(process.cwd(), 'src', 'components', 'layout', 'SiteHeader.tsx'),
@@ -314,8 +335,21 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     );
     expect(headerSrc).toContain("pathname.startsWith('/claude') ? '/en/claude' : '/en'");
     expect(headerSrc).toContain("pathname === '/residential-ip-check' ? '/en/residential-ip-check'");
+    expect(headerSrc).toContain("pathname === '/benchmarks' ? '/en/benchmarks'");
+    expect(headerSrc).toContain("'/en/ip-leak-test'");
+    expect(headerSrc).toContain("document.documentElement.lang = 'zh-CN'");
     expect(headerSrc).toContain('hrefLang="en"');
     expect(headerSrc).toContain('aria-label="English version"');
+
+    const shellHtml = renderToStaticMarkup(
+      React.createElement(EnPageShell, {
+        zhHref: '/benchmarks',
+        children: React.createElement('div', null, 'body'),
+      }),
+    );
+    expect(shellHtml).toContain('href="/en/benchmarks"');
+    expect(shellHtml).toContain('Benchmarks');
+    expect(shellHtml.replace(/>中文</g, '><')).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
   it('English CLI text & markdown endpoints (/api/cli-text?lang=en) emit clean English reports with zero CJK or version labels', async () => {

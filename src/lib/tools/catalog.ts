@@ -2,6 +2,18 @@ export const tools = {
   'residential-ip-check': {
     name: '住宅 IP 检测',
     title: '住宅 IP 检测与家宽验收',
+    seoTitle: '住宅 IP 检测与假家宽验收 - 双 ISP、RDAP 与 PTR 核对',
+    seoDescription:
+      '输入公网 IP 或检测当前出口，用网络角色、网段归属、RDAP 登记内容与反向解析四关验证住宅 IP 真实性，辅助识别假家宽、骨干转接与双 ISP 宣传，生成脱敏验收单。',
+    keywords: [
+      '住宅 IP 检测',
+      '假家宽验收',
+      '双 ISP',
+      'RDAP 核对',
+      '真家宽验证',
+      '反向解析 PTR',
+      'ipqc',
+    ] as const,
     group: 'address',
     intro: '输入公网 IP 或检测当前出口，核对网络角色、网段归属、登记内容与反向解析。对照双 ISP 和家宽承诺，生成脱敏验收单。',
     question: '高分或双 ISP 就能证明是家宽吗？',
@@ -12,6 +24,17 @@ export const tools = {
   'native-ip-check': {
     name: '原生 IP 检测',
     title: '原生 IP 检测与广播 IP 判断',
+    seoTitle: '原生 IP 检测与广播查询 - RIR 登记国与多地理库对比',
+    seoDescription:
+      '输入 IPv4 或 IPv6 查询 RIR 登记国、WHOIS 分配记录与多地理库定位对比，快速区分原生 IP、广播 IP 与跨库国家分歧，透明核对地区一致性，不做虚假承诺。',
+    keywords: [
+      '原生 IP 检测',
+      '广播 IP 查询',
+      'RIR 登记国',
+      '多地理库对比',
+      'IP 归属地核对',
+      'ipqc',
+    ] as const,
     group: 'address',
     intro: '核对公网 IP 的登记国和多个地理库的定位，区分同国、跨国与暂时无法判断的情况。支持 IPv4 和 IPv6。',
     question: '为什么同一地址可能显示好几个城市？',
@@ -22,6 +45,17 @@ export const tools = {
   'ip-blacklist-check': {
     name: 'IP 黑名单检测',
     title: 'IP 黑名单查询与 DNSBL 检测',
+    seoTitle: 'IP 黑名单查询与 DNSBL 检测 - Spamhaus 及滥用核查',
+    seoDescription:
+      '在线核对公网 IP 是否命中 Spamhaus、SpamCop 等实时 DNSBL 与 IPsum 等离线威胁名单，明确区分邮件策略提示、恶意滥用记录与超时未响应项，支持只看命中项。',
+    keywords: [
+      'IP 黑名单查询',
+      'DNSBL 检测',
+      'Spamhaus',
+      '滥用核查',
+      'IP 信誉查询',
+      'ipqc',
+    ] as const,
     group: 'address',
     intro: '查询指定 IP 或当前出口的 DNSBL 和离线名单记录。按名单查看命中、未命中和失败项，区分邮件策略与滥用记录。',
     question: '邮件策略名单命中后，需要更换线路吗？',
@@ -32,6 +66,17 @@ export const tools = {
   'vps-ip-check': {
     name: 'VPS IP 验收',
     title: 'VPS IP 质量检测与新机验收',
+    seoTitle: 'VPS IP 质量检测与新机验收 - 同 /24 邻居与黑名单核查',
+    seoDescription:
+      '输入新买 VPS 的公网 IP 核验交付地区、云厂商归属、PTR 反向解析、实时黑名单及同 /24 邻居污染统计，把单机风险与网段背景分开呈现，生成脱敏验收摘要。',
+    keywords: [
+      'VPS IP 质量检测',
+      '新机验收',
+      '同 /24 邻居',
+      '黑名单',
+      '云服务器 IP 检测',
+      'ipqc',
+    ] as const,
     group: 'address',
     intro: '输入新服务器的公网地址，核对交付地区、机房、反向解析和同网段记录。区分当前 IP 与邻居的风险，生成 VPS 验收摘要。',
     question: '同段地址有记录，代表我的 VPS 被滥用过吗？',
@@ -42,6 +87,17 @@ export const tools = {
   'ip-outbound-test': {
     name: '多站出口对比',
     title: 'IP 出口检测与多站分流测试',
+    seoTitle: 'IP 出口检测与多站分流测试 - IPv4/IPv6 回显对比',
+    seoDescription:
+      '在当前浏览器同时探测国内外主流站点的公网 IPv4/IPv6 回显，一键切换统一出口与国内分流两种预期，按出口地址快速分组筛选，精准找出走不同线路的网站。',
+    keywords: [
+      'IP 出口检测',
+      '多站分流测试',
+      'IPv4/IPv6',
+      '分流对比',
+      '浏览器出口检测',
+      'ipqc',
+    ] as const,
     group: 'network',
     intro: '在当前浏览器按公网出口分组查看站点回显，切换统一出口与国内分流两种预期，找出使用不同 IPv4 或 IPv6 的站点。',
     question: '多个出口就代表泄露吗？',
@@ -52,6 +108,17 @@ export const tools = {
   'webrtc-leak-test': {
     name: 'WebRTC 泄露检测',
     title: 'WebRTC 泄露检测与出口核对',
+    seoTitle: 'WebRTC 泄露检测 - 国内外 STUN 节点与公网出口对比',
+    seoDescription:
+      '通过多组国内外 STUN 节点同步探测 WebRTC 候选地址，并与浏览器 HTTP IPv4/IPv6 出口逐族比对，区分预期国内分流、额外公网出口泄露与超时无法判断。',
+    keywords: [
+      'WebRTC 泄露检测',
+      '国内外 STUN 对比',
+      '公网出口',
+      'STUN 探测',
+      '浏览器隐私检测',
+      'ipqc',
+    ] as const,
     group: 'network',
     intro: '比较国内外 STUN 返回的公网地址与浏览器 HTTP 出口，查看 WebRTC 是否暴露了额外地址，区分预期分流和无法判断。',
     question: '没有回显就代表没有泄露吗？',
@@ -62,6 +129,17 @@ export const tools = {
   'dns-leak-test': {
     name: 'DNS 泄露检测',
     title: 'DNS 泄露检测与解析器查询',
+    seoTitle: 'DNS 泄露检测与递归解析器查询 - 服务商与地区核对',
+    seoDescription:
+      '在当前浏览器观察域名查询经过的递归解析器、DNS 服务商名称与所在地区，并与当前网页公网出口交叉核对；由于依赖第三方回显，结果仅供实验性参考。',
+    keywords: [
+      'DNS 泄露检测',
+      '递归解析器查询',
+      '服务商与地区',
+      'DNS 服务商检测',
+      '实验性参考',
+      'ipqc',
+    ] as const,
     group: 'network',
     intro: '查看本次 DNS 查询经过的递归解析器、服务商和地区，与浏览器出口交叉核对。检测依赖第三方回显，结果为实验性参考。',
     question: 'DNS 地址和我的公网 IP 不一样，正常吗？',
@@ -72,6 +150,16 @@ export const tools = {
   'ipv6-test': {
     name: 'IPv6 检测',
     title: 'IPv6 检测与双栈出口对照',
+    seoTitle: 'IPv6 检测与双栈出口测试 - 国内与国际 IPv6 连通对照',
+    seoDescription:
+      '检测当前浏览器是否取得公网 IPv6 地址，分别比对 IPv4、国际 IPv6 专用站与国内双栈站的真实出口回显，快速定位只有国内可达或单栈回退的网络情况。',
+    keywords: [
+      'IPv6 检测',
+      '双栈出口测试',
+      '国内与国际 IPv6',
+      'IPv6 连通性检查',
+      'ipqc',
+    ] as const,
     group: 'network',
     intro: '测试当前浏览器是否取得公网 IPv6，分别查看 IPv4、IPv6 专用站点和国内双栈站点的回显，定位只有部分站点可达的情况。',
     question: '这次没有 IPv6，代表设备不支持吗？',
@@ -82,6 +170,17 @@ export const tools = {
   'en/residential-ip-check': {
     name: 'Residential IP check',
     title: 'Residential IP check for home and datacenter networks',
+    seoTitle: 'Residential IP Check – Home Broadband vs Datacenter',
+    seoDescription:
+      'Verify whether a public IPv4 or IPv6 matches a residential ISP: check network role, RDAP allocation, registry purpose, and reverse DNS in one view.',
+    keywords: [
+      'residential IP check',
+      'home broadband vs datacenter',
+      'RDAP lookup',
+      'reverse DNS check',
+      'ISP verification',
+      'IPQC',
+    ] as const,
     group: 'address',
     intro:
       'Check a public IPv4 or IPv6 address against its network role, allocation, registry record and reverse DNS. Preview a redacted report for your provider.',
@@ -93,6 +192,17 @@ export const tools = {
   'en/ip-leak-test': {
     name: 'IP leak test',
     title: 'IP leak test for WebRTC, DNS and IPv6',
+    seoTitle: 'IP Leak Test – WebRTC, DNS Resolver & IPv6 Check',
+    seoDescription:
+      'Test WebRTC STUN candidates, DNS resolvers, and IPv4/IPv6 dual-stack exits in your browser. Compare observations within the same address family.',
+    keywords: [
+      'IP leak test',
+      'WebRTC leak test',
+      'DNS leak test',
+      'IPv6 dual-stack test',
+      'STUN IP check',
+      'IPQC',
+    ] as const,
     group: 'network',
     intro:
       'Compare HTTP, STUN and DNS observations in this browser. Check both address families and see what could not be measured.',
@@ -109,4 +219,4 @@ export const localizedTools: Partial<Record<ToolId, ToolId>> = {
   'residential-ip-check': 'en/residential-ip-check',
   'en/residential-ip-check': 'residential-ip-check',
 };
-export const toolPages = [...toolIds, 'tools', 'compare', 'benchmarks'] as const;
+export const toolPages = [...toolIds, 'tools', 'compare', 'benchmarks', 'en/benchmarks'] as const;

@@ -242,11 +242,15 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
               本页在 <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT IP 检测</strong>{' '}
               模型中重点加权了商业 VPN、高频公共 VPS 机房、同{' '}
-              <code className="font-mono-qc">/24</code> 邻居污染、所属 ASN 污染密度与浏览器自动化特征，并把 9 维环境体检直接展现在首屏下方，方便逐项核对各项检测结果与说明。若需查看目标 IP 完整六档信誉分与黑名单账单，可前往{' '}
+              <code className="font-mono-qc">/24</code> 邻居污染、所属 ASN 污染密度与浏览器自动化特征，并把 9 维环境体检直接展现在首屏下方，方便逐项核对各项检测结果与说明。若需查看目标 IP 完整六档信誉分，可前往{' '}
               <Link href="/" className="font-semibold underline underline-offset-3">
                 IP 纯净度检测
               </Link>{' '}
-              首页交叉验证。
+              首页交叉验证，或使用{' '}
+              <Link href="/ip-blacklist-check" className="font-semibold underline underline-offset-3">
+                IP 黑名单检测
+              </Link>{' '}
+              核对实时 DNSBL 与离线名单命中明细。
             </p>
           </article>
 
@@ -327,7 +331,11 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
                 <code className="font-mono-qc">Date</code> 偏移与 <code className="font-mono-qc">Intl</code> 时区解析是否存在底层自相矛盾；
               </li>
               <li>
-                <strong style={{ color: 'var(--ink-primary)' }}>WebRTC 与 DNS 本地状态</strong>：检查海外 STUN 候选地址与递归 DNS 解析归属是否偏离当前主出口。
+                <strong style={{ color: 'var(--ink-primary)' }}>WebRTC 与 DNS 本地状态</strong>：通过{' '}
+                <Link href="/webrtc-leak-test" className="font-semibold underline underline-offset-3">
+                  WebRTC 泄露检测
+                </Link>{' '}
+                检查海外 STUN 候选地址，并核对递归 DNS 解析归属是否偏离当前主出口。
               </li>
             </ul>
           </article>

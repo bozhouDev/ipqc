@@ -17,6 +17,17 @@ export type AnalyticsPageId =
   | 'tools'
   | 'compare'
   | 'benchmarks'
+  | 'residential_ip_check'
+  | 'native_ip_check'
+  | 'ip_blacklist_check'
+  | 'vps_ip_check'
+  | 'ip_outbound_test'
+  | 'webrtc_leak_test'
+  | 'dns_leak_test'
+  | 'ipv6_test'
+  | 'en_residential_ip_check'
+  | 'en_ip_leak_test'
+  | 'en_benchmarks'
   | 'claude'
   | 'chatgpt'
   | 'gemini'
@@ -67,6 +78,28 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'compare';
     case '/benchmarks':
       return 'benchmarks';
+    case '/residential-ip-check':
+      return 'residential_ip_check';
+    case '/native-ip-check':
+      return 'native_ip_check';
+    case '/ip-blacklist-check':
+      return 'ip_blacklist_check';
+    case '/vps-ip-check':
+      return 'vps_ip_check';
+    case '/ip-outbound-test':
+      return 'ip_outbound_test';
+    case '/webrtc-leak-test':
+      return 'webrtc_leak_test';
+    case '/dns-leak-test':
+      return 'dns_leak_test';
+    case '/ipv6-test':
+      return 'ipv6_test';
+    case '/en/residential-ip-check':
+      return 'en_residential_ip_check';
+    case '/en/ip-leak-test':
+      return 'en_ip_leak_test';
+    case '/en/benchmarks':
+      return 'en_benchmarks';
     case '/claude':
       return 'claude';
     case '/chatgpt':

@@ -1,9 +1,8 @@
-import { tools } from '@/lib/tools/catalog';
-import { ToolPage, toolMetadata } from '@/components/tools/ToolPage';
+import { ToolPage, toolPageMetadata } from '@/components/tools/ToolPage';
 import { NetworkTool } from '@/components/tools/NetworkTool';
 
 const id = 'en/ip-leak-test';
-export const metadata = toolMetadata(id, tools[id].title, tools[id].intro);
+export const metadata = toolPageMetadata(id);
 
 export default function Page() {
   return (

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { IBM_Plex_Mono, IBM_Plex_Sans } from 'next/font/google';
+import { headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { UmamiAnalytics } from '@/components/analytics/UmamiAnalytics';
 import { JsonLd } from '@/components/seo/JsonLd';
@@ -84,10 +85,20 @@ export const viewport: Viewport = {
 /** 避免首次渲染闪烁主题的极简内联脚本 */
 const THEME_INIT_SCRIPT = `(function(){try{var s=localStorage.getItem('ipqc-theme');var d=s==='dark'||(!s&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);document.documentElement.dataset.theme=d?'dark':'light';}catch(e){}})();`;
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  let locale: 'en' | 'zh-CN' = 'zh-CN';
+  try {
+    const headerList = await headers();
+    if (headerList.get('x-ipqc-locale') === 'en') {
+      locale = 'en';
+    }
+  } catch {
+    // 非请求上下文（如单元测试）安全回退默认中文 lang
+  }
+
   return (
     <html
-      lang="zh-CN"
+      lang={locale === 'en' ? 'en' : 'zh-CN'}
       className={`${ibmPlexSans.variable} ${ibmPlexMono.variable}`}
       suppressHydrationWarning
     >

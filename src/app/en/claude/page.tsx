@@ -27,10 +27,9 @@ import {
 const PAGE_URL = 'https://ipqc.cc/en/claude';
 const SUPPORT_CENTER_URL = 'https://support.claude.com/';
 const MOBILE_TOKEN_RE = /^[a-z0-9]{6,16}$/i;
-const PAGE_TITLE =
-  'Claude IP Check (2026) – IP Purity, Region & Claude Code Exit Test | IPQC';
+const PAGE_TITLE = 'Claude IP Check (2026) – Purity, Region & CLI Test | IPQC';
 const PAGE_DESCRIPTION =
-  'Free instant Claude IP check and Claude Code network audit: verify supported region, residential vs. datacenter ASN, 9 DNSBLs, WebRTC/DNS leaks, and browser vs. terminal split-routing.';
+  'Free Claude IP check and Claude Code network audit: verify supported region, residential vs. datacenter ASN, 9 DNSBLs, leaks, and web vs. CLI parity.';
 
 const W = AI_RISK_PLATFORM_WEIGHTS.claude;
 const SUBLEASED_RULE = subleasedHostingRule(W);
@@ -605,6 +604,14 @@ export default async function EnClaudePage({ searchParams }: PageProps) {
                 <a href={`#${DUAL_ISP_FAQ_ID}`} className="underline underline-offset-2">
                   Dual-ISP verification criteria
                 </a>
+                . To inspect an IP&apos;s RDAP allocation and FCrDNS PTR directly, open the{' '}
+                <Link href="/en/residential-ip-check" className="underline underline-offset-2">
+                  residential IP check
+                </Link>
+                , or inspect how scoring rules behave across reference ASNs in the{' '}
+                <Link href="/en/benchmarks" className="underline underline-offset-2">
+                  68-IP open benchmarks
+                </Link>
                 .
               </p>
             </section>
@@ -674,7 +681,11 @@ export default async function EnClaudePage({ searchParams }: PageProps) {
                 4. Timezone, System Locale &amp; Split-Tunnel STUN (and Why Bilingual Setups Are Capped at ≤{W.maxLocaleAlignmentPenalty} pts)
               </h3>
               <p className="mt-0 mb-2.5">
-                Transport leaks outweigh OS localization. Foreign WebRTC STUN candidates ({W.webrtcGlobalLeak.delta} pts, cap {W.webrtcGlobalLeak.cap}) or unsupported-region recursive DNS ({W.dnsLeakUnsupported.delta} pts, cap {W.dnsLeakUnsupported.cap}) contradict your apparent browser exit.
+                Transport leaks outweigh OS localization. Foreign WebRTC STUN candidates ({W.webrtcGlobalLeak.delta} pts, cap {W.webrtcGlobalLeak.cap}) or unsupported-region recursive DNS ({W.dnsLeakUnsupported.delta} pts, cap {W.dnsLeakUnsupported.cap}) contradict your apparent browser exit. Isolate STUN candidates, recursive DNS resolvers, and IPv6 dual-stack routing with the dedicated{' '}
+                <Link href="/en/ip-leak-test" className="underline underline-offset-2">
+                  WebRTC, DNS, and IPv6 leak test
+                </Link>
+                .
               </p>
               <p className="m-0">
                 Because developers routinely travel and use bilingual setups, timezone offset gaps beyond one hour ({W.timezoneMismatch.delta} pts) and browser language mismatches ({W.languageMismatch.delta} pts) are strictly capped at {W.maxLocaleAlignmentPenalty} points combined, with 0 standalone penalty for any timezone.

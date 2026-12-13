@@ -1,15 +1,39 @@
 import Link from 'next/link';
+import { JsonLd } from '@/components/seo/JsonLd';
 import { CompareTool } from '@/components/tools/CompareTool';
 import { ToolShell, toolMetadata } from '@/components/tools/ToolPage';
 import s from '@/components/tools/tools.module.css';
 
-const title = 'IP 变化检测与网络前后对比';
-const intro = '固定一次正常连接，切换 Wi-Fi 或遇到故障后重新检测。对比公网 IP、网络归属、DNS 服务商和分流变化，记录仅保存在本机。';
-export const metadata = toolMetadata('compare', title, intro);
+const title = 'IP 变化检测与网络前后对比 - 固定正常状态一键复测';
+const description =
+  '固定一次正常连接作为对照基线，换网或报错后一键复测并只看变化。自动比对公网 IP、网络归属、DNS 服务商、WebRTC 与多站分流，记录仅保存在本机浏览器。';
+export const metadata = toolMetadata('compare', title, description, {
+  keywords: ['IP 变化检测', '网络前后对比', 'IP 对比工具', '分流变化排查', 'DNS 变化检测'],
+});
 
 export default function Page() {
   return (
-    <ToolShell id="compare" title={title} intro={intro}>
+    <ToolShell id="compare" title={title} intro={description}>
+      <JsonLd
+        data={{
+          '@context': 'https://schema.org',
+          '@type': 'WebApplication',
+          name: title,
+          description,
+          applicationCategory: 'UtilitiesApplication',
+          operatingSystem: 'Any',
+          url: 'https://ipqc.cc/compare',
+          inLanguage: 'zh-CN',
+          isAccessibleForFree: true,
+          offers: {
+            '@type': 'Offer',
+            price: '0',
+            priceCurrency: 'CNY',
+          },
+          isPartOf: { '@id': 'https://ipqc.cc/#website' },
+          provider: { '@id': 'https://ipqc.cc/#organization' },
+        }}
+      />
       <div className={s.columns}>
         <CompareTool />
         <aside className={s.aside}>

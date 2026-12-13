@@ -1,11 +1,18 @@
 import type { ToolId } from './catalog';
 import benchmark from './benchmark.json';
 
-export type ReadingId = ToolId | 'compare' | 'benchmarks';
+export type ReadingId = ToolId | 'compare' | 'benchmarks' | 'en/benchmarks';
 
-interface Reading {
+export interface ReadingMatrix {
+  title: string;
+  headers: [string, string, string];
+  rows: [string, string, string][];
+}
+
+export interface Reading {
   heading: string;
   steps: [string, string, string];
+  matrix?: ReadingMatrix;
   example: { title: string; observation: string; interpretation: string };
   questions: [question: string, answer: string][];
   reference: [label: string, url: string];
@@ -17,91 +24,220 @@ export const examplesDate = '2026-12-13';
 
 export const readings: Record<ReadingId, Reading> = {
   'residential-ip-check': {
-    heading: '验收家宽时，四项证据怎么读？',
+    heading: '验收住宅 IP 时，四项证据与常见伪装怎么辨别？',
     steps: [
-      '先看网络角色。运营商可能同时经营家庭宽带、企业专线和骨干网络，光凭品牌名称很难分辨。',
-      '再看网段归属和登记内容。若报告缺少登记信息，可选择“补查注册局”。对照网段实际登记主体、用途与商家描述，查不到时保留未确认。',
-      '最后看反向解析。主机名需要能正向解析回原地址，并有可信的运营商归属。把冲突项和缺失项分开，再向商家核对。',
+      '先看第一关「网络角色」与 ASN。同一运营商常同时运营家庭宽带、政企专线和骨干转接网（如 NTT 下属宽带接入 ASN 与骨干转接网 AS2914 角色完全不同），不能只看品牌名就判为家宽。',
+      '再看第二关「网段归属」与第三关「登记内容」。若缺少细粒度 RDAP 记录，可点「补查注册局」由浏览器直连官方 RIR 核对网段描述；若表层是宽带 ASN 而子网转租给主机或租赁商，系统会标为冲突或未确认。',
+      '最后看第四关「反向解析（PTR）」与正向回验（FCrDNS）。家庭宽带常见接入域名样式并能正向解析回原公网地址；任意一项冲突或缺失时，展开脱敏验收单保存时间、结论与依据再向商家核实。',
     ],
+    matrix: {
+      title: '四关证据对照与家宽验收判断',
+      headers: ['核验维度', '支持住宅接入的常见特征', '常见冲突或需复核信号'],
+      rows: [
+        [
+          '网络角色（ASN）',
+          '标注为家庭或接入宽带运营商，无数据中心与骨干转接标签',
+          '命中商业机房、骨干转接、教育网、移动蜂窝或共享隧道',
+        ],
+        [
+          '网段归属（前缀与转租）',
+          '网段分配主体与宣称宽带商一致，未见租赁商或主机商转挂',
+          '出现已知云托管组织或地址租赁机构转租该子网段的公开记录',
+        ],
+        [
+          'RDAP 登记内容',
+          '注册局记录中的组织名称与接入用途描述指向本地宽带业务',
+          '登记描述指向托管机房、商业代理池，或补查注册局后仍缺明细',
+        ],
+        [
+          '反向解析与 FCrDNS',
+          '存在符合宽带接入特征的主机名，且正向解析能回到该公网 IP',
+          '无 PTR 记录、仅见服务器命名格式，或指向机房与公共基础设施后缀',
+        ],
+        [
+          '同段背景与纯净度分',
+          '90–100 分且同 /24 邻居干净，仅作为信誉背景辅助参考',
+          '高分但角色不符（如骨干网 85 分），高分本身不能证明家宽身份',
+        ],
+      ],
+    },
     example: {
-      title: '85 分，登记和定位都在美国，为什么仍有冲突？',
+      title: '85 分且登记与定位同在美国，为什么四关仍不支持家宽？',
       observation:
-        'NTT America 的 AS2914 样例得到 85 分。网络角色显示骨干转接，补查登记后仍缺少终端接入信息。',
+        '在 2026-12-13 对 NTT America 公告的 AS2914 样例复测时，IP 纯净度得分为 85 分，注册国与多个地理库定位均为美国；但四关明细显示网络角色为骨干转接网，补查官方登记后仍缺乏家庭终端接入依据。',
       interpretation:
-        '这个分数反映地址信誉。若订单写的是家庭宽带，应请商家解释骨干网段与实际接入线路的关系。',
+        '85 分只反映该地址未命中高危滥用名单、网络层信誉良好，并不代表家庭拨号接入。若订单按双 ISP 原生家宽交付此类骨干网或转接段，应请商家提供接入产品说明，切勿仅凭高分或同国记录完成验收。',
     },
     questions: [
       [
-        '双 ISP 是两条家庭宽带吗？',
-        '商家常用这个说法描述不同资料中的运营商标记。即使两项一致，也不能据此数出物理线路，更不能证明独享。',
+        '商家宣传的“双 ISP”到底指什么？',
+        '商家常用这个说法描述不同商业资料库或路由记录中都显示消费类运营商标记。即使两项资料一致，也不能据此数出物理线路数量，更无法替代四关证据证明真实家庭接入或独享属性。',
       ],
       [
-        '显示“未确认”应该退货吗？',
-        '先看缺的是登记信息、运营商归属还是反向解析。缺失本身不能证明虚假交付，可请商家提供不含客户个人资料的接入类型说明。',
+        '四关结果出现“还不能确认是住宅宽带”应该退货吗？',
+        '先看具体停在那一关“未确认”。如果只是在线缓存缺少注册局明细，可先点击“补查注册局”；若官方 RDAP 仍缺细粒度用途描述或无 PTR 记录，缺失本身不能直接证明虚假交付，可请商家提供不含个人隐私的线路交付说明。',
       ],
       [
-        '怎样把结果交给商家复查？',
-        '展开脱敏报告，确认四项结果后复制。摘要不会附上查询地址。若对方需要定位订单，请通过双方已有的私密工单核对。',
+        '怎样把验收结果交给商家复查而不泄露隐私？',
+        '展开页面底部的脱敏验收单即可复制文本摘要。摘要仅保留四项结论、网络角色与排查建议，不会附带查询地址；若对方需要定位具体订单，请通过双方已有的私密工单渠道核对。',
+      ],
+      [
+        'IPv6 地址也可以使用四关规则验真家宽吗？',
+        '可以输入公网 IPv6 核对网络角色、网段归属与 RDAP 登记内容，但 IPv6 不套用 IPv4 的 /24 邻居统计，且部分运营商只为整段分配做粗粒度登记，因此出现未确认的比例往往高于 IPv4。',
+      ],
+      [
+        '为什么挂在电信运营商 ASN 下的网段仍会被判为转租冲突？',
+        '部分托管商或地址租赁机构会从大型电信运营商租用子网段并单独广播。此时表层 ASN 看似消费宽带，但直连 RDAP 的细分网段登记与主机名规律已指向托管主体，第二关与第三关会提示冲突。',
+      ],
+      [
+        '四关全部显示“支持”后，能证明全网只有我一个人使用吗？',
+        '不能。公网观测无法识别运营商内部是否存在 NAT 共享、多人合租、动态拨号轮换或后端转发结构，四关全通过仅说明公开网络层线索与家庭接入特征不冲突。',
       ],
     ],
     reference: ['假家宽与骨干网络的样本对照', '/guides/fake-residential-backbone-ip'],
   },
   'native-ip-check': {
-    heading: '怎么区分原生 IP、广播 IP 和定位分歧？',
+    heading: '怎么区分原生 IP、广播 IP 和多地理库定位分歧？',
     steps: [
-      '先读注册记录里的国家代码。它对应地址资源登记，不能直接当作设备所在地。',
-      '逐行比较定位来源。国家一致而城市不同，属于城市级分歧。若国家也不同，先保留每个来源的判断。',
-      '本站用“广播 IP”提示登记国与定位国不一致。仅靠这项对照，无法还原一条网络的路由历史或证明地址被转租。',
+      '先读区域互联网注册管理机构（RIR）记录里的国家代码。ARIN、RIPE NCC、APNIC、LACNIC 或 AFRINIC 中的登记国描述地址资源的合法分配归属，本身不能直接当作设备当前的物理机房位置。',
+      '再逐行比较多个独立地理定位库的国家与城市字段。若登记国与全部定位库国家相同但城市不同，属于常见的城市级分歧；若国家字段本身也不一致，应保留每家来源的原始结论。',
+      '本站用“广播 IP”标注登记国与实际定位国不一致的跨区路由现象。仅靠跨区对照无法还原一条前缀的历次搬迁或转租历史，验收指定城市线路时仍需补充机房与接入资料。',
     ],
+    matrix: {
+      title: '登记国与地理库对比常见组合解读',
+      headers: ['核对组合状态', '页面标注结论', '常见技术成因与核查动作'],
+      rows: [
+        [
+          'RIR 登记国与全部地理库国家、城市一致',
+          '同国 · 定位一致',
+          '资源登记与路由使用地吻合，可继续核对网络角色是否为机房或宽带接入',
+        ],
+        [
+          'RIR 登记国与地理库国家一致、城市不同',
+          '同国 · 城市有分歧',
+          '各定位库对骨干汇聚点与末梢城市更新节奏不同，验收指定城市需额外核验',
+        ],
+        [
+          'RIR 登记国不同于地理库一致定位国',
+          '跨国广播 IP',
+          '常见于跨国托管商调拨或海外转租前缀，按登记国校验地区的平台可能出现偏差',
+        ],
+        [
+          '多家地理定位库返回不同国家代码',
+          '不同定位库的国家记录有分歧',
+          '网段近期跨区迁移或部分数据库更新滞后，需结合登记分配日期确认当前归属',
+        ],
+        [
+          'Anycast 公共基础设施（如 1.1.1.1）',
+          '多地服务 · 暂无法单区判定',
+          '同一地址由全球多个边缘节点同时公告，单一城市定位不能代表固定所在位置',
+        ],
+      ],
+    },
     example: {
-      title: '同一个 NTT 地址，一个库显示芝加哥，另一个显示华盛顿',
+      title: '同一个 AS2914 地址，为什么一个库显示芝加哥、另一个显示华盛顿？',
       observation:
-        'AS2914 样例的登记国为 US。DB-IP Lite 指向 Chicago，ipwho.is 指向 Washington，三个定位来源都返回 US。',
+        '在 2026-12-13 的公开样例测试中，AS2914 地址的 RIR 登记国为 US，DB-IP Lite 指向 Chicago，ipwho.is 指向 Washington，三个独立定位来源返回的国家代码均为 US。',
       interpretation:
-        '此次结果支持国家一致，城市位置仍有分歧。验收指定城市时，需要额外的机房或接入资料。',
+        '该结果支持“登记国与定位国同属美国”，但城市层面仍存在定位库分歧。若接入要求明确限定具体城市而非仅限国家，单凭其中某一个定位库的城市名不足以完成验收。',
     },
     questions: [
       [
-        '同国就一定是原生住宅 IP 吗？',
-        '登记地与定位地一致，只回答地理资料能否对上。住宅属性还要单独核对网络角色、登记用途和反向解析。',
+        '同国原生 IP 就一定是住宅宽带吗？',
+        '不是。原生与广播只比较登记地和定位地是否同国；许多大型云厂商（如 AWS 本土机房）也是登记国与使用国一致的原生机房 IP，住宅属性必须另外查看网络角色与四关证据。',
       ],
       [
-        '为什么公共 DNS 会显示“无法判定”？',
-        '同一个 Anycast 地址可由多地节点提供服务。把某个定位库的城市当作唯一落地点，会误导对连接位置的判断。',
+        '为什么公共 DNS 或 CDN 节点在原生检测中会显示“无法判定”？',
+        '像 1.1.1.1 这类 Anycast 地址在全球多个区域同时由不同机房提供服务，强行将某个定位库的城市当作唯一物理落地点会误导对实际连接位置的判断。',
       ],
       [
-        '不同服务显示的国家不一样，先查什么？',
-        '先确认两个服务看到的是否为同一个公网地址。如果出口不同，应分别查两个地址。出口相同时，再比较同一时间的定位库记录。',
+        '不同检测网站显示的国家不一样，先排查哪一步？',
+        '先确认两个网站收到的公网出口地址是否完全相同，排除浏览器分流导致对照对象不同的情况；确认地址一致后，再区分哪一方读取的是 RIR 登记国、哪一方读取的是商业定位库。',
+      ],
+      [
+        '为什么部分主机商的 VPS 经常显示为跨国广播 IP？',
+        '跨国主机商往往在注册地申请整段地址资源，再把其中一部分子前缀调拨到其他国家的机房公告。这种做法在路由上合规，但会使 RIR 登记国与实际定位国出现差异。',
+      ],
+      [
+        'IPv6 地址支持原生 IP 与广播 IP 查询吗？',
+        '支持。页面会同时读取 IPv6 前缀的 RIR 登记国与多地理库记录，但部分商用地理库对 IPv6 的城市级细分覆写不如 IPv4 密集，城市字段缺失更为常见。',
+      ],
+      [
+        '遇到数据库把刚迁入的新网段标错国家，应该如何核实？',
+        '可先比对结果页不同定位来源的更新时间与 RIR 分配记录，查看是否属于新近变更引起的同步延迟；若掌握公开可查的注册局证据，也可参考本站纠错通道反馈。',
       ],
     ],
     reference: ['Cloudflare 公共 DNS 的多地节点说明', 'https://developers.cloudflare.com/1.1.1.1/'],
   },
   'ip-blacklist-check': {
-    heading: '黑名单查询先看覆盖，再看命中',
+    heading: 'IP 黑名单查询先看有效回复数，再区分策略名单与滥用记录',
     steps: [
-      '确认要查的是当前公网出口还是指定服务器。排查邮件退信时，应查实际发信服务器的出口地址。',
-      '在实时 DNSBL 里分别看有效回复、命中和未响应。没有回复、不支持该协议和明确未命中是三种结果。',
-      '打开“只看命中”核对名单名称与用途。邮件投递策略、代理滥用记录与网段级风险需要分开判断，离线库也有自己的更新时间。',
+      '先确认待查地址是当前浏览器的公网出口，还是输入框指定的服务器 IP。排查邮局退信或 API 拒信时，必须查询真正发起出站连接的服务器地址，而不是本地管理电脑的出口。',
+      '在实时 DNSBL 板块分别核对有效回复、命中与未响应数量。明确未命中、对方节点拒绝查询、以及超时无回复代表三种完全不同的结果，未响应的名单绝不能视作已通过验证。',
+      '勾选“只看命中”逐项核对名单名称与类别。限制家庭宽带直接投递邮件的策略提示、记录攻击与僵尸网络的恶意清单、以及 IPsum 等离线情报需要拆开评估，不可混为一谈。',
     ],
+    matrix: {
+      title: '黑名单命中类别与实际风险优先级',
+      headers: ['名单类别或来源', '代表记录示例', '实际含义与核查建议'],
+      rows: [
+        [
+          '邮件策略名单（Mail Policy）',
+          'Spamhaus PBL / 动态接入提示',
+          '提示该网段不宜直接自建邮件服务器发信，不代表网页浏览或普通访问存在滥用',
+        ],
+        [
+          '垃圾邮件与退信黑名单',
+          'SpamCop / UCEPROTECT',
+          '近期观测到垃圾邮件或异常群发行为；自建发信服务需先排查日志再申请移除',
+        ],
+        [
+          '主机攻击与恶意扫描名单',
+          'Blocklist.de / DroneBL',
+          '记录过暴力破解、Web 攻击、僵尸网络或开放代理转发，通常会带来较高信誉扣分',
+        ],
+        [
+          '离线聚合威胁情报',
+          'IPsum / Bitwire / Spamhaus DROP',
+          '多份公开恶意情报定期汇总的离线名单，命中多个来源说明近期或同网段滥用频发',
+        ],
+        [
+          '查询失败或拒绝响应',
+          'refused / error（无有效回复）',
+          '部分公开节点限制递归速率或暂时超时，不计入已核验项，建议稍后复测确认',
+        ],
+      ],
+    },
     example: {
-      title: '0 项命中，仍有 3 项没查清',
+      title: '0 项命中，为什么 9 项适用查询里仍有 3 项没查清？',
       observation:
-        '用 Cloudflare 公共 DNS 地址 1.1.1.1 测试时，9 项适用查询中有 6 项返回有效结果，未见命中，另 3 项没有有效回复。',
+        '在 2026-12-13 使用公共 DNS 地址 1.1.1.1 实测时，9 项适用实时 DNSBL 中共有 6 项返回有效未命中结果，离线名单命中 0 项，另有 3 项实时列表未返回有效应答。',
       interpretation:
-        '只能写“6 项已回复，0 项命中”。这次测试不能替其他名单下结论，也不能用来判断个人账号状态。',
+        '严谨表述只能写为“6 项已回复且未见命中，另有 3 项未查清”。单次测试既不能替未回复的名单背书，也无法对外部平台的账号安全作任何担保。',
     },
     questions: [
       [
-        'DNSBL 和 DNS 泄露检测有什么区别？',
-        'DNSBL 查询某个 IP 是否出现在名单中。DNS 泄露检测观察浏览器使用哪些递归解析器。两者的查询对象和结果都不同。',
+        'DNSBL 黑名单检测和 DNS 泄露检测有什么区别？',
+        'DNSBL 查询一个公网 IP 是否被安全或反垃圾机构列为异常源；DNS 泄露检测则观察当前浏览器解析域名时使用了哪些递归解析器。两者的测试对象、协议方向与用途完全不同。',
       ],
       [
-        '为什么命中名单却没有扣分？',
-        '部分记录用于规范直接投递邮件的地址范围。先读名单用途，再到评分方法里核对适用范围和豁免条件。',
+        '为什么某些 IP 命中了名单却没有在总分里扣分？',
+        '部分记录（如 Spamhaus PBL）仅用于标明家庭动态宽带不适合直接向外部邮局投递邮件。在接入网段上单命中这类邮件策略提示时不会当成恶意攻击扣分，避免误伤正常家宽。',
       ],
       [
-        '复测后记录消失，说明已经移除了吗？',
-        '请确认复测时同一张名单确实成功回复。若本次查询失败，就没有足够信息证明记录已变更。最终以名单维护方的查询结果为准。',
+        '复测时原本命中的黑名单消失了，说明已经被正式移除吗？',
+        '请核对明细表中那张名单的状态究竟是明确“未命中”，还是变成了“无有效回复”或“拒绝查询”。只有成功返回未命中应答，才可说明公开列表已更新；最终以名单官网查询为准。',
+      ],
+      [
+        '为什么 IPv6 地址在很多实时黑名单里显示“不适用”？',
+        '大量传统反垃圾与攻击黑名单主要按 IPv4 地址建立反查区，对 IPv6 前缀的支持度尚不完整。因此检查双栈主机时，需要把 IPv4 与 IPv6 分别查询且留意各自支持项数量。',
+      ],
+      [
+        '干净 IP 未来还会重新进入黑名单吗？',
+        '会。黑名单按小时或按天持续刷新；只要同一主机或同段出口出现开放代理、弱口令爆破或自动化恶意请求，很快就会被 Blocklist.de、DroneBL 或 IPsum 重新收录。',
+      ],
+      [
+        '确认命中滥用名单后，应该去哪里查看具体触发原因和申诉入口？',
+        '可根据命中项名称前往 Spamhaus、Blocklist.de 或 DroneBL 等维护机构的官方查询页，输入公网 IP 查看具体返回码与入库时间，在修补安全隐患后再按官方指引申请除名。',
       ],
     ],
     reference: [
@@ -110,91 +246,220 @@ export const readings: Record<ReadingId, Reading> = {
     ],
   },
   'vps-ip-check': {
-    heading: '拿到新 VPS 后，怎样检查交付质量？',
+    heading: '拿到新 VPS 后，怎样按步骤完成交付质量验收？',
     steps: [
-      '从云控制台复制分配给实例的公网 IP。直接在个人电脑打开本页，默认检测的是这台电脑的浏览器出口。',
-      '把云厂商、定位国家和反向解析逐项与订单核对。机房属于正常的 VPS 网络类型，地址信誉需要另外查看。',
-      '分开检查当前 IP 的名单记录和同网段背景。结果有冲突时，保存检测时间与脱敏验收摘要，向供应商核实具体差异。',
+      '从云服务商控制台复制刚分配给实例的公网 IPv4 或 IPv6 并填入上方查询框。若直接在个人电脑打开本页而不输入地址，默认测的是你本地电脑的浏览器出口，而非新开通的远端主机。',
+      '核对交付云厂商、定位国家、RIR 登记国与反向解析（PTR）。云服务器识别为“数据中心/机房”属正常属性，此时重点排查机房地区是否与下单机房一致、是否跨国广播及是否支持设置 PTR。',
+      '将“当前 IP 名单记录”与“同 /24 邻居背景”拆开评估。若本机干净但同段邻居已有大量地址被标记，说明网段历史环境偏杂；请保存时间与脱敏验收单，在退款或换 IP 窗口期内与厂商核对。',
     ],
+    matrix: {
+      title: '新购 VPS 验收四维度检查表',
+      headers: ['验收维度', '理想新机交付状态', '遇到异常时的对应处理'],
+      rows: [
+        [
+          '交付地区与原生/广播',
+          'RIR 登记国与多地理库定位均与选购机房所在国家一致',
+          '若出现跨国广播并影响业务地区判断，联系工单确认是否可更换本土分配网段',
+        ],
+        [
+          '云厂商与网络归属',
+          '明确归属目标云商或主机商 ASN，无商业匿名隧道标记',
+          '若被历史库标为 VPN 或共享代理出口，评估是否更换同区其他实例',
+        ],
+        [
+          '当前 IP 黑名单命中',
+          '已回复的实时 DNSBL 与离线威胁名单命中数均为 0',
+          '若开机即命中攻击或代理滥用记录，说明前任租户遗留污点，趁早申请换 IP',
+        ],
+        [
+          '同 /24 邻居污染背景',
+          '同网段 256 个地址中被离线威胁库标记的邻居数量为 0 或极低',
+          '若同 /24 邻居大量命中，部分按网段风控的服务可能连带收紧验证',
+        ],
+        [
+          '反向解析（PTR）',
+          '存在规范机房 PTR 记录，或确认控制面板支持自助修改',
+          '需搭建邮局或验证主机名时，务必提前核实厂商是否开放 PTR 工单配置',
+        ],
+      ],
+    },
     example: {
-      title: 'Vultr 样例是机房地址，为什么仍值得区分名单结果？',
+      title: 'Vultr AS20473 样例同属机房段，为什么仍然值得做一次完整验收？',
       observation:
-        '本次 AS20473 样例的纯净度为 77 分。登记国和三个定位来源均为 US，9 个实时名单都有回复，命中 0 项，同一 /24 中有 0 个地址被标记。',
+        '在 2026-12-13 对 Vultr（AS20473）公开样例复测时，IP 纯净度为 77 分，登记国与三个地理库定位均为 US，9 项实时名单全部有效回复且命中 0 项，同 /24 网段内被标记的邻居数为 0。',
       interpretation:
-        '机房属性与名单记录回答不同问题。这份结果可用于核对交付信息，无法说明服务器带宽、线路延迟或过往全部使用历史。',
+        '同为云机房，干净机房与高滥用机房在实际表现上差异显著。该报告可用于核对交付地区、黑名单清白度与邻居环境，但本页不检测实例带宽、路由丢包率、端口开放或 SSH 登录状态。',
     },
     questions: [
       [
-        '为什么浏览器查到的 IP 和服务器面板不同？',
-        '浏览器请求通常从你当前上网的网络发出。请在上方输入面板中的公网地址，结果栏会标为指定查询。',
+        '新购 VPS 分数只有 75–85 分，是不是买到了脏 IP？',
+        '不是。干净云主机与常规 VPS 仅因数据中心 ASN 属性就会扣去机房基础分，通常落在 75–85 分。只要当前 IP 没有命中恶意黑名单且同 /24 邻居干净，就属于正常干净机房水平。',
       ],
       [
-        '服务器有 IPv4 和 IPv6，查一个够吗？',
-        '分别查询两个地址。不同协议的网段、路由和名单支持范围可能不同，不能把 IPv4 的检查结果直接沿用到 IPv6。',
+        '为什么在个人电脑打开页面看到的 IP 和云面板里的不一样？',
+        '网页默认探测当前浏览器的上网出口。请在上方输入框粘贴云控制台中的服务器公网地址后点查询，此时结果栏会标明“指定查询”；也可在服务器上通过命令行对比核实。',
       ],
       [
-        '可以把邻居命中数当作这台机器的风险次数吗？',
-        '不可以。这里统计的是同一 IPv4 网段中被标记的地址数量。需要判断这台机器时，请查看当前 IP 的逐项名单记录。',
+        '服务器同时分到了 IPv4 和 IPv6，只查 IPv4 够吗？',
+        '不够。IPv4 与 IPv6 往往隶属不同的路由前缀、地理库记录与名单支持范围，分别核对两个地址才能确认双栈交付地区与反向解析是否都符合预期。',
+      ],
+      [
+        '为什么刚开的机器啥也没装就命中了黑名单？',
+        '公有云和 VPS 供应商会回收旧用户释放的 IPv4 地址并重新分配。如果上一任租户曾把该地址用于扫描、弱口令爆破或开放代理，黑名单与离线情报库可能需要数天到数周才会过期淘汰。',
+      ],
+      [
+        '同 /24 邻居被标记很多，一定代表这台机器本身发过恶意流量吗？',
+        '不代表。邻居数统计的是同网段内其他地址在离线情报中的记录，本机是否被滥用仍以当前 IP 的逐项名单与四关详情为准；但高污染网段在面对按网段加权的风控时更易遇到额外验证。',
+      ],
+      [
+        'IPv6 VPS 为什么不展示同 /24 邻居统计？',
+        'IPv4 的 /24 网段只有 256 个地址，适合做邻近主机风险评估；而 IPv6 单一标准子网通常为 /64，地址数量极其庞大，不能直接沿用 IPv4 的 /24 统计口径。',
       ],
     ],
     reference: ['查看各类网络的评分样本', '/guides/ip-purity-score-levels'],
   },
   'ip-outbound-test': {
-    heading: '如何找出走了不同线路的网站？',
+    heading: '如何用多站出口对比找出走了不同线路的网站？',
     steps: [
-      '先选自己的预期。希望所有站点走相同路径时，选择统一出口。如果国内流量本就单独路由，选择国内分流。',
-      '查看每个出口下的站点数量。点击数量较少的一组，直接定位使用这条线路的站点，再核对 IPv4 或 IPv6。',
-      '取消“仅看有地址的站点”，区分只确认连通的目标和没有回复的目标。缺少地址时，无法据此推断出口一致。',
+      '先在面板顶部选定网络预期。若希望浏览器访问所有国内外网站都走同一出口，选择「预期统一出口」；若配置了国内直连与国际分流，切换为「预期国内分流」，使国内外站点各自在组内对比。',
+      '查看自动汇总的出口分组卡片。当同协议族出现两个以上出口地址时，点击站点数量较少的那一组卡片即可一键筛选，立刻定位具体哪些站点走在了不同线路上。',
+      '取消勾选「仅看有地址的站点」，分辨“仅确认连通”与“未取得回显”的目标。缺乏明确地址回显的站点只反映页面可达，无法用来断定其出口与主路径完全相同。',
     ],
+    matrix: {
+      title: '多站出口分组结果解读矩阵',
+      headers: ['分组与对比状态', '常见网络含义', '推荐排查顺序'],
+      rows: [
+        [
+          '统一出口预期 · 组内全部一致',
+          '所有已回显站点在同一协议族下共用同一公网出口',
+          '继续检查是否有只确认连通的站点，以及是否存在 IPv6 额外出口',
+        ],
+        [
+          '统一出口预期 · 存在多个 IPv4',
+          '部分目标走了直连规则、备用通道或受局部解析影响',
+          '点击站点较少的出口卡片，确认偏差集中在国内站还是个别海外站',
+        ],
+        [
+          '国内分流预期 · 国内外各自一致',
+          '国内站点走本地宽带、国际站点走预期海外出口',
+          '重点核查国际分组里是否混入本地宽带地址，防止关键站点回退直连',
+        ],
+        [
+          '同时回显 IPv4 与 IPv6',
+          '双栈浏览器根据目标支持情况同时启用两个协议族',
+          '按 IPv4 与 IPv6 各自比对同族地址，不把跨协议族当作同一冲突',
+        ],
+        [
+          '大量站点提示“未取得回显”',
+          '目标超时、拦截跨域请求或基础连接尚不稳定',
+          '先排查网络连通状态再点击重新检测，缺项不得计入出口一致',
+        ],
+      ],
+    },
     example: {
-      title: '26 个站点返回两个地址，差异只在一个站点',
+      title: '26 个探测站点返回 2 个地址，差异到底发生在哪个站？',
       observation:
-        '同一次浏览器测试中，25 个回显归到出口 A，国内站出口单独落在 B。选择统一出口时出现差异，切换为国内分流后，组内可比出口一致。',
+        '在 2026-12-13 的同一次浏览器探测中，25 个探测站点统一归到出口 A，仅国内站点单独落在出口 B。选择「预期统一出口」时出现分歧提示；切换为「预期国内分流」后，两组各自内部可比出口一致。',
       interpretation:
-        '切换的是比较方式，原始回显没有改变。B 组只有一个站点，单凭它无法验证其他国内站点的路径。',
+        '切换预期模式只改变对比分组规则，并没有改动任何实际网络连接。此外需要注意，当国内分组仅拿到 1 个回显地址时，单靠这 1 个站点无法推导其他国内网站是否也走在同一条路径上。',
     },
     questions: [
       [
-        '切换“预期国内分流”会修改网络设置吗？',
-        '不会。它只决定哪些回显放在一起比较。网络设置改变后，需要点重新检测才能取得新结果。',
+        '点击“预期国内分流”会修改我的系统或浏览器设置吗？',
+        '不会。页面工具没有任何权限修改本地路由配置，按钮仅用于切换前端对同批观测结果的分组比较口径；如果你修改了外部网络规则，请点“重新检测”取得最新数据。',
       ],
       [
-        '同时看到 IPv4 和 IPv6 算两个冲突吗？',
-        '两个协议族使用不同的地址格式。本站把 IPv4 与 IPv4 比、IPv6 与 IPv6 比，只有同组有多个可比较地址时才提示差异。',
+        '同时看到一个 IPv4 和一个 IPv6 地址，算出现出口泄露吗？',
+        '两个协议族使用互不相同的地址空间。工具把 IPv4 与 IPv4 比对、IPv6 与 IPv6 比对，只有在同一个协议族组内出现多个不同地址时才会标示差异。',
       ],
       [
-        '能看出终端程序走哪个出口吗？',
-        '这个页面观察当前浏览器。终端可能使用单独的系统或应用设置，可到终端对比页做一次同目标核对。',
+        '为什么部分探测站只显示“仅确认连通”而不显示我的 IP？',
+        '部分公共接口只开放匿名连通探针，返回状态码而不把来访者公网 IP 回显给浏览器。这类目标可以验证浏览能否连上该站，但不能证明该站看到的出口地址是谁。',
+      ],
+      [
+        '浏览器页面测出来全部一致，能说明终端命令行也走同一出口吗？',
+        '不能。命令行终端、开发脚手架和桌面应用常常使用独立于浏览器的环境变量或系统套接字行为，可到终端对比页做一次同目标核对。',
+      ],
+      [
+        '点击某个出口卡片筛选后，怎样恢复查看所有站点明细？',
+        '再次点击同一张已选中的出口卡片（按钮文字会变为“取消筛选”），或重新勾选“仅看有地址的站点”，即可恢复完整清单查看所有目标的状态与耗时。',
+      ],
+      [
+        '列表里显示的毫秒延迟适合评价线路好坏吗？',
+        '不能直接当作测速成绩。该数字受浏览器并发排队、DNS 解析、TLS 握手与目标探针所在地区影响，仅反映本次网页探测的大致响应耗时。',
       ],
     ],
     reference: ['对照终端与浏览器的出口', '/cli'],
   },
   'webrtc-leak-test': {
-    heading: '对照网页和 WebRTC 的公网地址',
+    heading: '如何对照浏览器网页出口与 WebRTC STUN 公网地址？',
     steps: [
-      '先记下网页通过 HTTP 看到的出口。WebRTC 会尝试向 STUN 服务获取从网络外部观察到的地址。',
-      '分别看国内与国外节点的返回。优先比较同一协议族。只有 IPv4 网页回显时，出现 IPv6 候选需要另查双栈路径。',
-      '结合自己的分流预期判断。若国外节点看到额外公网地址，先核对浏览器隐私设置和实际线路，再在同一浏览器复测。',
+      '先记下浏览器通过 HTTP 看到的公网 IPv4 和 IPv6 出口。WebRTC 在建立点对点连接前会尝试向外部 STUN 服务器发送 UDP 探测包，以此获知从网络外部观察到的候选公网地址。',
+      '分别比对“国外 STUN”与“国内 STUN”的回显，严格保持在同一协议族内比较。若 HTTP 只有 IPv4 回显而 STUN 额外出现了公网 IPv6，通常说明 IPv6 绕过主通道直连了外部节点，需到 IPv6 检测页排查双栈路径。',
+      '结合自己的分流预期判断结论。如果只有国内 STUN 返回本地地址而国外 STUN 与网页出口一致，属于国内直连常见表现；若国外 STUN 暴露了额外公网 IP，请排查浏览器隐私策略和 UDP 转发配置后再复测。',
     ],
+    matrix: {
+      title: 'WebRTC STUN 回显状态判断矩阵',
+      headers: ['STUN 与 HTTP 对比现象', '当前判断含义', '建议排查方向'],
+      rows: [
+        [
+          '全部有效 STUN 与同族 HTTP 出口一致',
+          '当前浏览器未见额外公网出口暴露',
+          '仅代表本次浏览器测试结果，独立桌面与移动应用仍需分别核查',
+        ],
+        [
+          '仅国内 STUN 为本地 IP，国外 STUN 一致',
+          '符合国内分流直连的常见表现',
+          '若原意国内直连且海外 STUN 与主出口吻合，可根据预期保留现状',
+        ],
+        [
+          '国外 STUN 返回不同于网页的公网地址',
+          '观察到额外公网出口',
+          '常见于 UDP 流量未走主出口或浏览器开启直连候选，需核查链路策略',
+        ],
+        [
+          'STUN 出现 IPv6 而网页无 IPv6 回显',
+          '存在跨协议族 IPv6 直连可能',
+          '检查本地网络是否直接通公网 IPv6 而主通道仅承载了 IPv4 流量',
+        ],
+        [
+          '仅返回 .local 名称或全部节点无回复',
+          '本次 WebRTC 证据不足',
+          'mDNS 隐藏内网或浏览器拦截 UDP 探测都会导致无回显，不可当作无泄露保证',
+        ],
+      ],
+    },
     example: {
-      title: '国内 STUN 多出一个地址，国外节点与网页一致',
+      title: '国内 STUN 多出一个公网地址，国外节点与网页一致，算泄露吗？',
       observation:
-        '5 个探测节点中有 3 个返回公网地址。国外 STUN 与 HTTP IPv4 一致，国内 STUN 显示另一个地址，网页没有测得 IPv6。',
+        '在 2026-12-13 的浏览器测试中，5 个 STUN 探测节点里有 3 个返回了公网地址：国外 STUN 与 HTTP IPv4 一致，国内 STUN 返回了另一条本地公网地址，网页没有测得 IPv6，其余 2 个节点超时未回复。',
       interpretation:
-        '这符合国内单独分流的一种表现。若你预期所有流量走同一路径，仍值得核查。没有回复的两个节点不参与一致性判断。',
+        '如果当前网络本来配置为国内地址直连、国际站点走主出口，这一表现符合国内分流特征；若预期所有流量都走统一出口，则需要继续排查为何国内 STUN 走了直连，且未回复的 2 个节点不计入一致性证明。',
     },
     questions: [
       [
-        '只看到 .local 名称代表什么？',
-        '这是浏览器可能使用的本地候选标识。仅凭这个名称无法判断外部 STUN 服务能看到哪些公网地址。',
+        '候选地址里只看到 .local 名称代表绝对没有泄露吗？',
+        '不是。.local 是现代浏览器用 mDNS 替代局域网私网 IP 的隐私做法，只能说明内网地址被隐藏，不能证明外部 STUN 看不到公网地址；缺少公网应答时只能计为证据不足。',
       ],
       [
-        '网页与 STUN 一致，其他应用也一样吗？',
-        '本次结果只覆盖当前浏览器成功返回的探测。桌面应用、手机应用和终端可能分别选择不同的网络路径。',
+        '网页与国外 STUN 完全一致，其他桌面软件也一定不会暴露吗？',
+        '不一定。WebRTC 检测只调用当前浏览器接口并覆盖本次返回成功的探测节点，独立的桌面应用、命令行工具与移动端软件可以走完全不同的网卡和 UDP 路径。',
       ],
       [
-        '重复检测的回显节点数量变了怎么办？',
-        '先比较两轮都成功的节点和协议族，再看地址是否改变。单次超时减少的是观测范围，不能直接当作公网地址变化。',
+        '连续测两次，返回公网地址的 STUN 节点数不一样怎么办？',
+        'UDP 探测容易受跨境丢包或瞬时超时影响。复测时应先比对两轮都返回有效结果的那几个共同节点与同协议族地址是否变化，不要单凭回复数量少了一个就认为出口变了。',
+      ],
+      [
+        '为什么在浏览器禁用 WebRTC 后，页面不显示绿色的“安全”提示？',
+        '当浏览器彻底阻断 ICE 或 UDP 探测时，STUN 服务器根本无法观察到任何公网地址，工具遵循“无观测即无法判断”的原则，只提示证据不足，而不会虚构“未泄露”的结论。',
+      ],
+      [
+        '普通浏览窗口和无痕隐私窗口测出的结果会有差异吗？',
+        '可能会。部分扩展程序仅在普通窗口生效，或者用户在不同配置文件中开启了不同的实验性网络策略。若怀疑扩展干扰 STUN 探测，可在无痕窗口对比验证一次。',
+      ],
+      [
+        '遇到网页只有 IPv4、STUN 却回显了公网 IPv6 该怎么处理？',
+        '这通常说明本地设备与路由具备公网 IPv6 能力，但主出口路径只处理了 IPv4 流量，导致浏览器向双栈 STUN 服务器直接发出 IPv6 UDP 包。可结合 IPv6 检测页检查并统一双栈路径。',
       ],
     ],
     reference: [
@@ -203,61 +468,138 @@ export const readings: Record<ReadingId, Reading> = {
     ],
   },
   'dns-leak-test': {
-    heading: '怎样看 DNS 解析器和出口地区？',
+    heading: '怎样阅读实验性 DNS 泄露参考结果，并核对解析器服务商与地区？',
     steps: [
-      '先确认浏览器当前的网页出口。页面通过第三方回显服务观察本次域名查询经过的递归解析器，结果可能只覆盖其中一部分。',
-      '先比较服务商，再比较地区。公共 DNS 可以在多个城市提供服务。同一家服务商返回多个解析地址时，逐个地址的变化未必意味着换了网络。',
-      '若出现预期外的服务商，可先检查浏览器的安全 DNS 和系统 DNS 设置。每次只改一项，重新检测后对照结果。',
+      '先看当前网页出口地址与地区。页面通过第三方回显观察本次随机域名查询经过的递归解析器；受探针网络波动影响，结果仅供实验性参考。',
+      '优先对比「DNS 服务商」与「地区」，不必紧盯解析器 IP 个数。公共 DNS 常用多台节点并行负载，同厂商出现多个解析地址属正常情况。',
+      '若出现预期外的本地运营商或陌生地区服务商，请逐项核对浏览器安全 DNS、系统 DNS 与路由规则；每次只改一项后再点击「重新检测」。',
     ],
+    matrix: {
+      title: 'DNS 解析器回显常见状态解读',
+      headers: ['解析器回显特征', '常见技术解释', '建议复核步骤'],
+      rows: [
+        [
+          '服务商符合预期且地区接近出口',
+          '当前 DNS 路径与预期一致',
+          '同服务商返回多台节点属集群负载均衡，无需担心数量微调',
+        ],
+        [
+          '出现本地宽带运营商默认 DNS',
+          '部分或全部查询走本地解析',
+          '核对浏览器安全 DNS 开关及系统网卡默认 DNS 配置',
+        ],
+        [
+          '大型公共 DNS 显示相邻其他地区',
+          'Anycast 就近接入特性',
+          '异地公共解析器只作实验性复核提示，不单独证明出口变动',
+        ],
+        [
+          '提示“未获得有效 DNS 回显”',
+          '第三方探针超时或被拦截',
+          '缺失样本无法判断解析归属，排查拦截后重新测试',
+        ],
+      ],
+    },
     example: {
-      title: '出现了 7 个解析器，是否有 7 条线路？',
+      title: '出现了 7 个解析器 IP，是否说明浏览器同时有 7 条出口线路？',
       observation:
-        '一次浏览器自检返回了 7 个解析地址，服务商都识别为 Cloudflare DNS，网页出口和已识别的解析器地区同为美国。',
+        '在 2026-12-13 的一次浏览器自检中，DNS 列表返回 7 个解析地址，服务商均为 Cloudflare DNS，网页出口与已识别解析器同为 US。',
       interpretation:
-        '列表记录的是参与解析的服务器。这次观测没有发现服务商差异，也不能用解析器数量推算用户的出口数量。',
+        '列表记录的是代为查询域名的递归集群节点，而不是用户的出口数量。本轮未见服务商偏差，无法按解析器个数推算分流条数。',
     },
     questions: [
       [
-        '为什么开启安全 DNS 后还能看到解析器？',
-        '加密传输和解析器身份是两件事。域名仍需由服务器处理查询，看到服务商名称本身无法说明传输是否加密。',
+        '为什么开启浏览器安全 DNS（DoH）后，列表里仍然能看到解析器地址？',
+        '加密传输和解析器身份是两回事。DoH 只加密客户端到递归服务器一段，外部回显端看到的仍是该服务商的递归出口 IP；出现预期服务商恰恰说明配置生效。',
       ],
       [
-        '解析器显示异地就一定有问题吗？',
-        '先查是否为公共解析服务，以及定位信息是否完整。如果你原本指定了某个服务商，实际观察到另一家，优先核对配置与网络切换情况。',
+        '为什么测试结果明确注明“依赖第三方回显，仅为实验性参考”？',
+        '网页 DNS 探测依赖外部多节点回显域名反推解析器。缓存命中、隐私扩展拦截或外部探针超时都会造成部分解析器缺失，因此单次结果只作参考。',
       ],
       [
-        '为什么页面提示“未获得有效 DNS 回显”？',
-        '第三方探测服务可能超时或被当前网络阻止。没有有效样本时无法判断解析路径，可在连接稳定后再试。',
+        '解析器显示在另一个国家，一定会导致网络访问出现地区异常吗？',
+        '不一定。大型公共 DNS 常通过 Anycast 把查询路由到邻近节点处理，实际服务地区判定通常仍以浏览器 HTTP 出口 IP 与目标站策略为准。',
+      ],
+      [
+        '页面提示“未获得有效 DNS 回显”时应该检查什么？',
+        '检查是否启用了拦截第三方子域名的隐私扩展，或当前连接对随机域名解析超时。排除拦截并保持网络稳定后，点“重新检测”复查。',
+      ],
+      [
+        '两次检测里服务商名称完全相同，只是解析器 IP 少了一个算泄露吗？',
+        '不算。递归集群每次分配到不同负载节点很常见；只要“网络变化对比”里去重后的 DNS 服务商集合不变，就不会记为异常。',
       ],
     ],
     reference: ['递归解析器如何处理查询', 'https://www.cloudflare.com/learning/dns/what-is-dns/'],
   },
   'ipv6-test': {
-    heading: 'IPv6 检测要看哪几条路径？',
+    heading: 'IPv6 检测为什么要同时看 IPv6 专用站和国内双栈站？',
     steps: [
-      '先看 IPv4 回显，确认本次浏览器测试至少能取得一条公网路径。再单独查看只提供 IPv6 的测试目标。',
-      '核对国内双栈站点是否观察到 IPv6。只有这一项返回时，说明在某条路径上测到了 IPv6，其他路径的连通性仍然未知。',
-      '同一设备切换到其他 Wi-Fi 或蜂窝网络后可以重新测。比较时分别记录对应站点、协议族和是否回显。',
+      '先看页首的 IPv4 回显，确认当前浏览器至少有一条稳定的公网 HTTP 路径；再单独查看「IPv6 专用站（ipv6.icanhazip.com / api6.ipify.org）」是否返回了公网 IPv6 地址。',
+      '同步核对「国内双栈站 IPv6（www.cloudflare-cn.com）」栏位。很多家庭宽带和手机网络只具备国内 IPv6 连通性而海外出口仅支持 IPv4，于是就会出现“国内双栈站测到 IPv6、国际 IPv6 专用站未测得”的半双栈情况。',
+      '需要在 Wi-Fi、蜂窝热点或不同网络配置间对比时，务必分别记录 IPv4、国际 IPv6 专用站与国内双栈站三栏的观测结果；不要把不同协议族的地址放在一起比较。',
     ],
+    matrix: {
+      title: '双栈出口三栏组合排查表',
+      headers: ['三栏回显组合状态', '网络双栈现状', '排查重点与使用提示'],
+      rows: [
+        [
+          'IPv4 有 + 国际 IPv6 有 + 国内 IPv6 有',
+          '完整双栈可达',
+          '分别核对 IPv4 与国际 IPv6 的所在地区，避免两协议族落在不同国家',
+        ],
+        [
+          'IPv4 有 + 国际 IPv6 无 + 国内 IPv6 有',
+          '仅局部或国内 IPv6 可达',
+          '说明本地网络通 IPv6 但国际路径走 IPv4；若希望双栈全由海外承载需重点核对',
+        ],
+        [
+          'IPv4 有 + 国际 IPv6 有 + 国内 IPv6 无',
+          '海外 IPv6 可达但国内回退',
+          '国内目标可能因解析策略或链路原因走了 IPv4，可到多站出口对比页复核',
+        ],
+        [
+          'IPv4 有 + 两个 IPv6 栏均为未测得',
+          '本次未观测到公网 IPv6',
+          '常见于纯 IPv4 链路、路由器关闭 IPv6 下发或浏览器禁用 IPv6 解析',
+        ],
+        [
+          'IPv4 无 + 国际 IPv6 有',
+          '纯 IPv6 环境（少见）',
+          '访问传统纯 IPv4 服务可能受限，需依赖网络侧 NAT64 / DNS64 转换机制',
+        ],
+      ],
+    },
     example: {
-      title: 'IPv4 有结果，两个 IPv6 栏位都为空',
+      title: 'IPv4 有正常结果，为什么国际和国内两个 IPv6 栏位都为空？',
       observation:
-        '本次测试取得了公网 IPv4。IPv6 专用站点和国内双栈站点均未返回 IPv6 地址，页面显示“本次未测得”。',
+        '在 2026-12-13 的浏览器检测中，HTTP IPv4 成功取得公网地址，而 IPv6 专用站点（ipv6.icanhazip.com / api6.ipify.org）与国内双栈站点（www.cloudflare-cn.com）均未返回公网 IPv6，状态显示为“本次未测得”。',
       interpretation:
-        '只能确认该轮没有观测到公网 IPv6。单次结果无法区分设备设置、上游网络能力和目标服务不可达。',
+        '该结果只能确认“本轮浏览器测试未获得公网 IPv6 出口”。单凭无回显无法区分究竟是网卡没有全球单播 IPv6、系统关闭了 IPv6 协议栈，还是上行路由器未转发 IPv6 数据包。',
     },
     questions: [
       [
-        '浏览器能打开网站，为什么 IPv6 仍然未测得？',
-        '双栈网站在 IPv6 路径不通时仍可能通过 IPv4 打开。网页可访问本身不足以确认使用了 IPv6。',
+        '浏览器能正常打开支持 IPv6 的网站，为什么页面还是提示 IPv6 未测得？',
+        '现代双栈浏览器遵循 RFC 8305（Happy Eyeballs）规范，会并行尝试 IPv6 与 IPv4 连接；一旦 IPv6 路径不通或握手过慢，浏览器会在几百毫秒内自动回退到 IPv4，所以网页能打开不代表用的是 IPv6。',
       ],
       [
-        '系统里已经有 IPv6 地址，为什么这里没显示？',
-        '设备接口上的地址和目标站点实际看到的公网地址是两种观测。请检查当前网络的 IPv6 连通性，并区分本地链路地址和公网地址。',
+        '系统网络信息里明明看到了 fe80:: 开头的 IPv6 地址，为什么这里没显示？',
+        'fe80::/10 是仅在局域网二层链路内有效的本地链路（Link-Local）地址，无法路由到公共互联网；同理 fc00::/fd00:: 属于内网唯一本地地址（ULA）。只有全球单播公网 IPv6 才能被外部站点看到。',
       ],
       [
-        'IPv4 和 IPv6 的地区不一样，下一步查什么？',
-        '如果两边都有地址，分别查询两个地址的定位来源。再查看实际访问的站点回显了哪种地址，避免拿两个协议族的地址直接比较。',
+        'IPv4 和 IPv6 检测到的国家地区不一致，下一步应该排查什么？',
+        '应先把 IPv4 与 IPv6 地址分别输入“原生 IP 检测”或“住宅 IP 检测”核对各自的归属国与 ASN；在同时启用双栈时，确保两个协议族落点都在你的预期地区内，避免因浏览器优先选路造成地区跳变。',
+      ],
+      [
+        '为什么只在国内双栈站测出 IPv6 时，有时需要引起注意？',
+        '当国际通道只接管 IPv4 而本地宽带具备公网 IPv6 时，访问同时拥有 A 记录和 AAAA 记录的海外服务时，浏览器如果优先拨号直连了本地 IPv6，就会让对端同时看到两个不同国家的地址。',
+      ],
+      [
+        '刚在系统或路由器调整完 IPv6 开关，为什么刷新后结果没立刻变？',
+        '操作系统和浏览器会缓存连接池与历史 DNS AAAA 记录。建议修改配置后等待数十秒或重启浏览器标签页，再点击页面内的“重新检测”获取实时观测。',
+      ],
+      [
+        '如果我有服务器的具体 IPv6 地址，应该用本页还是其他工具核查？',
+        '本页专门测试当前浏览器的公网出口双栈行为。如果你已经拿到某个固定的服务器 IPv6 地址并想看它的 ASN、登记国和黑名单记录，请前往“VPS IP 验收”或“原生 IP 检测”直接输入该 IPv6 地址查询。',
       ],
     ],
     reference: [
@@ -266,31 +608,78 @@ export const readings: Record<ReadingId, Reading> = {
     ],
   },
   'en/residential-ip-check': {
-    heading: 'How to verify a residential IP claim',
+    heading: 'How to verify a residential IP claim with four independent checks',
     steps: [
-      'Start with the network role. A carrier can operate a backbone, enterprise links and home broadband under different network numbers.',
-      'Compare the allocation and registry record with the provider named in your order. When the record is missing, the optional registry lookup sends the address directly to the registry.',
-      'Review reverse DNS alongside the other checks. A hostname alone cannot confirm the subscriber type. Save the redacted summary before contacting the provider.',
+      'Start with Network Role and ASN context. Telecom operators frequently manage consumer home broadband, enterprise circuits, and Tier-1 backbone transit under separate autonomous system numbers. A familiar ISP brand name alone does not confirm residential service, so check whether the origin ASN acts as an access provider, datacenter host, mobile gateway, or backbone transit network.',
+      'Compare Subnet Allocation and the official Registry Record (RDAP). When cached records lack fine-grained sub-allocation detail, click Check public registry so your browser queries the authoritative Regional Internet Registry directly. If BGP shows a consumer broadband ASN while direct RDAP inetnum registration names a cloud operator or IP-leasing broker, treat the subnet as subleased rather than genuine residential access.',
+      'Inspect Reverse DNS (PTR) together with forward-confirmed resolution (FCrDNS). Residential subscriber pools commonly carry dynamic hostnames pointing back to the ISP domain that resolve consistently in both directions. Missing PTR entries or server-style hostnames keep the check unconfirmed or conflicting; copy the redacted summary before asking your provider for clarification.',
     ],
+    matrix: {
+      title: 'Four-Gate Residential Evidence Matrix',
+      headers: [
+        'Verification Layer',
+        'Typical Residential Support Signal',
+        'Conflict or Unconfirmed Trigger',
+      ],
+      rows: [
+        [
+          'Network Role (ASN)',
+          'Classified as residential ISP or access provider without hosting tags',
+          'Tagged as datacenter, Tier-1 backbone transit, mobile cellular, VPN, or Tor',
+        ],
+        [
+          'Subnet Allocation',
+          'Sub-allocation holder matches the consumer broadband operator',
+          'Prefix exhibits known cloud host or IP-leasing broker sublease clues',
+        ],
+        [
+          'Registry Record (RDAP)',
+          'RIR description reflects broadband subscriber pools or ISP operations',
+          'RDAP points to hosting colocation, proxy service, or stays incomplete',
+        ],
+        [
+          'Reverse DNS (FCrDNS)',
+          'Subscriber PTR pattern confirmed by matching forward lookup',
+          'Missing PTR record, generic cloud hostname, or infrastructure naming',
+        ],
+        [
+          'Reputation Score (0-100)',
+          '90-100 confirms clean blacklist history as helpful context',
+          'Clean backbone or cloud IPs can score 85 without being residential lines',
+        ],
+      ],
+    },
     example: {
-      title: 'A reputation score of 85 on a backbone network',
+      title: 'Why a reputation score of 85 in the United States still fails a residential check',
       observation:
-        'An address announced by NTT America on AS2914 scored 85 out of 100. The network role conflicted with a residential claim. The registry response did not establish the type of last-mile access.',
+        'In a December 13, 2026 check, an address announced by NTT America on AS2914 scored 85 out of 100 with matching US registration and geolocation records. However, the network role gate identified backbone transit, and the direct registry response did not establish consumer last-mile broadband access.',
       interpretation:
-        'Ask the provider for evidence of the access product it delivered. The reputation score alone cannot settle that question.',
+        'A reputation score of 85 simply confirms the absence of recent blacklist abuse on that transit block. If a provider sold an AS2914 backbone or datacenter subnet as dual-ISP residential broadband, ask for written access-product documentation rather than relying on the high reputation score.',
     },
     questions: [
       [
-        'What does an unconfirmed result mean?',
-        'The available checks do not establish the connection type. Look for missing registry information or an unverified reverse DNS record before drawing a conclusion.',
+        'Does a "dual ISP" marketing label verify home broadband access?',
+        'No. Providers often use dual ISP to mean two commercial geolocation or WHOIS feeds classify the ASN as an ISP. Even when multiple feeds agree on the operator name, database labels alone cannot confirm physical installation, count separate subscriber lines, or replace four-gate RDAP and reverse DNS checks.',
       ],
       [
-        'Can I test an address other than my own?',
-        'Enter a public IPv4 or IPv6 address in the lookup field. That checks the address itself. It cannot test the browser, DNS or WebRTC behavior of a remote device.',
+        'What does an unconfirmed residential result mean?',
+        'One or more gates lacked sufficient public evidence to confirm or refute broadband access. Run the optional browser registry lookup if RDAP details were missing; missing clues do not prove misrepresentation by themselves, so request non-sensitive access documentation from your vendor.',
       ],
       [
-        'Does a matching organization prove exclusive use?',
-        'A matching organization is evidence about allocation. It cannot establish how many customers share an exit or whether a provider has assigned an address exclusively to you.',
+        'Can I check a server or proxy exit address instead of my own browser IP?',
+        'Yes. Enter any public IPv4 or IPv6 address into the lookup field and click Check. The tool inspects that public address across role, allocation, registry records, and reverse DNS while keeping manually entered targets out of your URL bar and redacted summaries.',
+      ],
+      [
+        'Does a matching organization prove exclusive single-user assignment?',
+        'No. Public allocation and DNS telemetry cannot establish how many subscribers share an exit behind carrier-grade NAT, whether the address rotates dynamically, or how a vendor routes traffic internally. Passing all four checks only shows that public evidence aligns with broadband access.',
+      ],
+      [
+        'How does IPv6 affect residential verification compared to IPv4?',
+        'Public IPv6 addresses work across network role, allocation, and RDAP checks, although IPv4 /24 neighbor abuse metrics do not apply to IPv6 subnets. Because ISPs frequently register broad IPv6 prefixes without per-subscriber PTR records, unconfirmed outcomes happen more often on IPv6.',
+      ],
+      [
+        'How can I share verification evidence with a provider without exposing the raw IP?',
+        'Expand the redacted report below the gate breakdown and copy the plain-text summary. It preserves the four gate verdicts, network role notes, and follow-up guidance while omitting the raw IP address so you can paste it safely into support tickets.',
       ],
     ],
     reference: [
@@ -299,31 +688,74 @@ export const readings: Record<ReadingId, Reading> = {
     ],
   },
   'en/ip-leak-test': {
-    heading: 'How to read a browser IP leak test',
+    heading: 'How to interpret WebRTC, DNS resolver, and dual-stack IPv6 leak checks',
     steps: [
-      'Start with the HTTP address visible to a website. Check whether IPv4 and IPv6 each produced a public address before comparing routes.',
-      'Compare STUN observations with HTTP addresses from the same family. Check whether a regional difference matches your intended routing.',
-      'Read DNS results separately. A resolver handles DNS queries on your behalf. Its address can differ from the public address of your browser.',
+      'Start with the public HTTP IPv4 and IPv6 addresses visible to a standard web server from this browser. Confirm whether both address families returned a public exit before comparing any STUN or resolver entries, because missing protocol families cannot be treated as identical.',
+      'Compare WebRTC STUN observations strictly within the same address family as your HTTP exit. Under intentional split routing, a regional STUN endpoint may reflect local broadband while global STUN servers match your primary overseas HTTP exit; an IPv6 STUN candidate alongside an IPv4-only HTTP exit signals cross-family dual-stack bypass.',
+      'Read DNS resolver results separately from your browser HTTP IP. Recursive resolvers query authoritative DNS endpoints on your behalf, so seeing multiple IP addresses operated by the same Anycast DNS provider (such as Cloudflare or Google Public DNS) in your expected region is normal cluster behavior rather than a leak.',
     ],
+    matrix: {
+      title: 'Browser Leak and Dual-Stack Observation Matrix',
+      headers: ['Observed Signal Pattern', 'Diagnostic Meaning', 'Recommended Verification Step'],
+      rows: [
+        [
+          'Global STUN matches HTTP IPv4 exit',
+          'Consistent overseas browser exit',
+          'Check whether regional STUN differs intentionally or unified routing was expected',
+        ],
+        [
+          'STUN exposes IPv6 while HTTP is IPv4-only',
+          'Cross-family dual-stack bypass',
+          'Review local IPv6 routing or disable unmanaged IPv6 before retesting',
+        ],
+        [
+          'Only .local mDNS tokens or STUN timeouts',
+          'Inconclusive WebRTC visibility',
+          'Browser privacy masks or UDP restrictions silenced STUN; silence is not proof',
+        ],
+        [
+          'Multiple resolver IPs under one DNS provider',
+          'Normal Anycast cluster rotation',
+          'Compare provider names and regions against your configured DoH or system DNS',
+        ],
+        [
+          'Regional IPv6 detected without IPv6-only exit',
+          'Partial dual-stack reachability',
+          'Local IPv6 connects regionally while international traffic falls back to IPv4',
+        ],
+      ],
+    },
     example: {
-      title: 'Three STUN replies and two different paths',
+      title: 'Three STUN replies across two paths with two silent endpoints',
       observation:
-        'In a browser run, three of five STUN endpoints returned public addresses. Global STUN matched the HTTP IPv4 exit. A mainland China endpoint returned a different address. The test observed no IPv6 address.',
+        'In a December 13, 2026 browser run, three of five STUN endpoints returned public IPv4 addresses: global STUN matched the primary HTTP IPv4 exit, a mainland China endpoint returned a different broadband address, two endpoints timed out, and no public IPv6 exit was observed.',
       interpretation:
-        'Regional routing could account for this pattern. Verify it against your intended configuration. The two endpoints that did not reply leave a gap in coverage.',
+        'Regional split-routing rules that send domestic requests directly over local broadband while routing global traffic through the primary exit explain this pattern. Verify it against your intended setup, and note that the two silent STUN endpoints leave a gap in coverage.',
     },
     questions: [
       [
-        'Does a missing STUN response mean there is no leak?',
-        'No. A browser policy, a network restriction or a timeout can prevent a useful response. The result stays inconclusive until a comparable public address is available.',
+        'Does a missing STUN response mean there is no WebRTC leak?',
+        'No. Browser privacy policies, network UDP filtering, or packet timeouts can prevent a useful STUN response without proving which address another path might expose. IPQC keeps the result inconclusive until a comparable public address is observed.',
       ],
       [
-        'Can a DNS provider have more than one address?',
-        'Yes. Compare the provider names and the networks you expect to use. A changing resolver count alone is weak evidence of a route change.',
+        'Can a single DNS provider return five or more different resolver IP addresses?',
+        'Yes. Public recursive DNS providers operate distributed Anycast clusters with pools of outbound resolver servers. Compare the identified provider names and regions against the networks you expect to use; a changing resolver IP count alone is weak evidence of a leak.',
       ],
       [
-        'Will the test also verify my desktop apps?',
-        'It covers this browser only. Applications can have separate network settings. Confirm the affected app on the same device before attributing an error to a network change.',
+        'Does encrypted DNS over HTTPS (DoH) still show resolvers in this test?',
+        'Yes. DoH encrypts queries between your browser and the recursive server, while authoritative test domains still observe the outbound IP of that recursive resolver. Seeing your configured DoH provider name confirms queries are flowing through that service.',
+      ],
+      [
+        'Why does the IPv6 section probe both an IPv6-only host and a regional dual-stack host?',
+        'Many access networks carry IPv6 only to domestic peers while sending international traffic strictly over IPv4. Checking both endpoints distinguishes full international dual-stack connectivity from partial regional IPv6 reachability that behaves differently across sites.',
+      ],
+      [
+        'Will this browser check also verify my desktop apps and terminal tools?',
+        'No. It evaluates this browser session only. Desktop apps, terminal utilities, and mobile clients can follow separate socket or DNS preferences, so confirm affected applications directly on the same host before blaming a browser route.',
+      ],
+      [
+        'What do .local hostnames in WebRTC candidates represent?',
+        'Modern browsers obfuscate raw LAN IPv4 addresses with .local mDNS identifiers to protect internal subnet details. Those local labels cannot establish whether external STUN servers still observe an unintended public exit address.',
       ],
     ],
     reference: [
@@ -332,62 +764,198 @@ export const readings: Record<ReadingId, Reading> = {
     ],
   },
   compare: {
-    heading: '怎样把一次正常连接留作对照？',
+    heading: '怎样固定正常状态，并在换网或异常后准确对比差异？',
     steps: [
-      '确认目标服务正常后，在首页点“固定正常状态”，或在本页固定本次检测。浏览器只保留一份固定记录，重新固定会替换它。',
-      '换网后主动点“重新检测”，再勾选“只看变化”。先比较公网出口、地区和网络归属，再看分流、WebRTC 与 DNS 服务商。',
-      '如果两次使用不同评分版本，分数行会标为不可比。先看双方都有观测的字段，缺项不算改善，也不算恶化。',
+      '在目标网站访问正常时，于首页或本页点“固定正常状态”，把当时的公网出口、地区、网络归属、网络类型、IPv6、多站分流、WebRTC 与去重后的 DNS 服务商存成本地基线。当前浏览器仅保存一份固定记录，重新固定会覆盖旧记录。',
+      '更换 Wi-Fi、调整路由规则或遇到访问报错后，在本页点“重新检测”获取当前状态，再勾选“只看变化”快速筛出变动行，按公网出口、归属与协议泄露信号依次排查。',
+      '若对比表格里某一行显示“不可比”或横杠“—”，表示其中一方缺少观测或两次跨越了不同规则口径，系统不会拿残缺项或不可比分数充当改善或恶化结论。',
     ],
+    matrix: {
+      title: '网络变化对比每一行的排错指向',
+      headers: ['发生变化的对比项', '优先含义判断', '下一步建议核对页'],
+      rows: [
+        [
+          '公网出口 / 地区 / 网络归属',
+          '实际出口地址、所在国或承载 ASN 已经更换',
+          '使用住宅 IP 检测或原生 IP 检测核对新出口身份与地区',
+        ],
+        [
+          'IPv6 回显（有 ↔ 未见）',
+          '切换网络后当前双栈协议可达状态发生改变',
+          '打开 IPv6 检测页确认是国际 IPv6 消失还是仅剩国内双栈回显',
+        ],
+        [
+          '多站分流 / WebRTC',
+          '分流范围变动或 STUN 通道出现了额外公网出口',
+          '前往多站出口对比页与 WebRTC 泄露检测页核查具体目标',
+        ],
+        [
+          'DNS 服务商（已去重）',
+          '承担域名解析的递归 DNS 服务商集合发生变化',
+          '到 DNS 泄露检测页确认新增服务商名称与安全 DNS 设置',
+        ],
+      ],
+    },
     example: {
-      title: '解析器从 12 个变成 11 个，线路变了吗？',
+      title: 'DNS 解析器从 12 个变成 11 个，线路真的变了吗？',
       observation:
-        '连续两次本机自检中，DNS 回显数量相差 1 个。两轮都观察到 Cloudflare DNS 和 Google Public DNS，网页出口与网络归属相同。',
+        '在 2026-12-13 的前后两次本机对比中，原始 DNS 回显节点数量相差 1 个；两轮去重后都只包含 Cloudflare DNS 与 Google Public DNS，且公网出口、地区与网络归属保持一致。',
       interpretation:
-        '工具按服务商去重后比较，单纯的地址轮换不会被记成服务商变化。若只有某个应用报错，还需要到该应用的专项页核对。',
+        '对比工具按服务商名称去重并排序后再比较，单纯的集群节点轮换不会被标为服务商改变。若此时只有单个桌面客户端报错，建议再到终端对比页核对终端出口。',
     },
     questions: [
       [
-        '固定记录和最近一次检测有什么区别？',
-        '最近一次检测会随复测而变化。固定记录由你选定，即使又测了多次，仍可回到当时正常的那条记录。',
+        '固定记录和最近一次普通检测有什么区别？',
+        '普通检测会随着每次复测被最新记录推进，而固定记录会一直锁定在你确认正常的那次快照，即使中间又测了很多次也能随时调出来对照。',
       ],
       [
-        '为什么两边地址看起来一样，却提示变化？',
-        '打码会隐藏部分数字。比较使用完整地址，在适合查看的环境中可以点“显示地址”核对，分享前请恢复打码。',
+        '为什么两条记录打码后看似相同，系统却标出公网出口变化？',
+        '前端为了隐私默认对地址打码展示，但底层按完整公网 IP 比较。同段动态分配换到相邻地址时打码外观相近，在私密环境下点“显示地址”即可核对，截图分享前记得恢复打码。',
       ],
       [
-        '换了浏览器还能找到同一份记录吗？',
-        '不能自动同步。记录只保存在原浏览器的本地存储中，清空历史会一并删除。仅取消固定时，普通历史记录仍可保留。',
+        '换用其他浏览器或无痕窗口还能读到同一份固定基线吗？',
+        '不能自动同步。为了保护隐私，固定记录与历史列表只保存在原浏览器的本地存储中，清空浏览器数据或执行清空历史时会一并删除。',
+      ],
+      [
+        '取消固定后，之前的普通历史记录会被删掉吗？',
+        '不会。取消固定只会解除基准锁定，普通检测历史仍保留在本地存储中，随时可以重新固定任意一条正常状态。',
+      ],
+      [
+        '所有对比行都没有变化，但某个应用仍报地区或网络错误怎么办？',
+        '本页仅对比当前浏览器的网络状态。部分桌面程序、终端 CLI 或移动端软件拥有独立的连接策略，建议再到终端对比页排查命令行与客户端路径。',
       ],
     ],
     reference: ['查看当前网络的多站出口', '/ip-outbound-test'],
   },
   benchmarks: {
-    heading: '怎样读 IP 评分的回归测试结果？',
+    heading: '怎样读懂 68 条固定样本的分类与预期区间基准测试？',
     steps: [
-      '先看数据日期、规则版本和样本版本。即使使用同一批地址，不同日期的离线名单也可能不同。',
-      '分类列统计落在允许类型集合内的样本，分数列统计符合预设区间的样本。两列分别计算，分母都是这一组的样本数。',
-      '复查争议结果时，先找对应网络类型，再看这组有多少样本。固定样本用于发现规则回退，无法代表所有新出现的地址。',
+      '先看页首的测试日期、离线数据日期与样本总数。即使地址样本保持同一批 68 个固定条目，不同日期更新的开源黑名单、商业 VPN 库与 ASN 角色数据也会影响当次统计输出。',
+      '「分类符合」统计网络类型落在样本允许集合内的条目数，「分数在预期区间」统计计算分落在预设红线范围内的条目数。两列分别计算，分母均对应这一分组的样本数。',
+      '复查争议结果时，先核对对应网络类别的样本基数，再对照下方的脱敏典型样例与公开评分方法。固定样本专门用来防范规则回退，不能直接等同于全网未知地址准确率。',
     ],
+    matrix: {
+      title: '基准样本核心分组的区间设计目标',
+      headers: ['核心样本分组', '预期得分区间', '重点防范的规则偏差'],
+      rows: [
+        [
+          '住宅宽带 / 受限区住宅宽带（14 条）',
+          '90–100 分（极度纯净）',
+          '确保受限地区干净家宽不被地域限制拉低基础信誉分',
+        ],
+        [
+          '干净云机房 / 骨干转接网（15 条）',
+          '70–89 分（中性至纯净）',
+          '准确区分云机房与纯骨干网，严防骨干网误判为住宅宽带',
+        ],
+        [
+          '商业 VPN / 有滥用记录机房（14 条）',
+          '30–65 分（风险偏高至偏杂）',
+          '让命中商业 VPN 库或多源恶意情报的地址稳定低于干净机房',
+        ],
+        [
+          'Tor 出口 / 高风险黑名单（6 条）',
+          '0–35 分（极高风险）',
+          '保证已知匿名出口与重度恶意扫描节点触发硬上限降档',
+        ],
+      ],
+    },
     example: {
-      title: '小样本通过，能说明多少问题？',
-      observation: `本版移动网络组有 ${benchmark.groups.mobile.total} 条样本，其中 ${benchmark.groups.mobile.type} 条分类符合预期。住宅宽带组有 ${benchmark.groups.residential.total} 条样本，其中 ${benchmark.groups.residential.type} 条分类符合预期。`,
+      title: '小样本组全部通过，能按百分比直接和十条样本组横向比吗？',
+      observation: `在 ${benchmark.runDate} 的测试结果中，移动网络组共有 ${benchmark.groups.mobile.total} 条样本且 ${benchmark.groups.mobile.type} 条分类符合预期；住宅宽带组共有 ${benchmark.groups.residential.total} 条样本且 ${benchmark.groups.residential.type} 条分类符合预期。`,
       interpretation:
-        '比较两个类别时要保留各自的分母。只看通过比例会掩盖样本数量和覆盖范围的差异。',
+        '比较两组结果时必须同时保留各自的分母。1/1 与 10/10 换算成百分比虽同为 100%，但小样本只覆盖了单个典型边界，无法代表更大规模运营商的多样性。',
     },
     questions: [
       [
-        '为什么没有全网准确率？',
-        '这些地址参与过规则校准。估计真实误报率和漏判率还需要独立、已核实、没有参与校准的样本，并单独报告未知项。',
+        '为什么基准页不直接给出一个“全网识别准确率”数字？',
+        '这批地址参与了评分规则校准与红线验证。拿着已校准样本直接算全网准确率会制造虚高假象；估算真实误报率与漏判率必须使用未参与校准的独立盲测集，并单独报告未知项比例。',
       ],
       [
-        '为什么我实时查到的分数有差异？',
-        '这份快照只使用指定日期的离线数据。实时查询还可能获得在线名单和登记信息。先核对报告时间与扣分来源。',
+        '为什么在工具页实时查询，分数和同类别基准样例略有出入？',
+        '基准脚本只使用指定日期的离线数据库运行，而网站实时查询还会叠加在线实时 DNSBL 查询、多地理库最新回显以及浏览器直连 RDAP 补查结果，扣分细节会随实时情报更新。',
       ],
       [
-        '发现分类与实际线路不符，应该反馈什么？',
-        '请提供检测时间、当前分类、你认为不一致的字段和可核验的公开依据。提交前请去掉订单号、账号、凭据和其他个人资料。',
+        '为什么公开页面只统计总数、对住宅和移动样例做脱敏处理？',
+        '出于保护普通家庭宽带与个人服务器地址的隐私考量，公开页面与样例表对住宅和移动地址统一按 a.b.x.x 脱敏展示，避免直接暴露个人接入端信息。',
+      ],
+      [
+        '受限地区的家庭宽带在基准评分里会不会因为地区直接扣分？',
+        '不会。处于特定服务受限地区的干净住宅宽带在基础纯净度评估中仍维持 90–100 分区间，地域支持差异仅在对应 AI 平台专项页的地区可用性栏目中单独提示。',
+      ],
+      [
+        '如果发现某个地址的分类或分数明显不符，应该如何提交核对？',
+        '请整理检测时间、当前分类与分数、冲突的具体字段以及公开可核验的登记依据，去除订单号、账号和节点凭据后通过纠错页提交。',
       ],
     ],
     reference: ['查看 IPQC 的评分规则与数据来源', '/methodology'],
+  },
+  'en/benchmarks': {
+    heading: 'How to read the 68-IP open scoring benchmark audit',
+    steps: [
+      'Check the test date, offline data date, and total sample count at the top of the table. Even with the same 68 reference addresses, updated threat feeds, VPN lists, or ASN role tables can shift cohort results.',
+      'Read Classification Match and Score in Range as independent checks against each group denominator: type verification confirms allowed network roles, while score verification checks redline bounds.',
+      'Compare surprising live lookups with the masked representative examples and open methodology. This suite guards against rule regressions across edge cases rather than claiming global accuracy on unseen IPs.',
+    ],
+    matrix: {
+      title: 'Benchmark Tier Guardrails Across Core Sample Cohorts',
+      headers: ['Benchmark Cohort', 'Expected Score Guardrail', 'Rulebook Behavior Verified'],
+      rows: [
+        [
+          'Residential & Restricted Residential (14 IPs)',
+          '90-100 (Ultra Clean)',
+          'Clean broadband scores high regardless of regional service blocks',
+        ],
+        [
+          'Clean Datacenter & Tier-1 Backbone (15 IPs)',
+          '70-89 (Neutral to Clean)',
+          'Backbone transit ASNs never mislabeled as consumer residential access',
+        ],
+        [
+          'Commercial VPN & Abused Datacenter (14 IPs)',
+          '30-65 (Mixed to High Risk)',
+          'VPN and multi-source abuse tags always score below clean cloud ranges',
+        ],
+        [
+          'Tor Exits & High-Risk Blacklists (6 IPs)',
+          '0-35 (Critical Risk)',
+          'Severe anonymizer and multi-feed attack lists trigger hard score caps',
+        ],
+        [
+          'Public Anycast DNS / CDN & Mobile (7 IPs)',
+          '65-95 (Context-Aware)',
+          'Global Anycast DNS exempt from false VPN caps; mobile reflects CGNAT weight',
+        ],
+      ],
+    },
+    example: {
+      title: 'Why denominator size matters when comparing benchmark cohorts',
+      observation: `In the ${benchmark.runDate} benchmark run, Mobile Cellular has ${benchmark.groups.mobile.total} sample (${benchmark.groups.mobile.type} matching type and ${benchmark.groups.mobile.score} in range), while Residential Broadband has ${benchmark.groups.residential.total} samples (${benchmark.groups.residential.type} matching type and ${benchmark.groups.residential.score} in range).`,
+      interpretation:
+        'Both cohorts pass at 100%, yet the denominators differ tenfold. Weigh single-sample boundary checks alongside larger cohorts before generalizing worldwide.',
+    },
+    questions: [
+      [
+        'Why does IPQC publish group denominators instead of a single overall accuracy percentage?',
+        'These 68 addresses are curated calibration and regression cases rather than an uncalibrated blind internet sample. Reporting one headline accuracy percentage from calibration cases would be misleading.',
+      ],
+      [
+        'Why can a live lookup differ slightly from an offline benchmark snapshot?',
+        'The benchmark script evaluates all 68 addresses strictly against offline snapshots built on the stated data date, whereas live checks also combine real-time DNSBLs, multi-source geolocation, and optional browser RDAP lookups.',
+      ],
+      [
+        'Why are residential and mobile IPs masked in the representative samples table?',
+        'Subscriber and private endpoints are masked as a.b.x.x on public pages, while public infrastructure like AWS (52.95.110.1), AS2914, Mullvad on M247 (146.70.116.1), and Cloudflare Anycast (1.1.1.1) illustrate documented network traits.',
+      ],
+      [
+        'How are residential IPs in service-restricted countries handled in the benchmark?',
+        'Clean residential subnets in regions unsupported by certain AI platforms retain 90-100 network purity. Platform availability restrictions are shown separately in regional checks rather than lowering hygiene scores.',
+      ],
+      [
+        'Can anyone reproduce the 68-IP summary table from source?',
+        'Yes. Running scripts/benchmark-summary.ts against the public fixture and offline manifest regenerates the aggregate group counts in src/lib/tools/benchmark.json without publishing raw residential addresses.',
+      ],
+    ],
+    reference: ['Run a live IP purity audit on your connection', '/en'],
   },
 };

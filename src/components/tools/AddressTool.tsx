@@ -27,6 +27,8 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
   const [result, setResult] = useState<Awaited<ReturnType<typeof addressReport>>>();
   const [error, setError] = useState('');
   const [hidden, setHidden] = useState(true);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const busy = !error && !result;
 
   useEffect(() => {
@@ -142,7 +144,7 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
         )}
         <Retry busy={busy} en={en} onClick={() => inspect(target, true)} />
       </div>
-      {busy && (
+      {mounted && busy && (
         <p className={s.pending} role="status">
           {en ? 'Checking network ownership and reputation…' : '正在核对网络归属与信誉记录…'}
         </p>

@@ -40,3 +40,7 @@ Thumbs.db
 /AGENTS.md
 /CLAUDE.md
 /scripts/benchmark-compare.mjs
+
+# Engine build artifacts
+/engine/dist/
+/engine/node_modules/

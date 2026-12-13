@@ -17,6 +17,8 @@ export function NetworkTool({ id }: { id: ToolId }) {
   const [data, setData] = useState<NetworkResult>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   useEffect(() => {
     const controller = new AbortController();
     void networkReport(id, controller.signal, setData)
@@ -88,7 +90,7 @@ export function NetworkTool({ id }: { id: ToolId }) {
           }}
         />
       </div>
-      {busy && (
+      {mounted && busy && (
         <p className={s.pending} role="status">
           {en ? 'Waiting for network observations…' : '正在等待网络回显…'}
         </p>

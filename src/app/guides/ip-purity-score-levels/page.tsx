@@ -37,11 +37,13 @@ export const metadata: Metadata = {
     description: PAGE_DESCRIPTION,
     publishedTime: SAMPLE_DATE,
     modifiedTime: SAMPLE_DATE,
+    images: [{ url: '/opengraph-image', width: 1200, height: 630, alt: `${PAGE_TITLE} | IPQC` }],
   },
   twitter: {
     card: 'summary_large_image',
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
+    images: ['/opengraph-image'],
   },
 };
 
@@ -272,7 +274,15 @@ export default function IpPurityScoreLevelsPage() {
         </h2>
         <p className="m-0 mb-3 text-[12.5px] leading-[1.7]" style={{ color: 'var(--ink-muted)' }}>
           实测方法：<code className="font-mono-qc">curl https://ipqc.cc/?ip=&lt;IP&gt;</code>。住宅与移动 IP 按{' '}
-          <code className="font-mono-qc">a.b.x.x</code> 脱敏；机房、VPN、Tor 为公开基础设施段，完整展示。规则会迭代，分数以当日实测为准。
+          <code className="font-mono-qc">a.b.x.x</code> 脱敏；机房、VPN、Tor 为公开基础设施段，完整展示。规则会迭代，分数以当日实测为准。若要查看全部 14 类网络共 68 个固定样本的离线复核，可参阅{' '}
+          <Link href="/benchmarks" className="underline underline-offset-3" style={{ color: 'var(--tone-tier5)' }}>
+            IP 评分基准测试
+          </Link>
+          ；新购服务器对照单机房质量与邻段记录可使用{' '}
+          <Link href="/vps-ip-check" className="underline underline-offset-3" style={{ color: 'var(--tone-tier5)' }}>
+            VPS IP 验收
+          </Link>
+          。
         </p>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] border-collapse text-[12.5px]">

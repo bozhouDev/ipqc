@@ -11,7 +11,7 @@ const PAGE_URL = 'https://ipqc.cc/guides/claude-stability-layers';
 const PAGE_TITLE = 'Claude 访问异常怎么排查？五层归因与六类现象定位';
 const PAGE_H1 = 'Claude 稳定使用排查边界与异常定位指南';
 const PAGE_DESCRIPTION =
-  '403、反复人机验证、Claude Code 报错、429 用量上限、登录回调失败、账号核验：先分清是网络、浏览器、账号、支付还是使用行为的问题，再去对应的地方核对。本页不提供线路、账号或支付教程。';
+  '403、反复人机验证、Claude Code 报错、429 用量上限与登录回调失败排查：分清网络、浏览器、账号、支付与使用行为五层归因，按现象定位对应核对入口。';
 const PUBLISHED_AT = '2026-12-11';
 
 const SUPPORT_URL = 'https://support.claude.com/';
@@ -431,7 +431,15 @@ export default function ClaudeStabilityLayersGuidePage() {
             <Link href="/claude" className="font-semibold underline underline-offset-3">
               /claude
             </Link>{' '}
-            症状分诊条跳转对照：
+            症状分诊条跳转对照；若怀疑网页与接口分流或双栈走线不一致，可先核对{' '}
+            <Link href="/ip-outbound-test" className="font-semibold underline underline-offset-3">
+              多站出口对比
+            </Link>{' '}
+            与{' '}
+            <Link href="/ipv6-test" className="font-semibold underline underline-offset-3">
+              IPv6 双栈出口对照
+            </Link>
+            ：
           </p>
 
           <div className="space-y-3.5">

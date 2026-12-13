@@ -85,6 +85,11 @@ export async function generateMetadata({
     ],
     alternates: {
       canonical: '/',
+      languages: {
+        'zh-CN': '/',
+        en: '/en',
+        'x-default': '/',
+      },
     },
     openGraph: {
       type: 'website',
@@ -323,6 +328,10 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               <Link href="/ip-blacklist-check" className="font-semibold underline underline-offset-3">
                 IP 黑名单明细
               </Link>
+              ；想用 14 类网络共 68 个固定样本核对离线规则表现，可参阅{' '}
+              <Link href="/benchmarks" className="font-semibold underline underline-offset-3">
+                IP 评分基准测试
+              </Link>
               。
             </p>
             <div className="grid gap-1.5">
@@ -392,8 +401,19 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               做日常 <strong style={{ color: 'var(--ink-primary)' }}>IP 纯净度测试</strong>{' '}
               时建议按三步阅读上方质检报告：先看「打分账单」是否命中高危黑名单或高污染{' '}
               <code className="font-mono-qc">/24</code>{' '}
-              邻段；再看「原生 / 广播」与「多库归属地」是否存在跨区登记或地理分歧；最后核对「多站出口对照」与
-              WebRTC/DNS 是否漏出本地直连地址。如在桌面端遇到浏览器与命令行出口不一致，可使用{' '}
+              邻段；再看「原生 / 广播」与「多库归属地」是否存在跨区登记或地理分歧；最后核对「多站出口对照」，并通过{' '}
+              <Link href="/webrtc-leak-test" className="font-semibold underline underline-offset-3">
+                WebRTC 泄露检测
+              </Link>
+              、
+              <Link href="/dns-leak-test" className="font-semibold underline underline-offset-3">
+                DNS 泄露检测
+              </Link>{' '}
+              与{' '}
+              <Link href="/ipv6-test" className="font-semibold underline underline-offset-3">
+                IPv6 检测
+              </Link>{' '}
+              排查是否漏出本地直连或跨区地址。如在桌面端遇到浏览器与命令行出口不一致，可使用{' '}
               <Link href="/cli" className="font-semibold underline underline-offset-3">
                 网页 vs 终端出口对比
               </Link>{' '}
