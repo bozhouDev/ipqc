@@ -203,7 +203,14 @@ export default async function CliPage({ searchParams }: CliPageProps = {}) {
           不少开发者在使用 Claude Code、Codex 或 Gemini CLI
           时会遇到同一个现象：浏览器打开网页正常，终端命令行却报错超时、地区不支持或返回{' '}
           <code className="font-mono-qc">403</code>。在线页面默认只能观测浏览器出口，很难直接看出 CLI
-          进程走了哪条线路。IPQC 通过 2 分钟有效的只读 <code className="font-mono-qc">curl</code>{' '}
+          进程走了哪条线路。若同时遇到反复人机验证、登录回调失败或 429 用量提示，可先看{' '}
+          <Link
+            href="/guides/claude-stability-layers"
+            className="font-semibold underline underline-offset-3"
+          >
+            Claude 异常分层排查指南
+          </Link>{' '}
+          区分网络故障与账号、支付或使用行为问题。IPQC 通过 2 分钟有效的只读 <code className="font-mono-qc">curl</code>{' '}
           命令，10 秒核清网页与终端的出口差异。
         </p>
 

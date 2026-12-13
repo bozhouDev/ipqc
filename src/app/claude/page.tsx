@@ -369,6 +369,14 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
             <p className="m-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
               需要严格说明的是，<strong style={{ color: 'var(--ink-secondary)' }}>Claude IP 检测</strong>{' '}
               仅客观反映当前网络与浏览器环境层面的风控风险；账号注册邮箱、手机验证、支付卡发卡行与实际对话使用行为不在网络检测覆盖范围内，任何工具都不能提供不封号保证。
+              遇到 403、反复人机验证、登录回调失败或 429 用量提示时，可先阅读{' '}
+              <Link
+                href="/guides/claude-stability-layers"
+                className="font-semibold underline underline-offset-3"
+              >
+                Claude 异常分层排查指南
+              </Link>
+              ，判断下一步该核对网络、浏览器、账号、支付还是使用行为。
             </p>
           </article>
 

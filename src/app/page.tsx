@@ -300,7 +300,15 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               <code className="font-mono-qc">bitwire</code>、
               <code className="font-mono-qc">Spamhaus DROP</code>）、Tor 出口、代理/VPN 特征、同{' '}
               <code className="font-mono-qc">/24</code> 邻居污染与网络类型并叠加强硬上限（Hard
-              Cap），且遵守「独立信号源低于 2 条时标记证据不足、不出总分」的中立规则。
+              Cap），且遵守「独立信号源低于 2 条时标记证据不足、不出总分」的中立规则。完整分档口径与{' '}
+              7 类 IP 实测账单见{' '}
+              <Link
+                href="/guides/ip-purity-score-levels"
+                className="font-semibold underline underline-offset-3"
+              >
+                IP 纯净度分档说明
+              </Link>
+              。
             </p>
             <div className="grid gap-1.5">
               {SCORING_TIERS.map((tier) => {
