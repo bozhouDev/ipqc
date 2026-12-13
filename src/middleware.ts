@@ -76,8 +76,35 @@ function buildSanitizeRedirect(redirectUrl: URL): NextResponse {
   return redirectRes;
 }
 
+/** 已观察到的误拼入口：只匹配精确路径，目标始终使用站内常量。 */
+export function getLegacyEntryRedirect(pathname: string): string | null {
+  let decodedPathname = pathname;
+  try {
+    decodedPathname = decodeURIComponent(pathname);
+  } catch {
+    // 无效转义不属于已知误拼入口，继续按原路径处理。
+  }
+
+  if (decodedPathname === '/（IPQC') return '/';
+  if (
+    decodedPathname === '/Claude' ||
+    decodedPathname === '/CLAUDE' ||
+    decodedPathname === '/cdlaude'
+  ) {
+    return '/claude';
+  }
+  return null;
+}
+
 export function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
+
+  const legacyDestination = getLegacyEntryRedirect(pathname);
+  if (legacyDestination) {
+    const redirectUrl = request.nextUrl.clone();
+    redirectUrl.pathname = legacyDestination;
+    return NextResponse.redirect(redirectUrl, 308);
+  }
 
   // 1. curl / wget / HTTPie / xh 访问 `/`、`/cli` 或 `/en` 的路由重写由 next.config.ts beforeFiles
   //    以纯相对路径 /api/cli-text 完成；此处放行并补充防缓存与 UA 协商头，由 /api/cli-text 统一处理报错
