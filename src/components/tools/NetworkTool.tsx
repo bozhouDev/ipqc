@@ -143,7 +143,9 @@ export function NetworkTool({ id }: { id: ToolId }) {
           >
             {en
               ? 'Only compare addresses of the same family. Different paths may be intentional.'
-              : maskIpsInText(rtc.conclusion, hidden)}
+              : rtc.noticeReason === 'domestic_stun_with_global_match'
+                ? '国外 STUN 与网页出口一致。国内 STUN 使用另一条路径，若本就预期国内直连，可保留现状。'
+                : maskIpsInText(rtc.conclusion, hidden)}
           </Finding>
           <dl>
             <Fact label="HTTP IPv4">{show(egress?.ipv4)}</Fact>
@@ -210,6 +212,14 @@ function Exits({
 }) {
   const [split, setSplit] = useState(false);
   const [echoOnly, setEchoOnly] = useState(true);
+  const [selected, setSelected] = useState<string | null>(null);
+  const groups = new Map<string, string[]>();
+  for (const e of data.endpoints) {
+    if (!e.ip || !e.reachable || e.echoesIp === false) continue;
+    const labels = groups.get(e.ip) ?? [];
+    labels.push(e.label);
+    groups.set(e.ip, labels);
+  }
   const { count, measured, different, comparable, hasDomestic } = groupExits(data, split);
   const title = different
     ? '相同协议下观察到不同出口'
@@ -217,8 +227,10 @@ function Exits({
       ? '组内可比出口一致'
       : '没有足够的同族回显可比较';
   const description = `${measured} 个站点回显了 ${count} 个地址，${split ? '国内站点单独比较' : '按 IPv4 和 IPv6 分别比较'}。`;
-  const rows = data.endpoints.filter(
-    (ep) => !echoOnly || (ep.ip && ep.reachable && ep.echoesIp !== false),
+  const rows = data.endpoints.filter((ep) =>
+    selected
+      ? ep.ip === selected && ep.reachable && ep.echoesIp !== false
+      : !echoOnly || (ep.ip && ep.reachable && ep.echoesIp !== false),
   );
   return (
     <>
@@ -237,13 +249,41 @@ function Exits({
         {description}
         {split && !hasDomestic && '国内站点暂无公网回显。'}
       </Finding>
+      {groups.size > 1 && (
+        <div className={s.paths}>
+          {[...groups.entries()]
+            .sort((a, b) => b[1].length - a[1].length)
+            .map(([ip, labels], index) => (
+              <button
+                type="button"
+                key={ip}
+                aria-pressed={selected === ip}
+                onClick={() => setSelected(selected === ip ? null : ip)}
+              >
+                <span>
+                  <strong>
+                    出口 {index + 1} · {show(ip)}
+                  </strong>
+                  <small>
+                    {labels.slice(0, 3).join('、')}
+                    {labels.length > 3 ? ' 等' : ''}
+                  </small>
+                </span>
+                <b>{selected === ip ? '取消筛选' : labels.length + ' 站'}</b>
+              </button>
+            ))}
+        </div>
+      )}
       <div className={s.toolbar}>
         <strong>站点回显</strong>
         <label>
           <input
             type="checkbox"
             checked={echoOnly}
-            onChange={(e) => setEchoOnly(e.target.checked)}
+            onChange={(e) => {
+              setSelected(null);
+              setEchoOnly(e.target.checked);
+            }}
           />{' '}
           仅看有地址的站点
         </label>

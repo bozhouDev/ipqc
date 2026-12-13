@@ -421,3 +421,38 @@
     gap: 12px;
   }
 }
+
+.paths {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0;
+}
+.paths button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  text-align: left;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  cursor: pointer;
+  padding: 12px 14px;
+}
+.paths button:hover,
+.paths button[aria-pressed='true'] {
+  background: var(--tone-tier4-bg);
+  border-color: var(--tone-tier4);
+}
+.paths strong {
+  font-size: 14px;
+}
+.paths small {
+  display: block;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+.paths b {
+  color: var(--tone-tier4);
+  flex-shrink: 0;
+  font-size: 13px;
+}
