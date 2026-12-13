@@ -175,21 +175,6 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
           ) : (
             <Reputation report={report} vps={id === 'vps-ip-check'} />
           )}
-          {!en && (
-            <nav className={s.toolbar} aria-label="继续查询同一地址">
-              <span>{target ? '用此地址继续查' : '继续检测本机'}</span>
-              {tools[id].related.map((slug) => (
-                <Link
-                  key={slug}
-                  className={s.link}
-                  prefetch={false}
-                  href={target ? `/${slug}?ip=${encodeURIComponent(report.ip)}` : '/' + slug}
-                >
-                  {tools[slug].name}
-                </Link>
-              ))}
-            </nav>
-          )}
           <div className={s.time}>
             {en ? 'Report time' : '报告时间'}　
             {new Date(report.queriedAt).toLocaleString(en ? 'en-US' : 'zh-CN')} ·{' '}
@@ -202,6 +187,21 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
                 : 'IP 查询'}
           </div>
         </>
+      )}
+      {!en && (
+        <nav className={s.toolbar} aria-label="相关地址查询">
+          <span>{target && report ? '用此地址继续查' : '其他地址工具'}</span>
+          {tools[id].related.filter((slug) => tools[slug].group === 'address').map((slug) => (
+            <Link
+              key={slug}
+              className={s.link}
+              prefetch={false}
+              href={target && report ? `/${slug}?ip=${encodeURIComponent(report.ip)}` : '/' + slug}
+            >
+              {tools[slug].name}
+            </Link>
+          ))}
+        </nav>
       )}
     </div>
   );

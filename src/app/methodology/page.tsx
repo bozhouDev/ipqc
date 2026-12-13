@@ -133,7 +133,7 @@ const METHODOLOGY_JSON_LD: Record<string, unknown> = {
       },
       inLanguage: 'zh-CN',
       datePublished: '2026-12-09',
-      dateModified: '2026-12-10',
+      dateModified: '2026-12-13',
       author: {
         '@id': 'https://ipqc.cc/#organization',
       },
@@ -321,6 +321,11 @@ export default function MethodologyPage() {
               >
                 IP 纯净度多少分算干净？分档说明与 7 类 IP 实测
               </Link>
+              。如需核对名单扣分，打开{' '}
+              <Link href="/ip-blacklist-check" className="underline underline-offset-3">
+                IP 黑名单查询
+              </Link>
+              ，分别查看实时 DNSBL 回复和离线记录。
             </p>
             <div className="space-y-2">
               {SCORING_TIERS.map((tier) => {

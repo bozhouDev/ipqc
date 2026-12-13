@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import {
   GuideArticleShell,
   type GuideStarToolCard,
@@ -47,7 +48,7 @@ export const metadata: Metadata = {
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
     publishedTime: '2026-12-09',
-    modifiedTime: '2026-12-09',
+    modifiedTime: '2026-12-13',
   },
   twitter: {
     card: 'summary_large_image',
@@ -293,7 +294,7 @@ const GUIDE_JSON_LD: Record<string, unknown> = {
         height: 630,
       },
       datePublished: '2026-12-09',
-      dateModified: '2026-12-09',
+      dateModified: '2026-12-13',
       inLanguage: 'zh-CN',
       about: ['ASN', 'Residential IP', 'Backbone Transit', 'FCrDNS PTR'],
       author: { '@id': 'https://ipqc.cc/#organization' },
@@ -751,13 +752,22 @@ export default function FakeResidentialBackboneIpGuidePage() {
             <strong style={{ color: 'var(--ink-primary)' }}>
               再核对 ASN 属于纯骨干转接、数据中心还是接入型运营商
             </strong>
-            ：对照 PeeringDB、CAIDA 与上方 {backboneEntries.length} 个纯骨干 ASN 名单，把 AS2914、AS3356、AS174、AS6461 等批发转接网与本土家庭宽带接入 ASN 彻底拆开。
+            ：对照 PeeringDB、CAIDA 与上方 {backboneEntries.length} 个纯骨干 ASN 名单，把 AS2914、AS3356、AS174、AS6461 等批发转接网与本土家庭宽带接入 ASN 分开。
+            需要拿结果和商家沟通时，可以用{' '}
+            <Link href="/residential-ip-check" className="font-semibold underline underline-offset-3">
+              住宅 IP 验收单
+            </Link>
+            列出支持、冲突和未确认的项目。
           </li>
           <li>
             <strong style={{ color: 'var(--ink-primary)' }}>
               核对五大 RIR 登记国与多地理库国家是否一致
             </strong>
-            ：跨国租赁或刚迁移的广播段（例如登记国 US 却广播定位至 IT，或登记国 HK 却广播至 GB）往往伴随地理库滞后，可结合 ARIN / RIPE / APNIC 离线登记国交叉核对。
+            ：跨国租赁或刚迁移的广播段（例如登记国 US 却广播定位至 IT，或登记国 HK 却广播至 GB）往往伴随地理库滞后，可以在{' '}
+            <Link href="/native-ip-check" className="font-semibold underline underline-offset-3">
+              原生 IP 检测
+            </Link>
+            中逐项查看登记国和各定位库的记录。
           </li>
           <li>
             <strong style={{ color: 'var(--ink-primary)' }}>

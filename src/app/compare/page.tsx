@@ -3,8 +3,8 @@ import { CompareTool } from '@/components/tools/CompareTool';
 import { ToolShell, toolMetadata } from '@/components/tools/ToolPage';
 import s from '@/components/tools/tools.module.css';
 
-const title = '网络变化对比';
-const intro = '换网后重新检测，找出与正常时不同的出口、网络归属和浏览器信号。';
+const title = 'IP 变化检测与网络前后对比';
+const intro = '固定一次正常连接，切换 Wi-Fi 或遇到故障后重新检测。对比公网 IP、网络归属、DNS 服务商和分流变化，记录仅保存在本机。';
 export const metadata = toolMetadata('compare', title, intro);
 
 export default function Page() {

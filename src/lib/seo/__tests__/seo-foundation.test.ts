@@ -105,9 +105,11 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
 
     expect(entries.map((item) => item.url)).toEqual(expected.map((item) => item.url));
 
+    const refreshed = new Set(['/', '/claude', '/cli', '/en', '/methodology', '/guides/fake-residential-backbone-ip']);
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
-      expect(entry.lastModified).toBe(i < 17 ? '2026-12-11' : '2026-12-13');
+      const updated = i >= 17 || refreshed.has(new URL(entry.url).pathname);
+      expect(entry.lastModified).toBe(updated ? '2026-12-13' : '2026-12-11');
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
       expect(entry.url).not.toContain('?ip=');

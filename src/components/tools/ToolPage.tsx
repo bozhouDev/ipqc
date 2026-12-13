@@ -117,14 +117,15 @@ export function ToolPage({ id, children }: { id: ToolId; children: ReactNode }) 
           <h2>{info.question}</h2>
           <p>{info.answer}</p>
           <h3>{en ? 'Related checks' : '继续核对'}</h3>
-          {(info.group === 'network' || en) &&
-            info.related.map((k) => (
+          {info.related
+            .filter((k) => en || info.group === 'network' || tools[k].group === 'network')
+            .map((k) => (
               <Link key={k} href={'/' + k}>
                 {tools[k].name}
                 <ArrowUpRight size={15} />
               </Link>
             ))}
-          {!en && info.group === 'address' && (
+          {id === 'residential-ip-check' && (
             <Link href="/guides/fake-residential-backbone-ip">
               怎么区分家宽和骨干网？
               <ArrowUpRight size={15} />

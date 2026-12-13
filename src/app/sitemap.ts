@@ -2,12 +2,13 @@ import type { MetadataRoute } from 'next';
 import { toolPages } from '@/lib/tools/catalog';
 
 const LAST_MODIFIED = '2026-12-11';
+const TOOL_UPDATE = '2026-12-13';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   return [
     {
       url: 'https://ipqc.cc',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 1.0,
       alternates: {
@@ -20,7 +21,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/claude',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.9,
       alternates: {
@@ -33,7 +34,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/en',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.9,
       alternates: {
@@ -71,7 +72,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/cli',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.8,
     },
@@ -83,7 +84,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/guides/fake-residential-backbone-ip',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'monthly',
       priority: 0.7,
     },
@@ -101,7 +102,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/methodology',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.6,
     },
@@ -137,7 +138,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     ...toolPages.map((slug) => ({
       url: 'https://ipqc.cc/' + slug,
-      lastModified: '2026-12-13',
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly' as const,
       priority: 0.7,
       ...(slug.endsWith('residential-ip-check') ? {

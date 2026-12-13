@@ -271,11 +271,17 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           className="m-0 mt-2.5 text-[13px] leading-[1.75]"
           style={{ color: 'var(--ink-secondary)' }}
         >
-          想核对商家交付的线路，可以用{' '}
+          刚买到线路，可以先用{' '}
           <Link href="/residential-ip-check" className="font-semibold underline underline-offset-3">住宅 IP 检测</Link>
-          生成验收单。不同网站看到的地址不一样时，用{' '}
+          核对家宽承诺，再用{' '}
+          <Link href="/native-ip-check" className="font-semibold underline underline-offset-3">原生 IP 检测</Link>
+          对照登记地和定位。新服务器可以直接做{' '}
+          <Link href="/vps-ip-check" className="font-semibold underline underline-offset-3">VPS IP 验收</Link>
+          。如果同一台设备访问不同网站显示的地址不一样，用{' '}
           <Link href="/ip-outbound-test" className="font-semibold underline underline-offset-3">多站出口对比</Link>
-          区分双栈和分流。
+          查清哪些站点走了不同线路。
+        </p>
+        <p className="m-0 mt-2.5 text-[13px] leading-[1.75]" style={{ color: 'var(--ink-secondary)' }}>
           判定「是不是真家宽」时，IPQC 不会因为机构名里带着电信或运营商字样就直接标成住宅宽带。像{' '}
           <code className="font-mono-qc">AS2914</code>（NTT America）、
           <code className="font-mono-qc">AS3356</code>（Level 3）与{' '}
@@ -312,6 +318,10 @@ export default async function HomePage({ searchParams }: HomePageProps) {
                 className="font-semibold underline underline-offset-3"
               >
                 IP 纯净度分档说明
+              </Link>
+              。想知道具体哪张名单命中、哪张没有回复，可查{' '}
+              <Link href="/ip-blacklist-check" className="font-semibold underline underline-offset-3">
+                IP 黑名单明细
               </Link>
               。
             </p>
