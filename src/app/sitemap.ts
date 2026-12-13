@@ -1,4 +1,5 @@
 import type { MetadataRoute } from 'next';
+import { toolPages } from '@/lib/tools/catalog';
 
 const LAST_MODIFIED = '2026-12-11';
 
@@ -134,5 +135,18 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: 'monthly',
       priority: 0.3,
     },
+    ...toolPages.map((slug) => ({
+      url: 'https://ipqc.cc/' + slug,
+      lastModified: '2026-12-13',
+      changeFrequency: 'weekly' as const,
+      priority: 0.7,
+      ...(slug.endsWith('residential-ip-check') ? {
+        alternates: { languages: {
+          'zh-CN': 'https://ipqc.cc/residential-ip-check',
+          en: 'https://ipqc.cc/en/residential-ip-check',
+          'x-default': 'https://ipqc.cc/residential-ip-check',
+        } },
+      } : {}),
+    })),
   ];
 }

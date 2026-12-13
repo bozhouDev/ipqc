@@ -64,7 +64,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(17);
+    expect(entries).toHaveLength(30);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -96,13 +96,18 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { url: 'https://ipqc.cc/about', priority: 0.3, changeFrequency: 'monthly' },
       { url: 'https://ipqc.cc/privacy', priority: 0.3, changeFrequency: 'monthly' },
       { url: 'https://ipqc.cc/terms', priority: 0.3, changeFrequency: 'monthly' },
+      ...[
+        'residential-ip-check', 'native-ip-check', 'ip-blacklist-check', 'vps-ip-check',
+        'ip-outbound-test', 'webrtc-leak-test', 'dns-leak-test', 'ipv6-test',
+        'en/residential-ip-check', 'en/ip-leak-test', 'tools', 'compare', 'benchmarks',
+      ].map((path) => ({ url: 'https://ipqc.cc/' + path, priority: 0.7, changeFrequency: 'weekly' })),
     ];
 
     expect(entries.map((item) => item.url)).toEqual(expected.map((item) => item.url));
 
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
-      expect(entry.lastModified).toBe('2026-12-11');
+      expect(entry.lastModified).toBe(i < 17 ? '2026-12-11' : '2026-12-13');
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
       expect(entry.url).not.toContain('?ip=');
@@ -118,7 +123,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(rules).toHaveLength(1);
     const rule = rules[0];
     expect(rule.userAgent).toBe('*');
-    expect(rule.allow).toBe('/');
+    expect(rule.allow).toEqual(['/', '/_next/static/', '/_next/image']);
     expect(rule.disallow).toEqual(['/api/', '/_next/']);
 
     const serialized = JSON.stringify(result);
