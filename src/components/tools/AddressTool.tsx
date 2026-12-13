@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { Search } from 'lucide-react';
 import {
   addressReport,
@@ -10,7 +11,7 @@ import {
   summarizeLists,
 } from '@/lib/tools/address';
 import { trackEvent } from '@/lib/analytics/client';
-import type { ToolId } from '@/lib/tools/catalog';
+import { tools, type ToolId } from '@/lib/tools/catalog';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
 import type { IpReport, RegistryLookupResult } from '@/types/ipqc';
@@ -173,6 +174,21 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
             <Native report={report} />
           ) : (
             <Reputation report={report} vps={id === 'vps-ip-check'} />
+          )}
+          {!en && (
+            <nav className={s.toolbar} aria-label="继续查询同一地址">
+              <span>{target ? '用此地址继续查' : '继续检测本机'}</span>
+              {tools[id].related.map((slug) => (
+                <Link
+                  key={slug}
+                  className={s.link}
+                  prefetch={false}
+                  href={target ? `/${slug}?ip=${encodeURIComponent(report.ip)}` : '/' + slug}
+                >
+                  {tools[slug].name}
+                </Link>
+              ))}
+            </nav>
           )}
           <div className={s.time}>
             {en ? 'Report time' : '报告时间'}　
