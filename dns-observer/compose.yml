@@ -1,0 +1,22 @@
+services:
+  observer:
+    build: .
+    restart: unless-stopped
+    environment:
+      DNS_OBSERVER_KEY: ${DNS_OBSERVER_KEY:?missing observer key}
+    ports:
+      - "${DNS_BIND_IP:?set the public interface}:53:1053/udp"
+      - "${DNS_BIND_IP:?set the public interface}:53:1053/tcp"
+    expose:
+      - "4101"
+    networks:
+      - dokploy-network
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 96m
+    cpus: 0.5
+    pids_limit: 64
+networks:
+  dokploy-network:
+    external: true
