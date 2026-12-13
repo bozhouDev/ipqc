@@ -117,7 +117,7 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
               style={{ stroke: 'var(--vivid-tier1)' }}
             />
           </svg>
-          <span className="font-mono-qc text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
+          <span className="font-mono-qc max-[380px]:hidden text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
             IPQC
           </span>
         </Link>
@@ -131,7 +131,7 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
                 key={item.href}
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
-                className="relative whitespace-nowrap rounded-full px-2.5 py-1 text-[12.5px] transition-colors duration-150 hover:text-[var(--ink-primary)] sm:px-3.5 sm:py-1.5 sm:text-[14px]"
+                className="relative whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors duration-150 hover:text-[var(--ink-primary)] sm:px-3.5 sm:py-1.5 sm:text-[14px]"
                 style={{
                   background: active ? 'var(--bg-subtle)' : 'transparent',
                   color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)',

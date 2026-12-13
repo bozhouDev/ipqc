@@ -19,6 +19,7 @@ const DESKTOP_NAV = [
 ];
 
 const MOBILE_MORE_ITEMS = [
+  { href: '/cli', label: '终端对比', sub: '浏览器与终端出口是否一致' },
   { href: '/tools', label: '全部工具', sub: '家宽验收 · 出口 · DNS · IPv6' },
   { href: '/compare', label: '网络变化对比', sub: '固定正常状态，换网后复测' },
   { href: '/chatgpt', label: 'ChatGPT 专检', sub: '网站出口 · OpenAI 地区检查' },
@@ -103,8 +104,7 @@ export function SiteHeader() {
     }
   };
 
-  const isMoreAiRoute =
-    pathname.startsWith('/chatgpt') || pathname.startsWith('/gemini');
+  const isMoreAiRoute = MOBILE_MORE_ITEMS.some(item => pathname === item.href);
 
   const mobileMoreLabel = pathname.startsWith('/chatgpt')
     ? 'ChatGPT'
@@ -122,7 +122,7 @@ export function SiteHeader() {
         WebkitBackdropFilter: 'saturate(180%) blur(14px)',
       }}
     >
-      <div className="ipqc-container flex h-[50px] items-center gap-1 max-[380px]:px-3 sm:gap-2 md:h-[56px] md:gap-5">
+      <div className="ipqc-container flex h-[50px] items-center gap-1 max-[380px]:px-3 sm:gap-2 md:h-[56px] md:gap-2 lg:gap-5">
         {/* Brand */}
         <Link
           href="/"
@@ -155,7 +155,7 @@ export function SiteHeader() {
               style={{ stroke: 'var(--vivid-tier1)' }}
             />
           </svg>
-          <span className="font-mono-qc text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
+          <span className="font-mono-qc max-[370px]:hidden text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
             ipqc<span className="max-[420px]:hidden" style={{ color: 'var(--ink-muted)' }}>.cc</span>
           </span>
         </Link>
@@ -242,7 +242,8 @@ export function SiteHeader() {
                 fontWeight: isMoreAiRoute ? 600 : 500,
               }}
             >
-              <span>{mobileMoreLabel}</span>
+              <span className="hidden min-[480px]:inline">{mobileMoreLabel}</span>
+              <span className="min-[480px]:hidden">工具</span>
               <ChevronDown
                 className="h-3 w-3 shrink-0 transition-transform duration-150"
                 style={{ transform: aiMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
@@ -278,7 +279,7 @@ export function SiteHeader() {
                           source: 'header',
                         });
                       }}
-                      className="block rounded-lg px-2.5 py-2 transition-colors hover:bg-[var(--bg-subtle)]"
+                      className={`${sub.href === '/cli' ? 'min-[480px]:hidden' : ''} block rounded-lg px-2.5 py-2 transition-colors hover:bg-[var(--bg-subtle)]`}
                       style={{
                         background: active ? 'var(--bg-elevated)' : 'transparent',
                       }}
@@ -309,7 +310,7 @@ export function SiteHeader() {
                 source: 'header',
               })
             }
-            className="whitespace-nowrap rounded-full px-1 py-1 text-[11.5px] transition-colors min-[390px]:px-1.5 min-[390px]:text-[12px]"
+            className="hidden min-[480px]:inline whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
             style={{
               background: pathname.startsWith('/cli') ? 'var(--bg-subtle)' : 'transparent',
               color: pathname.startsWith('/cli') ? 'var(--ink-primary)' : 'var(--ink-secondary)',
@@ -335,7 +336,7 @@ export function SiteHeader() {
             }
           >
             <Star className={`h-3.5 w-3.5 shrink-0 ${isBookmarked ? 'fill-current' : ''}`} />
-            <span className="hidden md:inline">{isBookmarked ? '已收藏' : '收藏'}</span>
+            <span className="hidden lg:inline">{isBookmarked ? '已收藏' : '收藏'}</span>
           </button>
 
           <button
@@ -347,10 +348,10 @@ export function SiteHeader() {
             style={{ color: 'var(--ink-secondary)' }}
           >
             <History className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline">{historyCount >= 2 ? '和上次比' : '历史'}</span>
+            <span className="hidden lg:inline">{historyCount >= 2 ? '和上次比' : '历史'}</span>
             {historyCount > 0 ? (
               <span
-                className="font-mono-qc min-w-[16px] rounded-full px-1 text-center text-[10px] leading-[16px] font-semibold sm:min-w-[18px] sm:px-1.5 sm:text-[10.5px] sm:leading-[18px]"
+                className="font-mono-qc max-[435px]:hidden min-w-[16px] rounded-full px-1 text-center text-[10px] leading-[16px] font-semibold sm:min-w-[18px] sm:px-1.5 sm:text-[10.5px] sm:leading-[18px]"
                 style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
               >
                 {historyCount}
