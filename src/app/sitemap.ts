@@ -128,7 +128,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     {
       url: 'https://ipqc.cc/privacy',
-      lastModified: LAST_MODIFIED,
+      lastModified: TOOL_UPDATE,
       changeFrequency: 'monthly',
       priority: 0.3,
     },

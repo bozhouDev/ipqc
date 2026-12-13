@@ -1,13 +1,14 @@
 /**
- * 浏览器端 DNS 泄露探测模块（基于第零步实测验证的免费稳定 CORS 源）
+ * DNS 泄露检测：IPQC 权威节点观测与公共回显交叉核对。
  *
  * 严格遵循 P0/P1 规则：
  * - 为常见公共与国内 DNS 解析服务器翻译出可读服务商名（Cloudflare / Google / Quad9 / 阿里 / 腾讯 / 114 / 三大运营商等）；
  * - 文案严禁把 DNS 解析服务器地址说成“你的另一个 IP”；
  * - 识别全球 Anycast 公共 DNS（Google / Cloudflare / Quad9 / OpenDNS 等）防误报；
- * - 主用 browserleaks.net（v4 + v6，严禁 .org）+ Fastly debug_resolver，超时 5000ms，Surfshark 兜底。
+ * - 自建节点无有效观测时仍列出第三方回显，所有来源缺失时返回未知。
  */
 
+import { observeDns } from './dns-observer';
 import type {
   DnsLeakReport,
   DnsResolverInfo,
@@ -24,6 +25,8 @@ import {
 } from './utils';
 
 export interface DnsProbeOptions {
+  /** 默认仅浏览器运行；单测注入 fetch 时也可显式开启。 */
+  useObserver?: boolean;
   /** 主出口国家码（用于比对解析器所在地是否一致） */
   exitCountry?: string | null;
   /** 单次请求超时，默认 5000ms */
@@ -294,7 +297,7 @@ export function evaluateDnsResolvers(
       evidence:
         '本次随机子域递归解析探测未在超时时间内收到上游返回，可能是网络延迟偏高或当前环境屏蔽了外部探测域名，暂无法判断 DNS 解析路径。',
       suggestion: '可稍后点击「重新检测」再次核对 DNS 解析服务商。',
-      source: 'browserleaks.net + Fastly debug_resolver',
+      source: '无有效回显',
       latencyMs,
     };
   }
@@ -364,14 +367,20 @@ export function evaluateDnsResolvers(
   }
 
   const providerSummary = summarizeProviders(resolvers);
+  if (!exitCountry || resolvers.some(r => !r.country)) {
+    return {
+      status: 'unknown', beta, resolvers, hasLeak: null, latencyMs,
+      conclusion: `已识别解析器，缺少足够的地区信息（${providerSummary}）`,
+      evidence: '无法完整对比出口与解析器地区，请按预期的 DNS 服务商复核。',
+      source: uniqueSources,
+    };
+  }
   return {
     status: 'ok',
     beta,
     resolvers,
     hasLeak: false,
-    conclusion: exitCountry
-      ? `DNS 解析位于${countryCodeToZh(exitCountry)}（${providerSummary}），与出口一致`
-      : `已识别递归 DNS 服务商（${providerSummary}）`,
+    conclusion: `DNS 解析位于${countryCodeToZh(exitCountry)}（${providerSummary}），与出口一致`,
     evidence: `本次负责查询测试域名的 DNS 解析服务器为 ${providerSummary}（共 ${resolvers.length} 个解析节点），未发现与出口冲突的本地运营商 DNS。`,
     suggestion: null,
     source: uniqueSources || 'browserleaks.net + Fastly',
@@ -380,7 +389,7 @@ export function evaluateDnsResolvers(
 }
 
 /**
- * 浏览器端执行 DNS 泄露探测（3× dns4.browserleaks.net + 2× dns6.browserleaks.net + 3× Fastly，失败回退 Surfshark）
+ * 浏览器端同时运行 IPQC 权威观测与 BrowserLeaks、Fastly 交叉核对；全部未返回时再尝试 Surfshark。
  */
 export async function runDnsLeakProbe(
   options: DnsProbeOptions = {},
@@ -390,12 +399,14 @@ export async function runDnsLeakProbe(
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const signal = options.signal;
 
-  const v4Count = options.counts?.browserleaksV4 ?? 3;
-  const v6Count = options.counts?.browserleaksV6 ?? 2;
-  const fastlyCount = options.counts?.fastly ?? 3;
+  const useObserver = options.useObserver ?? typeof window !== 'undefined';
+  const v4Count = options.counts?.browserleaksV4 ?? (useObserver ? 1 : 3);
+  const v6Count = options.counts?.browserleaksV6 ?? (useObserver ? 1 : 2);
+  const fastlyCount = options.counts?.fastly ?? (useObserver ? 1 : 3);
   const surfsharkCount = options.counts?.surfsharkFallback ?? 2;
 
   const tasks: Array<Promise<DnsResolverInfo[]>> = [];
+  if (useObserver) tasks.push(observeDns(fetchImpl,signal));
 
   for (let i = 0; i < v4Count; i++) {
     const sub = generateRandomSubdomain(10);
@@ -472,7 +483,7 @@ export async function runDnsLeakProbe(
 
   const report = evaluateDnsResolvers(collected, {
     exitCountry: options.exitCountry,
-    beta: usedFallback,
+    beta: usedFallback || (useObserver && !settled[0]?.length),
     latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
   });
 

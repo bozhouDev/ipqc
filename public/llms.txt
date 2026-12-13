@@ -22,7 +22,7 @@
 - [住宅 IP 检测](https://ipqc.cc/residential-ip-check) · [英文](https://ipqc.cc/en/residential-ip-check)
 - [原生 IP 检测](https://ipqc.cc/native-ip-check) · [IP 黑名单](https://ipqc.cc/ip-blacklist-check) · [VPS 验收](https://ipqc.cc/vps-ip-check)
 - [多站出口对比](https://ipqc.cc/ip-outbound-test) · [IPv6](https://ipqc.cc/ipv6-test)
-- [WebRTC](https://ipqc.cc/webrtc-leak-test) · [DNS 实验性检测](https://ipqc.cc/dns-leak-test) · [IP leak test](https://ipqc.cc/en/ip-leak-test)
+- [WebRTC](https://ipqc.cc/webrtc-leak-test) · [DNS 泄露检测与权威节点观测](https://ipqc.cc/dns-leak-test) · [IP leak test](https://ipqc.cc/en/ip-leak-test)
 - [本机网络变化对比](https://ipqc.cc/compare) · [离线评分基准测试](https://ipqc.cc/benchmarks)
 
 ## 重要边界声明

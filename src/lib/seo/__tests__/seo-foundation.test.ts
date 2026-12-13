@@ -124,6 +124,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       '/en',
       '/en/claude',
       '/methodology',
+      '/privacy',
       '/guides/fake-residential-backbone-ip',
       '/guides/ip-purity-score-levels',
       '/guides/claude-stability-layers',

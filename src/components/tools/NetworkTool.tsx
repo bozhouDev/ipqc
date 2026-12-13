@@ -60,6 +60,9 @@ export function NetworkTool({ id }: { id: ToolId }) {
             : en
               ? 'Additional public addresses observed'
               : '观察到额外的公网地址';
+  const ownCount = dns?.resolvers.filter((r) => r.source.includes('IPQC DNS')).length ?? 0;
+  const externalCount = dns?.resolvers.filter((r) => r.source !== 'IPQC DNS').length ?? 0;
+  const sharedCount = ownCount + externalCount - dnsCount;
   const summary = [
     rtc && rtcText,
     dns && (en ? `DNS resolvers observed: ${dnsCount}` : `观测到 ${dnsCount} 个 DNS 解析器`),
@@ -178,11 +181,27 @@ export function NetworkTool({ id }: { id: ToolId }) {
             tone={dns.hasLeak && country ? 'warn' : 'muted'}
           >
             {en
-              ? 'Experimental. Resolver addresses belong to servers. A missing response is inconclusive.'
+              ? 'Resolver addresses belong to servers. A missing response is inconclusive.'
               : !country && dnsCount
                 ? '缺少网页出口地区，暂时无法跨区比对。'
                 : maskIpsInText(dns.conclusion, hidden)}
           </Finding>
+          <div className={s.inset} role="status">
+            <strong>
+              {en
+                ? `IPQC authoritative DNS · ${ownCount} observed`
+                : `IPQC 权威节点 · ${ownCount ? '观测到 ' + ownCount + ' 个地址' : '本次未收到回显'}`}
+            </strong>
+            <p>
+              {en
+                ? externalCount
+                  ? `External checks observed ${externalCount} resolver addresses. Both sources observed ${sharedCount} of the same addresses. The list is deduplicated.`
+                  : 'No external observations. Coverage is incomplete.'
+                : externalCount
+                  ? `第三方回显 ${externalCount} 个地址。${ownCount ? '两侧有 ' + sharedCount + ' 个相同地址，列表已去重。地址不同也可能来自同一服务商。' : '本轮仅有第三方结果，无法交叉核对。'}`
+                  : '第三方未返回有效样本，本次观测范围有限。'}
+            </p>
+          </div>
           <dl>
             {dns.resolvers.map((item, i) => (
               <Fact

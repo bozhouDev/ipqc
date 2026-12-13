@@ -73,7 +73,7 @@ const PRIVACY_JSON_LD: Record<string, unknown> = {
       description: PAGE_DESCRIPTION,
       url: 'https://ipqc.cc/privacy',
       inLanguage: 'zh-CN',
-      dateModified: '2026-12-10',
+      dateModified: '2026-12-13',
       breadcrumb: {
         '@id': 'https://ipqc.cc/privacy#breadcrumb',
       },
@@ -147,7 +147,7 @@ export default function PrivacyPage() {
           隐私政策
         </h1>
         <p className="font-mono-qc m-0 mt-1.5 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-          生效与更新日期：2026-12-10 · 适用站点：ipqc.cc
+          生效与更新日期：2026-12-13 · 适用站点：ipqc.cc
         </p>
 
         <div
@@ -174,7 +174,7 @@ export default function PrivacyPage() {
               <strong style={{ color: 'var(--ink-primary)' }}>
                 候选中文字体 Canvas 测宽、浏览器语音列表、货币格式样例（CNY / USD）、国旗 Emoji 字宽比对
               </strong>
-              、Canvas 2D 与 OfflineAudioContext 两次渲染一致性比对、WebGPU 适配器基本非敏感信息、DNS 解析回显以及本地历史对比记录，全部仅在你的浏览器本地内存中实时运算处理，绝不上传本站服务器；历史对比记录仅存储在浏览器本地{' '}
+              、Canvas 2D 与 OfflineAudioContext 两次渲染一致性比对、WebGPU 适配器基本非敏感信息以及本地历史对比记录，全部仅在你的浏览器本地内存中实时运算处理，绝不上传本站服务器；历史对比记录仅存储在浏览器本地{' '}
               <code className="font-mono-qc">localStorage</code> 中。你主动固定的正常状态单独保留一份，含出口 IP 和检测摘要，可取消固定，清空历史也会一并删除。当你在搜索框粘贴代理分享链接（如{' '}
               <code className="font-mono-qc">vless://</code>、<code className="font-mono-qc">trojan://</code>、
               <code className="font-mono-qc">vmess://</code>、<code className="font-mono-qc">ss://</code>、
@@ -278,13 +278,24 @@ export default function PrivacyPage() {
               <code className="font-mono-qc">www.shopify.com/cdn-cgi/trace</code>、<code className="font-mono-qc">gitlab.com/cdn-cgi/trace</code> 等）及大平台公开静态资源发起只读请求；当服务端未直接返回网段登记信息且你主动点开「网段登记（注册局）」折叠区块时，浏览器会向对应 RIR 官方 RDAP（
               <code className="font-mono-qc">rdap.arin.net</code>、<code className="font-mono-qc">rdap.db.ripe.net</code>、
               <code className="font-mono-qc">rdap.apnic.net</code>、<code className="font-mono-qc">rdap.lacnic.net</code> /{' '}
-              <code className="font-mono-qc">rdap.registro.br</code>、<code className="font-mono-qc">rdap.afrinic.net</code>）发起一次不缓存、不落盘的只读查询；Claude / ChatGPT / Gemini 专页还会按需向各自平台公开接口端点探测；同时包含公共 STUN（Google / Cloudflare 与 Bilibili / 小米 / 芒果 TV 节点）与公共 DNS 解析器回显接口。以上探测请求均直接由你的浏览器发出，不经本站记录个人身份，受对应第三方公开服务自身隐私条款约束（<code className="font-mono-qc">status.claude.com</code> 官方状态不包含在浏览器直连端点内）。
+              <code className="font-mono-qc">rdap.registro.br</code>、<code className="font-mono-qc">rdap.afrinic.net</code>）发起一次不缓存、不落盘的只读查询；Claude / ChatGPT / Gemini 专页还会按需向各自平台公开接口端点探测；同时包含公共 STUN（Google / Cloudflare 与 Bilibili / 小米 / 芒果 TV 节点）与公共 DNS 解析器回显接口。上述第三方探测请求均直接由你的浏览器发出，不经本站记录个人身份，受对应第三方公开服务自身隐私条款约束（<code className="font-mono-qc">status.claude.com</code> 官方状态不包含在浏览器直连端点内）。
             </p>
           </section>
 
           <section className="panel-surface p-5 sm:p-6">
             <h2 className="font-serif-qc m-0 mb-2 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
-              5. 不出售数据、匿名访问统计与无追踪广告
+              5. DNS 测试的数据流向
+            </h2>
+            <p>
+              检测时，浏览器会查询 d.ipqc.cc 下的一次性随机名称。IPQC 的权威节点会看到发起查询的递归解析器公网地址，直接递归时可能与用户的出口相同。节点仅在内存中短暂保存，与随机会话关联，读取后删除，未读取的记录约 20 秒过期。本站用离线库补充这些地址的网络归属与地区，不把解析器明细写入查询历史、统计事件或数据库。
+            </p>
+            <p className="mt-2">
+              浏览器同时向 BrowserLeaks、Fastly 等公共回显服务查询，必要时使用 Surfshark 补充。第三方会看到访问其服务的网络请求。结果在浏览器内合并。固定正常状态时仅将 DNS 服务商摘要保存在本地，清空历史会同时移除。
+            </p>
+          </section>
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-2 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+              6. 不出售数据、匿名访问统计与无追踪广告
             </h2>
             <p className="m-0">
               本站不接入第三方广告网络，不放置跨站追踪像素，<strong>绝不出售用户数据</strong>，也不将查询记录用于广告画像、构建自有 IP 库或生成「共享人数」。除第 2 节为完成公网 IP 核验而向列明第三方核验服务发送纯公网 IP / ASN 外，本站不会向第三方披露你的其他数据。如站点启用自建无 Cookie 统计（Umami），仅用于了解页面访问趋势与功能使用率。
