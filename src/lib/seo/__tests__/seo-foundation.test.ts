@@ -360,6 +360,23 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(enLayoutSrc).toContain("document.documentElement.lang='en';");
   });
 
+  it('keeps the primary navigation focused and the four platform tabs one click apart', () => {
+    for (const route of ['/', '/claude', '/chatgpt', '/gemini', '/cli', '/tools']) {
+      mockPathname = route;
+      const html = renderToStaticMarkup(React.createElement(UiProvider, null, React.createElement(SiteHeader)));
+      const primary = html.split('aria-label="主导航"')[1].split('id="ipqc-tool-menu"')[0];
+      const getLinks = (part: string) => [...part.matchAll(/href="([^"]+)"/g)].map(m => m[1]);
+      expect(getLinks(primary)).toEqual(['/', '/claude', '/residential-ip-check', '/ip-outbound-test']);
+      expect(primary).toContain('aria-expanded="false"');
+      const menu = html.split('id="ipqc-tool-menu"')[1].split('</nav>')[0];
+      expect(getLinks(menu)).toEqual(expect.arrayContaining(['/cli','/chatgpt','/gemini','/tools','/dns-leak-test']));
+      const tabs = html.split('aria-label="AI 与终端切换"')[1];
+      if (route === '/' || route === '/tools') expect(tabs).toBeUndefined();
+      else expect(getLinks(tabs)).toEqual(['/claude','/chatgpt','/gemini','/cli']);
+    }
+    mockPathname = '/';
+  });
+
   it('SiteHeader highlights /tools across all tool/compare/benchmark routes and maps EN switcher targets', () => {
     const toolActiveRoutes = [
       '/tools',

@@ -1,6 +1,10 @@
 'use client';
 
-import { ChevronDown, History, Moon, Star, Sun } from 'lucide-react';
+import {
+  Activity, ArrowRightLeft, ArrowUpRight, Boxes, ChevronDown, Database, FileCheck2,
+  Fingerprint, Globe2, History, House, ListChecks, Moon, Network, Radio, Star,
+  Sun, Terminal, Waypoints,
+} from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
@@ -8,23 +12,35 @@ import { flushSync } from 'react-dom';
 import { useUi } from '@/components/layout/ToastProvider';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import { loadHistory } from '@/lib/probes/history';
+import styles from './navigation.module.css';
 
-const DESKTOP_NAV = [
-  { href: '/', label: '纯净度' },
-  { href: '/claude', label: 'Claude' },
-  { href: '/chatgpt', label: 'ChatGPT' },
-  { href: '/gemini', label: 'Gemini' },
-  { href: '/cli', label: '终端对比' },
-  { href: '/tools', label: '全部工具' },
-];
+const PRIMARY = [
+  ['/', 'IP 纯净度'],
+  ['/claude', 'Claude'],
+  ['/residential-ip-check', '住宅 IP'],
+  ['/ip-outbound-test', '多站出口'],
+] as const;
+const PLATFORMS = [
+  ['/claude', 'Claude'], ['/chatgpt', 'ChatGPT'], ['/gemini', 'Gemini'], ['/cli', '终端对比'],
+] as const;
+const TOOL_GROUPS = [
+  ['AI 与终端', PLATFORMS],
+  ['地址核验', [
+    ['/residential-ip-check', '住宅 IP'], ['/native-ip-check', '原生 IP'],
+    ['/ip-blacklist-check', '黑名单'], ['/vps-ip-check', 'VPS 验收'],
+  ]],
+  ['网络排查', [
+    ['/ip-outbound-test', '多站出口'], ['/ipv6-test', 'IPv6 检测'],
+    ['/webrtc-leak-test', 'WebRTC'], ['/dns-leak-test', 'DNS 检测'], ['/compare', '对比变化'],
+  ]],
+] as const;
 
-const MOBILE_MORE_ITEMS = [
-  { href: '/cli', label: '终端对比', sub: '浏览器与终端出口是否一致' },
-  { href: '/tools', label: '全部工具', sub: '家宽验收 · 出口 · DNS · IPv6' },
-  { href: '/compare', label: '网络变化对比', sub: '固定正常状态，换网后复测' },
-  { href: '/chatgpt', label: 'ChatGPT 专检', sub: '网站出口 · OpenAI 地区检查' },
-  { href: '/gemini', label: 'Gemini 专检', sub: 'App / API 双轨地区名单' },
-];
+const menuIcons = {
+  '/claude': Activity, '/chatgpt': Boxes, '/gemini': Radio, '/cli': Terminal,
+  '/residential-ip-check': House, '/native-ip-check': Globe2, '/ip-blacklist-check': ListChecks,
+  '/vps-ip-check': FileCheck2, '/ip-outbound-test': Waypoints, '/ipv6-test': Network,
+  '/webrtc-leak-test': Fingerprint, '/dns-leak-test': Database, '/compare': ArrowRightLeft,
+};
 
 const TOOL_NAV_ROUTES = new Set([
   '/tools',
@@ -49,8 +65,9 @@ export function SiteHeader() {
   const { openHistory, openBookmark, isBookmarked, historyVersion, showToast } = useUi();
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [historyCount, setHistoryCount] = useState(0);
-  const [aiMenuOpen, setAiMenuOpen] = useState(false);
-  const aiMenuRef = useRef<HTMLDivElement | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const isDark =
@@ -64,7 +81,7 @@ export function SiteHeader() {
   }, [historyVersion]);
 
   useEffect(() => {
-    setAiMenuOpen(false);
+    setMenuOpen(false);
   }, [pathname]);
 
   useEffect(() => {
@@ -72,22 +89,25 @@ export function SiteHeader() {
   }, [pathname]);
 
   useEffect(() => {
-    if (!aiMenuOpen) return;
+    if (!menuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (aiMenuRef.current && !aiMenuRef.current.contains(e.target as Node)) {
-        setAiMenuOpen(false);
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAiMenuOpen(false);
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        trigger.current?.focus();
+      }
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [aiMenuOpen]);
+  }, [menuOpen]);
 
   /**
    * 切换深浅主题：支持 View Transitions 的浏览器从按钮位置圆形揭幕，
@@ -126,15 +146,21 @@ export function SiteHeader() {
     }
   };
 
-  const isMoreAiRoute = MOBILE_MORE_ITEMS.some(item => pathname === item.href);
-
-  const mobileMoreLabel = pathname.startsWith('/chatgpt')
-    ? 'ChatGPT'
-    : pathname.startsWith('/gemini')
-      ? 'Gemini'
-      : '更多';
+  const inPlatform = PLATFORMS.some(([url]) => pathname === url);
+  const inTools = isToolNavActive(pathname);
+  const onNavigate = (href: string, source: 'header' | 'tools_menu' | 'platform_tabs') => {
+    setMenuOpen(false);
+    if (href === '/') return;
+    const from = resolveAnalyticsPage(pathname);
+    if (PLATFORMS.some(([url]) => href === url)) {
+      trackEvent('ai_nav_click', { from, to: href.slice(1), source });
+    } else {
+      trackEvent('tool_action', { tool: href.slice(1), action: source, from });
+    }
+  };
 
   return (
+    <>
     <header
       className="sticky top-0 z-40 border-b transition-[background-color,border-color] duration-240"
       style={{
@@ -182,169 +208,46 @@ export function SiteHeader() {
           </span>
         </Link>
 
-        {/* Desktop Nav (5 core items; 方法可从分数旁与页脚直达) */}
-        <nav aria-label="主导航" className="ml-1 hidden items-center gap-0.5 md:flex">
-          {DESKTOP_NAV.map((item) => {
-            const active =
-              item.href === '/'
-                ? pathname === '/'
-                : item.href === '/tools'
-                  ? isToolNavActive(pathname)
-                  : pathname.startsWith(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  if (item.href === '/tools') {
-                    trackEvent('tool_action', { tool: 'tools', action: 'header' });
-                  } else if (item.href !== '/') {
-                    trackEvent('ai_nav_click', {
-                      from: resolveAnalyticsPage(pathname),
-                      to: item.href.slice(1),
-                      source: 'header',
-                    });
-                  }
-                }}
-                className="relative whitespace-nowrap rounded-full px-2 py-1.5 text-[13px] lg:px-3.5 lg:text-[14px] transition-colors duration-150 hover:text-[var(--ink-primary)]"
-                style={{
-                  background: active ? 'var(--bg-subtle)' : 'transparent',
-                  color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)',
-                  fontWeight: active ? 600 : 500,
-                }}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
-
-        {/* Compact Single-Row Mobile Nav: 纯净度 / Claude / 更多(ChatGPT·Gemini) / 终端 */}
-        <nav aria-label="移动端主导航" className="flex min-w-0 items-center gap-0 min-[390px]:gap-0.5 md:hidden">
-          <Link
-            href="/"
-            aria-current={pathname === '/' ? 'page' : undefined}
-            className="whitespace-nowrap rounded-full px-1 py-1 text-[11.5px] transition-colors min-[390px]:px-1.5 min-[390px]:text-[12px]"
-            style={{
-              background: pathname === '/' ? 'var(--bg-subtle)' : 'transparent',
-              color: pathname === '/' ? 'var(--ink-primary)' : 'var(--ink-secondary)',
-              fontWeight: pathname === '/' ? 600 : 500,
-            }}
-          >
-            纯净度
-          </Link>
-
-          <Link
-            href="/claude"
-            aria-current={pathname.startsWith('/claude') ? 'page' : undefined}
-            onClick={() =>
-              trackEvent('ai_nav_click', {
-                from: resolveAnalyticsPage(pathname),
-                to: 'claude',
-                source: 'header',
-              })
-            }
-            className="whitespace-nowrap rounded-full px-1 py-1 text-[11.5px] transition-colors min-[390px]:px-1.5 min-[390px]:text-[12px]"
-            style={{
-              background: pathname.startsWith('/claude') ? 'var(--bg-subtle)' : 'transparent',
-              color: pathname.startsWith('/claude') ? 'var(--ink-primary)' : 'var(--ink-secondary)',
-              fontWeight: pathname.startsWith('/claude') ? 600 : 500,
-            }}
-          >
-            Claude
-          </Link>
-
-          <div ref={aiMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setAiMenuOpen((o) => !o)}
-              aria-expanded={aiMenuOpen}
-              aria-haspopup="menu"
-              className="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full px-1 py-1 text-[11.5px] transition-colors min-[390px]:px-1.5 min-[390px]:text-[12px]"
-              style={{
-                background: isMoreAiRoute || aiMenuOpen ? 'var(--bg-subtle)' : 'transparent',
-                color: isMoreAiRoute || aiMenuOpen ? 'var(--ink-primary)' : 'var(--ink-secondary)',
-                fontWeight: isMoreAiRoute ? 600 : 500,
-              }}
-            >
-              <span className="hidden min-[480px]:inline">{mobileMoreLabel}</span>
-              <span className="min-[480px]:hidden">工具</span>
-              <ChevronDown
-                className="h-3 w-3 shrink-0 transition-transform duration-150"
-                style={{ transform: aiMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
-              />
+        <nav className={styles.primary} aria-label="主导航">
+          {PRIMARY.map(([href, label]) => (
+            <Link key={href} href={href} aria-current={pathname === href ? 'page' : undefined}
+              onClick={() => onNavigate(href, 'header')}>
+              {href === '/' ? <><span className={styles.wide}>IP </span>纯净度</> : label}
+            </Link>
+          ))}
+          <div ref={menuRef} onBlur={(e) => {
+            if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setMenuOpen(false);
+          }}>
+            <button ref={trigger} type="button" aria-expanded={menuOpen} aria-controls="ipqc-tool-menu"
+              className={styles.trigger} data-tool={inTools} onClick={() => {
+                if (!menuOpen) trackEvent('tool_menu_open', { from: resolveAnalyticsPage(pathname) });
+                setMenuOpen(!menuOpen);
+              }}>
+              <span><span className={styles.wide}>全部</span>工具</span>
+              <ChevronDown size={14} aria-hidden />
             </button>
-
-            {aiMenuOpen ? (
-              <div
-                role="menu"
-                className="absolute top-full left-1/2 z-50 mt-1.5 w-[204px] -translate-x-1/2 overflow-hidden rounded-xl border p-1 sm:left-0 sm:translate-x-0"
-                style={{
-                  background: 'var(--bg-paper)',
-                  borderColor: 'var(--border-default)',
-                  boxShadow: 'var(--shadow-float)',
-                }}
-              >
-                {MOBILE_MORE_ITEMS.map((sub) => {
-                  const active = pathname.startsWith(sub.href);
-                  return (
-                    <Link
-                      key={sub.href}
-                      href={sub.href}
-                      role="menuitem"
-                      onClick={() => {
-                        setAiMenuOpen(false);
-                        if (sub.href === '/tools' || sub.href === '/compare') {
-                          trackEvent('tool_action', { tool: sub.href.slice(1), action: 'header' });
-                          return;
-                        }
-                        trackEvent('ai_nav_click', {
-                          from: resolveAnalyticsPage(pathname),
-                          to: sub.href.slice(1),
-                          source: 'header',
-                        });
-                      }}
-                      className={`${sub.href === '/cli' ? 'min-[480px]:hidden' : ''} block rounded-lg px-2.5 py-2 transition-colors hover:bg-[var(--bg-subtle)]`}
-                      style={{
-                        background: active ? 'var(--bg-elevated)' : 'transparent',
-                      }}
-                    >
-                      <div
-                        className="text-[12.5px] font-semibold"
-                        style={{ color: 'var(--ink-primary)' }}
-                      >
-                        {sub.label}
-                      </div>
-                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                        {sub.sub}
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            ) : null}
+            <div id="ipqc-tool-menu" className={styles.menu} hidden={!menuOpen}>
+              {TOOL_GROUPS.map(([heading, items]) => (
+                <section key={heading}>
+                  <strong>{heading}</strong>
+                  {items.map(([href, label]) => {
+                    const Icon = menuIcons[href];
+                    return (
+                      <Link key={href} href={href} prefetch={false}
+                        aria-current={pathname === href ? 'page' : undefined}
+                        onClick={() => onNavigate(href, 'tools_menu')}>
+                        <Icon size={16} strokeWidth={1.8} aria-hidden />{label}
+                      </Link>
+                    );
+                  })}
+                </section>
+              ))}
+              <Link href="/tools" className={styles.directory} aria-current={inTools ? 'page' : undefined}
+                onClick={() => onNavigate('/tools', 'tools_menu')}>
+                进入全部工具目录<ArrowUpRight size={16} aria-hidden />
+              </Link>
+            </div>
           </div>
-
-          <Link
-            href="/cli"
-            aria-current={pathname.startsWith('/cli') ? 'page' : undefined}
-            onClick={() =>
-              trackEvent('ai_nav_click', {
-                from: resolveAnalyticsPage(pathname),
-                to: 'cli',
-                source: 'header',
-              })
-            }
-            className="hidden min-[480px]:inline whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors"
-            style={{
-              background: pathname.startsWith('/cli') ? 'var(--bg-subtle)' : 'transparent',
-              color: pathname.startsWith('/cli') ? 'var(--ink-primary)' : 'var(--ink-secondary)',
-              fontWeight: pathname.startsWith('/cli') ? 600 : 500,
-            }}
-          >
-            终端
-          </Link>
         </nav>
 
         {/* Right Utility Controls */}
@@ -427,5 +330,18 @@ export function SiteHeader() {
         </div>
       </div>
     </header>
+    {inPlatform && (
+      <div className="ipqc-container w-full">
+        <nav className={styles.tabs} aria-label="AI 与终端切换">
+          {PLATFORMS.map(([href, label]) => (
+            <Link key={href} href={href} aria-current={pathname === href ? 'page' : undefined}
+              onClick={() => onNavigate(href, 'platform_tabs')}>
+              {href === '/cli' && <Terminal size={15} aria-hidden />}{label}
+            </Link>
+          ))}
+        </nav>
+      </div>
+    )}
+    </>
   );
 }
