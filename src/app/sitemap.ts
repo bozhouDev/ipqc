@@ -3,6 +3,7 @@ import { toolPages } from '@/lib/tools/catalog';
 
 const LAST_MODIFIED = '2026-12-11';
 const TOOL_UPDATE = '2026-12-13';
+const NETWORK_BOOST_UPDATE = '2026-12-14';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const slugs = [...new Set([...toolPages, 'en/benchmarks'])];
@@ -59,6 +60,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
           'x-default': 'https://ipqc.cc/claude',
         },
       },
+    },
+    {
+      url: 'https://ipqc.cc/network-boost',
+      lastModified: NETWORK_BOOST_UPDATE,
+      changeFrequency: 'weekly',
+      priority: 0.85,
     },
     {
       url: 'https://ipqc.cc/chatgpt',

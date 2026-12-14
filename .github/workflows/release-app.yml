@@ -55,6 +55,7 @@ jobs:
           NEXT_PUBLIC_UMAMI_URL: ${{ vars.NEXT_PUBLIC_UMAMI_URL || '' }}
           NEXT_PUBLIC_UMAMI_WEBSITE_ID: ${{ vars.NEXT_PUBLIC_UMAMI_WEBSITE_ID || '' }}
           NEXT_PUBLIC_UMAMI_SCRIPT_URL: ${{ vars.NEXT_PUBLIC_UMAMI_SCRIPT_URL || '' }}
+          NEXT_PUBLIC_SPEED_ENDPOINT: ${{ vars.NEXT_PUBLIC_SPEED_ENDPOINT || '' }}
         run: pnpm build
 
       - name: Package linux-x64 standalone tarball

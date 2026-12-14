@@ -48,6 +48,40 @@
   font-weight: 650;
   color: var(--ink-primary);
 }
+.primary > a.boostLink {
+  gap: 5px;
+  transition:
+    background-color 180ms var(--ease-out),
+    color 180ms var(--ease-out),
+    box-shadow 180ms var(--ease-out),
+    transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.primary > a.boostLink svg {
+  color: var(--tone-ok);
+  flex-shrink: 0;
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.primary > a.boostLink:hover {
+  background: var(--tone-ok-bg);
+  color: var(--tone-ok);
+}
+.primary > a.boostLink:hover svg {
+  transform: scale(1.1) rotate(-6deg);
+}
+.primary > a.boostLink:active {
+  transform: scale(0.96);
+}
+.primary > a.boostLink[aria-current='page'] {
+  background: var(--tone-ok-bg);
+  color: var(--tone-ok);
+  font-weight: 650;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-ok) 30%, transparent);
+}
+.primary > a.boostLink[aria-current='page']:hover {
+  background: color-mix(in srgb, var(--tone-ok) 15%, var(--bg-paper));
+  color: var(--tone-ok);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-ok) 48%, transparent);
+}
 .primary a:focus-visible,
 .primary button:focus-visible,
 .tabs a:focus-visible {
@@ -129,18 +163,31 @@
     font-size: 13px;
   }
 }
+@media (max-width: 880px) {
+  .primary > a:nth-child(4) {
+    display: none;
+  }
+}
 @media (max-width: 767px) {
   .primary {
     gap: 0;
   }
   .primary .wide,
-  .primary > a:nth-child(n + 3) {
+  .primary > a:not(:first-child):not(.boostLink) {
     display: none;
   }
   .primary > a,
   .trigger {
     font-size: 12px;
     padding: 6px 5px;
+  }
+  .primary > a.boostLink {
+    gap: 3px;
+    padding: 6px 6px;
+  }
+  .primary > a.boostLink svg {
+    width: 12px;
+    height: 12px;
   }
   .trigger {
     gap: 1px;
@@ -176,5 +223,15 @@
   }
   .tabs svg {
     display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .primary > a.boostLink,
+  .primary > a.boostLink svg {
+    transition: none;
+  }
+  .primary > a.boostLink:hover svg,
+  .primary > a.boostLink:active {
+    transform: none;
   }
 }

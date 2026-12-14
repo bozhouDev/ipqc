@@ -1,0 +1,13 @@
+{
+  "name": "ipqc-speed-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-egress-fee Cloudflare Worker speed test edge endpoint for IPQC",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

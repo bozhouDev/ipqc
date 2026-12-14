@@ -1,0 +1,297 @@
+'use client';
+
+import { Check, Copy, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { usePrefersReducedMotion } from '@/components/purity/motion';
+import { getSymptomOption } from '@/lib/tools/network-boost-presets';
+import type {
+  BoostAiMode,
+  BoostBrowser,
+  BoostOs,
+  BoostReport,
+  BoostRetestComparison,
+  BoostRetestFeedback,
+  BoostSymptomId,
+} from '@/lib/tools/network-boost-types';
+import { copyToClipboard } from './client-utils';
+import s from './network-boost.module.css';
+
+interface AiPromptDrawerProps {
+  open: boolean;
+  mode: BoostAiMode;
+  text: string;
+  copied: boolean;
+  report: BoostReport;
+  retest: BoostRetestComparison | null;
+  envDisplayLabel: string;
+  symptom: BoostSymptomId | '';
+  os: BoostOs;
+  browser: BoostBrowser;
+  feedback: BoostRetestFeedback;
+  slowTarget: string;
+  onModeChange: (next: BoostAiMode) => void;
+  onTextChange: (next: string) => void;
+  onResetDraft: () => void;
+  onCopied: () => void;
+  onClose: () => void;
+  onCloseAndRetest: () => void;
+}
+
+const MODE_META: Record<BoostAiMode, { desc: string; guard: string }> = {
+  agent: {
+    desc: '能直接在你电脑上执行命令：Claude Code、Codex、Cursor',
+    guard:
+      '只读先查 · 改前问我 · 备份可回滚 · 改完回 IPQC 复测 · 不含公网 IP / 位置 / Wi-Fi 名',
+  },
+  chat: {
+    desc: '粘贴到聊天框里一步步带你操作：ChatGPT、Claude、豆包、DeepSeek',
+    guard:
+      '大白话解释 · 精确设置路径 · 改前记原值可恢复 · 一次只改一项 · 不含公网 IP / 位置 / Wi-Fi 名',
+  },
+};
+
+export function AiPromptDrawer({
+  open,
+  mode,
+  text,
+  copied,
+  report,
+  retest,
+  envDisplayLabel,
+  symptom,
+  os,
+  browser,
+  feedback,
+  slowTarget,
+  onModeChange,
+  onTextChange,
+  onResetDraft,
+  onCopied,
+  onClose,
+  onCloseAndRetest,
+}: AiPromptDrawerProps) {
+  const reduced = usePrefersReducedMotion();
+  const [mounted, setMounted] = useState(open);
+  const [visible, setVisible] = useState(open);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    let timer = 0;
+    let raf1 = 0;
+    let raf2 = 0;
+
+    if (open) {
+      setMounted(true);
+      if (reduced) {
+        setVisible(true);
+      } else {
+        raf1 = window.requestAnimationFrame(() => {
+          raf2 = window.requestAnimationFrame(() => setVisible(true));
+        });
+      }
+      document.body.style.overflow = 'hidden';
+    } else {
+      setVisible(false);
+      document.body.style.overflow = '';
+      if (reduced) {
+        setMounted(false);
+      } else {
+        timer = window.setTimeout(() => setMounted(false), 340);
+      }
+    }
+
+    return () => {
+      window.clearTimeout(timer);
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [open, reduced]);
+
+  useEffect(() => {
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, []);
+
+  useEffect(() => {
+    if (visible && open) {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.scrollTop = 0;
+        ta.focus();
+      }
+    }
+  }, [visible, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!mounted) return null;
+
+  const activeReport = retest ? retest.after : report;
+  const symObj = getSymptomOption(symptom);
+  const outcome = retest?.outcome ?? null;
+  const tags: string[] = [
+    `${activeReport.measuredCount} 项体检数据`,
+    os,
+    browser,
+    envDisplayLabel,
+  ];
+  if (symObj) tags.push(`卡在${symObj.label}`);
+  if (outcome === 'no_change') tags.push('已写入：首次改动无效');
+  else if (outcome === 'worse') tags.push('已写入：改后变慢');
+  else if ((outcome === 'improved' || outcome === 'partial') && feedback === 'slow') {
+    tags.push(slowTarget.trim() ? `定向：${slowTarget.trim()}` : '已写入：读数正常但体感仍慢');
+  }
+
+  const meta = MODE_META[mode];
+
+  const handleCopy = async () => {
+    await copyToClipboard(text);
+    onCopied();
+  };
+
+  return (
+    <div
+      className={`${s.drawerBackdrop}${visible ? ` ${s.drawerBackdropOpen}` : ''}`}
+      aria-hidden={!open}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside
+        className={s.drawer}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="nb-drawer-title"
+      >
+        <div className={s.drawerGrab} aria-hidden="true" />
+        <div className={s.drawerHead}>
+          <h2 id="nb-drawer-title">交给 AI 帮我提速</h2>
+          <button type="button" className={s.iconBtn} aria-label="关闭抽屉" onClick={onClose}>
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className={s.drawerBody}>
+          <div
+            className={`${s.segMode}${mode === 'chat' ? ` ${s.segModeChat}` : ''}`}
+            role="tablist"
+            aria-label="选择 AI 工具类型"
+          >
+            <span className={s.segThumb} aria-hidden="true" />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'agent'}
+              onClick={() => {
+                onModeChange('agent');
+                if (textareaRef.current) textareaRef.current.scrollTop = 0;
+              }}
+            >
+              本地 AI 助手
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'chat'}
+              onClick={() => {
+                onModeChange('chat');
+                if (textareaRef.current) textareaRef.current.scrollTop = 0;
+              }}
+            >
+              对话 AI
+            </button>
+          </div>
+
+          <div className={`${s.drawerModeDesc} ${s.isSoftSwap}`} key={`desc-${mode}`}>
+            {meta.desc}
+          </div>
+
+          <div className={s.ctxTags} aria-label="已自动附带的脱敏上下文">
+            <span className={s.muted} style={{ fontSize: 12 }}>
+              已带上：
+            </span>
+            {tags.map((tag) => (
+              <span key={tag} className={s.ctxTag}>
+                {tag}
+              </span>
+            ))}
+          </div>
+
+          <textarea
+            ref={textareaRef}
+            className={s.drawerTa}
+            aria-label="可编辑 AI 提速提示词"
+            value={text}
+            onChange={(e) => onTextChange(e.target.value)}
+          />
+
+          <div className={`${s.drawerGuard} ${s.isSoftSwap}`} key={`guard-${mode}`}>
+            <ShieldCheck size={14} className={s.drawerGuardIcon} aria-hidden="true" />
+            <span>{meta.guard}</span>
+          </div>
+        </div>
+
+        <div className={s.drawerFoot}>
+          <div className={s.drawerFootRow}>
+            <button
+              type="button"
+              className={s.btnLink}
+              onClick={() => {
+                onResetDraft();
+                if (textareaRef.current) textareaRef.current.scrollTop = 0;
+              }}
+            >
+              恢复默认
+            </button>
+            <button
+              type="button"
+              className={`${s.btnPrimary} ${s.btnSm}${copied ? ` ${s.isCopiedBtn}` : ''}`}
+              onClick={handleCopy}
+            >
+              {copied ? (
+                <>
+                  <Check size={15} aria-hidden="true" />
+                  已复制 ✓
+                </>
+              ) : (
+                <>
+                  <Copy size={15} aria-hidden="true" />
+                  复制提示词
+                </>
+              )}
+            </button>
+          </div>
+
+          <div
+            className={`${s.accPanel} ${s.drawerAfterWrap}${copied ? ` ${s.isOpen}` : ''}`}
+            aria-hidden={!copied}
+          >
+            <div className={s.accInner}>
+              <div className={s.drawerAfterCopy}>
+                <span>粘贴给 AI 执行，改完回到这里复测</span>
+                <button
+                  type="button"
+                  className={`${s.btnOutline} ${s.btnXs}`}
+                  onClick={onCloseAndRetest}
+                >
+                  关闭并去复测
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}

@@ -1,0 +1,12 @@
+name = "ipqc-speed-worker"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+workers_dev = true
+
+# 绑定自定义域名 speed.ipqc.cc（前提：ipqc.cc 已托管在当前 Cloudflare 账号 DNS 下）
+routes = [
+  { pattern = "speed.ipqc.cc", custom_domain = true }
+]
+
+[vars]
+ALLOWED_ORIGINS = "https://ipqc.cc,https://www.ipqc.cc,http://localhost:3000,http://127.0.0.1:3000"

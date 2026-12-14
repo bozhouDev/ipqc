@@ -16,6 +16,7 @@ import {
   Sparkles,
   Terminal,
   Waypoints,
+  Zap,
 } from 'lucide-react';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { ToolShell, toolMetadata } from '@/components/tools/ToolPage';
@@ -54,6 +55,12 @@ const groups = [
   {
     name: '检查这条线路',
     items: [
+      [
+        'network-boost',
+        Zap,
+        '先测网络慢在哪、打透明体检分，再按步骤或交给 AI 提速',
+        '网络体检与提速',
+      ],
       ['ip-outbound-test', Waypoints, '各站看到的是同一个出口吗？'],
       ['ipv6-test', Network, 'IPv4 和 IPv6 分别从哪里出去？'],
       ['webrtc-leak-test', Fingerprint, '浏览器暴露了其他公网地址吗？'],

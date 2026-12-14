@@ -71,13 +71,14 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(31);
+    expect(entries).toHaveLength(32);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/claude', priority: 0.9, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/en', priority: 0.9, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/en/claude', priority: 0.9, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/network-boost', priority: 0.85, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/chatgpt', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/gemini', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/cli', priority: 0.8, changeFrequency: 'weekly' },
@@ -112,6 +113,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     ];
 
     expect(entries.map((item) => item.url)).toEqual(expected.map((item) => item.url));
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/network-boost');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/dns-leak-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/benchmarks');
 
@@ -131,8 +133,14 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     ]);
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
-      const updated = i >= 17 || refreshed.has(new URL(entry.url).pathname);
-      expect(entry.lastModified).toBe(updated ? '2026-12-13' : '2026-12-11');
+      const pathname = new URL(entry.url).pathname;
+      const expectedLastModified =
+        pathname === '/network-boost'
+          ? '2026-12-14'
+          : i >= 18 || refreshed.has(pathname)
+            ? '2026-12-13'
+            : '2026-12-11';
+      expect(entry.lastModified).toBe(expectedLastModified);
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
       expect(entry.url).not.toContain('?ip=');
@@ -409,6 +417,22 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(homeHeaderHtml).not.toMatch(
       /<a[^>]*aria-current="page"[^>]*href="\/tools"|<a[^>]*href="\/tools"[^>]*aria-current="page"/,
     );
+
+    // /network-boost 作为独立一级末位入口高亮自身，不触发「全部工具」双高亮
+    mockPathname = '/network-boost';
+    const boostHeaderHtml = renderToStaticMarkup(
+      React.createElement(UiProvider, null, React.createElement(SiteHeader)),
+    );
+    expect(boostHeaderHtml).toMatch(
+      /<a[^>]*aria-current="page"[^>]*href="\/network-boost"|<a[^>]*href="\/network-boost"[^>]*aria-current="page"/,
+    );
+    expect(boostHeaderHtml).not.toMatch(
+      /<a[^>]*aria-current="page"[^>]*href="\/tools"|<a[^>]*href="\/tools"[^>]*aria-current="page"/,
+    );
+    expect(boostHeaderHtml).toContain('data-tool="false"');
+    const navTail = boostHeaderHtml.split('id="ipqc-tool-menu"')[1].split('</nav>')[0];
+    const navTailLinks = [...navTail.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+    expect(navTailLinks.at(-1)).toBe('/network-boost');
 
     const switcherCases = [
       { from: '/', expectedEnHref: '/en' },

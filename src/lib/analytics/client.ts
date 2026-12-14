@@ -25,6 +25,7 @@ export type AnalyticsPageId =
   | 'webrtc_leak_test'
   | 'dns_leak_test'
   | 'ipv6_test'
+  | 'network_boost'
   | 'en_residential_ip_check'
   | 'en_ip_leak_test'
   | 'en_benchmarks'
@@ -94,6 +95,8 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'dns_leak_test';
     case '/ipv6-test':
       return 'ipv6_test';
+    case '/network-boost':
+      return 'network_boost';
     case '/en/residential-ip-check':
       return 'en_residential_ip_check';
     case '/en/ip-leak-test':

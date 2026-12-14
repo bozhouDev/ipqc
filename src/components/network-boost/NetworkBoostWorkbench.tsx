@@ -1,0 +1,1156 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePrefersReducedMotion } from '@/components/purity/motion';
+import { BOOST_DIMENSIONS } from '@/lib/scoring/network-boost-rules';
+import {
+  applyManualBandwidth,
+  buildRetestComparison,
+  clearBoostHistory,
+  detectClientEnv,
+  loadBoostHistory,
+  runNetworkBoostScan,
+  saveBoostRecord,
+  submitAnonymousBoostScore,
+} from '@/lib/tools/network-boost';
+import {
+  buildAiPrompt,
+  getEnvOption,
+  getPresetReport,
+  getPresetRetestComparison,
+} from '@/lib/tools/network-boost-presets';
+import type {
+  BoostAiMode,
+  BoostBrowser,
+  BoostDimensionKey,
+  BoostEnvId,
+  BoostHistoryRecord,
+  BoostManualBandwidthInput,
+  BoostOs,
+  BoostReport,
+  BoostRetestComparison,
+  BoostRetestFeedback,
+  BoostScanProgress,
+  BoostScenarioId,
+  BoostSimRetestMode,
+  BoostSymptomId,
+} from '@/lib/tools/network-boost-types';
+import { ActionPlanCard } from './ActionPlanCard';
+import { AiPromptDrawer } from './AiPromptDrawer';
+import { BoostModals, type BoostModalKind } from './BoostModals';
+import {
+  SAFE_DOM_DIM_ID,
+  trackBoostPromptCopy,
+  trackBoostRetestDone,
+  trackBoostScanDone,
+  trackBoostScanStart,
+} from './client-utils';
+import { HomeCard } from './HomeCard';
+import s from './network-boost.module.css';
+import { ReportCard } from './ReportCard';
+import { ReviewBar } from './ReviewBar';
+import { RunningView } from './RunningView';
+import { ScoreBreakdownCard } from './ScoreBreakdownCard';
+
+type WorkbenchStage = 'start' | 'running' | 'report';
+
+interface NetworkBoostWorkbenchProps {
+  /** 仅当 URL 携带 ?review=1 时为 true；普通访问严格为 false */
+  reviewParamEnabled: boolean;
+}
+
+const CORE_DIMENSION_KEYS = new Set<BoostDimensionKey>([
+  'page_start',
+  'stability',
+  'route_health',
+]);
+
+function makeInitialLiveProgress(
+  isRetest: boolean,
+  includeSpeedTest: boolean,
+): BoostScanProgress {
+  const activeDims = includeSpeedTest
+    ? BOOST_DIMENSIONS
+    : BOOST_DIMENSIONS.filter((dim) => CORE_DIMENSION_KEYS.has(dim.key));
+  return {
+    percent: 4,
+    activeKey: 'page_start',
+    activeTitle: isRetest ? '正在复测网页起手耗时' : '正在检测网页起手耗时',
+    steps: activeDims.map((dim) => ({
+      key: dim.key,
+      label: dim.label,
+      status: dim.key === 'page_start' ? 'running' : 'pending',
+      readout: dim.key === 'page_start' ? '正在采样…' : '等待中',
+    })),
+  };
+}
+
+function buildPresetRetestSteps(
+  scene: BoostScenarioId,
+  simMode: BoostSimRetestMode,
+  includesSpeed: boolean,
+): Array<{
+  key: BoostDimensionKey;
+  label: string;
+  samples: string[];
+  settled: string;
+  skipped?: boolean;
+}> {
+  const imp = simMode === 'improved';
+  const wor = simMode === 'worse';
+
+  if (scene === 'hotel-dns') {
+    return [
+      {
+        key: 'page_start',
+        label: '重新探测 3 个新网址查网址耗时',
+        samples: imp
+          ? ['查网址 41 ms', '36 · 39 ms', '中位 38 ms']
+          : wor
+            ? ['查网址 540 ms', '565 · 590 ms', '中位 580 ms']
+            : ['查网址 402 ms', '418 · 420 ms', '中位 414 ms'],
+        settled: imp ? '420 → 38 ms' : wor ? '420 → 580 ms' : '420 → 414 ms',
+      },
+      {
+        key: 'stability',
+        label: '复核建立连接与网站首包回应',
+        samples: imp
+          ? ['建立连接 55 ms', '等待回应 86 ms', '首包 179 ms']
+          : wor
+            ? ['建立连接 62 ms', '首包 728 ms']
+            : ['建立连接 56 ms', '首包 553 ms'],
+        settled: imp ? '首包 179 ms' : wor ? '首包 728 ms' : '首包 553 ms',
+      },
+      {
+        key: 'bandwidth',
+        label: '复核可用带宽与高负载延迟',
+        skipped: !includesSpeed,
+        samples: ['下载 5.1 Mbps', '上传 2.3 Mbps', '负载 +11 ms'],
+        settled: '5.1 / 2.3 Mbps',
+      },
+    ];
+  }
+
+  if (scene === 'proxy-detour') {
+    return [
+      {
+        key: 'route_health',
+        label: '复核国内探测点出口路径',
+        samples: imp
+          ? ['探测国内出口…', '命中本地直连', '路由校验通过']
+          : ['探测国内出口…', '仍经海外节点', '出口复核完成'],
+        settled: imp ? '本地直连' : wor ? '远程高延迟节点' : '仍在绕行',
+      },
+      {
+        key: 'stability',
+        label: '对比国内站点连续延迟与首包',
+        samples: imp
+          ? ['采样 36 ms', '34 · 33 ms', '首包 124 ms']
+          : wor
+            ? ['采样 310 ms', '326 · 318 ms']
+            : ['采样 236 ms', '241 · 238 ms'],
+        settled: imp ? '245 → 34 ms' : wor ? '245 → 320 ms' : '245 → 238 ms',
+      },
+      {
+        key: 'bandwidth',
+        label: '复核直连后可用带宽',
+        skipped: !includesSpeed,
+        samples: imp ? ['下载 98 Mbps', '下载 112 Mbps', '上传 28 Mbps'] : ['下载 28 Mbps', '上传 12 Mbps'],
+        settled: imp ? '112 / 28 Mbps' : wor ? '16 / 8 Mbps' : '28 / 12 Mbps',
+      },
+    ];
+  }
+
+  if (scene === 'ipv6-blackhole') {
+    return [
+      {
+        key: 'page_start',
+        label: '复核双栈起手首包耗时',
+        samples: imp
+          ? ['首包采样 132 ms', '126 · 128 ms']
+          : wor
+            ? ['等待回退 2.4 s', '首包 2.6 s']
+            : ['等待回退 1.9 s', '首包 1.96 s'],
+        settled: imp ? '首包 128 ms' : wor ? '回退 2.6 s' : '仍等 1.96 s',
+      },
+      {
+        key: 'route_health',
+        label: '验证 IPv4 通道响应状态',
+        samples: imp
+          ? ['IPv4 采样 34 ms', 'IPv4 正常 35 ms']
+          : wor
+            ? ['延迟 58 · 64 ms', '双栈异常']
+            : ['IPv4 正常 35 ms', 'IPv6 仍超时'],
+        settled: imp ? 'IPv4 优先直通' : wor ? '双栈异常' : 'IPv6 超时',
+      },
+    ];
+  }
+
+  if (scene === 'upload-bloat') {
+    return [
+      {
+        key: 'stability',
+        label: '连续采样日常延迟与突增次数',
+        samples: imp
+          ? ['采样 48 ms', '45 · 46 ms · 2 次突增']
+          : wor
+            ? ['采样 235 ms', '248 ms · 19 次突增']
+            : ['采样 170 ms', '178 ms · 12 次突增'],
+        settled: imp ? '186 → 46 ms' : wor ? '186 → 240 ms' : '186 → 174 ms',
+      },
+      {
+        key: 'bufferbloat',
+        label: includesSpeed ? '复核满载上传额外延迟与剩余上行' : '复核通道抖动收敛情况',
+        samples: imp
+          ? ['上传 9.5 Mbps', '额外延迟 +58 ms']
+          : wor
+            ? ['上传 1.8 Mbps', '额外 +540 ms']
+            : ['上传 3.4 Mbps', '额外 +410 ms'],
+        settled: imp ? '上传 +58 ms' : wor ? '上传 +540 ms' : '上传 +410 ms',
+      },
+    ];
+  }
+
+  return [
+    { key: 'page_start', label: '复核核心指标', samples: ['查网址 21 ms', '延迟 28 ms'], settled: '全部正常' },
+    { key: 'route_health', label: '核对前后一致性', samples: ['双栈直通', '零突增'], settled: '持续流畅' },
+  ];
+}
+
+export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbenchProps) {
+  const reduced = usePrefersReducedMotion();
+
+  // Client environment (hydrated post-mount to keep SSR deterministic)
+  const [detectedOs, setDetectedOs] = useState<BoostOs>('macOS');
+  const [os, setOs] = useState<BoostOs>('macOS');
+  const [osCustom, setOsCustom] = useState(false);
+  const [browser, setBrowser] = useState<BoostBrowser>('Chrome');
+
+  // Optional context pills (default unselected — zero friction!)
+  const [env, setEnv] = useState<BoostEnvId | ''>('');
+  const [symptom, setSymptom] = useState<BoostSymptomId | ''>('');
+  // Default full 5-item test (download/upload + bufferbloat); user can uncheck for 3-item data-saver mode
+  const [includeSpeedTest, setIncludeSpeedTest] = useState(true);
+
+  // Main state machine
+  const [stage, setStage] = useState<WorkbenchStage>('start');
+  const [animateStage, setAnimateStage] = useState(false);
+  const [report, setReport] = useState<BoostReport | null>(null);
+  const [retest, setRetest] = useState<BoostRetestComparison | null>(null);
+  const [feedback, setFeedback] = useState<BoostRetestFeedback>('');
+  const [slowTarget, setSlowTarget] = useState('');
+  const [manualInput, setManualInput] = useState<BoostManualBandwidthInput | null>(null);
+
+  // Running progress
+  const [runningIsRetest, setRunningIsRetest] = useState(false);
+  const [runningIsPreset, setRunningIsPreset] = useState(false);
+  const [askEnvDuringWait, setAskEnvDuringWait] = useState(false);
+  const [progress, setProgress] = useState<BoostScanProgress>(() =>
+    makeInitialLiveProgress(false, true),
+  );
+  const [scanError, setScanError] = useState<string | null>(null);
+
+  // Bill & Action plan UI states
+  const [openBillDims, setOpenBillDims] = useState<Set<BoostDimensionKey>>(() => new Set());
+  const [manualOpen, setManualOpen] = useState(false);
+  const [focusDim, setFocusDim] = useState<{ key: BoostDimensionKey; seq: number } | null>(null);
+  const [fixPulseSeq, setFixPulseSeq] = useState(0);
+  const [retestWake, setRetestWake] = useState(false);
+
+  // Right-side AI Drawer (independent edits preserved per mode!)
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [aiMode, setAiMode] = useState<BoostAiMode>('agent');
+  const [aiDrafts, setAiDrafts] = useState<Record<BoostAiMode, string | null>>({
+    agent: null,
+    chat: null,
+  });
+  const [drawerCopied, setDrawerCopied] = useState(false);
+
+  // Modals & local history
+  const [modal, setModal] = useState<BoostModalKind>('none');
+  const [history, setHistory] = useState<BoostHistoryRecord[]>([]);
+
+  // Optional Review Bar (strictly gated behind ?review=1)
+  const [reviewOpen, setReviewOpen] = useState(reviewParamEnabled);
+  const [reviewScene, setReviewScene] = useState<BoostScenarioId>('hotel-dns');
+  const [simRetest, setSimRetest] = useState<BoostSimRetestMode>('improved');
+  const [presetIncludesSpeed, setPresetIncludesSpeed] = useState(true);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const statsAbortRef = useRef<AbortController | null>(null);
+  const presetTimersRef = useRef<number[]>([]);
+  const lastCopyAtRef = useRef<number>(0);
+  const retestBarRef = useRef<HTMLDivElement | null>(null);
+  const wakeTimerRef = useRef<number>(0);
+
+  const clearPresetTimers = useCallback(() => {
+    presetTimersRef.current.forEach((id) => window.clearTimeout(id));
+    presetTimersRef.current = [];
+  }, []);
+
+  const clearAiDrafts = useCallback(() => {
+    setAiDrafts({ agent: null, chat: null });
+    setDrawerCopied(false);
+  }, []);
+
+  // Post-mount silent OS/Browser detection & local history load (0 network requests!)
+  useEffect(() => {
+    const client = detectClientEnv();
+    setDetectedOs(client.os);
+    setOs((prev) => (osCustom ? prev : client.os));
+    setBrowser(client.browser);
+    setHistory(loadBoostHistory());
+  }, [osCustom]);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      statsAbortRef.current?.abort();
+      clearPresetTimers();
+      window.clearTimeout(wakeTimerRef.current);
+    };
+  }, [clearPresetTimers]);
+
+  // Return-wakeup reminder after copying and leaving tab > 20s
+  useEffect(() => {
+    const onVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        lastCopyAtRef.current > 0 &&
+        stage === 'report' &&
+        !retest
+      ) {
+        if (Date.now() - lastCopyAtRef.current >= 20_000) {
+          lastCopyAtRef.current = 0;
+          setRetestWake(true);
+          window.clearTimeout(wakeTimerRef.current);
+          wakeTimerRef.current = window.setTimeout(() => setRetestWake(false), 2600);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [stage, retest]);
+
+  const activeReport = retest ? retest.after : report;
+
+  const envDisplayLabel = useMemo(() => {
+    const chosen = getEnvOption(env);
+    if (chosen) return chosen.label;
+    return activeReport?.defaultEnvLabel ?? '当前网络';
+  }, [env, activeReport?.defaultEnvLabel]);
+
+  const defaultPromptForMode = useCallback(
+    (targetMode: BoostAiMode) => {
+      if (!report) return '';
+      return buildAiPrompt({
+        mode: targetMode,
+        report,
+        os,
+        browser,
+        env,
+        symptom,
+        retest,
+        feedback,
+        slowTarget,
+      });
+    },
+    [report, os, browser, env, symptom, retest, feedback, slowTarget],
+  );
+
+  const currentDrawerText = useMemo(() => {
+    const draft = aiDrafts[aiMode];
+    return draft !== null ? draft : defaultPromptForMode(aiMode);
+  }, [aiDrafts, aiMode, defaultPromptForMode]);
+
+  // Real live scan / live retest
+  const startLiveScan = useCallback(
+    async (isRetest: boolean, speedOverride?: boolean) => {
+      abortRef.current?.abort();
+      statsAbortRef.current?.abort();
+      clearPresetTimers();
+      setScanError(null);
+      setDrawerOpen(false);
+      clearAiDrafts();
+
+      const shouldIncludeSpeed = speedOverride ?? includeSpeedTest;
+      if (speedOverride !== undefined) {
+        setIncludeSpeedTest(speedOverride);
+      }
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setRunningIsRetest(isRetest);
+      setRunningIsPreset(false);
+      setAskEnvDuringWait(!isRetest && !env && !symptom);
+      setProgress(makeInitialLiveProgress(isRetest, shouldIncludeSpeed));
+      setAnimateStage(true);
+      setStage('running');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+
+      trackBoostScanStart({
+        origin: 'live',
+        isRetest,
+        env,
+        symptom,
+        os,
+      });
+
+      const baselineBefore = isRetest ? report : null;
+
+      try {
+        const result = await runNetworkBoostScan({
+          signal: controller.signal,
+          env,
+          symptom,
+          isRetest,
+          includeSpeedTest: shouldIncludeSpeed,
+          onProgress: (next) => {
+            if (!controller.signal.aborted) {
+              setProgress(next);
+            }
+          },
+        });
+
+        if (controller.signal.aborted) return;
+
+        // If user previously entered manual bandwidth on live report, keep recalculating seamlessly?
+        // Only carry manual bandwidth during retest if baseline had it; fresh scan starts clean.
+        const finalResult =
+          isRetest && manualInput && !result.includesSpeedTest
+            ? applyManualBandwidth(result, manualInput)
+            : result;
+
+        if (isRetest && baselineBefore) {
+          const cmp = buildRetestComparison(baselineBefore, finalResult, { env });
+          setRetest(cmp);
+          setFeedback('');
+          setSlowTarget('');
+          setRetestWake(false);
+          setHistory(saveBoostRecord(baselineBefore, { env, os, retest: cmp }));
+          trackBoostRetestDone({
+            origin: 'live',
+            outcome: cmp.outcome,
+            bottleneck: baselineBefore.bottleneck,
+          });
+
+          if (finalResult.origin === 'live' && finalResult.totalScore !== null) {
+            statsAbortRef.current?.abort();
+            const statsCtrl = new AbortController();
+            statsAbortRef.current = statsCtrl;
+            const afterId = finalResult.id;
+            const submittedScore = finalResult.totalScore;
+            void submitAnonymousBoostScore(submittedScore, { signal: statsCtrl.signal }).then(
+              (livePct) => {
+                if (!livePct || statsCtrl.signal.aborted) return;
+                setRetest((prev) => {
+                  if (
+                    !prev ||
+                    prev.after.id !== afterId ||
+                    prev.after.totalScore !== submittedScore
+                  ) {
+                    return prev;
+                  }
+                  return {
+                    ...prev,
+                    after: { ...prev.after, percentile: livePct },
+                    afterPercentile: livePct.percentile,
+                  };
+                });
+              },
+            );
+          }
+        } else {
+          setReport(finalResult);
+          setRetest(null);
+          setManualInput(null);
+          setManualOpen(false);
+          setOpenBillDims(new Set());
+          setFeedback('');
+          setSlowTarget('');
+          setRetestWake(false);
+          setHistory(saveBoostRecord(finalResult, { env, os }));
+          trackBoostScanDone({
+            origin: 'live',
+            tier: finalResult.tier ?? 'none',
+            bottleneck: finalResult.bottleneck,
+            measuredCount: finalResult.measuredCount,
+          });
+
+          if (finalResult.origin === 'live' && finalResult.totalScore !== null) {
+            statsAbortRef.current?.abort();
+            const statsCtrl = new AbortController();
+            statsAbortRef.current = statsCtrl;
+            const reportId = finalResult.id;
+            const submittedScore = finalResult.totalScore;
+            void submitAnonymousBoostScore(submittedScore, { signal: statsCtrl.signal }).then(
+              (livePct) => {
+                if (!livePct || statsCtrl.signal.aborted) return;
+                setReport((prev) => {
+                  if (!prev || prev.id !== reportId || prev.totalScore !== submittedScore) {
+                    return prev;
+                  }
+                  return { ...prev, percentile: livePct };
+                });
+              },
+            );
+          }
+        }
+
+        setAnimateStage(true);
+        setStage('report');
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setScanError(
+          err instanceof Error && err.message
+            ? '部分探测请求受当前网络限制未完成，你可以重试或先看示例报告。'
+            : '当前网络探测未能完成，请重试。',
+        );
+        setStage(isRetest && baselineBefore ? 'report' : 'start');
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+      }
+    },
+    [clearPresetTimers, clearAiDrafts, includeSpeedTest, env, symptom, os, report, manualInput],
+  );
+
+  // Open interactive example report (zero network calls)
+  const openExampleReport = useCallback(
+    (
+      sceneId: BoostScenarioId = reviewScene,
+      incSpeed: boolean = presetIncludesSpeed,
+      envOverride: BoostEnvId | '' = env,
+    ) => {
+      abortRef.current?.abort();
+      statsAbortRef.current?.abort();
+      clearPresetTimers();
+      setScanError(null);
+      const preset = getPresetReport(sceneId, {
+        includesSpeedTest: incSpeed,
+        env: envOverride,
+        manualBandwidth: incSpeed ? null : manualInput,
+      });
+      setReport(preset);
+      setRetest(null);
+      setFeedback('');
+      setSlowTarget('');
+      setManualOpen(false);
+      setOpenBillDims(new Set());
+      setRetestWake(false);
+      clearAiDrafts();
+      setAnimateStage(true);
+      setStage('report');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+
+      trackBoostScanDone({
+        origin: 'preset',
+        tier: preset.tier ?? 'none',
+        bottleneck: preset.bottleneck,
+        measuredCount: preset.measuredCount,
+      });
+    },
+    [reviewScene, presetIncludesSpeed, env, manualInput, clearPresetTimers, clearAiDrafts],
+  );
+
+  // Preset retest animation (used when running retest on an example report)
+  const finishPresetRetest = useCallback(
+    (sceneId: BoostScenarioId, mode: BoostSimRetestMode) => {
+      clearPresetTimers();
+      const cmp = getPresetRetestComparison(sceneId, mode, {
+        includesSpeedTest: presetIncludesSpeed,
+        env,
+        manualBandwidth: presetIncludesSpeed ? null : manualInput,
+      });
+      setReport(cmp.before);
+      setRetest(cmp);
+      setFeedback('');
+      setSlowTarget('');
+      setRetestWake(false);
+      clearAiDrafts();
+      setAnimateStage(true);
+      setStage('report');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+
+      trackBoostRetestDone({
+        origin: 'preset',
+        outcome: cmp.outcome,
+        bottleneck: cmp.before.bottleneck,
+      });
+    },
+    [clearPresetTimers, presetIncludesSpeed, env, manualInput, clearAiDrafts],
+  );
+
+  const startPresetRetest = useCallback(
+    (sceneId: BoostScenarioId, mode: BoostSimRetestMode) => {
+      clearPresetTimers();
+      setDrawerOpen(false);
+      setRunningIsRetest(true);
+      setRunningIsPreset(true);
+      setAskEnvDuringWait(false);
+      setAnimateStage(true);
+      setStage('running');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+
+      trackBoostScanStart({
+        origin: 'preset',
+        isRetest: true,
+        env,
+        symptom,
+        os,
+      });
+
+      const rawSteps = buildPresetRetestSteps(sceneId, mode, presetIncludesSpeed);
+      const activeSteps = rawSteps.filter((st) => !st.skipped);
+      const stepMs = reduced ? 120 : 380;
+
+      const makeSnapshot = (doneCount: number, activeSampleIdx: number, pct: number): BoostScanProgress => {
+        const activeStep = activeSteps[doneCount] ?? activeSteps[activeSteps.length - 1];
+        return {
+          percent: pct,
+          activeKey: activeStep?.key ?? null,
+          activeTitle: activeStep?.label ?? '正在整理复测结果',
+          steps: rawSteps.map((st) => {
+            if (st.skipped) {
+              return {
+                key: st.key,
+                label: st.label,
+                status: 'skipped',
+                readout: '已跳过（不计分）',
+              };
+            }
+            const aIdx = activeSteps.indexOf(st);
+            if (aIdx < doneCount) {
+              return { key: st.key, label: st.label, status: 'done', readout: st.settled };
+            }
+            if (aIdx === doneCount) {
+              return {
+                key: st.key,
+                label: st.label,
+                status: 'running',
+                readout: st.samples[Math.min(activeSampleIdx, st.samples.length - 1)] ?? '采样中…',
+              };
+            }
+            return { key: st.key, label: st.label, status: 'pending', readout: '等待中' };
+          }),
+        };
+      };
+
+      setProgress(makeSnapshot(0, 0, 8));
+
+      activeSteps.forEach((st, idx) => {
+        const baseDelay = idx * stepMs;
+        st.samples.forEach((_, sIdx) => {
+          const t = window.setTimeout(() => {
+            const pct = Math.min(
+              95,
+              Math.round(((idx + (sIdx + 1) / (st.samples.length + 1)) / activeSteps.length) * 100),
+            );
+            setProgress(makeSnapshot(idx, sIdx, pct));
+          }, baseDelay + Math.floor((stepMs * sIdx) / Math.max(st.samples.length, 1)));
+          presetTimersRef.current.push(t);
+        });
+      });
+
+      const doneTimer = window.setTimeout(() => {
+        setProgress(makeSnapshot(activeSteps.length, 0, 100));
+        const endTimer = window.setTimeout(() => {
+          finishPresetRetest(sceneId, mode);
+        }, reduced ? 60 : 200);
+        presetTimersRef.current.push(endTimer);
+      }, activeSteps.length * stepMs);
+      presetTimersRef.current.push(doneTimer);
+    },
+    [clearPresetTimers, env, symptom, os, presetIncludesSpeed, reduced, finishPresetRetest],
+  );
+
+  const handleRunRetest = useCallback(() => {
+    if (!report) return;
+    if (report.origin === 'preset') {
+      startPresetRetest(report.scenarioId, simRetest);
+    } else {
+      void startLiveScan(true);
+    }
+  }, [report, simRetest, startPresetRetest, startLiveScan]);
+
+  const handleStopRunning = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    clearPresetTimers();
+    setStage(runningIsRetest && report ? 'report' : 'start');
+  }, [clearPresetTimers, runningIsRetest, report]);
+
+  const handleApplyManualBandwidth = useCallback(
+    (input: BoostManualBandwidthInput) => {
+      statsAbortRef.current?.abort();
+      setManualInput(input);
+      if (!report) return;
+      const updatedBefore = applyManualBandwidth(report, input);
+      setReport(updatedBefore);
+      if (retest) {
+        const updatedAfter = applyManualBandwidth(retest.after, input);
+        if (retest.after.origin === 'preset') {
+          setRetest(
+            getPresetRetestComparison(retest.after.scenarioId, simRetest, {
+              includesSpeedTest: false,
+              env,
+              manualBandwidth: input,
+            }),
+          );
+        } else {
+          setRetest(buildRetestComparison(updatedBefore, updatedAfter, { env }));
+        }
+      }
+      clearAiDrafts();
+    },
+    [report, retest, simRetest, env, clearAiDrafts],
+  );
+
+  const handleClearManualBandwidth = useCallback(() => {
+    statsAbortRef.current?.abort();
+    setManualInput(null);
+    if (!report) return;
+    const updatedBefore = applyManualBandwidth(report, null);
+    setReport(updatedBefore);
+    if (retest) {
+      const updatedAfter = applyManualBandwidth(retest.after, null);
+      if (retest.after.origin === 'preset') {
+        setRetest(
+          getPresetRetestComparison(retest.after.scenarioId, simRetest, {
+            includesSpeedTest: false,
+            env,
+            manualBandwidth: null,
+          }),
+        );
+      } else {
+        setRetest(buildRetestComparison(updatedBefore, updatedAfter, { env }));
+      }
+    }
+    clearAiDrafts();
+  }, [report, retest, simRetest, env, clearAiDrafts]);
+
+  const handleScrollToFix = useCallback(() => {
+    const sec = document.getElementById('fix-section');
+    if (sec) {
+      const y = sec.getBoundingClientRect().top + window.scrollY - 76;
+      window.scrollTo({ top: Math.max(0, y), behavior: reduced ? 'auto' : 'smooth' });
+      setFixPulseSeq((n) => n + 1);
+    }
+  }, [reduced]);
+
+  const handleJumpDimension = useCallback(
+    (key: BoostDimensionKey, openManual: boolean) => {
+      const safeId = SAFE_DOM_DIM_ID[key];
+      if (openManual) {
+        setManualOpen(true);
+        setFocusDim({ key, seq: Date.now() });
+        window.requestAnimationFrame(() => {
+          const anchor = document.getElementById('manual-speed-anchor');
+          anchor?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+        });
+        return;
+      }
+      setOpenBillDims((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+      setFocusDim({ key, seq: Date.now() });
+      window.requestAnimationFrame(() => {
+        const row = document.getElementById(`bill-dim-${safeId}`);
+        row?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+      });
+    },
+    [reduced],
+  );
+
+  const handleOpenManualBandwidth = useCallback(() => {
+    setManualOpen(true);
+    window.requestAnimationFrame(() => {
+      const anchor = document.getElementById('manual-speed-anchor');
+      anchor?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    });
+  }, [reduced]);
+
+  const handleRescanWithSpeed = useCallback(() => {
+    void startLiveScan(false, true);
+  }, [startLiveScan]);
+
+  const handleToggleBillDim = useCallback((key: BoostDimensionKey) => {
+    setOpenBillDims((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const handleCopiedAny = useCallback(() => {
+    lastCopyAtRef.current = Date.now();
+  }, []);
+
+  const handleCloseAndRetest = useCallback(() => {
+    setDrawerOpen(false);
+    const bar = retestBarRef.current;
+    if (bar) {
+      bar.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+      setRetestWake(true);
+      window.clearTimeout(wakeTimerRef.current);
+      wakeTimerRef.current = window.setTimeout(() => setRetestWake(false), 1800);
+    } else if (retest) {
+      handleRunRetest();
+    }
+  }, [reduced, retest, handleRunRetest]);
+
+  const handleReviewSceneChange = useCallback(
+    (nextScene: BoostScenarioId) => {
+      setReviewScene(nextScene);
+      openExampleReport(nextScene, presetIncludesSpeed, env);
+    },
+    [openExampleReport, presetIncludesSpeed, env],
+  );
+
+  const handleReviewOsChange = useCallback(
+    (nextOs: BoostOs) => {
+      setOs(nextOs);
+      setOsCustom(nextOs !== detectedOs);
+      clearAiDrafts();
+    },
+    [detectedOs, clearAiDrafts],
+  );
+
+  const handleReviewSimRetestChange = useCallback(
+    (nextMode: BoostSimRetestMode) => {
+      setSimRetest(nextMode);
+      if (stage === 'report' && retest && retest.after.origin === 'preset') {
+        finishPresetRetest(retest.after.scenarioId, nextMode);
+      }
+    },
+    [stage, retest, finishPresetRetest],
+  );
+
+  const handleReviewSpeedChange = useCallback(
+    (inc: boolean) => {
+      setPresetIncludesSpeed(inc);
+      if (stage === 'report' && report?.origin === 'preset') {
+        if (retest) {
+          const cmp = getPresetRetestComparison(report.scenarioId, simRetest, {
+            includesSpeedTest: inc,
+            env,
+            manualBandwidth: inc ? null : manualInput,
+          });
+          setReport(cmp.before);
+          setRetest(cmp);
+          clearAiDrafts();
+        } else {
+          openExampleReport(report.scenarioId, inc, env);
+        }
+      }
+    },
+    [stage, report, retest, simRetest, env, manualInput, clearAiDrafts, openExampleReport],
+  );
+
+  const hasFixSection =
+    Boolean(report) &&
+    !retest &&
+    !(report!.bottleneck === 'healthy' && report!.scenarioId === 'healthy');
+
+  const adminLinkLabel =
+    env === 'corp' ? '整理给网管' : env === 'hotel' ? '整理给前台' : '整理给前台 / 网管';
+
+  return (
+    <div className={`${s.root}${reviewParamEnabled && reviewOpen ? ` ${s.hasReviewBar}` : ''}`}>
+      {scanError && stage === 'start' ? (
+        <div
+          role="alert"
+          style={{
+            maxWidth: 720,
+            margin: '0 auto 14px',
+            padding: '10px 14px',
+            borderRadius: 10,
+            border: '1px solid var(--nb-warn-edge)',
+            background: 'var(--nb-warn-bg)',
+            color: 'var(--nb-warn-ink)',
+            fontSize: 13.5,
+          }}
+        >
+          {scanError}
+        </div>
+      ) : null}
+
+      {stage === 'start' ? (
+        <HomeCard
+          os={os}
+          browser={browser}
+          env={env}
+          symptom={symptom}
+          includeSpeedTest={includeSpeedTest}
+          animateEnter={animateStage}
+          onEnvChange={(next) => {
+            setEnv(next);
+            clearAiDrafts();
+          }}
+          onSymptomChange={(next) => {
+            setSymptom(next);
+            clearAiDrafts();
+          }}
+          onIncludeSpeedTestChange={setIncludeSpeedTest}
+          onStartLiveScan={() => void startLiveScan(false)}
+          onOpenExampleReport={() =>
+            openExampleReport(
+              reviewScene,
+              reviewParamEnabled ? presetIncludesSpeed : includeSpeedTest,
+              env,
+            )
+          }
+        />
+      ) : null}
+
+      {stage === 'running' ? (
+        <RunningView
+          progress={progress}
+          isRetest={runningIsRetest}
+          isPresetRun={runningIsPreset}
+          env={env}
+          symptom={symptom}
+          askEnvDuringWait={askEnvDuringWait}
+          animateEnter={animateStage}
+          onSelectWaitEnv={(next) => {
+            setEnv(next);
+            clearAiDrafts();
+          }}
+          onStop={handleStopRunning}
+          onSkipPreset={
+            runningIsPreset && report
+              ? () => finishPresetRetest(report.scenarioId, simRetest)
+              : undefined
+          }
+        />
+      ) : null}
+
+      {stage === 'report' && report && activeReport ? (
+        <>
+          <ReportCard
+            report={report}
+            retest={retest}
+            env={env}
+            envDisplayLabel={envDisplayLabel}
+            symptom={symptom}
+            os={os}
+            browser={browser}
+            feedback={feedback}
+            slowTarget={slowTarget}
+            animateStage={animateStage}
+            onRescan={() => void startLiveScan(false)}
+            onRescanWithSpeed={handleRescanWithSpeed}
+            onBackToInitial={() => {
+              setRetest(null);
+              setFeedback('');
+              setSlowTarget('');
+              clearAiDrafts();
+              setAnimateStage(true);
+              window.scrollTo({ top: 0, behavior: 'auto' });
+            }}
+            onOpenShare={() => setModal('share')}
+            onOpenMethod={() => setModal('method')}
+            onOpenDrawer={() => {
+              setDrawerCopied(false);
+              setDrawerOpen(true);
+            }}
+            onScrollToFix={handleScrollToFix}
+            onJumpDimension={handleJumpDimension}
+            onOpenManualBandwidth={handleOpenManualBandwidth}
+            onFeedbackChange={(fb) => {
+              setFeedback(fb);
+              if (fb === 'slow') clearAiDrafts();
+            }}
+            onSlowTargetChange={(val) => {
+              setSlowTarget(val);
+              clearAiDrafts();
+            }}
+          />
+
+          {hasFixSection ? (
+            <ActionPlanCard
+              report={report}
+              os={os}
+              osCustom={osCustom}
+              env={env}
+              animateEnter={animateStage}
+              pulseSeq={fixPulseSeq}
+              retestWake={retestWake}
+              retestBarRef={retestBarRef}
+              onSelectOs={(nextOs) => {
+                setOs(nextOs);
+                setOsCustom(nextOs !== detectedOs);
+                clearAiDrafts();
+              }}
+              onCopiedAction={handleCopiedAny}
+              onOpenDrawer={() => {
+                setDrawerCopied(false);
+                setDrawerOpen(true);
+              }}
+              onRunRetest={handleRunRetest}
+            />
+          ) : null}
+
+          <ScoreBreakdownCard
+            report={activeReport}
+            openDims={openBillDims}
+            manualOpen={manualOpen}
+            focusDim={focusDim}
+            animateEnter={animateStage}
+            enterDelay={hasFixSection ? '145ms' : '100ms'}
+            onToggleDim={handleToggleBillDim}
+            onToggleManualOpen={setManualOpen}
+            onApplyManualBandwidth={handleApplyManualBandwidth}
+            onClearManualBandwidth={handleClearManualBandwidth}
+            onRescanWithSpeed={handleRescanWithSpeed}
+          />
+        </>
+      ) : null}
+
+      {/* Workbench auxiliary links above global SiteFooter */}
+      <div className={s.auxFooter}>
+        <div className={s.auxLinks}>
+          {stage === 'report' && report ? (
+            <>
+              <button type="button" className={s.btnLink} onClick={() => setModal('record')}>
+                {adminLinkLabel}
+              </button>
+              <span className={s.auxSep} aria-hidden="true">
+                ·
+              </span>
+            </>
+          ) : null}
+          <button type="button" className={s.btnLink} onClick={() => setModal('method')}>
+            评分与检测说明
+          </button>
+          <span className={s.auxSep} aria-hidden="true">
+            ·
+          </span>
+          <button type="button" className={s.btnLink} onClick={() => setModal('history')}>
+            本机记录{history.length > 0 ? ` (${history.length})` : ''}
+          </button>
+          {stage === 'report' ? (
+            <>
+              <span className={s.auxSep} aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                className={s.btnLink}
+                onClick={() => {
+                  abortRef.current?.abort();
+                  clearPresetTimers();
+                  setDrawerOpen(false);
+                  setRetest(null);
+                  setFeedback('');
+                  setAnimateStage(true);
+                  setStage('start');
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }}
+              >
+                返回开始
+              </button>
+            </>
+          ) : null}
+          {reviewParamEnabled && !reviewOpen ? (
+            <>
+              <span className={s.auxSep} aria-hidden="true">
+                ·
+              </span>
+              <button type="button" className={s.btnLink} onClick={() => setReviewOpen(true)}>
+                展开评审条
+              </button>
+            </>
+          ) : null}
+        </div>
+        <div>
+          ipqc.cc 网络体检与提速 · 纯只读检测，不会修改系统或
+          <span className={s.nowrap}>路由器设置</span>
+        </div>
+      </div>
+
+      {/* Right-Side AI Drawer */}
+      {report ? (
+        <AiPromptDrawer
+          open={drawerOpen}
+          mode={aiMode}
+          text={currentDrawerText}
+          copied={drawerCopied}
+          report={report}
+          retest={retest}
+          envDisplayLabel={envDisplayLabel}
+          symptom={symptom}
+          os={os}
+          browser={browser}
+          feedback={feedback}
+          slowTarget={slowTarget}
+          onModeChange={(nextMode) => {
+            setAiMode(nextMode);
+            setDrawerCopied(false);
+          }}
+          onTextChange={(nextText) => {
+            setAiDrafts((prev) => ({ ...prev, [aiMode]: nextText }));
+            setDrawerCopied(false);
+          }}
+          onResetDraft={() => {
+            setAiDrafts((prev) => ({ ...prev, [aiMode]: null }));
+            setDrawerCopied(false);
+          }}
+          onCopied={() => {
+            handleCopiedAny();
+            setDrawerCopied(true);
+            trackBoostPromptCopy({
+              mode: aiMode,
+              os,
+              isRetest: Boolean(retest),
+              origin: activeReport?.origin ?? 'live',
+            });
+          }}
+          onClose={() => setDrawerOpen(false)}
+          onCloseAndRetest={handleCloseAndRetest}
+        />
+      ) : null}
+
+      {/* Accessible Modals */}
+      <BoostModals
+        modal={modal}
+        report={report}
+        retest={retest}
+        env={env}
+        envDisplayLabel={envDisplayLabel}
+        os={os}
+        browser={browser}
+        history={history}
+        onClose={() => setModal('none')}
+        onClearHistory={() => {
+          clearBoostHistory();
+          setHistory([]);
+        }}
+        onCopiedAction={handleCopiedAny}
+      />
+
+      {/* Optional Review Bar — STRICTLY only rendered when ?review=1 */}
+      {reviewParamEnabled ? (
+        <ReviewBar
+          visible={reviewOpen}
+          scene={reviewScene}
+          os={os}
+          simRetest={simRetest}
+          presetIncludesSpeed={presetIncludesSpeed}
+          onSceneChange={handleReviewSceneChange}
+          onOsChange={handleReviewOsChange}
+          onSimRetestChange={handleReviewSimRetestChange}
+          onPresetSpeedChange={handleReviewSpeedChange}
+          onHide={() => setReviewOpen(false)}
+        />
+      ) : null}
+    </div>
+  );
+}
