@@ -7,13 +7,22 @@ import {
   BOOST_FORBIDDEN_JARGON_PATTERNS,
   BOOST_PERCENTILE_ANCHORS,
   BOOST_PERCENTILE_PRIOR_WEIGHT,
+  BOOST_SAFETY_BOUNDARY_NOTE,
+  BOOST_SAFETY_CHECK_ORDER,
+  aggregateSafetyOverall,
+  applyEnvToSafetyReport,
+  buildSafetyBlindSpots,
+  buildSafetyRetestSummary,
   classifyRetestOutcome,
   computeBlendedPercentile,
   computeReferencePercentile,
   computeWeightedScore,
   computeWeightedSummary,
   convertBandwidthToMbps,
+  evaluateBoostSafety,
   evaluateManualBandwidth,
+  formatSafetyLevelLabel,
+  formatSafetyOverallBadge,
   getDimensionTone,
   getScoreTier,
   isHighScoreCelebration,
@@ -22,11 +31,13 @@ import {
   scorePageStart,
   scoreRouteHealth,
   scoreStability,
+  summarizeSafetyCounts,
 } from '@/lib/scoring/network-boost-rules';
 import {
   BOOST_HISTORY_MAX_ITEMS,
   BOOST_HISTORY_STORAGE_KEY,
   applyManualBandwidth,
+  applySafetyEnv,
   buildRetestComparison,
   clearBoostHistory,
   detectClientEnv,
@@ -46,18 +57,24 @@ import {
   BOOST_ALL_OS,
   BOOST_OS_GUIDES,
   BOOST_PRESET_LIST,
+  BOOST_SAFETY_CORP_NOTE,
+  BOOST_SAFETY_OS_GUIDE,
   buildAdminNote,
   buildAiPrompt,
+  buildPresetSafetyOverride,
   getGuideForReport,
   getPresetReport,
   getPresetRetestComparison,
   sanitizeBoostText,
 } from '@/lib/tools/network-boost-presets';
 import type {
+  BoostSafetyApiResponse,
   BoostScenarioId,
   BoostScanProgress,
   BoostSimRetestMode,
 } from '@/lib/tools/network-boost-types';
+import { evaluateWebRtcCandidates } from '@/lib/probes/webrtc';
+import { assessSplitRouting } from '@/lib/probes/split-routing';
 
 function assertZeroForbiddenJargon(text: string, context: string) {
   for (const pattern of BOOST_FORBIDDEN_JARGON_PATTERNS) {
@@ -789,7 +806,13 @@ describe('network-boost live engine, manual bandwidth, history and ping route', 
     expect(report.metrics.dnsExactTiming).toBe(false);
     expect(report.metrics.dnsMs).toBeNull();
     expect(progressEvents.length).toBeGreaterThanOrEqual(8);
-    expect(progressEvents.at(-1)?.steps).toHaveLength(3);
+    expect(progressEvents.at(-1)?.steps).toHaveLength(4);
+    expect(progressEvents.at(-1)?.steps.map((s) => s.key)).toEqual([
+      'page_start',
+      'stability',
+      'route_health',
+      'safety',
+    ]);
     expect(progressEvents.at(-1)?.percent).toBe(100);
 
     // 整份报告 JSON 中绝不能包含用户公网 IP 或内部黑话/排期文案
@@ -1466,8 +1489,16 @@ describe('network-boost live engine, manual bandwidth, history and ping route', 
       expect(bbDim.score).toBeGreaterThanOrEqual(70);
       expect(bbDim.detail).toContain('42 ms');
 
-      // 流式进度包含 5 步并推送实时测速读数
-      expect(progressEvents.at(-1)?.steps).toHaveLength(5);
+      // 流式进度包含 6 步（含位于 route_health 与 bandwidth 之间的 safety）并推送实时测速读数
+      expect(progressEvents.at(-1)?.steps).toHaveLength(6);
+      expect(progressEvents.at(-1)?.steps.map((s) => s.key)).toEqual([
+        'page_start',
+        'stability',
+        'route_health',
+        'safety',
+        'bandwidth',
+        'bufferbloat',
+      ]);
       expect(progressEvents.some((p) => (p.latestDownMbps ?? 0) > 0)).toBe(true);
       expect(progressEvents.some((p) => (p.latestUpMbps ?? 0) > 0)).toBe(true);
 
@@ -2064,5 +2095,650 @@ describe('self-hosted zero-egress Cloudflare speed worker (speed-worker/src/inde
     expect(streamTooLarge.status).toBe(413);
     // 应在刚超 64 块（4MB）时即中断，不会读完所有 70 块
     expect(sentChunks).toBeLessThan(70);
+  });
+});
+
+describe('network-boost safety & privacy audit (rules, anti-false-positives, presets, AI focus, live scan)', () => {
+  const originalWindow = globalThis.window;
+  const originalDocument = globalThis.document;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalWindow === undefined) {
+      // @ts-expect-error test cleanup
+      delete globalThis.window;
+    } else {
+      globalThis.window = originalWindow;
+    }
+    if (originalDocument === undefined) {
+      // @ts-expect-error test cleanup
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+  });
+
+  function makeCleanSafetyApi(
+    overrides: Partial<BoostSafetyApiResponse> = {},
+  ): BoostSafetyApiResponse {
+    return {
+      ok: true,
+      nonce: 'nb_test_nonce_1234',
+      transport: {
+        proxySignals: [],
+        ...(overrides.transport ?? {}),
+      },
+      exit: {
+        level: 'ok',
+        reason: 'clean',
+        exitKind: 'isp',
+        countryCode: 'CN',
+        ...(overrides.exit ?? {}),
+      },
+      datasetsLoaded: overrides.datasetsLoaded ?? true,
+    };
+  }
+
+  it('evaluates all 5 safety checks accurately with strict anti-false-positive guardrails', () => {
+    // 1. 正常 HTTPS + TLSv1.2（绝不误报旧协议）+ 公共 Anycast DNS + 正常分流 WebRTC -> overall ok
+    const splitRtc = evaluateWebRtcCandidates(
+      [
+        {
+          stunServer: 'stun:stun.l.google.com:19302',
+          region: 'global',
+          ips: ['198.51.100.10'],
+          status: 'ok',
+          latencyMs: 220,
+        },
+        {
+          stunServer: 'stun:stun.chat.bilibili.com:3478',
+          region: 'china',
+          ips: ['114.80.10.22'],
+          status: 'ok',
+          latencyMs: 45,
+        },
+      ],
+      {
+        httpExitIps: ['198.51.100.10'],
+        primaryCountry: 'US',
+        chinaIp: '114.80.10.22',
+        supported: true,
+      },
+    );
+    const splitAssess = assessSplitRouting({
+      mainIp: '198.51.100.10',
+      mainCountry: 'US',
+      webrtc: splitRtc,
+      egress: null,
+    });
+    expect(splitAssess.webrtc).toBe('expected_split');
+
+    const cleanReport = evaluateBoostSafety({
+      env: 'home',
+      pageProtocol: 'https:',
+      pageHostname: 'ipqc.cc',
+      isSecureContext: true,
+      safetyApi: { kind: 'ok', data: makeCleanSafetyApi({ exit: { level: 'ok', reason: 'clean', exitKind: 'vpn_or_relay', countryCode: 'CN' } }) },
+      traceTls: 'TLSv1.2',
+      dnsObserver: { probeRan: true, unexpectedHttpResponse: false },
+      dnsResolvers: [
+        { ip: '223.5.5.5', country: 'CN', isp: 'Alibaba DNS', source: 'IPQC DNS' },
+        { ip: '1.1.1.1', country: 'SG', isp: 'Cloudflare', source: 'browserleaks.net (v4)' },
+      ],
+      intlExitCountry: 'US',
+      siteExitCountry: 'CN',
+      webrtcReport: splitRtc,
+      splitAssessment: splitAssess,
+      primaryExitIp: '198.51.100.10',
+      primaryCountry: 'US',
+      chinaExitIp: '114.80.10.22',
+      hasProxyOrSplitSignal: true,
+    });
+
+    expect(cleanReport.overall).toBe('ok');
+    expect(cleanReport.counts).toEqual({ ok: 5, warn: 0, risk: 0, unknown: 0, total: 5 });
+    expect(cleanReport.checks.map((c) => c.key)).toEqual([...BOOST_SAFETY_CHECK_ORDER]);
+    expect(cleanReport.boundaryNote).toBe(BOOST_SAFETY_BOUNDARY_NOTE);
+    expect(containsIpLiteral(JSON.stringify(cleanReport))).toBe(false);
+    assertZeroForbiddenJargon(JSON.stringify(cleanReport), 'safety-clean-split');
+
+    // 2. 大陆直连无代理同 /16 CGNAT 波动 -> ok（不误报泄露）；跨 /16 -> 仅 warn（不误报高危）
+    const cnSameSlash16Rtc = evaluateWebRtcCandidates(
+      [
+        {
+          stunServer: 'stun:stun.cloudflare.com:3478',
+          region: 'global',
+          ips: ['114.80.99.22'],
+          status: 'ok',
+          latencyMs: 180,
+        },
+      ],
+      { httpExitIps: ['114.80.10.1'], primaryCountry: 'CN', supported: true },
+    );
+    const cnSameReport = evaluateBoostSafety({
+      pageProtocol: 'https:',
+      pageHostname: 'ipqc.cc',
+      isSecureContext: true,
+      safetyApi: { kind: 'ok', data: makeCleanSafetyApi() },
+      webrtcReport: cnSameSlash16Rtc,
+      splitAssessment: assessSplitRouting({
+        mainIp: '114.80.10.1',
+        mainCountry: 'CN',
+        webrtc: cnSameSlash16Rtc,
+      }),
+      primaryExitIp: '114.80.10.1',
+      primaryCountry: 'CN',
+      hasProxyOrSplitSignal: false,
+    });
+    expect(cnSameReport.checks.find((c) => c.key === 'webrtc_exposure')?.level).toBe('ok');
+
+    const cnDiffSlash16Rtc = evaluateWebRtcCandidates(
+      [
+        {
+          stunServer: 'stun:stun.cloudflare.com:3478',
+          region: 'global',
+          ips: ['222.73.5.8'],
+          status: 'ok',
+          latencyMs: 180,
+        },
+      ],
+      { httpExitIps: ['114.80.10.1'], primaryCountry: 'CN', supported: true },
+    );
+    const cnDiffReport = evaluateBoostSafety({
+      pageProtocol: 'https:',
+      pageHostname: 'ipqc.cc',
+      isSecureContext: true,
+      safetyApi: { kind: 'ok', data: makeCleanSafetyApi() },
+      webrtcReport: cnDiffSlash16Rtc,
+      splitAssessment: assessSplitRouting({
+        mainIp: '114.80.10.1',
+        mainCountry: 'CN',
+        webrtc: cnDiffSlash16Rtc,
+      }),
+      primaryExitIp: '114.80.10.1',
+      primaryCountry: 'CN',
+      hasProxyOrSplitSignal: false,
+    });
+    expect(cnDiffReport.checks.find((c) => c.key === 'webrtc_exposure')?.level).toBe('warn');
+
+    // 3. 海外出口真实 WebRTC 跨界泄露 + 海外 DNS 命中国内运营商 + 无记录域名异常代答 + 302 跳转劫持 -> 全命中 risk 且零 IP
+    const leakRtc = evaluateWebRtcCandidates(
+      [
+        {
+          stunServer: 'stun:stun.l.google.com:19302',
+          region: 'global',
+          ips: ['114.80.10.22'],
+          status: 'ok',
+          latencyMs: 260,
+        },
+      ],
+      {
+        httpExitIps: ['198.51.100.10'],
+        primaryCountry: 'US',
+        chinaIp: '114.80.10.22',
+        supported: true,
+      },
+    );
+    const riskReport = evaluateBoostSafety({
+      env: 'hotel',
+      pageProtocol: 'https:',
+      pageHostname: 'ipqc.cc',
+      isSecureContext: true,
+      safetyApi: { kind: 'opaque_redirect', httpStatus: 302 },
+      dnsObserver: { probeRan: true, unexpectedHttpResponse: true },
+      dnsResolvers: [
+        { ip: '202.96.209.5', country: 'CN', isp: 'China Telecom', source: 'browserleaks.net (v4)' },
+      ],
+      intlExitCountry: 'US',
+      siteExitCountry: 'US',
+      webrtcReport: leakRtc,
+      splitAssessment: assessSplitRouting({
+        mainIp: '198.51.100.10',
+        mainCountry: 'US',
+        webrtc: leakRtc,
+      }),
+      primaryExitIp: '198.51.100.10',
+      primaryCountry: 'US',
+      chinaExitIp: '114.80.10.22',
+      hasProxyOrSplitSignal: true,
+    });
+    expect(riskReport.overall).toBe('risk');
+    expect(riskReport.checks.find((c) => c.key === 'transport_integrity')?.level).toBe('risk');
+    expect(riskReport.checks.find((c) => c.key === 'proxy_interception')?.level).toBe('risk');
+    expect(riskReport.checks.find((c) => c.key === 'dns_privacy')?.level).toBe('risk');
+    expect(riskReport.checks.find((c) => c.key === 'webrtc_exposure')?.level).toBe('risk');
+    expect(riskReport.checks.find((c) => c.key === 'exit_reputation')?.level).toBe('unknown');
+    expect(containsIpLiteral(JSON.stringify(riskReport))).toBe(false);
+    assertZeroForbiddenJargon(JSON.stringify(riskReport), 'safety-multi-risk');
+
+    // 4. 协议族不同（IPv4 出口 vs IPv6 反射）防误报：未确认跨国冲突降级 warn；确认 CN IPv6 vs US 出口判 risk
+    const v6UnconfirmedRtc = evaluateWebRtcCandidates(
+      [
+        {
+          stunServer: 'stun:stun.cloudflare.com:3478',
+          region: 'global',
+          ips: ['2606:4700:4700::1111'],
+          status: 'ok',
+          latencyMs: 210,
+        },
+      ],
+      { httpExitIps: ['198.51.100.10'], primaryCountry: 'US', supported: true },
+    );
+    const v6WarnReport = evaluateBoostSafety({
+      pageProtocol: 'https:',
+      pageHostname: 'ipqc.cc',
+      isSecureContext: true,
+      safetyApi: { kind: 'ok', data: makeCleanSafetyApi() },
+      webrtcReport: v6UnconfirmedRtc,
+      splitAssessment: assessSplitRouting({
+        mainIp: '198.51.100.10',
+        mainCountry: 'US',
+        webrtc: v6UnconfirmedRtc,
+      }),
+      primaryExitIp: '198.51.100.10',
+      primaryCountry: 'US',
+    });
+    expect(v6WarnReport.checks.find((c) => c.key === 'webrtc_exposure')?.level).toBe('warn');
+
+    const v6CnConflictRtc = evaluateWebRtcCandidates(
+      [
+        {
+          stunServer: 'stun:stun.cloudflare.com:3478',
+          region: 'global',
+          ips: ['2408:8207:100::1'],
+          status: 'ok',
+          latencyMs: 210,
+        },
+      ],
+      { httpExitIps: ['198.51.100.10'], primaryCountry: 'US', supported: true },
+    );
+    const v6RiskReport = evaluateBoostSafety({
+      pageProtocol: 'https:',
+      pageHostname: 'ipqc.cc',
+      isSecureContext: true,
+      safetyApi: { kind: 'ok', data: makeCleanSafetyApi() },
+      webrtcReport: v6CnConflictRtc,
+      splitAssessment: assessSplitRouting({
+        mainIp: '198.51.100.10',
+        mainCountry: 'US',
+        webrtc: v6CnConflictRtc,
+      }),
+      primaryExitIp: '198.51.100.10',
+      primaryCountry: 'US',
+    });
+    expect(v6RiskReport.checks.find((c) => c.key === 'webrtc_exposure')?.level).toBe('risk');
+
+    // 5. 本地 HTTP / 429 限流 / 无数据全部诚实降级为 unknown（不误报风险也不假装正常）
+    const localAndLimited = evaluateBoostSafety({
+      pageProtocol: 'http:',
+      pageHostname: 'localhost',
+      isSecureContext: true,
+      safetyApi: { kind: 'rate_limited', httpStatus: 429 },
+      dnsResolvers: [],
+      webrtcReport: null,
+    });
+    expect(localAndLimited.overall).toBe('unknown');
+    expect(localAndLimited.counts.unknown).toBe(5);
+
+    // 6. 酒店环境使用本地非主流 DNS -> warn；HTTP 511 -> transport warn；外部代理头 -> proxy warn
+    const hotelWarn = evaluateBoostSafety({
+      env: 'hotel',
+      pageProtocol: 'https:',
+      pageHostname: 'ipqc.cc',
+      isSecureContext: true,
+      safetyApi: {
+        kind: 'ok',
+        data: makeCleanSafetyApi({
+          transport: { proxySignals: ['via_header'] },
+          exit: { level: 'warn', reason: 'shared_neighbor_noise', exitKind: 'isp', countryCode: 'CN' },
+        }),
+      },
+      dnsResolvers: [
+        { ip: '202.96.209.5', country: 'CN', isp: 'China Telecom', source: 'IPQC DNS' },
+      ],
+      siteExitCountry: 'CN',
+      intlExitCountry: 'CN',
+    });
+    expect(hotelWarn.overall).toBe('warn');
+    expect(hotelWarn.checks.find((c) => c.key === 'proxy_interception')?.level).toBe('warn');
+    expect(hotelWarn.checks.find((c) => c.key === 'dns_privacy')?.level).toBe('warn');
+    expect(hotelWarn.checks.find((c) => c.key === 'exit_reputation')?.level).toBe('warn');
+    assertZeroForbiddenJargon(JSON.stringify(hotelWarn), 'safety-hotel-warn');
+
+    const captive511 = evaluateBoostSafety({
+      pageProtocol: 'https:',
+      pageHostname: 'ipqc.cc',
+      isSecureContext: true,
+      safetyApi: { kind: 'captive_portal_511', httpStatus: 511 },
+    });
+    expect(captive511.checks.find((c) => c.key === 'transport_integrity')?.level).toBe('warn');
+
+    // 7. 聚合规则与标签工具校验
+    expect(aggregateSafetyOverall({ ok: 1, warn: 0, risk: 0, unknown: 4, total: 5 })).toBe('unknown');
+    expect(aggregateSafetyOverall({ ok: 2, warn: 0, risk: 0, unknown: 3, total: 5 })).toBe('ok');
+    expect(formatSafetyLevelLabel('risk')).toBe('风险');
+    expect(formatSafetyOverallBadge('risk', { ok: 3, warn: 1, risk: 1, unknown: 0, total: 5 })).toBe(
+      '发现 1 项风险',
+    );
+    expect(summarizeSafetyCounts(cleanReport.checks)).toEqual(cleanReport.counts);
+
+    // 8. 3 项盲区随环境切换重点
+    expect(buildSafetyBlindSpots('hotel').filter((b) => b.isPrimaryForEnv).map((b) => b.key)).toEqual([
+      'wifi_layer',
+      'lan_isolation',
+    ]);
+    expect(buildSafetyBlindSpots('corp').filter((b) => b.isPrimaryForEnv).map((b) => b.key)).toEqual([
+      'device_trust_surface',
+    ]);
+    expect(buildSafetyBlindSpots('').every((b) => !b.isPrimaryForEnv)).toBe(true);
+    const refreshed = applyEnvToSafetyReport(cleanReport, 'hotel');
+    expect(refreshed.blindSpots[0].isPrimaryForEnv).toBe(true);
+  });
+
+  it('populates coherent safety reports, retest safetyDelta, 4 OS safety guides, and dual-focus AI prompts across all 5 presets with zero IP/jargon', () => {
+    // 5 套预设安全等级对齐 #3 §2.6
+    const hotelBefore = getPresetReport('hotel-dns', { env: 'hotel' });
+    expect(hotelBefore.safety.overall).toBe('risk');
+    expect(hotelBefore.safety.counts).toMatchObject({ risk: 1, warn: 1 });
+    const hotelImproved = getPresetRetestComparison('hotel-dns', 'improved', { env: 'hotel' });
+    expect(hotelImproved.after.safety.overall).toBe('warn');
+    expect(hotelImproved.safetyDelta?.resolvedRiskCount).toBe(1);
+    expect(hotelImproved.safetyDelta?.badgeText).toBe('1 项风险 → 1 项提醒');
+
+    const proxyBefore = getPresetReport('proxy-detour');
+    expect(proxyBefore.safety.overall).toBe('warn');
+    expect(proxyBefore.safety.counts.warn).toBe(2);
+    const proxyImproved = getPresetRetestComparison('proxy-detour', 'improved');
+    expect(proxyImproved.after.safety.overall).toBe('ok');
+    expect(proxyImproved.safetyDelta?.resolvedWarnCount).toBe(2);
+    expect(proxyImproved.safetyDelta?.badgeText).toBe('2 项提醒 → 未见异常');
+
+    const ipv6Before = getPresetReport('ipv6-blackhole');
+    expect(ipv6Before.safety.overall).toBe('warn');
+    expect(ipv6Before.safety.counts.unknown).toBe(1);
+    const ipv6Improved = getPresetRetestComparison('ipv6-blackhole', 'improved');
+    expect(ipv6Improved.after.safety.overall).toBe('ok');
+    expect(ipv6Improved.safetyDelta?.resolvedWarnCount).toBe(1);
+
+    expect(getPresetReport('upload-bloat').safety.overall).toBe('ok');
+    expect(getPresetReport('healthy').safety.overall).toBe('ok');
+
+    // applySafetyEnv 同步刷新盲区重点
+    const envSwitched = applySafetyEnv(getPresetReport('healthy'), 'hotel');
+    expect(envSwitched.safety.blindSpots.filter((b) => b.isPrimaryForEnv)).toHaveLength(2);
+
+    // QA ReviewBar 安全模拟覆盖工具
+    expect(buildPresetSafetyOverride('ok', 'home').overall).toBe('ok');
+    expect(buildPresetSafetyOverride('warn', 'corp').overall).toBe('warn');
+    expect(buildPresetSafetyOverride('risk', 'hotel').overall).toBe('risk');
+
+    // 4 OS 安全防护指引：每系统 3 步，手机端隐藏命令行
+    for (const os of BOOST_ALL_OS) {
+      expect(BOOST_SAFETY_OS_GUIDE.steps[os]).toHaveLength(3);
+      const stepText = BOOST_SAFETY_OS_GUIDE.steps[os]
+        .flatMap((s) => s.parts.map((p) => p.value))
+        .join(' ');
+      assertZeroForbiddenJargon(stepText, `safety-os-guide:${os}`);
+      expect(containsIpLiteral(stepText)).toBe(false);
+    }
+    expect(BOOST_SAFETY_OS_GUIDE.readonlyCmd.macOS).toContain('SPAirPortDataType');
+    expect(BOOST_SAFETY_OS_GUIDE.readonlyCmd.Windows).toContain('netsh wlan show interfaces');
+    expect(BOOST_SAFETY_OS_GUIDE.readonlyCmd.iOS).toBeUndefined();
+    expect(BOOST_SAFETY_OS_GUIDE.readonlyCmd.Android).toBeUndefined();
+    assertZeroForbiddenJargon(BOOST_SAFETY_CORP_NOTE, 'safety-corp-note');
+
+    // 全 5 预设 × 双焦点（speed / security）× 双模式（agent / chat）严格零 IP、零黑话
+    for (const preset of BOOST_PRESET_LIST) {
+      const report = getPresetReport(preset.id, { env: 'hotel' });
+      expect(containsIpLiteral(JSON.stringify(report.safety))).toBe(false);
+      assertZeroForbiddenJargon(JSON.stringify(report.safety), `preset-safety:${preset.id}`);
+
+      const retest = getPresetRetestComparison(preset.id, 'improved', { env: 'hotel' });
+      const liveComp = buildRetestComparison(report, retest.after, { env: 'hotel' });
+      expect(liveComp.safetyDelta).toBeTruthy();
+
+      for (const focus of ['speed', 'security'] as const) {
+        for (const mode of ['agent', 'chat'] as const) {
+          const prompt = buildAiPrompt({
+            mode,
+            focus,
+            report,
+            retest,
+            os: 'macOS',
+            browser: 'Chrome',
+            env: 'hotel',
+            alreadyTried: '试过 203.0.113.99 和 NXDOMAIN / MITM / STUN',
+          });
+          expect(containsIpLiteral(prompt), `${preset.id}/${focus}/${mode}`).toBe(false);
+          assertZeroForbiddenJargon(prompt, `${preset.id}/${focus}/${mode}`);
+          if (focus === 'security' && mode === 'agent') {
+            expect(prompt).toContain('只读优先');
+            expect(prompt).toContain('网页测不到的 3 项盲区');
+            expect(prompt).toContain('严防误删正常与受管组件');
+            expect(prompt).toContain('改完了，复测');
+          }
+          if (focus === 'security' && mode === 'chat') {
+            expect(prompt).toContain('通俗大白话');
+            expect(prompt).toContain('切勿安装陌生证书');
+            expect(prompt).toContain('改完了，复测');
+          }
+          if (focus === 'speed' && (retest.after.safety.overall === 'warn' || retest.after.safety.overall === 'risk')) {
+            expect(prompt).toContain('安全体检顺带发现');
+          }
+        }
+      }
+
+      const adminNote = buildAdminNote({ report, os: 'Windows', browser: 'Edge', env: 'hotel' });
+      expect(containsIpLiteral(adminNote)).toBe(false);
+      assertZeroForbiddenJargon(adminNote, `admin-safety:${preset.id}`);
+      if (report.safety.overall === 'warn' || report.safety.overall === 'risk') {
+        expect(adminNote).toContain('安全体检附注');
+      }
+    }
+
+    // buildSafetyRetestSummary 新增风险检测
+    const regressed = buildSafetyRetestSummary(
+      buildPresetSafetyOverride('ok'),
+      buildPresetSafetyOverride('risk'),
+    );
+    expect(regressed.newRiskCount).toBe(1);
+    expect(regressed.badgeText).toBe('未见异常 → 1 项风险');
+
+    // 未显式传 env 时，具体预设场景（如 hotel-dns / proxy-detour）不得出现自相矛盾的「未额外指定」后缀
+    const hotelDefaultEnvPrompt = buildAiPrompt({
+      mode: 'agent',
+      focus: 'security',
+      report: getPresetReport('hotel-dns'),
+      os: 'macOS',
+      browser: 'Chrome',
+      env: '',
+    });
+    expect(hotelDefaultEnvPrompt).toContain('酒店 / 公共 Wi-Fi（路由器不可控');
+    expect(hotelDefaultEnvPrompt).not.toContain('未额外指定');
+
+    const proxyDefaultEnvPrompt = buildAiPrompt({
+      mode: 'agent',
+      focus: 'speed',
+      report: getPresetReport('proxy-detour'),
+      os: 'macOS',
+      browser: 'Chrome',
+      env: '',
+    });
+    expect(proxyDefaultEnvPrompt).toContain('代理分流环境（示例默认场景');
+    expect(proxyDefaultEnvPrompt).not.toContain('未额外指定');
+  });
+
+  it('integrates /api/network-boost/safety cleanly in live scan, degrades safely on failure, saves only safetyLevel enum, and cleans up WebRTC on abort', async () => {
+    // 1. 线上 HTTPS + 正常 /api/network-boost/safety -> report.safety.overall === 'ok'
+    const storeMap = new Map<string, string>();
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        location: { protocol: 'https:', hostname: 'ipqc.cc' },
+        isSecureContext: true,
+        localStorage: {
+          getItem: (k: string) => storeMap.get(k) ?? null,
+          setItem: (k: string, v: string) => storeMap.set(k, v),
+          removeItem: (k: string) => storeMap.delete(k),
+          clear: () => storeMap.clear(),
+          key: () => null,
+          length: 0,
+        },
+      },
+    });
+
+    const liveOkFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/network-boost/ping')) {
+        return new Response(JSON.stringify({ ok: true, ts: Date.now() }), { status: 200 });
+      }
+      if (url.includes('/api/network-boost/safety')) {
+        const nonce = new URL(url, 'https://ipqc.cc').searchParams.get('n') ?? '';
+        const body: BoostSafetyApiResponse = {
+          ok: true,
+          nonce,
+          transport: { proxySignals: [] },
+          exit: { level: 'ok', reason: 'clean', exitKind: 'isp', countryCode: 'CN' },
+          datasetsLoaded: true,
+        };
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/whoami')) {
+        return new Response(
+          JSON.stringify({ ip: '203.0.113.88', isPrivate: false, cfCountry: 'CN' }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('cloudflare-cn.com')) {
+        return new Response('ip=2408:8207:100::1\nloc=CN\ncolo=SHA\ntls=TLSv1.3\n', { status: 200 });
+      }
+      if (url.includes('browserleaks.net')) {
+        return new Response(JSON.stringify({ '223.5.5.5': ['CN', 'China', 'Alibaba DNS'] }), {
+          status: 200,
+        });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const okReport = await runNetworkBoostScan({
+      includeSpeedTest: false,
+      pingCount: 6,
+      pingIntervalMs: 0,
+      fetchImpl: liveOkFetch,
+    });
+    expect(okReport.safety.overall).toBe('ok');
+    expect(okReport.safety.checks.find((c) => c.key === 'transport_integrity')?.shortReadout).toContain(
+      'TLSv1.3',
+    );
+    expect(containsIpLiteral(JSON.stringify(okReport))).toBe(false);
+    assertZeroForbiddenJargon(JSON.stringify(okReport.safety), 'live-safety-ok');
+
+    // 本地历史仅存 safetyLevel 枚举，绝不存 IP 或明细
+    const saved = saveBoostRecord(okReport, { env: 'home', os: 'macOS' });
+    expect(saved[0].safetyLevel).toBe('ok');
+    expect(containsIpLiteral(storeMap.get(BOOST_HISTORY_STORAGE_KEY) ?? '')).toBe(false);
+
+    // 2. /api/network-boost/safety 抛错或返回 429/500 时安全降级 unknown 不崩
+    const failingSafetyFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/network-boost/ping')) {
+        return new Response(JSON.stringify({ ok: true, ts: Date.now() }), { status: 200 });
+      }
+      if (url.includes('/api/network-boost/safety')) {
+        throw new Error('network down');
+      }
+      return new Response('', { status: 404 });
+    };
+    const degradedReport = await runNetworkBoostScan({
+      includeSpeedTest: false,
+      pingCount: 6,
+      pingIntervalMs: 0,
+      fetchImpl: failingSafetyFetch,
+    });
+    expect(degradedReport.safety.overall).toBe('unknown');
+    expect(degradedReport.safety.checks.find((c) => c.key === 'transport_integrity')?.level).toBe(
+      'unknown',
+    );
+    expect(degradedReport.safety.checks.find((c) => c.key === 'exit_reputation')?.level).toBe(
+      'unknown',
+    );
+
+    // 3. 切后台中断时立即关闭全部 RTCPeerConnection
+    const closeSpy = vi.fn();
+    class FakeRTCPeerConnection {
+      onicecandidate: ((e: { candidate: null }) => void) | null = null;
+      onicegatheringstatechange: (() => void) | null = null;
+      iceGatheringState = 'gathering';
+      createDataChannel() {
+        return {};
+      }
+      async createOffer() {
+        return { type: 'offer', sdp: '' };
+      }
+      async setLocalDescription() {
+        // 保持挂起直至 abort
+      }
+      close() {
+        closeSpy();
+      }
+    }
+    const visListeners: Array<() => void> = [];
+    let visState: 'visible' | 'hidden' = 'visible';
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        location: { protocol: 'https:', hostname: 'ipqc.cc' },
+        isSecureContext: true,
+        RTCPeerConnection: FakeRTCPeerConnection,
+      },
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        get visibilityState() {
+          return visState;
+        },
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'visibilitychange') visListeners.push(cb);
+        },
+        removeEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'visibilitychange') {
+            const i = visListeners.indexOf(cb);
+            if (i >= 0) visListeners.splice(i, 1);
+          }
+        },
+      },
+    });
+
+    const visFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/network-boost/ping')) {
+        return new Response(JSON.stringify({ ok: true, ts: Date.now() }), { status: 200 });
+      }
+      if (url.includes('/api/network-boost/safety')) {
+        // 在阶段 3 并发启动 WebRTC 后触发切后台
+        setTimeout(() => {
+          visState = 'hidden';
+          for (const cb of [...visListeners]) cb();
+        }, 15);
+        return new Promise<Response>((_, reject) => {
+          setTimeout(() => reject(new DOMException('Aborted', 'AbortError')), 20);
+        });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const visReport = await runNetworkBoostScan({
+      includeSpeedTest: false,
+      pingCount: 6,
+      pingIntervalMs: 0,
+      fetchImpl: visFetch,
+    });
+    expect(visReport.interruptedByVisibility).toBe(true);
+    expect(closeSpy).toHaveBeenCalled();
+    expect(visListeners).toHaveLength(0);
   });
 });

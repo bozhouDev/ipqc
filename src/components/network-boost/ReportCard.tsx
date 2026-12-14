@@ -1,11 +1,12 @@
 'use client';
 
-import { ArrowDown, Check, ChevronDown, Share2, Sparkles } from 'lucide-react';
+import { ArrowDown, Check, ChevronDown, Share2, Shield, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { usePrefersReducedMotion } from '@/components/purity/motion';
 import { easeOutCubic } from '@/lib/purity/gauge';
 import {
   computeReferencePercentile,
+  formatSafetyOverallBadge,
   getDimensionTone,
   getScoreTier,
   isHighScoreCelebration,
@@ -21,6 +22,8 @@ import type {
   BoostReportChart,
   BoostRetestComparison,
   BoostRetestFeedback,
+  BoostSafetyLevel,
+  BoostSafetyRetestSummary,
   BoostSymptomId,
   BoostTone,
 } from '@/lib/tools/network-boost-types';
@@ -44,7 +47,9 @@ interface ReportCardProps {
   onOpenShare: () => void;
   onOpenMethod: () => void;
   onOpenDrawer: () => void;
+  onOpenSecurityDrawer: () => void;
   onScrollToFix: () => void;
+  onScrollToSecurity: () => void;
   onJumpDimension: (key: BoostDimensionKey, openManual: boolean) => void;
   onOpenManualBandwidth: () => void;
   onFeedbackChange: (fb: BoostRetestFeedback) => void;
@@ -102,6 +107,46 @@ function tierColorVars(score: number): { color: string; ink: string; dotCls: str
   if (score >= 75) return { color: 'var(--nb-good)', ink: 'var(--nb-good)', dotCls: '' };
   if (score >= 60) return { color: 'var(--nb-warn)', ink: 'var(--nb-warn-ink)', dotCls: s.isWarn };
   return { color: 'var(--nb-bad)', ink: 'var(--nb-bad-ink)', dotCls: s.isBad };
+}
+
+function safetyStripMeta(level: BoostSafetyLevel): {
+  badgeCls: string;
+  iconCls: string;
+  linkLabel: string;
+} {
+  switch (level) {
+    case 'ok':
+      return {
+        badgeCls: s.badgeOk,
+        iconCls: s.safetyStripIconOk,
+        linkLabel: '查看详情与盲区',
+      };
+    case 'warn':
+      return {
+        badgeCls: s.badgeWarn,
+        iconCls: s.safetyStripIconWarn,
+        linkLabel: '查看防护建议',
+      };
+    case 'risk':
+      return {
+        badgeCls: s.badgeBad,
+        iconCls: s.safetyStripIconBad,
+        linkLabel: '立即查看加固',
+      };
+    case 'unknown':
+      return {
+        badgeCls: s.badgeNeu,
+        iconCls: s.safetyStripIconNeu,
+        linkLabel: '查看自查办法',
+      };
+  }
+}
+
+function safetyDeltaCls(delta: BoostSafetyRetestSummary): string {
+  if (delta.newRiskCount > 0) return s.badgeBad;
+  if (delta.resolvedRiskCount > 0 || delta.resolvedWarnCount > 0) return s.badgeOk;
+  if (delta.newWarnCount > 0) return s.badgeWarn;
+  return s.badgeNeu;
 }
 
 function ReportChart({ chart, entering }: { chart: BoostReportChart; entering: boolean }) {
@@ -186,7 +231,9 @@ export function ReportCard({
   onOpenShare,
   onOpenMethod,
   onOpenDrawer,
+  onOpenSecurityDrawer,
   onScrollToFix,
+  onScrollToSecurity,
   onJumpDimension,
   onOpenManualBandwidth,
   onFeedbackChange,
@@ -428,10 +475,51 @@ export function ReportCard({
             : '省流模式 · 按 3 项折算'
           : `按已测 ${activeReport.measuredCount} 项折算`;
 
+  const safety = activeReport.safety;
+  const safetyDelta = retest?.safetyDelta ?? null;
+  const safetyMeta = safetyStripMeta(safety.overall);
+  const safetyBadgeText = formatSafetyOverallBadge(safety.overall, safety.counts);
+  const hasSafetyDeltaPill =
+    Boolean(isRetest && safetyDelta) &&
+    (safetyDelta!.beforeOverall !== safetyDelta!.afterOverall ||
+      safetyDelta!.resolvedRiskCount > 0 ||
+      safetyDelta!.resolvedWarnCount > 0 ||
+      safetyDelta!.newRiskCount > 0 ||
+      safetyDelta!.newWarnCount > 0);
+  const isHealthyWithRisk = isHealthy && safety.overall === 'risk';
+
   const renderFootContent = () => {
     // 初始报告底条
     if (!isRetest) {
       if (isHealthy) {
+        if (isHealthyWithRisk) {
+          return (
+            <div className={s.cardFoot}>
+              <div className={s.footMsg}>
+                <span>网速流畅，无需提速改动；但检测到网络高风险，建议先加固。</span>
+              </div>
+              <div className={s.footActions}>
+                <button
+                  type="button"
+                  className={`${s.btnPrimary} ${s.btnSm}`}
+                  onClick={onScrollToSecurity}
+                >
+                  查看安全加固
+                  <ArrowDown size={15} className={s.icDown} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={`${s.btnOutline} ${s.btnSm}`}
+                  onClick={onOpenSecurityDrawer}
+                >
+                  <Sparkles size={15} className={s.icSpark} aria-hidden="true" />
+                  交给 AI 深查安全
+                </button>
+              </div>
+            </div>
+          );
+        }
+
         return (
           <div className={s.cardFoot}>
             <div className={s.footMsg}>网络状态良好，无需改动。只是某个网站或软件慢？</div>
@@ -474,6 +562,35 @@ export function ReportCard({
 
     // 健康场景复测
     if (isHealthy) {
+      if (isHealthyWithRisk) {
+        return (
+          <div className={s.cardFoot}>
+            <div className={s.footMsg}>
+              <b>网速持续流畅，但仍检测到网络高风险。</b>
+              <span>建议先完成安全加固。</span>
+            </div>
+            <div className={s.footActions}>
+              <button
+                type="button"
+                className={`${s.btnPrimary} ${s.btnSm}`}
+                onClick={onScrollToSecurity}
+              >
+                查看安全加固
+                <ArrowDown size={15} className={s.icDown} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`${s.btnOutline} ${s.btnSm}`}
+                onClick={onOpenSecurityDrawer}
+              >
+                <Sparkles size={15} className={s.icSpark} aria-hidden="true" />
+                交给 AI 深查安全
+              </button>
+            </div>
+          </div>
+        );
+      }
+
       return (
         <div className={s.cardFoot}>
           <div className={s.footMsg}>
@@ -923,6 +1040,44 @@ export function ReportCard({
             );
           })}
         </div>
+
+        <button
+          type="button"
+          className={`${s.safetyStrip}${safety.overall === 'risk' ? ` ${s.safetyStripRisk}` : ''}`}
+          aria-label={`安全与隐私体检：${safetyBadgeText}，点击跳转到详情`}
+          onClick={onScrollToSecurity}
+        >
+          <span className={s.safetyStripMain}>
+            <span className={s.safetyStripHead}>
+              <Shield
+                size={15}
+                className={`${s.safetyStripIcon} ${safetyMeta.iconCls}`}
+                aria-hidden="true"
+              />
+              <strong className={s.safetyStripTitle}>安全与隐私体检</strong>
+            </span>
+            <span className={s.safetyStripBadges}>
+              <span
+                className={`${s.badge} ${safetyMeta.badgeCls} ${s.safetyStripBadge}${hasSafetyDeltaPill ? ` ${s.safetyStripBadgeHideSm}` : ''}`}
+              >
+                {safetyBadgeText}
+              </span>
+              {hasSafetyDeltaPill && safetyDelta ? (
+                <span
+                  className={`${s.badge} ${safetyDeltaCls(safetyDelta)} ${s.safetyStripBadge}`}
+                >
+                  {safetyDelta.badgeText}
+                </span>
+              ) : null}
+            </span>
+            <span className={s.safetyStripSummary}>{safety.shortSummary}</span>
+          </span>
+          <span className={s.safetyStripLink}>
+            <span className={s.safetyStripLinkFull}>{safetyMeta.linkLabel}</span>
+            <span className={s.safetyStripLinkShort}>查看</span>
+            <ArrowDown size={13} aria-hidden="true" />
+          </span>
+        </button>
 
         {isSpeedFailed ? (
           <div className={s.speedFailNotice} role="status">

@@ -13,6 +13,143 @@ export type BoostDimensionKey =
   | 'bandwidth'
   | 'bufferbloat';
 
+export type BoostScanStepKey = BoostDimensionKey | 'safety';
+
+export type BoostAiFocus = 'speed' | 'security';
+
+export type BoostSafetyLevel = 'ok' | 'warn' | 'risk' | 'unknown';
+
+export type BoostSafetyCheckKey =
+  | 'transport_integrity'
+  | 'proxy_interception'
+  | 'dns_privacy'
+  | 'webrtc_exposure'
+  | 'exit_reputation';
+
+export type BoostSafetyBlindSpotKey =
+  | 'wifi_layer'
+  | 'lan_isolation'
+  | 'device_trust_surface';
+
+export type BoostProxyHeaderSignal =
+  | 'via_header'
+  | 'forwarded_header'
+  | 'enterprise_proxy_header'
+  | 'multi_hop_xff';
+
+export type BoostExitKind =
+  | 'isp'
+  | 'mobile'
+  | 'vpn_or_relay'
+  | 'datacenter'
+  | 'unknown';
+
+export type BoostExitReputationReason =
+  | 'clean'
+  | 'spamhaus_drop'
+  | 'tor_exit'
+  | 'open_proxy'
+  | 'abuse_multi'
+  | 'abuse_mild'
+  | 'shared_neighbor_noise'
+  | 'private_or_local'
+  | 'datasets_unavailable';
+
+/** GET /api/network-boost/safety?n=<nonce> 严格脱敏响应（严禁含 IP / ASN / 城市 / 原始头值） */
+export interface BoostSafetyApiResponse {
+  ok: true;
+  nonce: string;
+  transport: {
+    proxySignals: readonly BoostProxyHeaderSignal[];
+  };
+  exit: {
+    level: BoostSafetyLevel;
+    reason: BoostExitReputationReason;
+    exitKind: BoostExitKind;
+    /** 仅用于浏览器内存比对 DNS/WebRTC 同区一致性，绝不写入报告、历史或 AI 提示词 */
+    countryCode: string | null;
+  };
+  datasetsLoaded: boolean;
+}
+
+export interface BoostSafetyCheckItem {
+  key: BoostSafetyCheckKey;
+  label: string;
+  level: BoostSafetyLevel;
+  /** 单行客观读数（手风琴收起态展示，严禁含公网 IP 与内部黑话） */
+  shortReadout: string;
+  /** 展开后的原因与风险影响说明 */
+  detail: string;
+  /** 网页观测边界说明 */
+  boundary: string;
+  /** 可选 1 句针对性动作提示 */
+  actionHint?: string | null;
+}
+
+export interface BoostSafetyBlindSpot {
+  key: BoostSafetyBlindSpotKey;
+  label: string;
+  /** 简明说明网页为何测不到 + 本机查什么 */
+  reason: string;
+  /** 按当前网络环境定制的重点提示 */
+  envFocus: string;
+  /** 是否在当前所选环境下标为「当前场景重点」 */
+  isPrimaryForEnv: boolean;
+}
+
+export interface BoostSafetyCounts {
+  ok: number;
+  warn: number;
+  risk: number;
+  unknown: number;
+  total: number;
+}
+
+export interface BoostSafetyReport {
+  overall: BoostSafetyLevel;
+  /** 卡片顶部 18px 结论标题 */
+  headline: string;
+  /** 首屏 ReportCard .safetyStrip 单行摘要 */
+  shortSummary: string;
+  /** 顶部诚实边界一行 */
+  boundaryNote: string;
+  counts: BoostSafetyCounts;
+  checks: readonly BoostSafetyCheckItem[];
+  blindSpots: readonly BoostSafetyBlindSpot[];
+  checkedAt: string;
+}
+
+export interface BoostSafetyRetestItemChange {
+  key: BoostSafetyCheckKey;
+  label: string;
+  before: BoostSafetyLevel;
+  after: BoostSafetyLevel;
+  changed: boolean;
+}
+
+export interface BoostSafetyRetestSummary {
+  beforeOverall: BoostSafetyLevel;
+  afterOverall: BoostSafetyLevel;
+  resolvedRiskCount: number;
+  resolvedWarnCount: number;
+  newRiskCount: number;
+  newWarnCount: number;
+  /** 如 "1 项风险 → 未见异常" / "风险状态无变化" */
+  badgeText: string;
+  /** 复测卡片顶部 1 行说明 */
+  summary: string;
+  itemChanges: readonly BoostSafetyRetestItemChange[];
+}
+
+export interface BoostSafetyOsGuide {
+  title: string;
+  meta: string;
+  rollback: string;
+  steps: Record<BoostOs, readonly BoostStepItem[]>;
+  /** 仅桌面端展示，100% 只读无副作用命令 */
+  readonlyCmd: Partial<Record<BoostOs, string>>;
+}
+
 export type BoostScoreTier = 'excellent' | 'good' | 'fair' | 'poor';
 
 export type BoostTone = 'ok' | 'good' | 'warn' | 'bad' | 'skip';
@@ -266,6 +403,8 @@ export interface BoostReport {
   interruptedByVisibility?: boolean;
   defaultEnvLabel: string;
   metrics: BoostScanMetrics;
+  /** 独立安全与隐私专项体检结果（不计入 5 维流畅度总分） */
+  safety: BoostSafetyReport;
 }
 
 export interface BoostRetestComparison {
@@ -282,6 +421,8 @@ export interface BoostRetestComparison {
   chart: BoostReportChart;
   shareRows: ReadonlyArray<readonly [string, string]>;
   hasExternalLimit: boolean;
+  /** 复测前后安全与隐私体检状态变化摘要 */
+  safetyDelta?: BoostSafetyRetestSummary | null;
 }
 
 export interface BoostClientEnv {
@@ -291,7 +432,7 @@ export interface BoostClientEnv {
 }
 
 export interface BoostScanStepProgress {
-  key: BoostDimensionKey;
+  key: BoostScanStepKey;
   label: string;
   status: 'pending' | 'running' | 'done' | 'skipped' | 'interrupted';
   readout: string;
@@ -299,7 +440,7 @@ export interface BoostScanStepProgress {
 
 export interface BoostScanProgress {
   percent: number;
-  activeKey: BoostDimensionKey | null;
+  activeKey: BoostScanStepKey | null;
   activeTitle: string;
   steps: readonly BoostScanStepProgress[];
   latestPingMs?: number | null;
@@ -328,10 +469,14 @@ export interface BoostScanOptions {
   fetchImpl?: typeof fetch;
   /** 同源极轻 ping 路径，默认 '/api/network-boost/ping' */
   pingBaseUrl?: string;
+  /** 同源极轻安全核查路径，默认 '/api/network-boost/safety' */
+  safetyBaseUrl?: string;
 }
 
 export interface BoostAiPromptInput {
   mode: BoostAiMode;
+  /** 排查焦点：提速排查（默认）或安全深查 */
+  focus?: BoostAiFocus;
   report: BoostReport;
   os: BoostOs;
   browser: BoostBrowser;
@@ -367,6 +512,8 @@ export interface BoostHistoryRecord {
   isRetest: boolean;
   previousScore?: number | null;
   retestOutcome?: BoostRetestOutcome | null;
+  /** 仅存安全等级枚举，严禁存任何 IP、SSID 或明细 */
+  safetyLevel?: BoostSafetyLevel;
 }
 
 export interface BoostPresetMeta {

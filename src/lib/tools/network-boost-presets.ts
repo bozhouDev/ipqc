@@ -7,11 +7,18 @@
 
 import {
   BOOST_DIMENSIONS,
+  BOOST_SAFETY_BOUNDARY_NOTE,
+  aggregateSafetyOverall,
+  buildSafetyBlindSpots,
+  buildSafetyRetestSummary,
   classifyRetestOutcome,
   computeBlendedPercentile,
   computeWeightedSummary,
   evaluateManualBandwidth,
+  formatSafetyLevelLabel,
+  formatSafetyOverallBadge,
   getScoreTier,
+  summarizeSafetyCounts,
 } from '@/lib/scoring/network-boost-rules';
 import type {
   BoostAdminNoteInput,
@@ -29,6 +36,9 @@ import type {
   BoostReport,
   BoostReportChart,
   BoostRetestComparison,
+  BoostSafetyCheckItem,
+  BoostSafetyOsGuide,
+  BoostSafetyReport,
   BoostScenarioId,
   BoostScanMetrics,
   BoostSimRetestMode,
@@ -418,6 +428,152 @@ export const BOOST_OS_GUIDES: Readonly<Record<BoostScenarioId, BoostOsGuide>> = 
   },
 } as const;
 
+export const BOOST_SAFETY_CORP_NOTE =
+  '公司/学校受管设备请勿私改受限策略或删除企业证书，个人敏感操作建议改用手机流量。';
+
+export const BOOST_SAFETY_OS_GUIDE: BoostSafetyOsGuide = {
+  title: '1 分钟基础安全加固',
+  meta: '低风险 · 约 1 分钟 · 随时可还原',
+  rollback:
+    '以上选项均为系统或浏览器自带开关，随时可按原路径关闭或改回「自动」；在酒店或公共 Wi-Fi 若打不开网页登录认证页，先临时关闭加密 DNS，登录通过后再重新打开。',
+  steps: {
+    macOS: [
+      step(
+        t('打开 '),
+        b('系统设置 → 通用 → 隔空投送与接力'),
+        t('，将隔空投送设为 '),
+        b('仅限联系人'),
+        t(' 或 '),
+        b('接收关闭'),
+        t('；并在 '),
+        b('系统设置 → 网络 → 防火墙'),
+        t(' 确认已开启防火墙。'),
+      ),
+      step(
+        t('在浏览器（Chrome / Edge）打开 '),
+        b('设置 → 隐私和安全 → 安全 → 使用安全 DNS'),
+        t('，开启并选用主流加密解析（如 '),
+        c('https://dns.alidns.com/dns-query'),
+        t(' 或 '),
+        c('https://doh.pub/dns-query'),
+        t('；酒店需先完成网页登录认证后再开）。'),
+      ),
+      step(
+        t('打开 '),
+        b('系统设置 → 网络 → Wi-Fi → 详细信息'),
+        t('，公共网络建议关闭 '),
+        b('自动加入此网络'),
+        t('，并在 '),
+        b('代理'),
+        t(' 页确认无陌生代理开关。'),
+      ),
+    ],
+    Windows: [
+      step(
+        t('打开 '),
+        b('设置 → 网络和 Internet → WLAN → 当前 Wi-Fi 属性'),
+        t('，公共或陌生网络设为 '),
+        b('公用网络（推荐）'),
+        t('，并确认 '),
+        b('Windows 安全中心 → 防火墙和网络保护'),
+        t(' 处于开启状态。'),
+      ),
+      step(
+        t('在 Edge / Chrome 打开 '),
+        b('设置 → 隐私与安全 → 使用安全 DNS'),
+        t(' 开启加密解析（填入 '),
+        c('https://dns.alidns.com/dns-query'),
+        t(' 或 '),
+        c('https://doh.pub/dns-query'),
+        t('；Windows 11 也可在 Wi-Fi 属性中为手动 DNS 开启「仅限加密」）。'),
+      ),
+      step(
+        t('打开 '),
+        b('设置 → 网络和 Internet → 代理'),
+        t('，核对「自动检测设置」与「手动代理」无异常地址，并在公共 Wi-Fi 中取消勾选 '),
+        b('自动连接'),
+        t('。'),
+      ),
+    ],
+    iOS: [
+      step(
+        t('打开 '),
+        b('设置 → 无线局域网 → 当前 Wi-Fi 右侧 ⓘ'),
+        t('，确认开启 '),
+        b('专用无线局域网地址'),
+        t('，公共 Wi-Fi 关闭 '),
+        b('自动加入'),
+        t('；并在 '),
+        b('设置 → 通用 → 隔空投送'),
+        t(' 设为 '),
+        b('接收关闭'),
+        t(' 或 '),
+        b('仅限联系人'),
+        t('。'),
+      ),
+      step(
+        t('在当前 Wi-Fi 详情页底部核对 '),
+        b('配置代理'),
+        t(' 应为 '),
+        b('关闭'),
+        t('；在 '),
+        b('设置 → 通用 → VPN 与设备管理'),
+        t(' 确认无陌生描述文件。'),
+      ),
+      step(
+        t('公共 Wi-Fi 下涉及支付、网银或重要账号登录时，直接暂时关闭 Wi-Fi 切回 '),
+        b('蜂窝移动网络'),
+        t(' 最稳妥。'),
+      ),
+    ],
+    Android: [
+      step(
+        t('打开 '),
+        b('设置 → 网络和互联网 / 更多连接 → 私人 DNS'),
+        t('，选择「指定主机名」并输入 '),
+        c('dns.alidns.com'),
+        t(' 或 '),
+        c('dns.pub'),
+        t(' 保存（酒店需先完成网页登录认证后再开启）。'),
+      ),
+      step(
+        t('打开当前 Wi-Fi 详情，确认 '),
+        b('隐私'),
+        t(' 为 '),
+        b('使用随机 MAC'),
+        t('、'),
+        b('代理'),
+        t(' 为 '),
+        b('无'),
+        t('，公共 Wi-Fi 关闭 '),
+        b('自动重新连接'),
+        t('。'),
+      ),
+      step(
+        t('在快捷面板将「快速分享 / 附近分享」设为仅联系人或关闭；处理支付或重要登录时优先切回 '),
+        b('移动数据'),
+        t('。'),
+      ),
+    ],
+  },
+  readonlyCmd: {
+    macOS: [
+      'echo "=== 1. Wi-Fi 加密方式 ==="; system_profiler SPAirPortDataType 2>/dev/null | grep -E "Security:|PHY Mode:|Channel:" | head -n 6',
+      'echo "=== 2. 系统代理与 DNS ==="; scutil --proxy; scutil --dns | grep -E "nameserver\\[|domain" | head -n 10',
+      'echo "=== 3. 默认网关与局域网 ARP 表 ==="; route -n get default 2>/dev/null | grep -E "gateway|interface"; arp -an | head -n 15',
+      'echo "=== 4. 本机对外监听端口 ==="; lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | head -n 15',
+      'echo "=== 5. 用户/管理员额外信任根证书 ==="; security dump-trust-settings -d 2>/dev/null | grep -E "Cert [0-9]+:" | head -n 15; security dump-trust-settings 2>/dev/null | grep -E "Cert [0-9]+:" | head -n 15',
+    ].join('\n'),
+    Windows: [
+      'Write-Output "=== 1. Wi-Fi 认证与加密（不含密码） ==="; netsh wlan show interfaces | Select-String -Pattern "Authentication|Cipher|Radio|Channel|Signal|身份验证|密码|无线电|频道|信号"',
+      'Write-Output "=== 2. 系统代理（WinHTTP 与浏览器代理） ==="; netsh winhttp show proxy; Get-ItemProperty "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" | Select-Object ProxyEnable,ProxyServer,AutoConfigURL',
+      'Write-Output "=== 3. 局域网 ARP 映射表 ==="; arp -a | Select-Object -First 25',
+      'Write-Output "=== 4. 本机监听 TCP 端口 ==="; Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -First 20 LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize',
+      'Write-Output "=== 5. 自装与近期新增根证书 ==="; Get-ChildItem Cert:\\CurrentUser\\Root -ErrorAction SilentlyContinue | Select-Object Subject,NotBefore; Get-ChildItem Cert:\\LocalMachine\\Root -ErrorAction SilentlyContinue | Sort-Object NotBefore -Descending | Select-Object -First 10 Subject,NotBefore',
+    ].join('\n'),
+  },
+};
+
 export const BOTTLENECK_TO_SCENARIO: Readonly<Record<BoostBottleneckKind, BoostScenarioId>> = {
   dns: 'hotel-dns',
   proxy: 'proxy-detour',
@@ -439,8 +595,215 @@ export function getGuideForReport(
 }
 
 // ============================================================================
-// 5 套内置演示场景定义（精确分值 100% 对齐 v0.8 规格表）
+// 5 套内置演示场景定义（精确分值 100% 对齐 v0.8 规格表 + 安全与隐私体检样例）
 // ============================================================================
+
+const PRESET_SAFETY_BOUNDARIES = {
+  transport_integrity:
+    '网页观测边界：可核对当前页面加密协议与同源只读校验完整性，但无法判断本机是否已信任第三方代理根证书。',
+  proxy_interception:
+    '网页观测边界：已剔除本站自身与常规托管边缘反代，仅检出外部中间代理与异常代答；浏览器静默拦截的自签证书劫持或纯明文劫持网页看不到。',
+  dns_privacy:
+    '网页观测边界：可识别实际替你查网址的递归解析服务商与地区归属，但看不到本机或路由器是否启用了加密 DNS 传输。',
+  webrtc_exposure:
+    '网页观测边界：仅检测浏览器实时通讯接口是否会向外部暴露额外公网地址，无法替代系统防火墙，也看不到桌面独立软件的直连流量。',
+  exit_reputation:
+    '网页观测边界：基于本站离线公开信誉库只读核对，反映出口历史风控记录，不等同于本机病毒扫描。',
+} as const;
+
+function makeOkSafetyChecks(
+  overrides: Partial<Record<BoostSafetyCheckItem['key'], Partial<BoostSafetyCheckItem>>> = {},
+): readonly BoostSafetyCheckItem[] {
+  const base: BoostSafetyCheckItem[] = [
+    {
+      key: 'transport_integrity',
+      label: '连接传输加密与防篡改',
+      level: 'ok',
+      shortReadout: 'HTTPS 加密正常（TLSv1.3）· 校验一致',
+      detail:
+        '当前页面运行在浏览器安全上下文中，同源随机校验串回显严格一致，且边缘加密握手为 TLSv1.3，未见异常跳转或内容改写迹象。',
+      boundary: PRESET_SAFETY_BOUNDARIES.transport_integrity,
+    },
+    {
+      key: 'proxy_interception',
+      label: '中间代理与异常代答',
+      level: 'ok',
+      shortReadout: '未检出外部中间代理或异常代答',
+      detail:
+        '已过滤常规托管反代，未在请求中检出外部透明代理或企业网关转发特征，无记录测试域名亦正常拒绝、未见异常代答。',
+      boundary: PRESET_SAFETY_BOUNDARIES.proxy_interception,
+    },
+    {
+      key: 'dns_privacy',
+      label: '网址解析隐私与归属',
+      level: 'ok',
+      shortReadout: '使用主流公共解析，未见异常泄露',
+      detail:
+        '当前观测到的网址解析服务商与出口归属一致，未发现跨区异常解析或本地网关改写迹象。',
+      boundary: PRESET_SAFETY_BOUNDARIES.dns_privacy,
+    },
+    {
+      key: 'webrtc_exposure',
+      label: '实时通讯地址防泄露',
+      level: 'ok',
+      shortReadout: '实时通讯地址与当前网页主出口一致',
+      detail:
+        '浏览器实时通讯探测返回的公网地址与当前网页主出口一致，未发现额外地址泄露。',
+      boundary: PRESET_SAFETY_BOUNDARIES.webrtc_exposure,
+    },
+    {
+      key: 'exit_reputation',
+      label: '当前网络出口风险记录',
+      level: 'ok',
+      shortReadout: '当前网络出口未命中离线风险黑名单',
+      detail:
+        '当前网络出口在离线公开风险名单中未见高危恶意或频繁滥用记录。',
+      boundary: PRESET_SAFETY_BOUNDARIES.exit_reputation,
+    },
+  ];
+  return base.map((item) => {
+    const patch = overrides[item.key];
+    return patch ? { ...item, ...patch } : item;
+  });
+}
+
+function buildPresetSafetyReport(
+  checks: readonly BoostSafetyCheckItem[],
+  env?: BoostEnvId | '',
+): BoostSafetyReport {
+  const counts = summarizeSafetyCounts(checks);
+  const overall = aggregateSafetyOverall(counts);
+  const firstRisk = checks.find((item) => item.level === 'risk');
+  const firstWarn = checks.find((item) => item.level === 'warn');
+
+  let headline: string;
+  let shortSummary: string;
+  if (overall === 'risk') {
+    headline = `发现 ${counts.risk} 项安全风险${counts.warn > 0 ? `（另有 ${counts.warn} 项提醒）` : ''}，建议先核查加固`;
+    shortSummary = firstRisk?.shortReadout ?? '发现需要注意的网络安全风险';
+  } else if (overall === 'warn') {
+    headline = `发现 ${counts.warn} 项安全提醒，建议按下方指引核对`;
+    shortSummary = firstWarn?.shortReadout ?? '存在需要留意的网络隐私提醒';
+  } else if (overall === 'ok') {
+    headline = '网页可测项未见明显异常';
+    shortSummary = '网页可测项正常 · 仍需留意本机与 Wi-Fi 项';
+  } else {
+    headline = '部分安全项无法判定，建议按系统做本机自查';
+    shortSummary = '受浏览器或网络限制，建议按系统做本机自查';
+  }
+
+  return {
+    overall,
+    headline,
+    shortSummary,
+    boundaryNote: BOOST_SAFETY_BOUNDARY_NOTE,
+    counts,
+    checks,
+    blindSpots: buildSafetyBlindSpots(env),
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+const HOTEL_DNS_BEFORE_SAFETY_CHECKS = makeOkSafetyChecks({
+  dns_privacy: {
+    level: 'risk',
+    shortReadout: '当前网络网址解析存在异常改写或拦截特征',
+    detail:
+      '测试域名在酒店默认解析环境下出现了异常改写与劫持拦截特征，浏览未加密页面或错误网址时容易被跳转至未知页面；完成酒店网页登录认证后，建议改用主流加密 DNS。',
+    actionHint: '完成酒店网页登录认证后，在系统或浏览器设置中切换为主流公共加密 DNS。',
+  },
+  webrtc_exposure: {
+    level: 'warn',
+    shortReadout: '公共 Wi-Fi 下实时通讯暴露了局域网地址，建议留意隐私设置',
+    detail:
+      '当前浏览器在公共 Wi-Fi 环境下对外返回了局域网侧实时通讯候选信息；建议在浏览器隐私设置中收紧实时通讯暴露策略，并关闭隔空投送与文件共享。',
+    actionHint: '在浏览器隐私设置中限制实时通讯地址暴露，并关闭公共网络共享开关。',
+  },
+});
+
+const HOTEL_DNS_IMPROVED_SAFETY_CHECKS = makeOkSafetyChecks({
+  dns_privacy: {
+    level: 'ok',
+    shortReadout: '已切至公共加密 DNS（阿里公共 DNS），未见异常改写',
+    detail:
+      '切换为公共加密 DNS 后，测试域名解析归属清晰、未再观察到酒店网关改写或拦截特征。',
+  },
+  webrtc_exposure: {
+    level: 'warn',
+    shortReadout: '公共 Wi-Fi 下实时通讯仍暴露局域网地址，建议按需收紧',
+    detail:
+      '换完 DNS 已消除网址解析风险，但浏览器实时通讯仍保留局域网地址提醒；如在意局域网隐私，可在浏览器设置中进一步限制。',
+    actionHint: '按需在浏览器隐私设置中隐藏实时通讯本地地址。',
+  },
+});
+
+const PROXY_DETOUR_BEFORE_SAFETY_CHECKS = makeOkSafetyChecks({
+  dns_privacy: {
+    level: 'warn',
+    shortReadout: '网页出口与网址解析服务商地区不一致',
+    detail:
+      '当前网页出口位于海外代理节点，但部分网址解析仍落到了其他地区非公共解析服务器，可能带来分流错乱与查询路径不一致。',
+    actionHint: '将代理切回规则分流并核对加密 DNS 配置。',
+  },
+  webrtc_exposure: {
+    level: 'warn',
+    shortReadout: '实时通讯通道可能绕过代理暴露另一出口地址',
+    detail:
+      '代理全局绕行期间，实时通讯探测观察到了与网页出口不同的另一地址，部分站点可能借此读到额外出口信息。',
+    actionHint: '切换回规则分流，或在浏览器隐私设置中限制实时通讯直连。',
+  },
+  exit_reputation: {
+    level: 'ok',
+    shortReadout: '当前为加密中继或代理出口，未命中滥用黑名单',
+    detail:
+      '当前出口属于加密中继或代理线路，在离线公开风险名单中未见高危恶意记录。',
+  },
+});
+
+const PROXY_DETOUR_IMPROVED_SAFETY_CHECKS = makeOkSafetyChecks({
+  dns_privacy: {
+    level: 'ok',
+    shortReadout: '国内外分流各自解析，未见跨区泄露',
+    detail: '切回规则分流后，国内与海外解析各归其位，未见跨区异常。',
+  },
+  webrtc_exposure: {
+    level: 'ok',
+    shortReadout: '按预期国内外分流，海外通道与主出口一致',
+    detail: '海外实时通讯通道与当前网页主出口完全一致，仅国内通道按规则直连。',
+  },
+});
+
+const IPV6_BLACKHOLE_BEFORE_SAFETY_CHECKS = makeOkSafetyChecks({
+  dns_privacy: {
+    level: 'unknown',
+    shortReadout: 'IPv6 侧解析探测超时，暂无法完整判定',
+    detail:
+      '由于当前网络 IPv6 通道超时回退，部分双栈解析探测未在限定时间内返回，按诚实口径记为无法判定。',
+  },
+  webrtc_exposure: {
+    level: 'warn',
+    shortReadout: '双栈超时回退可能导致部分连接绕过仅 IPv4 的过滤规则',
+    detail:
+      '网络同时下发了异常 IPv6 与正常 IPv4，实时通讯探测中出现协议版本不一致，可能导致部分工具绕过仅针对 IPv4 的规则。',
+    actionHint: '先临时切至 IPv4 优先消除回退，再复测确认。',
+  },
+});
+
+const ALL_OK_SAFETY_CHECKS = makeOkSafetyChecks();
+
+/** 供 QA 审阅条（?review=1）快速模拟不同安全等级边界态（含 95 分健康网速 + 高安全风险组合） */
+export function buildPresetSafetyOverride(
+  level: 'ok' | 'warn' | 'risk',
+  env?: BoostEnvId | '',
+): BoostSafetyReport {
+  if (level === 'risk') {
+    return buildPresetSafetyReport(HOTEL_DNS_BEFORE_SAFETY_CHECKS, env);
+  }
+  if (level === 'warn') {
+    return buildPresetSafetyReport(PROXY_DETOUR_BEFORE_SAFETY_CHECKS, env);
+  }
+  return buildPresetSafetyReport(ALL_OK_SAFETY_CHECKS, env);
+}
 
 interface PresetPhaseCopy {
   scores: readonly [number, number, number, number, number];
@@ -451,6 +814,7 @@ interface PresetPhaseCopy {
   chart: (includesSpeedTest: boolean) => BoostReportChart;
   shareRows: (includesSpeedTest: boolean) => ReadonlyArray<readonly [string, string]>;
   metrics: BoostScanMetrics;
+  safetyChecks: readonly BoostSafetyCheckItem[];
 }
 
 interface PresetScenarioSpec {
@@ -600,6 +964,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         upMbps: 2.3,
         loadDeltaMs: 11,
       }),
+      safetyChecks: HOTEL_DNS_BEFORE_SAFETY_CHECKS,
     },
     after: {
       improved: {
@@ -642,6 +1007,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 2.3,
           loadDeltaMs: 11,
         }),
+        safetyChecks: HOTEL_DNS_IMPROVED_SAFETY_CHECKS,
       },
       no_change: {
         scores: [22, 90, 90, 35, 85],
@@ -675,6 +1041,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 2.3,
           loadDeltaMs: 11,
         }),
+        safetyChecks: HOTEL_DNS_BEFORE_SAFETY_CHECKS,
       },
       worse: {
         scores: [10, 76, 90, 35, 85],
@@ -708,6 +1075,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 2.3,
           loadDeltaMs: 11,
         }),
+        safetyChecks: HOTEL_DNS_BEFORE_SAFETY_CHECKS,
       },
     },
   },
@@ -779,6 +1147,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         upMbps: 12,
         loadDeltaMs: 68,
       }),
+      safetyChecks: PROXY_DETOUR_BEFORE_SAFETY_CHECKS,
     },
     after: {
       improved: {
@@ -817,6 +1186,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 28,
           loadDeltaMs: 14,
         }),
+        safetyChecks: PROXY_DETOUR_IMPROVED_SAFETY_CHECKS,
       },
       no_change: {
         scores: [66, 46, 25, 60, 70],
@@ -852,6 +1222,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 12,
           loadDeltaMs: 65,
         }),
+        safetyChecks: PROXY_DETOUR_BEFORE_SAFETY_CHECKS,
       },
       worse: {
         scores: [52, 34, 20, 48, 56],
@@ -887,6 +1258,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 8,
           loadDeltaMs: 112,
         }),
+        safetyChecks: PROXY_DETOUR_BEFORE_SAFETY_CHECKS,
       },
     },
   },
@@ -958,6 +1330,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         upMbps: 24,
         loadDeltaMs: 16,
       }),
+      safetyChecks: IPV6_BLACKHOLE_BEFORE_SAFETY_CHECKS,
     },
     after: {
       improved: {
@@ -993,6 +1366,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 24,
           loadDeltaMs: 15,
         }),
+        safetyChecks: ALL_OK_SAFETY_CHECKS,
       },
       no_change: {
         scores: [44, 88, 20, 85, 85],
@@ -1027,6 +1401,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 24,
           loadDeltaMs: 16,
         }),
+        safetyChecks: IPV6_BLACKHOLE_BEFORE_SAFETY_CHECKS,
       },
       worse: {
         scores: [32, 76, 18, 80, 80],
@@ -1061,6 +1436,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 20,
           loadDeltaMs: 28,
         }),
+        safetyChecks: IPV6_BLACKHOLE_BEFORE_SAFETY_CHECKS,
       },
     },
   },
@@ -1137,6 +1513,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         upMbps: 3.2,
         loadDeltaMs: 434,
       }),
+      safetyChecks: ALL_OK_SAFETY_CHECKS,
     },
     after: {
       improved: {
@@ -1177,6 +1554,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 9.5,
           loadDeltaMs: 58,
         }),
+        safetyChecks: ALL_OK_SAFETY_CHECKS,
       },
       no_change: {
         scores: [86, 40, 90, 52, 20],
@@ -1210,6 +1588,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 3.4,
           loadDeltaMs: 410,
         }),
+        safetyChecks: ALL_OK_SAFETY_CHECKS,
       },
       worse: {
         scores: [82, 28, 90, 44, 14],
@@ -1243,6 +1622,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 1.8,
           loadDeltaMs: 540,
         }),
+        safetyChecks: ALL_OK_SAFETY_CHECKS,
       },
     },
   },
@@ -1313,6 +1693,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         upMbps: 31,
         loadDeltaMs: 11,
       }),
+      safetyChecks: ALL_OK_SAFETY_CHECKS,
     },
     after: {
       improved: {
@@ -1346,6 +1727,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 31,
           loadDeltaMs: 11,
         }),
+        safetyChecks: ALL_OK_SAFETY_CHECKS,
       },
       no_change: {
         scores: [95, 96, 95, 92, 92],
@@ -1377,6 +1759,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 31,
           loadDeltaMs: 11,
         }),
+        safetyChecks: ALL_OK_SAFETY_CHECKS,
       },
       worse: {
         scores: [95, 96, 95, 92, 92],
@@ -1408,6 +1791,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           upMbps: 31,
           loadDeltaMs: 11,
         }),
+        safetyChecks: ALL_OK_SAFETY_CHECKS,
       },
     },
   },
@@ -1517,6 +1901,10 @@ function buildPresetReportFromPhase(
     manualBandwidth: manual,
     defaultEnvLabel: spec.meta.defaultEnvLabel,
     metrics,
+    safety: buildPresetSafetyReport(
+      phase.safetyChecks,
+      options.env || (spec.meta.id === 'hotel-dns' ? 'hotel' : ''),
+    ),
   };
 }
 
@@ -1593,6 +1981,7 @@ export function getPresetRetestComparison(
     chart: afterPhase.chart(includesSpeedTest),
     shareRows: afterPhase.shareRows(includesSpeedTest),
     hasExternalLimit: outcome === 'partial',
+    safetyDelta: buildSafetyRetestSummary(before.safety, after.safety),
   };
 }
 
@@ -1613,6 +2002,16 @@ const JARGON_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/双模式/g, '两种模式'],
   [/\bL[123]\b/g, '本层'],
   [/\bD[1-5]\b/g, '该项'],
+  [/\bNXDOMAIN\b/gi, '无记录域名'],
+  [/\bMITM\b/gi, '中间设备拦截'],
+  [/\bEvil\s+Twin\b/gi, '同名钓鱼热点'],
+  [/\bARP\s+Spoofing\b/gi, '局域网网关欺骗'],
+  [/\bAP\s+Isolation\b/gi, '局域网设备隔离'],
+  [/\bSSL\s+Stripping\b/gi, '加密连接降级'],
+  [/\bSTUN\b/gi, '实时通讯探测'],
+  [/\bICE\s+candidate\w*/gi, '实时通讯候选地址'],
+  [/\bDoH\s*\/\s*DoT\b/gi, '加密 DNS'],
+  [/安全评分|安全满分|100%\s*安全|绝对安全/g, '未见明显异常'],
 ];
 
 /**
@@ -1658,11 +2057,140 @@ function formatDimensionsForPrompt(report: BoostReport): string {
     .join('\n');
 }
 
+function formatSafetyChecksForPrompt(safety: BoostSafetyReport): string {
+  return safety.checks
+    .map(
+      (item) =>
+        `- ${item.label}：${formatSafetyLevelLabel(item.level)}｜${sanitizeBoostText(item.shortReadout)}`,
+    )
+    .join('\n');
+}
+
+function formatSafetyBlindSpotsForPrompt(safety: BoostSafetyReport): string {
+  return safety.blindSpots
+    .map(
+      (spot) =>
+        `- ${spot.label}${spot.isPrimaryForEnv ? '（当前场景重点）' : ''}：${sanitizeBoostText(spot.envFocus)}`,
+    )
+    .join('\n');
+}
+
+function resolvePromptEnvContext(
+  env: BoostEnvId | '' | undefined,
+  report: BoostReport,
+): { envLine: string; envRule: string } {
+  const explicit = getEnvOption(env);
+  if (explicit) {
+    return {
+      envLine: explicit.aiContext,
+      envRule: `\n5. 环境专项注意：${explicit.aiRule}`,
+    };
+  }
+
+  const matchedByLabel =
+    BOOST_ENV_OPTIONS.find((opt) => opt.label === report.defaultEnvLabel) ??
+    (report.origin === 'preset' && report.scenarioId === 'hotel-dns'
+      ? getEnvOption('hotel')
+      : null);
+  if (matchedByLabel) {
+    return {
+      envLine: matchedByLabel.aiContext,
+      envRule: `\n5. 环境专项注意：${matchedByLabel.aiRule}`,
+    };
+  }
+
+  const isGenericLabel =
+    !report.defaultEnvLabel ||
+    report.defaultEnvLabel === '当前网络' ||
+    report.defaultEnvLabel === '当前 Wi-Fi';
+
+  if (report.origin === 'preset' && !isGenericLabel) {
+    return {
+      envLine: `${report.defaultEnvLabel}（示例默认场景，按通用稳妥策略排查）`,
+      envRule: '',
+    };
+  }
+
+  return {
+    envLine: `${report.defaultEnvLabel || '当前网络'}（未额外指定，按通用稳妥策略排查）`,
+    envRule: '',
+  };
+}
+
+function buildSecurityAiPrompt(input: BoostAiPromptInput): string {
+  const { mode, report, os, browser, retest } = input;
+  const activeReport = retest ? retest.after : report;
+  const safety = activeReport.safety;
+  const isDesktop = os === 'macOS' || os === 'Windows';
+  const { envLine, envRule } = resolvePromptEnvContext(input.env, activeReport);
+  const originNote =
+    activeReport.origin === 'preset' ? '（当前基于示例报告场景生成）' : '';
+  const safetyStatusBadge = formatSafetyOverallBadge(safety.overall, safety.counts);
+  const safetyChecksLines = formatSafetyChecksForPrompt(safety);
+  const blindSpotLines = formatSafetyBlindSpotsForPrompt(safety);
+  const retestLine = retest?.safetyDelta
+    ? `\n- 复测前后变化：${retest.safetyDelta.badgeText}（${retest.safetyDelta.summary}）`
+    : '';
+  const cleanAlreadyTried = sanitizeBoostText((input.alreadyTried ?? '').trim());
+  const triedLine = cleanAlreadyTried ? `\n- 已做过的加固或排查：${cleanAlreadyTried}` : '';
+
+  if (mode === 'agent') {
+    return sanitizeBoostText(
+      `你是我的本地网络与 Wi-Fi 安全深查助手。我刚在 IPQC（ipqc.cc/network-boost）完成了一次只读网页安全与隐私体检${originNote}，请先通过只读命令补查网页看不到的本机与无线项，再给我安全可还原的加固建议。
+
+【环境与安全体检摘要（已脱敏）】
+- 设备与浏览器：${os} · ${browser}${
+        isDesktop
+          ? '（本机可执行只读终端命令）'
+          : '（移动设备，请给出只读核查思路与手机系统设置路径）'
+      }
+- 网络环境：${envLine}
+- 安全体检结论：${safetyStatusBadge}（${safety.headline}）${retestLine}${triedLine}
+- 5 项网页实测明细：
+${safetyChecksLines}
+- 网页测不到的 3 项盲区（请优先在本机补查）：
+${blindSpotLines}
+（注：以上报告已脱敏，不含公网地址、Wi-Fi 名称、精确位置或账号凭据。）
+
+【请严格遵守以下 4 条安全护栏】
+1. 只读优先，绝不先改配置：第一轮只运行 100% 只读命令，依次核查 Wi-Fi 加密协议、系统与浏览器代理及 DNS、默认网关与局域网硬件地址映射异常（看是否有不同地址共用同一硬件地址）、对外监听所有网卡的本地开放端口、以及用户或管理员额外安装的根证书；未汇报完整证据前严禁修改任何配置或删除证书。
+2. 严防误删正常与受管组件：遇到未知根证书、代理或端口时，先核对来源与用途（公司或学校受管电脑严禁私删 IT 受管证书或覆盖受管策略；开发机先区分常用本地开发工具与陌生进程），用通俗中文说明风险高低并征得我同意后再处理。
+3. 隐私脱敏与可还原改动：总结与回复中严禁外传或明文复述公网地址、Wi-Fi 名称、账号密码或密钥；每次只改一项、改前备份原值并给出对应的一键回滚命令；酒店或公共 Wi-Fi 须确保不破坏网页登录认证。
+4. 改后验证并回 IPQC 复测：改完先确认加密网页与常规访问正常，再提醒我回到 https://ipqc.cc/network-boost 点击「改完了，复测」确认风险是否消除。${envRule}
+
+现在请先执行第 1 步（本机只读安全核查），给我一份通俗清晰的风险清单与证据汇总。`,
+    );
+  }
+
+  return sanitizeBoostText(
+    `请用通俗大白话，帮我解读当前网络与 Wi-Fi 的安全体检结果，并带我做 1 分钟无风险加固。
+
+【我的网络安全体检报告（来自 IPQC，已脱敏）${originNote}】
+- 设备系统：${os} · ${browser}
+- 所处网络：${envLine}
+- 安全体检结论：${safetyStatusBadge}（${safety.headline}）${retestLine}${triedLine}
+- 5 项网页实测明细：
+${safetyChecksLines}
+- 网页测不到的 3 项本机与无线盲区：
+${blindSpotLines}
+（注：以上信息已脱敏，不含公网地址、Wi-Fi 名称或精确位置。）
+
+【我希望你这样帮我】
+1. 用 2–3 句大白话说明上面网页测出的情况以及这 3 项盲区分别意味着什么，尽量少用术语。
+2. 按我的 ${os} 系统，给我最安全、1 分钟能做完的图形界面加固步骤，写清「设置」里的准确入口，并提醒切勿安装陌生证书或描述文件。
+3. 如果需要我贴本机自查命令的输出给你看，请先提醒我隐去 Wi-Fi 名称和公网地址，绝不索要账号密码。
+4. 不要假装你能直接修改我的电脑或手机设置；提醒我改前记下原值与还原方法，加固完我去 https://ipqc.cc/network-boost 点击「改完了，复测」把最新结果发给你确认。${envRule}`,
+  );
+}
+
 export function buildAiPrompt(input: BoostAiPromptInput): string {
+  if (input.focus === 'security') {
+    return buildSecurityAiPrompt(input);
+  }
+
   const { mode, report, os, browser, retest, feedback = '', slowTarget = '' } = input;
   const activeReport = retest ? retest.after : report;
   const guide = getGuideForReport(activeReport);
-  const envObj = getEnvOption(input.env);
   const symObj = getSymptomOption(input.symptom);
 
   const curTotal = activeReport.totalScore ?? 0;
@@ -1700,15 +2228,20 @@ export function buildAiPrompt(input: BoostAiPromptInput): string {
   const scoreSummary = retest
     ? `${beforeTotal} → ${curTotal} 分（${tierLabel}，按已测 ${activeReport.measuredCount}/5 项折算）`
     : `${curTotal} 分（${tierLabel}，按已测 ${activeReport.measuredCount}/5 项折算）`;
-  const envLine = envObj
-    ? envObj.aiContext
-    : `${activeReport.defaultEnvLabel}（未额外指定，按通用稳妥策略排查）`;
+  const { envLine, envRule } = resolvePromptEnvContext(input.env, activeReport);
   const symLine = symObj ? symObj.aiContext : '未单独指定（按主瓶颈优先排查）';
-  const envRule = envObj ? `\n5. 环境专项注意：${envObj.aiRule}` : '';
   const dimLines = formatDimensionsForPrompt(activeReport);
   const headline = sanitizeBoostText(retest ? retest.headline : activeReport.headline);
   const originNote =
     activeReport.origin === 'preset' ? '（当前基于示例报告场景生成）' : '';
+  const safetyBriefLine =
+    activeReport.safety &&
+    (activeReport.safety.overall === 'warn' || activeReport.safety.overall === 'risk')
+      ? `\n- 安全体检顺带发现：${formatSafetyOverallBadge(
+          activeReport.safety.overall,
+          activeReport.safety.counts,
+        )}（${sanitizeBoostText(activeReport.safety.shortSummary)}）`
+      : '';
 
   if (mode === 'agent') {
     return sanitizeBoostText(
@@ -1725,7 +2258,7 @@ export function buildAiPrompt(input: BoostAiPromptInput): string {
 - 综合体检分：${scoreSummary}
 - 核心判断：${headline}
 - 5 项实测摘要：
-${dimLines}
+${dimLines}${safetyBriefLine}
 - 已尝试操作：${attemptText}
 （注：以上报告已脱敏，不含公网地址、精确位置、Wi-Fi 名称或凭据。）
 
@@ -1749,7 +2282,7 @@ ${dimLines}
 - 综合体检分：${scoreSummary}
 - 主要问题：${headline}
 - 5 项明细：
-${dimLines}
+${dimLines}${safetyBriefLine}
 - 已做过的尝试：${attemptText}
 （注：以上信息已脱敏，不含公网地址、精确位置或 Wi-Fi 名称。）
 
@@ -1769,6 +2302,15 @@ export function buildAdminNote(input: BoostAdminNoteInput): string {
   const curTotal = activeReport.totalScore ?? 0;
   const beforeTotal = retest?.before.totalScore ?? curTotal;
 
+  const safetyNoteLine =
+    activeReport.safety &&
+    (activeReport.safety.overall === 'warn' || activeReport.safety.overall === 'risk')
+      ? `安全体检附注：${formatSafetyOverallBadge(
+          activeReport.safety.overall,
+          activeReport.safety.counts,
+        )}（${activeReport.safety.shortSummary}）`
+      : null;
+
   const lines = [
     '【IPQC 网络体检记录（已脱敏）】',
     `网络环境：${envLabel} ｜ 设备：${os} · ${browser}`,
@@ -1782,6 +2324,7 @@ export function buildAdminNote(input: BoostAdminNoteInput): string {
         }`,
     ),
     `主要现象：${retest ? retest.headline : activeReport.headline}`,
+    ...(safetyNoteLine ? [safetyNoteLine] : []),
     env === 'corp'
       ? '麻烦协助核实办公网是否存在解析偏慢、策略限速或线路异常，感谢！'
       : '麻烦帮忙核实当前网络是否存在限速、网址解析异常或 IPv6 故障，或是否有更稳的备用 Wi-Fi？',

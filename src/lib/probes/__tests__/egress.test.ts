@@ -628,6 +628,7 @@ describe('egress', () => {
     expect(bundle.traces.claude).toBeNull();
     expect(bundle.traces.chatgpt).toBeNull();
     expect(bundle.traces.cloudflare?.ip).toBe('203.0.113.16');
+    expect(bundle.traces.chinaCf).toBeDefined();
     for (const url of requestedUrls) {
       expect(aiDomains.some((d) => url.includes(d))).toBe(false);
     }

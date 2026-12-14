@@ -2,9 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePrefersReducedMotion } from '@/components/purity/motion';
-import { BOOST_DIMENSIONS } from '@/lib/scoring/network-boost-rules';
+import {
+  BOOST_DIMENSIONS,
+  buildSafetyRetestSummary,
+} from '@/lib/scoring/network-boost-rules';
 import {
   applyManualBandwidth,
+  applySafetyEnv,
   buildRetestComparison,
   clearBoostHistory,
   detectClientEnv,
@@ -15,11 +19,13 @@ import {
 } from '@/lib/tools/network-boost';
 import {
   buildAiPrompt,
+  buildPresetSafetyOverride,
   getEnvOption,
   getPresetReport,
   getPresetRetestComparison,
 } from '@/lib/tools/network-boost-presets';
 import type {
+  BoostAiFocus,
   BoostAiMode,
   BoostBrowser,
   BoostDimensionKey,
@@ -31,6 +37,8 @@ import type {
   BoostRetestComparison,
   BoostRetestFeedback,
   BoostScanProgress,
+  BoostScanStepKey,
+  BoostScanStepProgress,
   BoostScenarioId,
   BoostSimRetestMode,
   BoostSymptomId,
@@ -39,6 +47,7 @@ import { ActionPlanCard } from './ActionPlanCard';
 import { AiPromptDrawer } from './AiPromptDrawer';
 import { BoostModals, type BoostModalKind } from './BoostModals';
 import {
+  type BoostSafetySimOverride,
   SAFE_DOM_DIM_ID,
   trackBoostPromptCopy,
   trackBoostRetestDone,
@@ -51,8 +60,17 @@ import { ReportCard } from './ReportCard';
 import { ReviewBar } from './ReviewBar';
 import { RunningView } from './RunningView';
 import { ScoreBreakdownCard } from './ScoreBreakdownCard';
+import { SecurityCheckCard } from './SecurityCheckCard';
 
 type WorkbenchStage = 'start' | 'running' | 'report';
+type AiDraftSlot = `${BoostAiFocus}:${BoostAiMode}`;
+
+const EMPTY_AI_DRAFTS: Record<AiDraftSlot, string | null> = {
+  'speed:agent': null,
+  'speed:chat': null,
+  'security:agent': null,
+  'security:chat': null,
+};
 
 interface NetworkBoostWorkbenchProps {
   /** 仅当 URL 携带 ?review=1 时为 true；普通访问严格为 false */
@@ -72,16 +90,28 @@ function makeInitialLiveProgress(
   const activeDims = includeSpeedTest
     ? BOOST_DIMENSIONS
     : BOOST_DIMENSIONS.filter((dim) => CORE_DIMENSION_KEYS.has(dim.key));
-  return {
-    percent: 4,
-    activeKey: 'page_start',
-    activeTitle: isRetest ? '正在复测网页起手耗时' : '正在检测网页起手耗时',
-    steps: activeDims.map((dim) => ({
+  const steps: BoostScanStepProgress[] = [];
+  for (const dim of activeDims) {
+    steps.push({
       key: dim.key,
       label: dim.label,
       status: dim.key === 'page_start' ? 'running' : 'pending',
       readout: dim.key === 'page_start' ? '正在采样…' : '等待中',
-    })),
+    });
+    if (dim.key === 'route_health') {
+      steps.push({
+        key: 'safety',
+        label: '安全与隐私体检',
+        status: 'pending',
+        readout: '等待中',
+      });
+    }
+  }
+  return {
+    percent: 4,
+    activeKey: 'page_start',
+    activeTitle: isRetest ? '正在复测网页起手耗时' : '正在检测网页起手耗时',
+    steps,
   };
 }
 
@@ -90,7 +120,7 @@ function buildPresetRetestSteps(
   simMode: BoostSimRetestMode,
   includesSpeed: boolean,
 ): Array<{
-  key: BoostDimensionKey;
+  key: BoostScanStepKey;
   label: string;
   samples: string[];
   settled: string;
@@ -122,6 +152,15 @@ function buildPresetRetestSteps(
         settled: imp ? '首包 179 ms' : wor ? '首包 728 ms' : '首包 553 ms',
       },
       {
+        key: 'safety',
+        label: '安全与隐私体检',
+        samples: [
+          '核对传输加密与泄露风险…',
+          imp ? '网址解析核验通过' : '复核解析与代理状态',
+        ],
+        settled: imp ? '1 项风险 → 已消除' : '仍存 1 项风险',
+      },
+      {
         key: 'bandwidth',
         label: '复核可用带宽与高负载延迟',
         skipped: !includesSpeed,
@@ -134,14 +173,6 @@ function buildPresetRetestSteps(
   if (scene === 'proxy-detour') {
     return [
       {
-        key: 'route_health',
-        label: '复核国内探测点出口路径',
-        samples: imp
-          ? ['探测国内出口…', '命中本地直连', '路由校验通过']
-          : ['探测国内出口…', '仍经海外节点', '出口复核完成'],
-        settled: imp ? '本地直连' : wor ? '远程高延迟节点' : '仍在绕行',
-      },
-      {
         key: 'stability',
         label: '对比国内站点连续延迟与首包',
         samples: imp
@@ -150,6 +181,23 @@ function buildPresetRetestSteps(
             ? ['采样 310 ms', '326 · 318 ms']
             : ['采样 236 ms', '241 · 238 ms'],
         settled: imp ? '245 → 34 ms' : wor ? '245 → 320 ms' : '245 → 238 ms',
+      },
+      {
+        key: 'route_health',
+        label: '复核国内探测点出口路径',
+        samples: imp
+          ? ['探测国内出口…', '命中本地直连', '路由校验通过']
+          : ['探测国内出口…', '仍经海外节点', '出口复核完成'],
+        settled: imp ? '本地直连' : wor ? '远程高延迟节点' : '仍在绕行',
+      },
+      {
+        key: 'safety',
+        label: '安全与隐私体检',
+        samples: [
+          '核对传输加密与泄露风险…',
+          imp ? '解析归属与通讯通道一致' : '核对代理与通讯通道',
+        ],
+        settled: imp ? '2 项提醒 → 已消除' : '仍存 2 项提醒',
       },
       {
         key: 'bandwidth',
@@ -183,6 +231,12 @@ function buildPresetRetestSteps(
             : ['IPv4 正常 35 ms', 'IPv6 仍超时'],
         settled: imp ? 'IPv4 优先直通' : wor ? '双栈异常' : 'IPv6 超时',
       },
+      {
+        key: 'safety',
+        label: '安全与隐私体检',
+        samples: ['核对传输加密与泄露风险…', imp ? '通道一致性正常' : '复核双栈解析状态'],
+        settled: imp ? '1 项提醒 → 已消除' : '仍存 1 项提醒',
+      },
     ];
   }
 
@@ -197,6 +251,12 @@ function buildPresetRetestSteps(
             ? ['采样 235 ms', '248 ms · 19 次突增']
             : ['采样 170 ms', '178 ms · 12 次突增'],
         settled: imp ? '186 → 46 ms' : wor ? '186 → 240 ms' : '186 → 174 ms',
+      },
+      {
+        key: 'safety',
+        label: '安全与隐私体检',
+        samples: ['核对传输加密与泄露风险…'],
+        settled: '未见明显异常',
       },
       {
         key: 'bufferbloat',
@@ -214,6 +274,7 @@ function buildPresetRetestSteps(
   return [
     { key: 'page_start', label: '复核核心指标', samples: ['查网址 21 ms', '延迟 28 ms'], settled: '全部正常' },
     { key: 'route_health', label: '核对前后一致性', samples: ['双栈直通', '零突增'], settled: '持续流畅' },
+    { key: 'safety', label: '安全与隐私体检', samples: ['核对传输加密与泄露风险…'], settled: '未见明显异常' },
   ];
 }
 
@@ -250,20 +311,21 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
   );
   const [scanError, setScanError] = useState<string | null>(null);
 
-  // Bill & Action plan UI states
+  // Bill, Action plan & Security card UI states
   const [openBillDims, setOpenBillDims] = useState<Set<BoostDimensionKey>>(() => new Set());
   const [manualOpen, setManualOpen] = useState(false);
   const [focusDim, setFocusDim] = useState<{ key: BoostDimensionKey; seq: number } | null>(null);
   const [fixPulseSeq, setFixPulseSeq] = useState(0);
+  const [secPulseSeq, setSecPulseSeq] = useState(0);
   const [retestWake, setRetestWake] = useState(false);
 
-  // Right-side AI Drawer (independent edits preserved per mode!)
+  // Right-side AI Drawer (2x2 independent draft slots: speed/security × agent/chat)
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [aiMode, setAiMode] = useState<BoostAiMode>('agent');
-  const [aiDrafts, setAiDrafts] = useState<Record<BoostAiMode, string | null>>({
-    agent: null,
-    chat: null,
-  });
+  const [aiFocus, setAiFocus] = useState<BoostAiFocus>('speed');
+  const [aiDrafts, setAiDrafts] = useState<Record<AiDraftSlot, string | null>>(() => ({
+    ...EMPTY_AI_DRAFTS,
+  }));
   const [drawerCopied, setDrawerCopied] = useState(false);
 
   // Modals & local history
@@ -275,13 +337,20 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
   const [reviewScene, setReviewScene] = useState<BoostScenarioId>('hotel-dns');
   const [simRetest, setSimRetest] = useState<BoostSimRetestMode>('improved');
   const [presetIncludesSpeed, setPresetIncludesSpeed] = useState(true);
+  const [safetyOverride, setSafetyOverride] = useState<BoostSafetySimOverride>('auto');
 
   const abortRef = useRef<AbortController | null>(null);
   const statsAbortRef = useRef<AbortController | null>(null);
   const presetTimersRef = useRef<number[]>([]);
   const lastCopyAtRef = useRef<number>(0);
   const retestBarRef = useRef<HTMLDivElement | null>(null);
+  const secRetestBarRef = useRef<HTMLDivElement | null>(null);
   const wakeTimerRef = useRef<number>(0);
+  const envRef = useRef<BoostEnvId | ''>(env);
+
+  useEffect(() => {
+    envRef.current = env;
+  }, [env]);
 
   const clearPresetTimers = useCallback(() => {
     presetTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -289,8 +358,14 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
   }, []);
 
   const clearAiDrafts = useCallback(() => {
-    setAiDrafts({ agent: null, chat: null });
+    setAiDrafts({ ...EMPTY_AI_DRAFTS });
     setDrawerCopied(false);
+  }, []);
+
+  const openDrawerWithFocus = useCallback((focus: BoostAiFocus = 'speed') => {
+    setAiFocus(focus);
+    setDrawerCopied(false);
+    setDrawerOpen(true);
   }, []);
 
   // Post-mount silent OS/Browser detection & local history load (0 network requests!)
@@ -333,7 +408,41 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [stage, retest]);
 
-  const activeReport = retest ? retest.after : report;
+  const effectiveReport = useMemo<BoostReport | null>(() => {
+    if (!report) return null;
+    const withEnv = env ? applySafetyEnv(report, env) : report;
+    if (reviewParamEnabled && safetyOverride !== 'auto') {
+      const overrideEnv: BoostEnvId | '' =
+        env || (withEnv.scenarioId === 'hotel-dns' ? 'hotel' : '');
+      return {
+        ...withEnv,
+        safety: buildPresetSafetyOverride(safetyOverride, overrideEnv),
+      };
+    }
+    return withEnv;
+  }, [report, env, reviewParamEnabled, safetyOverride]);
+
+  const effectiveRetest = useMemo<BoostRetestComparison | null>(() => {
+    if (!retest) return null;
+    const beforeWithEnv = env ? applySafetyEnv(retest.before, env) : retest.before;
+    let afterWithEnv = env ? applySafetyEnv(retest.after, env) : retest.after;
+    let safetyDelta = retest.safetyDelta ?? null;
+    if (reviewParamEnabled && safetyOverride !== 'auto') {
+      const overrideEnv: BoostEnvId | '' =
+        env || (afterWithEnv.scenarioId === 'hotel-dns' ? 'hotel' : '');
+      const overriddenSafety = buildPresetSafetyOverride(safetyOverride, overrideEnv);
+      afterWithEnv = { ...afterWithEnv, safety: overriddenSafety };
+      safetyDelta = buildSafetyRetestSummary(beforeWithEnv.safety, overriddenSafety);
+    }
+    return {
+      ...retest,
+      before: beforeWithEnv,
+      after: afterWithEnv,
+      safetyDelta,
+    };
+  }, [retest, env, reviewParamEnabled, safetyOverride]);
+
+  const activeReport = effectiveRetest ? effectiveRetest.after : effectiveReport;
 
   const envDisplayLabel = useMemo(() => {
     const chosen = getEnvOption(env);
@@ -341,28 +450,30 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
     return activeReport?.defaultEnvLabel ?? '当前网络';
   }, [env, activeReport?.defaultEnvLabel]);
 
-  const defaultPromptForMode = useCallback(
-    (targetMode: BoostAiMode) => {
-      if (!report) return '';
+  const defaultPromptForSlot = useCallback(
+    (targetFocus: BoostAiFocus, targetMode: BoostAiMode) => {
+      if (!effectiveReport) return '';
       return buildAiPrompt({
         mode: targetMode,
-        report,
+        focus: targetFocus,
+        report: effectiveReport,
         os,
         browser,
         env,
         symptom,
-        retest,
+        retest: effectiveRetest,
         feedback,
         slowTarget,
       });
     },
-    [report, os, browser, env, symptom, retest, feedback, slowTarget],
+    [effectiveReport, os, browser, env, symptom, effectiveRetest, feedback, slowTarget],
   );
 
+  const currentSlot: AiDraftSlot = `${aiFocus}:${aiMode}`;
   const currentDrawerText = useMemo(() => {
-    const draft = aiDrafts[aiMode];
-    return draft !== null ? draft : defaultPromptForMode(aiMode);
-  }, [aiDrafts, aiMode, defaultPromptForMode]);
+    const draft = aiDrafts[currentSlot];
+    return draft !== null ? draft : defaultPromptForSlot(aiFocus, aiMode);
+  }, [aiDrafts, currentSlot, aiFocus, aiMode, defaultPromptForSlot]);
 
   // Real live scan / live retest
   const startLiveScan = useCallback(
@@ -416,20 +527,22 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
 
         if (controller.signal.aborted) return;
 
-        // If user previously entered manual bandwidth on live report, keep recalculating seamlessly?
+        const latestEnv = envRef.current;
+        const envSyncedResult = latestEnv ? applySafetyEnv(result, latestEnv) : result;
+
         // Only carry manual bandwidth during retest if baseline had it; fresh scan starts clean.
         const finalResult =
-          isRetest && manualInput && !result.includesSpeedTest
-            ? applyManualBandwidth(result, manualInput)
-            : result;
+          isRetest && manualInput && !envSyncedResult.includesSpeedTest
+            ? applyManualBandwidth(envSyncedResult, manualInput)
+            : envSyncedResult;
 
         if (isRetest && baselineBefore) {
-          const cmp = buildRetestComparison(baselineBefore, finalResult, { env });
+          const cmp = buildRetestComparison(baselineBefore, finalResult, { env: latestEnv });
           setRetest(cmp);
           setFeedback('');
           setSlowTarget('');
           setRetestWake(false);
-          setHistory(saveBoostRecord(baselineBefore, { env, os, retest: cmp }));
+          setHistory(saveBoostRecord(baselineBefore, { env: latestEnv, os, retest: cmp }));
           trackBoostRetestDone({
             origin: 'live',
             outcome: cmp.outcome,
@@ -471,7 +584,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
           setFeedback('');
           setSlowTarget('');
           setRetestWake(false);
-          setHistory(saveBoostRecord(finalResult, { env, os }));
+          setHistory(saveBoostRecord(finalResult, { env: latestEnv, os }));
           trackBoostScanDone({
             origin: 'live',
             tier: finalResult.tier ?? 'none',
@@ -742,6 +855,15 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
     }
   }, [reduced]);
 
+  const handleScrollToSecurity = useCallback(() => {
+    const sec = document.getElementById('security-section');
+    if (sec) {
+      const y = sec.getBoundingClientRect().top + window.scrollY - 76;
+      window.scrollTo({ top: Math.max(0, y), behavior: reduced ? 'auto' : 'smooth' });
+      setSecPulseSeq((n) => n + 1);
+    }
+  }, [reduced]);
+
   const handleJumpDimension = useCallback(
     (key: BoostDimensionKey, openManual: boolean) => {
       const safeId = SAFE_DOM_DIM_ID[key];
@@ -795,16 +917,18 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
 
   const handleCloseAndRetest = useCallback(() => {
     setDrawerOpen(false);
-    const bar = retestBarRef.current;
+    const bar = retestBarRef.current ?? secRetestBarRef.current;
     if (bar) {
       bar.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
-      setRetestWake(true);
-      window.clearTimeout(wakeTimerRef.current);
-      wakeTimerRef.current = window.setTimeout(() => setRetestWake(false), 1800);
-    } else if (retest) {
+      if (bar === retestBarRef.current) {
+        setRetestWake(true);
+        window.clearTimeout(wakeTimerRef.current);
+        wakeTimerRef.current = window.setTimeout(() => setRetestWake(false), 1800);
+      }
+    } else if (retest || effectiveReport) {
       handleRunRetest();
     }
-  }, [reduced, retest, handleRunRetest]);
+  }, [reduced, retest, effectiveReport, handleRunRetest]);
 
   const handleReviewSceneChange = useCallback(
     (nextScene: BoostScenarioId) => {
@@ -854,10 +978,18 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
     [stage, report, retest, simRetest, env, manualInput, clearAiDrafts, openExampleReport],
   );
 
+  const handleReviewSafetyOverrideChange = useCallback(
+    (nextOverride: BoostSafetySimOverride) => {
+      setSafetyOverride(nextOverride);
+      clearAiDrafts();
+    },
+    [clearAiDrafts],
+  );
+
   const hasFixSection =
-    Boolean(report) &&
-    !retest &&
-    !(report!.bottleneck === 'healthy' && report!.scenarioId === 'healthy');
+    Boolean(effectiveReport) &&
+    !effectiveRetest &&
+    !(effectiveReport!.bottleneck === 'healthy' && effectiveReport!.scenarioId === 'healthy');
 
   const adminLinkLabel =
     env === 'corp' ? '整理给网管' : env === 'hotel' ? '整理给前台' : '整理给前台 / 网管';
@@ -891,6 +1023,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
           includeSpeedTest={includeSpeedTest}
           animateEnter={animateStage}
           onEnvChange={(next) => {
+            envRef.current = next;
             setEnv(next);
             clearAiDrafts();
           }}
@@ -920,6 +1053,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
           askEnvDuringWait={askEnvDuringWait}
           animateEnter={animateStage}
           onSelectWaitEnv={(next) => {
+            envRef.current = next;
             setEnv(next);
             clearAiDrafts();
           }}
@@ -932,11 +1066,11 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
         />
       ) : null}
 
-      {stage === 'report' && report && activeReport ? (
+      {stage === 'report' && effectiveReport && activeReport ? (
         <>
           <ReportCard
-            report={report}
-            retest={retest}
+            report={effectiveReport}
+            retest={effectiveRetest}
             env={env}
             envDisplayLabel={envDisplayLabel}
             symptom={symptom}
@@ -957,11 +1091,10 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
             }}
             onOpenShare={() => setModal('share')}
             onOpenMethod={() => setModal('method')}
-            onOpenDrawer={() => {
-              setDrawerCopied(false);
-              setDrawerOpen(true);
-            }}
+            onOpenDrawer={() => openDrawerWithFocus('speed')}
+            onOpenSecurityDrawer={() => openDrawerWithFocus('security')}
             onScrollToFix={handleScrollToFix}
+            onScrollToSecurity={handleScrollToSecurity}
             onJumpDimension={handleJumpDimension}
             onOpenManualBandwidth={handleOpenManualBandwidth}
             onFeedbackChange={(fb) => {
@@ -976,7 +1109,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
 
           {hasFixSection ? (
             <ActionPlanCard
-              report={report}
+              report={effectiveReport}
               os={os}
               osCustom={osCustom}
               env={env}
@@ -990,13 +1123,32 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
                 clearAiDrafts();
               }}
               onCopiedAction={handleCopiedAny}
-              onOpenDrawer={() => {
-                setDrawerCopied(false);
-                setDrawerOpen(true);
-              }}
+              onOpenDrawer={() => openDrawerWithFocus('speed')}
               onRunRetest={handleRunRetest}
             />
           ) : null}
+
+          <SecurityCheckCard
+            report={activeReport}
+            retest={effectiveRetest}
+            os={os}
+            osCustom={osCustom}
+            env={env}
+            envDisplayLabel={envDisplayLabel}
+            hasFixSection={hasFixSection}
+            animateEnter={animateStage}
+            enterDelay={hasFixSection ? '130ms' : '100ms'}
+            pulseSeq={secPulseSeq}
+            retestBarRef={secRetestBarRef}
+            onSelectOs={(nextOs) => {
+              setOs(nextOs);
+              setOsCustom(nextOs !== detectedOs);
+              clearAiDrafts();
+            }}
+            onCopiedAction={handleCopiedAny}
+            onOpenSecurityDrawer={() => openDrawerWithFocus('security')}
+            onRunRetest={handleRunRetest}
+          />
 
           <ScoreBreakdownCard
             report={activeReport}
@@ -1004,7 +1156,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
             manualOpen={manualOpen}
             focusDim={focusDim}
             animateEnter={animateStage}
-            enterDelay={hasFixSection ? '145ms' : '100ms'}
+            enterDelay={hasFixSection ? '160ms' : '135ms'}
             onToggleDim={handleToggleBillDim}
             onToggleManualOpen={setManualOpen}
             onApplyManualBandwidth={handleApplyManualBandwidth}
@@ -1077,14 +1229,15 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
       </div>
 
       {/* Right-Side AI Drawer */}
-      {report ? (
+      {effectiveReport ? (
         <AiPromptDrawer
           open={drawerOpen}
           mode={aiMode}
+          focus={aiFocus}
           text={currentDrawerText}
           copied={drawerCopied}
-          report={report}
-          retest={retest}
+          report={effectiveReport}
+          retest={effectiveRetest}
           envDisplayLabel={envDisplayLabel}
           symptom={symptom}
           os={os}
@@ -1095,12 +1248,16 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
             setAiMode(nextMode);
             setDrawerCopied(false);
           }}
+          onFocusChange={(nextFocus) => {
+            setAiFocus(nextFocus);
+            setDrawerCopied(false);
+          }}
           onTextChange={(nextText) => {
-            setAiDrafts((prev) => ({ ...prev, [aiMode]: nextText }));
+            setAiDrafts((prev) => ({ ...prev, [currentSlot]: nextText }));
             setDrawerCopied(false);
           }}
           onResetDraft={() => {
-            setAiDrafts((prev) => ({ ...prev, [aiMode]: null }));
+            setAiDrafts((prev) => ({ ...prev, [currentSlot]: null }));
             setDrawerCopied(false);
           }}
           onCopied={() => {
@@ -1108,8 +1265,9 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
             setDrawerCopied(true);
             trackBoostPromptCopy({
               mode: aiMode,
+              focus: aiFocus,
               os,
-              isRetest: Boolean(retest),
+              isRetest: Boolean(effectiveRetest),
               origin: activeReport?.origin ?? 'live',
             });
           }}
@@ -1121,8 +1279,8 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
       {/* Accessible Modals */}
       <BoostModals
         modal={modal}
-        report={report}
-        retest={retest}
+        report={effectiveReport}
+        retest={effectiveRetest}
         env={env}
         envDisplayLabel={envDisplayLabel}
         os={os}
@@ -1144,10 +1302,12 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
           os={os}
           simRetest={simRetest}
           presetIncludesSpeed={presetIncludesSpeed}
+          safetyOverride={safetyOverride}
           onSceneChange={handleReviewSceneChange}
           onOsChange={handleReviewOsChange}
           onSimRetestChange={handleReviewSimRetestChange}
           onPresetSpeedChange={handleReviewSpeedChange}
+          onSafetyOverrideChange={handleReviewSafetyOverrideChange}
           onHide={() => setReviewOpen(false)}
         />
       ) : null}

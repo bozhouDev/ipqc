@@ -54,7 +54,7 @@ export function HomeCard({
     <div className={s.startShell}>
       <div className={`${s.startHead}${enterCls}`} style={{ ['--enter-d' as string]: '0ms' }}>
         <h1>网络体检与提速</h1>
-        <p>20 秒测出网络慢在哪，给你能直接照做的提速办法</p>
+        <p>20 秒测出网络慢在哪、连着安不安全，给你能直接照做的提速与防护办法</p>
       </div>
 
       <section
@@ -69,7 +69,7 @@ export function HomeCard({
               已自动识别&nbsp;&nbsp;{os} · {browser}
             </span>
           </div>
-          <div className={s.detectSub}>出口、代理分流、IPv6、DNS 会在体检时自动探测</div>
+          <div className={s.detectSub}>出口、代理分流、IPv6、DNS 与常见隐私风险会在体检时自动探测</div>
         </div>
 
         <div className={s.divider} />
@@ -161,23 +161,27 @@ export function HomeCard({
       >
         {includeSpeedTest ? (
           <div>
-            会查这 5 项：
+            流畅度 5 项：
             {BOOST_DIMENSIONS.map((dim, idx) => (
               <span key={dim.key}>
                 {idx > 0 ? ' · ' : ''}
                 <strong>{dim.label}</strong>
               </span>
             ))}
+            {' ｜ 附带：'}
+            <strong>安全与隐私体检</strong>
           </div>
         ) : (
           <div>
-            省流模式 · 会查这 3 项：
+            省流模式 · 流畅度 3 项：
             {coreDimensions.map((dim, idx) => (
               <span key={dim.key}>
                 {idx > 0 ? ' · ' : ''}
                 <strong>{dim.label}</strong>
               </span>
             ))}
+            {' ｜ 附带：'}
+            <strong>安全与隐私体检</strong>
             （不消耗测速流量）
           </div>
         )}

@@ -1602,7 +1602,7 @@
 
 /* Right Verdict + Borderless Chart */
 .reportBody {
-  padding: 34px 36px 30px;
+  padding: 28px 36px 24px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1825,7 +1825,7 @@
   align-items: flex-start !important;
   justify-content: flex-start !important;
   gap: 7px !important;
-  padding: 20px 20px !important;
+  padding: 16px 20px !important;
   border-right: 1px solid var(--nb-edge) !important;
   text-align: left;
   min-width: 0;
@@ -1949,6 +1949,128 @@
 .dimCellReadAction {
   color: var(--nb-brand);
   font-weight: 560;
+}
+
+/* Single-line Safety Strip inside ReportCard (40–42px desktop, borderless full-bleed row) */
+.safetyStrip {
+  width: 100%;
+  min-height: 40px;
+  padding: 9px 24px !important;
+  border-top: 1px solid var(--nb-edge) !important;
+  border-radius: 0;
+  background: var(--nb-paper) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+  text-align: left;
+  transition: background-color 0.18s var(--nb-ease-out);
+}
+
+.safetyStrip:hover {
+  background: var(--nb-raised) !important;
+}
+
+.safetyStripRisk {
+  background: color-mix(in srgb, var(--nb-bad-bg) 52%, var(--nb-paper)) !important;
+}
+
+.safetyStripRisk:hover {
+  background: color-mix(in srgb, var(--nb-bad-bg) 70%, var(--nb-paper)) !important;
+}
+
+.safetyStripMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.safetyStripHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.safetyStripIcon {
+  flex: none;
+  color: var(--nb-sub);
+}
+
+.safetyStripIconOk {
+  color: var(--nb-ok);
+}
+
+.safetyStripIconWarn {
+  color: var(--nb-warn-ink);
+}
+
+.safetyStripIconBad {
+  color: var(--nb-bad-ink);
+}
+
+.safetyStripIconNeu {
+  color: var(--nb-mute);
+}
+
+.safetyStripTitle {
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--nb-ink);
+  white-space: nowrap;
+}
+
+.safetyStripBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.safetyStripBadge {
+  padding: 1px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.safetyStripSummary {
+  font-size: 13px;
+  color: var(--nb-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.safetyStripLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--nb-sub);
+  white-space: nowrap;
+  flex: none;
+  transition: color 0.16s var(--nb-ease-out);
+}
+
+.safetyStripLink svg {
+  transition: transform 0.2s var(--nb-ease-out);
+}
+
+.safetyStrip:hover .safetyStripLink {
+  color: var(--nb-ink);
+}
+
+.safetyStrip:hover .safetyStripLink svg {
+  transform: translateY(2px);
+}
+
+.safetyStripLinkShort {
+  display: none;
 }
 
 /* Flush Card Bottom Action Strip */
@@ -2305,6 +2427,291 @@
 .retestStickyMsg b {
   color: var(--nb-ink);
   font-weight: 620;
+}
+
+/* ===== Security & Privacy Check Card (Single-Axis 1120px White Card, 6 Sections) ===== */
+.secCard {
+  overflow: hidden;
+}
+
+.secCardHeadWrap {
+  padding: 24px 28px 18px;
+}
+
+.secCardPulse {
+  animation: fixFocusGlow 0.7s var(--nb-ease-out);
+}
+
+.secTopRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.secTopMain {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.secHeadline {
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 660;
+  color: var(--nb-ink);
+  margin: 0;
+}
+
+.secEnvMeta {
+  font-size: 13px;
+  color: var(--nb-mute);
+  white-space: nowrap;
+}
+
+.secRetestLine {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--nb-sub);
+}
+
+.secRetestLine strong {
+  color: var(--nb-ink);
+  font-weight: 620;
+}
+
+.secBoundaryLine {
+  margin-top: 9px;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--nb-mute);
+}
+
+.secBoundaryIcon {
+  flex: none;
+  margin-top: 4px;
+  color: var(--nb-mute);
+}
+
+.secChecksWrap {
+  padding: 0 28px 8px;
+}
+
+.secCheckTrigger {
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start !important;
+  display: grid !important;
+  grid-template-columns: 188px minmax(0, 1fr) auto 18px;
+  align-items: center;
+  gap: 12px !important;
+  padding: 13px 4px !important;
+  font-size: 14.5px !important;
+  border-radius: 8px;
+  transition: background-color 0.16s var(--nb-ease-out);
+}
+
+.secCheckTrigger:hover {
+  background: color-mix(in srgb, var(--nb-soft) 55%, transparent);
+}
+
+.secCheckTrigger:hover .secCheckName {
+  color: var(--nb-brand);
+}
+
+.secCheckName {
+  font-weight: 600;
+  color: var(--nb-ink);
+  transition: color 0.16s var(--nb-ease-out);
+}
+
+.secCheckRead {
+  font-size: 14px;
+  color: var(--nb-sub);
+  min-width: 0;
+}
+
+.secCheckStatus {
+  font-size: 13.5px;
+  font-weight: 620;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.secCheckDetail {
+  padding: 2px 4px 14px 204px;
+  font-size: 13.5px;
+  color: var(--nb-sub);
+  line-height: 1.68;
+}
+
+.secCheckHint {
+  margin-top: 6px;
+  color: var(--nb-ink);
+  font-size: 13.5px;
+}
+
+.secCheckHint b {
+  font-weight: 620;
+}
+
+.secBlindSection {
+  padding: 18px 28px 20px;
+  border-top: 1px solid var(--nb-edge);
+}
+
+.secBlindHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.secBlindHead h4 {
+  font-size: 14.5px;
+  font-weight: 640;
+  color: var(--nb-ink);
+  margin: 0;
+}
+
+.secBlindHead span {
+  font-size: 13px;
+  color: var(--nb-mute);
+}
+
+.secBlindGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.secBlindCol {
+  padding: 2px 18px;
+  border-left: 1px solid var(--nb-edge);
+  min-width: 0;
+}
+
+.secBlindCol:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.secBlindCol:last-child {
+  padding-right: 0;
+}
+
+.secBlindTitle {
+  font-size: 14px;
+  font-weight: 620;
+  color: var(--nb-ink);
+  margin: 0 0 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.secBlindFocusTag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nb-brand);
+}
+
+.secBlindReason {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--nb-mute);
+  margin: 0 0 6px;
+}
+
+.secBlindEnv {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--nb-sub);
+  margin: 0;
+}
+
+.secProtectSection {
+  padding: 18px 28px 20px;
+  border-top: 1px solid var(--nb-edge);
+}
+
+.secProtectFoldTrigger {
+  width: 100%;
+  justify-content: flex-start !important;
+  padding: 4px 2px !important;
+  gap: 6px !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  color: var(--nb-sub) !important;
+  border-radius: 6px;
+  transition: color 0.16s var(--nb-ease-out);
+}
+
+.secProtectFoldTrigger:hover {
+  color: var(--nb-ink) !important;
+}
+
+.secProtectFoldMeta {
+  margin-left: auto;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--nb-mute);
+}
+
+.secProtectBody {
+  padding-top: 2px;
+}
+
+.secProtectBodyFolded {
+  padding-top: 14px;
+}
+
+.secProtectHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.secProtectHead h4 {
+  font-size: 15px;
+  font-weight: 640;
+  color: var(--nb-ink);
+  margin: 0;
+}
+
+.secProtectHead span {
+  font-size: 13px;
+  color: var(--nb-mute);
+}
+
+.secOsHeadRow {
+  margin: 12px 0 10px;
+}
+
+.secRetestBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 28px;
+  background: var(--nb-raised);
+  border-top: 1px solid var(--nb-edge);
 }
 
 /* ===== Score Bill Card ===== */
@@ -2725,6 +3132,70 @@
   font-size: 13px;
   color: var(--nb-sub);
   flex: none;
+}
+
+.focusRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.focusLabel {
+  font-size: 12.5px;
+  color: var(--nb-mute);
+  font-weight: 560;
+}
+
+.focusPills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.focusPill {
+  padding: 3px 11px !important;
+  min-height: 28px;
+  border-radius: 99px;
+  font-size: 12.5px !important;
+  font-weight: 560 !important;
+  color: var(--nb-sub) !important;
+  background: var(--nb-paper) !important;
+  border: 1px solid var(--nb-edge-strong) !important;
+  gap: 5px;
+  transition:
+    background 0.16s var(--nb-ease-out),
+    border-color 0.16s var(--nb-ease-out),
+    color 0.16s var(--nb-ease-out);
+}
+
+.focusPill:hover {
+  background: var(--nb-soft) !important;
+  color: var(--nb-ink) !important;
+}
+
+.focusPill[aria-pressed="true"] {
+  background: var(--nb-brand-soft) !important;
+  color: var(--nb-brand) !important;
+  border-color: var(--nb-brand) !important;
+  font-weight: 620 !important;
+}
+
+.focusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.focusDotWarn {
+  background: var(--nb-warn);
+}
+
+.focusDotBad {
+  background: var(--nb-bad);
 }
 
 .ctxTags {
@@ -3165,8 +3636,12 @@
   }
 
   .qcToolbar {
-    gap: 6px;
-    margin-bottom: 8px;
+    gap: 4px;
+    margin-bottom: 6px;
+  }
+
+  .qcTools .textBtn {
+    padding: 3px 8px !important;
   }
 
   .reportCard {
@@ -3181,7 +3656,7 @@
     flex-direction: row;
     justify-content: flex-start;
     text-align: left;
-    padding: 12px 14px;
+    padding: 10px 14px;
     border-right: 0;
     border-bottom: 1px solid var(--nb-edge);
     gap: 12px;
@@ -3244,7 +3719,7 @@
   }
 
   .reportBody {
-    padding: 13px 15px 12px;
+    padding: 11px 15px 10px;
   }
 
   .kicker {
@@ -3304,10 +3779,10 @@
     align-items: center !important;
     justify-content: space-between !important;
     gap: 10px !important;
-    padding: 7px 15px !important;
+    padding: 5px 15px !important;
     border-right: 0 !important;
     border-top: 1px solid var(--nb-edge);
-    min-height: 38px;
+    min-height: 33px;
   }
 
   .dimCell:first-child {
@@ -3341,14 +3816,65 @@
     font-size: 12.5px;
   }
 
+  .safetyStrip {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 10px !important;
+    padding: 8px 15px !important;
+    min-height: 44px;
+    align-items: center !important;
+  }
+
+  .safetyStripMain {
+    display: contents;
+  }
+
+  .safetyStripHead {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  .safetyStripBadges {
+    grid-column: 2;
+    grid-row: 1;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .safetyStripSummary {
+    grid-column: 1;
+    grid-row: 2;
+    font-size: 12.5px;
+  }
+
+  .safetyStripLink {
+    grid-column: 2;
+    grid-row: 2;
+    justify-content: flex-end;
+    font-size: 12.5px;
+  }
+
+  .safetyStripLinkFull {
+    display: none;
+  }
+
+  .safetyStripLinkShort {
+    display: inline;
+  }
+
+  .safetyStripBadgeHideSm {
+    display: none;
+  }
+
   .cardFoot {
     position: sticky;
     bottom: 0;
     z-index: 12;
-    padding: 12px 16px;
+    padding: 10px 16px;
     flex-direction: column;
     align-items: stretch;
-    gap: 9px;
+    gap: 7px;
     border-radius: 0 0 15px 15px;
     box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.08);
   }
@@ -3428,6 +3954,84 @@
   .retestSticky .btnPrimary {
     width: 100%;
     min-height: 44px;
+  }
+
+  .secCardHeadWrap {
+    padding: 18px 16px 14px;
+  }
+
+  .secHeadline {
+    font-size: 16.5px;
+  }
+
+  .secEnvMeta {
+    white-space: normal;
+  }
+
+  .secChecksWrap {
+    padding: 0 16px 6px;
+  }
+
+  .secCheckTrigger {
+    grid-template-columns: minmax(0, 1fr) auto 16px;
+    gap: 4px 8px !important;
+    font-size: 13.5px !important;
+    padding: 13px 2px !important;
+  }
+
+  .secCheckRead {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    font-size: 12.5px;
+  }
+
+  .secCheckStatus {
+    font-size: 12.5px;
+  }
+
+  .secCheckDetail {
+    padding: 2px 2px 14px 0;
+  }
+
+  .secBlindSection {
+    padding: 16px;
+  }
+
+  .secBlindGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .secBlindCol {
+    padding: 12px 0;
+    border-left: 0;
+    border-top: 1px solid var(--nb-edge);
+  }
+
+  .secBlindCol:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .secBlindCol:last-child {
+    padding-bottom: 0;
+  }
+
+  .secProtectSection {
+    padding: 16px;
+  }
+
+  .secRetestBar {
+    padding: 12px 16px;
+  }
+
+  .secRetestBar .btnPrimary {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .focusPill {
+    min-height: 34px;
+    padding: 4px 12px !important;
   }
 
   .billCard {

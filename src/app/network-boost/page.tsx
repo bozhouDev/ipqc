@@ -10,9 +10,9 @@ interface NetworkBoostPageProps {
   searchParams: Promise<{ review?: string | string[] }>;
 }
 
-const PAGE_TITLE = '网络体检与提速 - 在线排查网慢原因、透明打分与可还原提速指南 | IPQC';
+const PAGE_TITLE = '网络体检与提速 - 在线排查网慢原因、安全与隐私体检及可还原提速指南 | IPQC';
 const PAGE_DESCRIPTION =
-  '20 秒免费在线网络体检与提速：只读检测网页起手、连接稳定、线路健康、可用带宽与高负载抗压，透明 5 维百分制打分，按 macOS/Windows/iOS/Android 给出一步可还原提速办法，支持一键复制脱敏提示词交给 AI 深度排查并复测提分。';
+  '20 秒免费在线网络体检与提速：只读检测网页起手、连接稳定、线路健康、可用带宽与高负载抗压，透明 5 维百分制打分，同时附带独立安全与隐私体检（不计入速度分，明示网页盲区），按 macOS/Windows/iOS/Android 给出可还原提速与防护办法，支持脱敏提示词交给 AI 深度排查。';
 
 export async function generateMetadata({
   searchParams,
@@ -84,6 +84,10 @@ const NETWORK_BOOST_FAQS: FaqEntry[] = [
     a: '默认自动生成的提示词已经过脱敏清洗，不含公网 IP、精确位置、账号密码或 Wi-Fi 名称，只在抽屉里带上已测分数、客观延迟摘要、系统类型与你的卡顿场景；你在复制前还可以自由审阅和删改全文。提示词内置四条安全护栏：先只读检查、改前说明原因并征得同意、备份原值且一次只改一项、改完回 IPQC 复测验证。',
   },
   {
+    q: '附带的「安全与隐私体检」能查哪些风险？哪些是网页测不到的？',
+    a: '每次体检都会同步做独立的安全与隐私只读检查（不计入 5 维流畅度分，也不给安全打百分制分），覆盖连接传输加密与防篡改、中间代理与异常代答、网址解析隐私与归属、实时通讯地址防泄露以及当前网络出口风险记录 5 项网页可见信号。受限于浏览器沙箱，网页看不到 Wi-Fi 加密方式与同名钓鱼热点、局域网设备隔离与嗅探，也看不到本机自装根证书、系统代理与开放端口；报告会明确列出这 3 项盲区，并按系统提供 1 分钟防护动作、桌面端只读自查命令以及脱敏 AI 安全深查提示词。',
+  },
+  {
     q: '改完之后复测分数没涨，或者分数涨了但某个网站还是慢怎么办？',
     a: '复测会自动按透明阈值核对改动效果：若分数下降或无明显改善，页面会直接提示先按步骤还原，并把「首次改动无效」自动写入 AI 提示词方便继续深查；若读数已经正常但实际体感仍慢，可在复测底条点「还是慢」并填入具体慢的网站或软件名，一键交给 AI 做定向排查，不再盲目折腾全机网络设置。',
   },
@@ -131,8 +135,9 @@ const NETWORK_BOOST_JSON_LD: Record<string, unknown> = {
         'IPv4/IPv6 双栈连通性与代理绕行检测',
         '渐进式下载/上传带宽测速与并发高负载抗压检测（支持一键切省流模式）',
         '透明 5 维百分制加权折算与手填带宽 Mbps/MB/s 自动换算',
-        '按 macOS、Windows、iOS、Android 匹配的 3 步可还原提速指南',
-        '脱敏 AI 提速提示词抽屉与复测前后对比分享图',
+        '独立安全与隐私专项体检（5 项网页可见信号 + 3 项本机/无线盲区诚实明示）',
+        '按 macOS、Windows、iOS、Android 匹配的 3 步可还原提速与 1 分钟防护指南',
+        '脱敏 AI 提速/安全双焦点提示词抽屉与复测前后对比分享图',
       ],
       isPartOf: { '@id': 'https://ipqc.cc/#website' },
       provider: { '@id': 'https://ipqc.cc/#organization' },
@@ -212,6 +217,10 @@ export default async function NetworkBoostPage({ searchParams }: NetworkBoostPag
                 </li>
               ))}
             </ul>
+            <p className="m-0 mb-3 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
+              <strong style={{ color: 'var(--ink-primary)' }}>安全与隐私体检边界</strong>
+              ：安全体检独立于 5 维流畅度分，绝不给安全打百分制分。浏览器只读核查传输加密、中间代理信号、网址解析归属、实时通讯防泄露与出口风险记录，无法读取 Wi-Fi 加密方式、同名钓鱼热点、局域网设备隔离或本机根证书与监听端口，需配合本机核对或只读自查命令复核。
+            </p>
             <p className="m-0 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
               如需深入专项排查，也可配合{' '}
               <Link href="/dns-leak-test" className="font-semibold underline underline-offset-3">

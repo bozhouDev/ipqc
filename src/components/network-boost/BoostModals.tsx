@@ -2,7 +2,10 @@
 
 import { Check, Copy, Download, Share2, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { BOOST_DIMENSIONS, BOOST_SCORE_TIERS } from '@/lib/scoring/network-boost-rules';
+import {
+  BOOST_DIMENSIONS,
+  BOOST_SCORE_TIERS,
+} from '@/lib/scoring/network-boost-rules';
 import { buildAdminNote } from '@/lib/tools/network-boost-presets';
 import type {
   BoostBrowser,
@@ -11,6 +14,7 @@ import type {
   BoostOs,
   BoostReport,
   BoostRetestComparison,
+  BoostSafetyLevel,
 } from '@/lib/tools/network-boost-types';
 import {
   copyToClipboard,
@@ -25,6 +29,21 @@ import {
 } from './share-canvas';
 
 export type BoostModalKind = 'none' | 'method' | 'record' | 'share' | 'history';
+
+function historySafetyLabel(level?: BoostSafetyLevel): string | null {
+  switch (level) {
+    case 'ok':
+      return '安全未见异常';
+    case 'warn':
+      return '安全有提醒';
+    case 'risk':
+      return '安全发现风险';
+    case 'unknown':
+      return '安全部分未知';
+    default:
+      return null;
+  }
+}
 
 interface BoostModalsProps {
   modal: BoostModalKind;
@@ -239,6 +258,10 @@ export function BoostModals({
                 <b>百分位口径：</b>
                 百分位基于全站匿名分数分桶与公开体验参考分布平滑计算，不记录公网 IP 或个人设备信息。
               </p>
+              <p className={s.muted} style={{ marginBottom: 8 }}>
+                <b>安全与隐私体检口径：</b>
+                安全体检独立于 5 维流畅度分，绝不给安全打百分制分。浏览器只读核查连接传输加密与防篡改、中间代理信号、网址解析归属、实时通讯防泄露与出口风险记录 5 项可见信号；受浏览器沙箱限制，网页看不到 Wi-Fi 加密方式与同名钓鱼热点、局域网设备隔离与嗅探，也看不到本机根证书、系统代理与开放端口，需结合本机核对或桌面端只读命令复核。
+              </p>
               <p className={s.muted}>
                 <b>安全边界：</b>
                 网页纯只读运行，看不到路由器管理页、Wi-Fi 信号强度或本机后台进程，也绝不会自动改你的系统设置。默认完整体检包含约 10 MB 渐进测速，随时可在开始页取消勾选切为省流模式。
@@ -405,6 +428,9 @@ export function BoostModals({
                         <span>
                           {formatLocalTime(item.createdAt)} · {item.envLabel} · {item.os} · 已测{' '}
                           {item.measuredCount}/5 项
+                          {historySafetyLabel(item.safetyLevel)
+                            ? ` · ${historySafetyLabel(item.safetyLevel)}`
+                            : ''}
                         </span>
                       </div>
                       <span className={`${s.badge} ${s.badgeNeu}`}>{item.totalScore} 分</span>

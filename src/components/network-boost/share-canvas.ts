@@ -10,6 +10,7 @@
 
 import {
   computeReferencePercentile,
+  formatSafetyOverallBadge,
   getScoreTier,
   isHighScoreCelebration,
 } from '@/lib/scoring/network-boost-rules';
@@ -547,9 +548,9 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
   }
 
   rowsData.slice(0, 5).forEach(([k, v], idx) => {
-    const y = 678 + idx * 84;
+    const y = 674 + idx * 76;
     line(110, y, 970, y, stroke, 1.5);
-    txt(k, 110, y + 53, 30, 540, soft, 'left', 340);
+    txt(k, 110, y + 48, 29, 540, soft, 'left', 340);
     const valColor =
       idx === 0 && isRetest
         ? isImproved
@@ -558,8 +559,40 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
             ? danger
             : soft
         : ink;
-    txt(v, 970, y + 53, 32, 660, valColor, 'right', 530);
+    txt(v, 970, y + 48, 30, 660, valColor, 'right', 530);
   });
+
+  // Safety & Privacy summary row (strictly sanitized, no IP / Wi-Fi name / jargon)
+  const safety = activeReport.safety;
+  const safetyDelta = retest?.safetyDelta ?? null;
+  if (safety) {
+    const sy = 1058;
+    line(110, sy, 970, sy, stroke, 1.5);
+    txt('安全与隐私体检（不计分）', 110, sy + 49, 28, 560, soft, 'left', 400);
+    const hasSafetyChange =
+      Boolean(isRetest && safetyDelta) &&
+      (safetyDelta!.beforeOverall !== safetyDelta!.afterOverall ||
+        safetyDelta!.resolvedRiskCount > 0 ||
+        safetyDelta!.resolvedWarnCount > 0 ||
+        safetyDelta!.newRiskCount > 0 ||
+        safetyDelta!.newWarnCount > 0);
+    const safetyValText = hasSafetyChange
+      ? safetyDelta!.badgeText
+      : formatSafetyOverallBadge(safety.overall, safety.counts);
+    const safetyColor =
+      hasSafetyChange && safetyDelta!.newRiskCount > 0
+        ? danger
+        : hasSafetyChange && (safetyDelta!.resolvedRiskCount > 0 || safetyDelta!.resolvedWarnCount > 0)
+          ? teal
+          : safety.overall === 'risk'
+            ? danger
+            : safety.overall === 'warn'
+              ? warn
+              : safety.overall === 'ok'
+                ? teal
+                : soft;
+    txt(safetyValText, 970, sy + 49, 29, 660, safetyColor, 'right', 460);
+  }
 
   // Footer + QR
   txt('ipqc.cc · 透明网络体检与提速', 66, 1236, 35, 680, ink, 'left', 680);

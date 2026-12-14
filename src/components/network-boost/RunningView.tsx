@@ -6,9 +6,19 @@ import { BOOST_ENV_OPTIONS, getEnvOption } from '@/lib/tools/network-boost-prese
 import type {
   BoostEnvId,
   BoostScanProgress,
+  BoostScanStepKey,
   BoostSymptomId,
 } from '@/lib/tools/network-boost-types';
 import s from './network-boost.module.css';
+
+const STEP_DISPLAY_ORDER: Readonly<Record<BoostScanStepKey, number>> = {
+  page_start: 0,
+  stability: 1,
+  route_health: 2,
+  safety: 3,
+  bandwidth: 4,
+  bufferbloat: 5,
+};
 
 interface RunningViewProps {
   progress: BoostScanProgress;
@@ -38,7 +48,10 @@ export function RunningView({
   const envObj = getEnvOption(env);
   const pct = Math.max(0, Math.min(100, Math.round(progress.percent)));
   const enterCls = animateEnter ? ` ${s.stageEnter}` : '';
-  const visibleSteps = progress.steps.filter((step) => step.status !== 'skipped');
+  const visibleSteps = progress.steps
+    .filter((step) => step.status !== 'skipped')
+    .slice()
+    .sort((a, b) => (STEP_DISPLAY_ORDER[a.key] ?? 99) - (STEP_DISPLAY_ORDER[b.key] ?? 99));
   const includesSpeedSteps = visibleSteps.some(
     (step) => step.key === 'bandwidth' || step.key === 'bufferbloat',
   );

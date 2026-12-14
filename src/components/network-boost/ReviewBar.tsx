@@ -6,6 +6,7 @@ import type {
   BoostScenarioId,
   BoostSimRetestMode,
 } from '@/lib/tools/network-boost-types';
+import type { BoostSafetySimOverride } from './client-utils';
 import s from './network-boost.module.css';
 
 interface ReviewBarProps {
@@ -14,12 +15,21 @@ interface ReviewBarProps {
   os: BoostOs;
   simRetest: BoostSimRetestMode;
   presetIncludesSpeed: boolean;
+  safetyOverride: BoostSafetySimOverride;
   onSceneChange: (next: BoostScenarioId) => void;
   onOsChange: (next: BoostOs) => void;
   onSimRetestChange: (next: BoostSimRetestMode) => void;
   onPresetSpeedChange: (inc: boolean) => void;
+  onSafetyOverrideChange: (next: BoostSafetySimOverride) => void;
   onHide: () => void;
 }
+
+const SAFETY_SIM_OPTIONS: ReadonlyArray<{ id: BoostSafetySimOverride; label: string }> = [
+  { id: 'auto', label: '跟随' },
+  { id: 'ok', label: '正常' },
+  { id: 'warn', label: '提醒' },
+  { id: 'risk', label: '风险' },
+];
 
 export function ReviewBar({
   visible,
@@ -27,10 +37,12 @@ export function ReviewBar({
   os,
   simRetest,
   presetIncludesSpeed,
+  safetyOverride,
   onSceneChange,
   onOsChange,
   onSimRetestChange,
   onPresetSpeedChange,
+  onSafetyOverrideChange,
   onHide,
 }: ReviewBarProps) {
   if (!visible) return null;
@@ -117,6 +129,22 @@ export function ReviewBar({
             >
               免测速
             </button>
+          </span>
+        </span>
+
+        <span className={s.reviewCtrl}>
+          <label>安全模拟</label>
+          <span className={s.reviewSeg} role="group" aria-label="切换安全体检模拟状态">
+            {SAFETY_SIM_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={safetyOverride === opt.id}
+                onClick={() => onSafetyOverrideChange(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
           </span>
         </span>
       </div>

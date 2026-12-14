@@ -10,6 +10,7 @@ import type { FullScanState, WebRtcCandidateResult, WebRtcReport } from '@/types
 import {
   evaluateWebRtcCandidates,
   parseIceCandidateLine,
+  runWebRtcProbe,
   wrapWebRtcProbeResult,
 } from '../webrtc';
 
@@ -529,6 +530,55 @@ describe('webrtc', () => {
         includeEnvironment: true,
       });
       expect(md).toContain('禁用或不支持 WebRTC');
+    });
+
+    it('closes all RTCPeerConnection instances immediately when AbortSignal fires', async () => {
+      const originalWindow = globalThis.window;
+      let closedCount = 0;
+      let createdCount = 0;
+      class HangingPeerConnection {
+        onicecandidate: ((e: { candidate: null }) => void) | null = null;
+        onicegatheringstatechange: (() => void) | null = null;
+        iceGatheringState = 'gathering';
+        constructor() {
+          createdCount += 1;
+        }
+        createDataChannel() {
+          return {};
+        }
+        async createOffer() {
+          return { type: 'offer', sdp: '' };
+        }
+        async setLocalDescription() {}
+        close() {
+          closedCount += 1;
+        }
+      }
+      try {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          value: { RTCPeerConnection: HangingPeerConnection },
+        });
+        const controller = new AbortController();
+        const started = Date.now();
+        const probePromise = runWebRtcProbe({
+          timeoutMs: 5000,
+          signal: controller.signal,
+        });
+        setTimeout(() => controller.abort(), 15);
+        const result = await probePromise;
+        expect(Date.now() - started).toBeLessThan(1000);
+        expect(createdCount).toBe(5);
+        expect(closedCount).toBeGreaterThanOrEqual(5);
+        expect(result.status).toBe('unknown');
+      } finally {
+        if (originalWindow === undefined) {
+          // @ts-expect-error test cleanup
+          delete globalThis.window;
+        } else {
+          globalThis.window = originalWindow;
+        }
+      }
     });
   });
 });

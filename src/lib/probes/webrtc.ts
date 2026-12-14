@@ -76,6 +76,7 @@ export interface RunWebRtcProbeOptions {
   servers?: StunServerConfig[];
   timeoutMs?: number;
   context?: Omit<WebRtcEvaluationContext, 'supported' | 'latencyMs'>;
+  signal?: AbortSignal;
 }
 
 /**
@@ -420,8 +421,18 @@ export function evaluateWebRtcCandidates(
 async function probeSingleStunServer(
   server: StunServerConfig,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<WebRtcCandidateResult> {
   const startedAt = perfNow();
+  if (signal?.aborted) {
+    return {
+      stunServer: server.url,
+      region: server.region,
+      ips: [],
+      status: 'timeout',
+      latencyMs: 0,
+    };
+  }
   const RTC =
     typeof window !== 'undefined'
       ? window.RTCPeerConnection ||
@@ -452,15 +463,31 @@ async function probeSingleStunServer(
       let settled = false;
       let finishTimer: ReturnType<typeof setTimeout> | null = null;
 
+      const onAbort = () => {
+        try {
+          pc?.close();
+        } catch {
+          // 忽略关闭异常
+        }
+        done(true);
+      };
+
       const done = (isTimeout: boolean) => {
         if (settled) return;
         settled = true;
         clearTimeout(hardTimer);
         if (finishTimer) clearTimeout(finishTimer);
+        signal?.removeEventListener('abort', onAbort);
         resolve(isTimeout);
       };
 
       const hardTimer = setTimeout(() => done(true), timeoutMs);
+
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
 
       if (!pc) {
         done(false);
@@ -580,8 +607,27 @@ export async function runWebRtcProbe(
     return wrapWebRtcProbeResult(report);
   }
 
+  if (options.signal?.aborted) {
+    const report = evaluateWebRtcCandidates(
+      servers.map((server) => ({
+        stunServer: server.url,
+        region: server.region,
+        ips: [],
+        status: 'timeout' as const,
+        latencyMs: 0,
+      })),
+      {
+        ...options.context,
+        httpExitIps: options.context?.httpExitIps ?? [],
+        supported: true,
+        latencyMs: Math.max(0, Math.round(perfNow() - startedAt)),
+      },
+    );
+    return wrapWebRtcProbeResult(report);
+  }
+
   const candidates = await Promise.all(
-    servers.map((server) => probeSingleStunServer(server, timeoutMs)),
+    servers.map((server) => probeSingleStunServer(server, timeoutMs, options.signal)),
   );
 
   const report = evaluateWebRtcCandidates(candidates, {

@@ -245,6 +245,7 @@ export interface EgressProbeBundle {
     claude: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null;
     chatgpt: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null;
     cloudflare: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null;
+    chinaCf?: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null;
   };
   /** 是否在国际无 IPv6 时由国内站点捕获到了直连 IPv6 */
   domesticDirectIpv6: string | null;
@@ -1753,6 +1754,7 @@ export async function runEgressProbe(
   const buildOrderedSnapshot = (): {
     endpoints: EgressEndpointResult[];
     domesticDirectIpv6: string | null;
+    chinaCfTrace: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null;
   } => {
     const endpoints: EgressEndpointResult[] = [];
     if (options.selfIp) {
@@ -1803,7 +1805,11 @@ export async function runEgressProbe(
       });
     }
 
-    return { endpoints, domesticDirectIpv6 };
+    return {
+      endpoints,
+      domesticDirectIpv6,
+      chinaCfTrace: chinaCfV6Res?.trace ?? null,
+    };
   };
 
   const stackTasks: Array<() => Promise<void>> = [
@@ -1904,6 +1910,7 @@ export async function runEgressProbe(
       claude: traceById.get('claude')?.trace ?? null,
       chatgpt: traceById.get('chatgpt')?.trace ?? null,
       cloudflare: traceById.get('cloudflare')?.trace ?? null,
+      chinaCf: finalSnap.chinaCfTrace,
     },
     domesticDirectIpv6: finalSnap.domesticDirectIpv6,
   };

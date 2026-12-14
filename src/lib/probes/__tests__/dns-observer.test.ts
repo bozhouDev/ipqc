@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { observeDns } from '../dns-observer';
+import { observeDns, observeDnsDetailed } from '../dns-observer';
 import { evaluateDnsResolvers, runDnsLeakProbe } from '../dns';
 
 const token = 'd'.repeat(48);
@@ -68,5 +68,47 @@ describe('authoritative DNS observation', () => {
     expect(
       evaluateDnsResolvers([{ ...own, country: null }], { exitCountry: 'US' }).hasLeak,
     ).toBeNull();
+  });
+
+  it('observeDnsDetailed reports probeRan and flags unexpected HTTP responses on *.d.ipqc.cc with mode no-cors + redirect manual', async () => {
+    const probeInits: Array<RequestInit | undefined> = [];
+    const normalFetcher: typeof fetch = async (url, init) => {
+      if (String(url).includes('.d.ipqc.cc')) {
+        probeInits.push(init);
+        throw new TypeError('NODATA');
+      }
+      if (new Headers(init?.headers).get('x-ipqc-dns') === 'start') {
+        return Response.json({ token, label });
+      }
+      return Response.json({ resolvers: [own] });
+    };
+    const normal = await observeDnsDetailed(normalFetcher);
+    expect(normal).toEqual({
+      resolvers: [own],
+      probeRan: true,
+      unexpectedHttpResponse: false,
+    });
+    expect(probeInits).toHaveLength(4);
+    expect(probeInits[0]).toMatchObject({ mode: 'no-cors', redirect: 'manual' });
+
+    const hijackedFetcher: typeof fetch = async (url, init) => {
+      if (String(url).includes('.d.ipqc.cc')) {
+        return new Response('', { status: 200 });
+      }
+      if (new Headers(init?.headers).get('x-ipqc-dns') === 'start') {
+        return Response.json({ token, label });
+      }
+      return Response.json({ resolvers: [own] });
+    };
+    const hijacked = await observeDnsDetailed(hijackedFetcher);
+    expect(hijacked.probeRan).toBe(true);
+    expect(hijacked.unexpectedHttpResponse).toBe(true);
+
+    const unavailableFetcher: typeof fetch = async () => new Response('', { status: 503 });
+    expect(await observeDnsDetailed(unavailableFetcher)).toEqual({
+      resolvers: [],
+      probeRan: false,
+      unexpectedHttpResponse: false,
+    });
   });
 });

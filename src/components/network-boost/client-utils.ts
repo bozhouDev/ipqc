@@ -8,16 +8,20 @@
 
 import { trackEvent } from '@/lib/analytics/client';
 import type {
+  BoostAiFocus,
   BoostAiMode,
   BoostBottleneckKind,
   BoostDimensionKey,
   BoostEnvId,
   BoostOs,
   BoostRetestOutcome,
+  BoostSafetyCheckKey,
   BoostScoreTier,
   BoostSymptomId,
 } from '@/lib/tools/network-boost-types';
 import type { ShareCardSkin } from './share-canvas';
+
+export type BoostSafetySimOverride = 'auto' | 'ok' | 'warn' | 'risk';
 
 /** 将维度 key 映射为不含内部术语的安全 DOM 锚点后缀 */
 export const SAFE_DOM_DIM_ID: Readonly<Record<BoostDimensionKey, string>> = {
@@ -26,6 +30,15 @@ export const SAFE_DOM_DIM_ID: Readonly<Record<BoostDimensionKey, string>> = {
   route_health: 'route',
   bandwidth: 'bw',
   bufferbloat: 'load',
+};
+
+/** 将安全检查项 key 映射为不含内部术语的安全 DOM 锚点后缀 */
+export const SAFE_DOM_SAFETY_ID: Readonly<Record<BoostSafetyCheckKey, string>> = {
+  transport_integrity: 'transport',
+  proxy_interception: 'proxy',
+  dns_privacy: 'dns',
+  webrtc_exposure: 'rtc',
+  exit_reputation: 'exit',
 };
 
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -86,12 +99,14 @@ export function trackBoostScanDone(params: {
 
 export function trackBoostPromptCopy(params: {
   mode: BoostAiMode;
+  focus?: BoostAiFocus;
   os: BoostOs;
   isRetest: boolean;
   origin: 'live' | 'preset';
 }): void {
   trackEvent('boost_prompt_copy', {
     mode: params.mode,
+    focus: params.focus ?? 'speed',
     os: params.os,
     is_retest: params.isRetest,
     origin: params.origin,

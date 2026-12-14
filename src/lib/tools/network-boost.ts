@@ -10,19 +10,35 @@
  */
 
 import { containsIpLiteral } from '@/lib/analytics/payload';
-import { runDnsLeakProbe, resolveDnsProviderName } from '@/lib/probes/dns';
 import {
+  deduplicateResolvers,
+  evaluateDnsResolvers,
+  reevaluateDnsProbe,
+  resolveDnsProviderName,
+  runDnsLeakProbe,
+} from '@/lib/probes/dns';
+import {
+  observeDnsDetailed,
+  type ObserveDnsDetailedResult,
+} from '@/lib/probes/dns-observer';
+import {
+  type EgressProbeBundle,
   getObservedIpv6Detail,
   resolveFastPublicIpv4,
   runEgressProbe,
 } from '@/lib/probes/egress';
 import { assessSplitRouting } from '@/lib/probes/split-routing';
-import { fetchWithTimeout, perfNow } from '@/lib/probes/utils';
+import { fetchWithTimeout, isPublicIp, perfNow } from '@/lib/probes/utils';
+import { reevaluateWebRtcProbe, runWebRtcProbe } from '@/lib/probes/webrtc';
 import {
   BOOST_DIMENSIONS,
+  type BoostSafetyApiOutcome,
+  applyEnvToSafetyReport,
+  buildSafetyRetestSummary,
   classifyRetestOutcome,
   computeBlendedPercentile,
   computeWeightedSummary,
+  evaluateBoostSafety,
   evaluateManualBandwidth,
   scoreBufferbloat,
   scoreManualBandwidth,
@@ -51,12 +67,15 @@ import type {
   BoostReport,
   BoostReportChart,
   BoostRetestComparison,
+  BoostSafetyApiResponse,
+  BoostSafetyReport,
   BoostScanMetrics,
   BoostScanOptions,
   BoostScanProgress,
+  BoostScanStepKey,
   BoostScanStepProgress,
 } from '@/lib/tools/network-boost-types';
-import type { DnsLeakReport, EgressReport, WhoamiResponse } from '@/types/ipqc';
+import type { DnsLeakReport, EgressReport, ProbeResult, WebRtcReport, WhoamiResponse } from '@/types/ipqc';
 
 export const BOOST_HISTORY_STORAGE_KEY = 'ipqc:network-boost:v1';
 export const BOOST_HISTORY_MAX_ITEMS = 15;
@@ -1058,6 +1077,125 @@ async function runRealSpeedAndLoadTest(params: {
   };
 }
 
+function makeSafetyNonce(): string {
+  const raw = `nb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+}
+
+function isValidSafetyApiPayload(
+  value: unknown,
+  expectedNonce: string,
+): value is BoostSafetyApiResponse {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  if (obj.ok !== true || obj.nonce !== expectedNonce) return false;
+  const transport = obj.transport as Record<string, unknown> | undefined;
+  const exit = obj.exit as Record<string, unknown> | undefined;
+  if (!transport || !Array.isArray(transport.proxySignals)) return false;
+  if (!exit || typeof exit.level !== 'string' || typeof exit.reason !== 'string') return false;
+  if (typeof obj.datasetsLoaded !== 'boolean') return false;
+  return true;
+}
+
+async function fetchSafetyApi(
+  safetyBaseUrl: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<BoostSafetyApiOutcome> {
+  if (signal.aborted) {
+    return { kind: 'unavailable', httpStatus: null };
+  }
+  const nonce = makeSafetyNonce();
+  const sep = safetyBaseUrl.includes('?') ? '&' : '?';
+  const url = `${safetyBaseUrl}${sep}n=${encodeURIComponent(nonce)}`;
+  try {
+    const { response } = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'manual',
+        timeoutMs: 3000,
+        signal,
+      },
+      fetchImpl,
+    );
+
+    if (
+      response.type === 'opaqueredirect' ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      return { kind: 'opaque_redirect', httpStatus: response.status };
+    }
+    if (response.status === 511) {
+      return { kind: 'captive_portal_511', httpStatus: 511 };
+    }
+    if (response.status === 429) {
+      return { kind: 'rate_limited', httpStatus: 429 };
+    }
+    if (!response.ok) {
+      return { kind: 'unavailable', httpStatus: response.status };
+    }
+
+    const text = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { kind: 'tampered_body', httpStatus: response.status };
+    }
+
+    if (!isValidSafetyApiPayload(parsed, nonce)) {
+      return { kind: 'tampered_body', httpStatus: response.status };
+    }
+
+    return {
+      kind: 'ok',
+      data: parsed,
+      httpStatus: response.status,
+    };
+  } catch {
+    return { kind: 'unavailable', httpStatus: null };
+  }
+}
+
+function sanitizeSafetyReport(report: BoostSafetyReport): BoostSafetyReport {
+  return {
+    ...report,
+    headline: sanitizeBoostText(report.headline),
+    shortSummary: sanitizeBoostText(report.shortSummary),
+    boundaryNote: sanitizeBoostText(report.boundaryNote),
+    checks: report.checks.map((item) => ({
+      ...item,
+      label: sanitizeBoostText(item.label),
+      shortReadout: sanitizeBoostText(item.shortReadout),
+      detail: sanitizeBoostText(item.detail),
+      boundary: sanitizeBoostText(item.boundary),
+      ...(item.actionHint != null ? { actionHint: sanitizeBoostText(item.actionHint) } : {}),
+    })),
+    blindSpots: report.blindSpots.map((spot) => ({
+      ...spot,
+      label: sanitizeBoostText(spot.label),
+      reason: sanitizeBoostText(spot.reason),
+      envFocus: sanitizeBoostText(spot.envFocus),
+    })),
+  };
+}
+
+function formatSafetyStepReadout(safety: BoostSafetyReport): string {
+  if (safety.overall === 'risk') {
+    return `发现 ${Math.max(1, safety.counts.risk)} 项风险`;
+  }
+  if (safety.overall === 'warn') {
+    return `发现 ${Math.max(1, safety.counts.warn)} 项提醒`;
+  }
+  if (safety.overall === 'ok') {
+    return '未见明显异常';
+  }
+  return '部分受限 · 报告中查看';
+}
+
 // ============================================================================
 // 真实浏览器体检主编排器
 // ============================================================================
@@ -1070,6 +1208,7 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const pingBaseUrl = options.pingBaseUrl ?? '/api/network-boost/ping';
+  const safetyBaseUrl = options.safetyBaseUrl ?? '/api/network-boost/safety';
   const pingCount = Math.max(6, Math.min(12, Math.round(options.pingCount ?? 10)));
   const pingIntervalMs = Math.max(0, options.pingIntervalMs ?? 350);
   const includeSpeedTest = options.includeSpeedTest !== false;
@@ -1098,17 +1237,35 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
 
-  const activeDims = includeSpeedTest ? BOOST_DIMENSIONS : BOOST_DIMENSIONS.slice(0, 3);
-  const steps: BoostScanStepProgress[] = activeDims.map((dim) => ({
+  // 安全与隐私步骤固定位于「线路健康」之后、「可用带宽」之前（完整与省流模式均展示）
+  const baseSteps: BoostScanStepProgress[] = BOOST_DIMENSIONS.slice(0, 3).map((dim) => ({
     key: dim.key,
     label: dim.label,
     status: 'pending',
     readout: '等待中',
   }));
+  const safetyStepInit: BoostScanStepProgress = {
+    key: 'safety',
+    label: '安全与隐私',
+    status: 'pending',
+    readout: '等待中',
+  };
+  const speedStepsInit: BoostScanStepProgress[] = includeSpeedTest
+    ? BOOST_DIMENSIONS.slice(3).map((dim) => ({
+        key: dim.key,
+        label: dim.label,
+        status: 'pending',
+        readout: '等待中',
+      }))
+    : [];
+  const steps: BoostScanStepProgress[] = [...baseSteps, safetyStepInit, ...speedStepsInit];
+  const SAFETY_STEP_IDX = 3;
+  const BANDWIDTH_STEP_IDX = 4;
+  const BUFFERBLOAT_STEP_IDX = 5;
 
   const emitProgress = (
     percent: number,
-    activeKey: BoostDimensionKey | null,
+    activeKey: BoostScanStepKey | null,
     activeTitle: string,
     telemetry?:
       | number
@@ -1152,11 +1309,12 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
       options.isRetest ? '重新检测网页起手' : '检测网页起手（查网址与首包）',
     );
 
+    const shouldUseDnsObserver = !options.fetchImpl && typeof window !== 'undefined';
     const dnsTask = runDnsLeakProbe({
       signal: scanController.signal,
       fetchImpl,
       timeoutMs: 4000,
-      useObserver: !options.fetchImpl && typeof window !== 'undefined',
+      useObserver: false,
       counts: {
         browserleaksV4: 1,
         browserleaksV6: 0,
@@ -1164,6 +1322,17 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
         surfsharkFallback: 1,
       },
     }).catch(() => null);
+    const dnsObserverTask: Promise<ObserveDnsDetailedResult> = shouldUseDnsObserver
+      ? observeDnsDetailed(fetchImpl, scanController.signal).catch(() => ({
+          resolvers: [],
+          probeRan: false,
+          unexpectedHttpResponse: false,
+        }))
+      : Promise.resolve({
+          resolvers: [],
+          probeRan: false,
+          unexpectedHttpResponse: false,
+        });
 
     const exactDnsSamples: number[] = [];
     const connectSamples: number[] = [];
@@ -1327,35 +1496,57 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
     emitProgress(68 * pScale, 'route_health', '检测线路健康（双栈与分流状态）');
 
     // ------------------------------------------------------------------
-    // 阶段 3：线路健康（复用 currentAddress + runEgressProbe + assessSplitRouting）
+    // 阶段 3：线路健康 + 安全与隐私三路并发（runEgressProbe + safetyApiTask + webrtcTask）
     // ------------------------------------------------------------------
+    let egressBundle: EgressProbeBundle | null = null;
     let egressReport: EgressReport | null = null;
     let mainIp: string | null = null;
     let mainCountry: string | null = null;
+    let whoResult: { ip: string; country?: string | null; source: 'site' | 'echo' } | null = null;
+    let safetyApiOutcome: BoostSafetyApiOutcome | null = null;
+    let rawWebRtcProbe: ProbeResult<WebRtcReport> | null = null;
 
     if (!interruptedByVisibility) {
       steps[2] = { ...steps[2], status: 'running', readout: '正在检测 IPv4 / IPv6 与出口路径…' };
-      emitProgress(72 * pScale, 'route_health', '检测线路健康（双栈与分流状态）');
+      steps[SAFETY_STEP_IDX] = {
+        ...steps[SAFETY_STEP_IDX],
+        status: 'running',
+        readout: '核对传输加密与泄露风险…',
+      };
+      emitProgress(72 * pScale, 'route_health', '检测线路健康与安全隐私');
 
-      const who = await resolveCurrentAddressWithFetch(scanController.signal, options.fetchImpl).catch(
-        () => null,
-      );
+      const safetyApiTask = fetchSafetyApi(safetyBaseUrl, fetchImpl, scanController.signal);
+      const hasRtcSupport =
+        typeof window !== 'undefined' &&
+        Boolean(
+          window.RTCPeerConnection ||
+            (window as unknown as { webkitRTCPeerConnection?: typeof RTCPeerConnection })
+              .webkitRTCPeerConnection,
+        );
+      const webrtcTask: Promise<ProbeResult<WebRtcReport> | null> = hasRtcSupport
+        ? runWebRtcProbe({ timeoutMs: 2800, signal: scanController.signal }).catch(() => null)
+        : Promise.resolve(null);
+
+      whoResult = await resolveCurrentAddressWithFetch(
+        scanController.signal,
+        options.fetchImpl,
+      ).catch(() => null);
       if (abortedByCaller) throw makeAbortError();
 
-      mainIp = who?.ip ?? null;
-      mainCountry = who?.country ?? null;
+      mainIp = whoResult?.ip ?? null;
+      mainCountry = whoResult?.country ?? null;
 
       if (!interruptedByVisibility) {
         try {
-          const bundle = await runEgressProbe({
+          egressBundle = await runEgressProbe({
             egressProfile: 'home',
             stackOnly: false,
             signal: scanController.signal,
             fetchImpl,
             timeoutMs: 3600,
             concurrency: 6,
-            selfIp: who?.source === 'site' ? who.ip : null,
-            selfCountry: who?.country ?? null,
+            selfIp: whoResult?.source === 'site' ? whoResult.ip : null,
+            selfCountry: whoResult?.country ?? null,
             onProgress: (partial) => {
               if (abortedByCaller || interruptedByVisibility) return;
               const reachable = partial.data?.reachableCount ?? 0;
@@ -1365,32 +1556,82 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
                 readout: reachable > 0 ? `已探测 ${reachable} 个站点…` : '双栈连通性核验中…',
               };
               emitProgress(
-                Math.min(92, 74 + Math.min(18, reachable * 1.5)) * pScale,
+                Math.min(90, 74 + Math.min(16, reachable * 1.4)) * pScale,
                 'route_health',
-                '检测线路健康（双栈与分流状态）',
+                '检测线路健康与安全隐私',
               );
             },
           });
-          egressReport = bundle.probe.data ?? null;
+          egressReport = egressBundle.probe.data ?? null;
         } catch {
           if (abortedByCaller) throw makeAbortError();
         }
       }
+
+      [safetyApiOutcome, rawWebRtcProbe] = await Promise.all([safetyApiTask, webrtcTask]);
     }
 
     if (abortedByCaller) throw makeAbortError();
 
-    const dnsProbeResult = await dnsTask;
-    const dnsLeakReport = dnsProbeResult?.data ?? null;
-    const resolverNames = summarizeResolverNames(dnsLeakReport);
+    const [dnsProbeResult, dnsObserverResult] = await Promise.all([dnsTask, dnsObserverTask]);
+    const mergedDnsResolvers = deduplicateResolvers([
+      ...dnsObserverResult.resolvers,
+      ...(dnsProbeResult?.data?.resolvers ?? []),
+    ]);
+
+    // 确定双轨出口国家（严格仅停留在内存中比对，绝不落盘或写入报告文本）
+    const safetyCountry =
+      safetyApiOutcome?.kind === 'ok' ? (safetyApiOutcome.data?.exit.countryCode ?? null) : null;
+    const siteExitCountry =
+      (whoResult?.source === 'site' ? (whoResult.country ?? null) : null) ?? safetyCountry;
+    const globalCountryEndpoint = egressReport?.endpoints.find(
+      (e) => e.reachable && e.category === 'global' && Boolean(e.country),
+    );
+    const intlExitCountry =
+      egressBundle?.traces.cloudflare?.loc ??
+      globalCountryEndpoint?.country ??
+      (whoResult?.source === 'echo' ? (whoResult.country ?? null) : null) ??
+      siteExitCountry;
+    const primaryExitIp = egressReport?.ipv4 ?? mainIp ?? null;
+    const primaryCountry = intlExitCountry ?? siteExitCountry ?? mainCountry ?? null;
+    const chinaExitIp = egressReport?.chinaIp ?? null;
+
+    // 同步重算 DNS 与 WebRTC（0 额外网络请求）
+    const reevaluatedDnsData: DnsLeakReport | null =
+      dnsProbeResult?.data && dnsObserverResult.resolvers.length === 0
+        ? (reevaluateDnsProbe(dnsProbeResult, primaryCountry).data ?? dnsProbeResult.data)
+        : mergedDnsResolvers.length > 0
+          ? evaluateDnsResolvers(mergedDnsResolvers, {
+              exitCountry: primaryCountry,
+              beta: dnsProbeResult?.data?.beta ?? false,
+              latencyMs: dnsProbeResult?.latencyMs ?? 0,
+            })
+          : (dnsProbeResult?.data ?? null);
+    const resolverNames = summarizeResolverNames(reevaluatedDnsData);
+
+    const httpExitIps = [
+      ...new Set(
+        [primaryExitIp, mainIp, egressReport?.ipv4, egressReport?.ipv6].filter(
+          (ip): ip is string => Boolean(ip && isPublicIp(ip)),
+        ),
+      ),
+    ];
+    const reevaluatedWebRtc = rawWebRtcProbe
+      ? reevaluateWebRtcProbe(rawWebRtcProbe, {
+          httpExitIps,
+          primaryCountry,
+          chinaIp: chinaExitIp,
+        })
+      : null;
 
     // ------------------------------------------------------------------
     // 汇总分析与脱敏报告构建（绝不在任何字段写入公网 IP）
     // ------------------------------------------------------------------
-    const v6Detail = getObservedIpv6Detail(egressReport, mainCountry);
+    const v6Detail = getObservedIpv6Detail(egressReport, primaryCountry);
     const splitAssessment = assessSplitRouting({
-      mainIp: mainIp ?? egressReport?.ipv4 ?? null,
-      mainCountry,
+      mainIp: primaryExitIp,
+      mainCountry: primaryCountry,
+      webrtc: reevaluatedWebRtc?.data ?? null,
       egress: egressReport,
     });
 
@@ -1463,6 +1704,45 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
     const splitRoutingNormal = !domesticDetourSuspected && splitAssessment.ipv6 !== 'cross_border';
     const reachableEndpoints = egressReport?.reachableCount ?? (pingSamples.length > 0 ? 1 : 0);
 
+    const traceTls =
+      egressBundle?.traces.cloudflare?.tls ?? egressBundle?.traces.chinaCf?.tls ?? null;
+    const hasProxyOrSplitSignal = Boolean(
+      domesticDetourSuspected ||
+        egressReport?.splitRoutingDetected ||
+        (safetyApiOutcome?.kind === 'ok' &&
+          ((safetyApiOutcome.data?.transport.proxySignals.length ?? 0) > 0 ||
+            safetyApiOutcome.data?.exit.exitKind === 'vpn_or_relay')),
+    );
+    const pageProtocol =
+      typeof window !== 'undefined' && window.location ? window.location.protocol : null;
+    const pageHostname =
+      typeof window !== 'undefined' && window.location ? window.location.hostname : null;
+    const isSecureContext =
+      typeof window !== 'undefined' && typeof window.isSecureContext === 'boolean'
+        ? window.isSecureContext
+        : null;
+
+    const safetyReport = sanitizeSafetyReport(
+      evaluateBoostSafety({
+        env: options.env,
+        pageProtocol,
+        pageHostname,
+        isSecureContext,
+        safetyApi: safetyApiOutcome,
+        traceTls,
+        dnsObserver: dnsObserverResult,
+        dnsResolvers: mergedDnsResolvers,
+        intlExitCountry,
+        siteExitCountry,
+        webrtcReport: reevaluatedWebRtc?.data ?? null,
+        splitAssessment,
+        primaryExitIp,
+        primaryCountry,
+        chinaExitIp,
+        hasProxyOrSplitSignal,
+      }),
+    );
+
     steps[2] = {
       ...steps[2],
       status: interruptedByVisibility ? 'interrupted' : 'done',
@@ -1477,6 +1757,17 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
               : '未完成探测',
     };
 
+    steps[SAFETY_STEP_IDX] = {
+      ...steps[SAFETY_STEP_IDX],
+      status: interruptedByVisibility ? 'interrupted' : 'done',
+      readout: interruptedByVisibility ? '切后台已中断' : formatSafetyStepReadout(safetyReport),
+    };
+    emitProgress(
+      95 * pScale,
+      includeSpeedTest ? 'bandwidth' : 'safety',
+      includeSpeedTest ? '准备可用带宽与高负载抗压测速' : '完成安全与隐私体检',
+    );
+
     // ------------------------------------------------------------------
     // 阶段 4 & 5：真实渐进下载/上传测速 + 同节点并发高负载抗压（默认开启；关闭时 0 测速请求）
     // ------------------------------------------------------------------
@@ -1484,12 +1775,28 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
 
     if (includeSpeedTest) {
       if (interruptedByVisibility) {
-        steps[3] = { ...steps[3], status: 'interrupted', readout: '切后台已中断' };
-        steps[4] = { ...steps[4], status: 'interrupted', readout: '切后台已中断' };
+        steps[BANDWIDTH_STEP_IDX] = {
+          ...steps[BANDWIDTH_STEP_IDX],
+          status: 'interrupted',
+          readout: '切后台已中断',
+        };
+        steps[BUFFERBLOAT_STEP_IDX] = {
+          ...steps[BUFFERBLOAT_STEP_IDX],
+          status: 'interrupted',
+          readout: '切后台已中断',
+        };
       } else {
         const endpoint = resolveSpeedEndpointConfig(options.speedEndpoint);
-        steps[3] = { ...steps[3], status: 'running', readout: '准备下载与上传测速…' };
-        steps[4] = { ...steps[4], status: 'pending', readout: '等待高负载并发采样' };
+        steps[BANDWIDTH_STEP_IDX] = {
+          ...steps[BANDWIDTH_STEP_IDX],
+          status: 'running',
+          readout: '准备下载与上传测速…',
+        };
+        steps[BUFFERBLOAT_STEP_IDX] = {
+          ...steps[BUFFERBLOAT_STEP_IDX],
+          status: 'pending',
+          readout: '等待高负载并发采样',
+        };
         emitProgress(60, 'bandwidth', '检测可用带宽与高负载抗压');
 
         speedResult = await runRealSpeedAndLoadTest({
@@ -1501,14 +1808,14 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
           isInterruptedByVisibility: () => interruptedByVisibility,
           onUpdate: (upd) => {
             if (abortedByCaller || interruptedByVisibility) return;
-            steps[3] = {
-              ...steps[3],
+            steps[BANDWIDTH_STEP_IDX] = {
+              ...steps[BANDWIDTH_STEP_IDX],
               status: upd.phase === 'up' && upd.downMbps !== null ? 'running' : 'running',
               readout: upd.bandwidthReadout,
             };
             if (upd.bufferbloatReadout) {
-              steps[4] = {
-                ...steps[4],
+              steps[BUFFERBLOAT_STEP_IDX] = {
+                ...steps[BUFFERBLOAT_STEP_IDX],
                 status: 'running',
                 readout: upd.bufferbloatReadout,
               };
@@ -1528,11 +1835,19 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
         if (abortedByCaller) throw makeAbortError();
 
         if (interruptedByVisibility) {
-          steps[3] = { ...steps[3], status: 'interrupted', readout: '切后台已中断' };
-          steps[4] = { ...steps[4], status: 'interrupted', readout: '切后台已中断' };
+          steps[BANDWIDTH_STEP_IDX] = {
+            ...steps[BANDWIDTH_STEP_IDX],
+            status: 'interrupted',
+            readout: '切后台已中断',
+          };
+          steps[BUFFERBLOAT_STEP_IDX] = {
+            ...steps[BUFFERBLOAT_STEP_IDX],
+            status: 'interrupted',
+            readout: '切后台已中断',
+          };
         } else if (speedResult.succeeded && speedResult.downMbps !== null) {
-          steps[3] = {
-            ...steps[3],
+          steps[BANDWIDTH_STEP_IDX] = {
+            ...steps[BANDWIDTH_STEP_IDX],
             status: 'done',
             readout:
               speedResult.upMbps !== null
@@ -1545,21 +1860,29 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
               speedResult.uploadDeltaMs >= (speedResult.downloadDeltaMs ?? 0)
                 ? `上传 +${speedResult.uploadDeltaMs} ms`
                 : `下载 +${speedResult.downloadDeltaMs ?? speedResult.peakDeltaMs} ms`;
-            steps[4] = {
-              ...steps[4],
+            steps[BUFFERBLOAT_STEP_IDX] = {
+              ...steps[BUFFERBLOAT_STEP_IDX],
               status: 'done',
               readout: dominantLabel,
             };
           } else {
-            steps[4] = {
-              ...steps[4],
+            steps[BUFFERBLOAT_STEP_IDX] = {
+              ...steps[BUFFERBLOAT_STEP_IDX],
               status: 'skipped',
               readout: '未取得并发负载样本',
             };
           }
         } else {
-          steps[3] = { ...steps[3], status: 'skipped', readout: '测速节点暂不可达' };
-          steps[4] = { ...steps[4], status: 'skipped', readout: '测速节点暂不可达' };
+          steps[BANDWIDTH_STEP_IDX] = {
+            ...steps[BANDWIDTH_STEP_IDX],
+            status: 'skipped',
+            readout: '测速节点暂不可达',
+          };
+          steps[BUFFERBLOAT_STEP_IDX] = {
+            ...steps[BUFFERBLOAT_STEP_IDX],
+            status: 'skipped',
+            readout: '测速节点暂不可达',
+          };
         }
       }
     }
@@ -1741,6 +2064,7 @@ export async function runNetworkBoostScan(options: BoostScanOptions = {}): Promi
       interruptedByVisibility,
       defaultEnvLabel: getEnvOption(options.env)?.label ?? '当前网络',
       metrics,
+      safety: safetyReport,
     };
   } finally {
     externalSignal?.removeEventListener('abort', onExternalAbort);
@@ -2784,6 +3108,16 @@ export function applyManualBandwidth(
   };
 }
 
+export function applySafetyEnv(
+  report: BoostReport,
+  env?: BoostEnvId | '',
+): BoostReport {
+  return {
+    ...report,
+    safety: applyEnvToSafetyReport(report.safety, env),
+  };
+}
+
 // ============================================================================
 // 真实复测对比构造器（复用单一真源 classifyRetestOutcome）
 // ============================================================================
@@ -2852,6 +3186,11 @@ export function buildRetestComparison(
   const afterMetric = pickPrimaryMetricMs(after, primaryKey);
   const maxVal = Math.max(beforeMetric.value, afterMetric.value, 1);
 
+  const safetyDelta =
+    before.safety && after.safety
+      ? buildSafetyRetestSummary(before.safety, after.safety)
+      : null;
+
   if (before.bottleneck === 'healthy' && after.bottleneck === 'healthy') {
     return {
       before,
@@ -2867,6 +3206,7 @@ export function buildRetestComparison(
       chart: after.chart,
       shareRows: after.shareRows,
       hasExternalLimit: false,
+      safetyDelta,
     };
   }
 
@@ -2954,6 +3294,7 @@ export function buildRetestComparison(
     chart,
     shareRows,
     hasExternalLimit: outcome === 'partial',
+    safetyDelta,
   };
 }
 
@@ -3024,6 +3365,7 @@ export function saveBoostRecord(
     isRetest: Boolean(options.retest),
     previousScore: options.retest ? options.retest.before.totalScore : null,
     retestOutcome: options.retest ? options.retest.outcome : null,
+    ...(active.safety ? { safetyLevel: active.safety.overall } : {}),
   };
 
   const prev = loadBoostHistory().filter((item) => item.id !== record.id);
