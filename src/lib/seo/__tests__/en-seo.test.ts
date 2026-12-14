@@ -21,6 +21,8 @@ import EnClaudeTwitterImage from '@/app/en/claude/twitter-image';
 import EnHomeOgImage from '@/app/en/opengraph-image';
 import { generateMetadata as generateEnHomeMetadata } from '@/app/en/page';
 import EnHomeTwitterImage from '@/app/en/twitter-image';
+import EnIpv6TestPage, { metadata as enIpv6TestMetadata } from '@/app/en/ipv6-test/page';
+import { metadata as zhIpv6TestMetadata } from '@/app/ipv6-test/page';
 import sitemap from '@/app/sitemap';
 import { EnPageShell } from '@/components/en/EnPageShell';
 import { FaqAccordion } from '@/components/ui/FaqAccordion';
@@ -318,6 +320,16 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
       en: 'https://ipqc.cc/en/residential-ip-check',
       'x-default': 'https://ipqc.cc/residential-ip-check',
     });
+    expect(byUrl.get('https://ipqc.cc/ipv6-test')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/ipv6-test',
+      en: 'https://ipqc.cc/en/ipv6-test',
+      'x-default': 'https://ipqc.cc/ipv6-test',
+    });
+    expect(byUrl.get('https://ipqc.cc/en/ipv6-test')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/ipv6-test',
+      en: 'https://ipqc.cc/en/ipv6-test',
+      'x-default': 'https://ipqc.cc/ipv6-test',
+    });
     expect(byUrl.get('https://ipqc.cc/benchmarks')?.alternates?.languages).toEqual({
       'zh-CN': 'https://ipqc.cc/benchmarks',
       en: 'https://ipqc.cc/en/benchmarks',
@@ -335,6 +347,7 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     );
     expect(headerSrc).toContain("pathname.startsWith('/claude') ? '/en/claude' : '/en'");
     expect(headerSrc).toContain("pathname === '/residential-ip-check' ? '/en/residential-ip-check'");
+    expect(headerSrc).toContain("pathname === '/ipv6-test' ? '/en/ipv6-test'");
     expect(headerSrc).toContain("pathname === '/benchmarks' ? '/en/benchmarks'");
     expect(headerSrc).toContain("'/en/ip-leak-test'");
     expect(headerSrc).toContain("document.documentElement.lang = 'zh-CN'");
@@ -348,6 +361,7 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
       }),
     );
     expect(shellHtml).toContain('href="/en/benchmarks"');
+    expect(shellHtml).toContain('href="/en/ipv6-test"');
     expect(shellHtml).toContain('Benchmarks');
     expect(shellHtml.replace(/>中文</g, '><')).not.toMatch(/[\u4e00-\u9fff]/);
   });
@@ -888,5 +902,44 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     expect(badMobileHtml).toContain('Invalid or Missing Sync Link');
     expect(badMobileHtml).not.toContain('alert(1)');
     expect(badMobileHtml).not.toContain('bad&lt;script&gt;');
+  });
+
+  it('/en/ipv6-test emits bidirectional hreflang, canonical, JSON-LD, internal EN links, zh switcher, and complies with redlines', () => {
+    expect(enIpv6TestMetadata.alternates?.canonical).toBe('/en/ipv6-test');
+    expect(enIpv6TestMetadata.alternates?.languages).toEqual({
+      'zh-CN': '/ipv6-test',
+      en: '/en/ipv6-test',
+      'x-default': '/ipv6-test',
+    });
+    expect(enIpv6TestMetadata.openGraph?.locale).toBe('en_US');
+    expect(enIpv6TestMetadata.openGraph?.url).toBe('https://ipqc.cc/en/ipv6-test');
+
+    expect(zhIpv6TestMetadata.alternates?.canonical).toBe('/ipv6-test');
+    expect(zhIpv6TestMetadata.alternates?.languages).toEqual({
+      'zh-CN': '/ipv6-test',
+      en: '/en/ipv6-test',
+      'x-default': '/ipv6-test',
+    });
+
+    const html = renderToStaticMarkup(React.createElement(EnIpv6TestPage));
+    expect(html).toContain('href="/ipv6-test"');
+    expect(html).toContain('href="/en"');
+    expect(html).toContain('href="/en/ip-leak-test"');
+    expect(html).toContain('href="/en/residential-ip-check"');
+    expect(html).toContain('href="/en/claude"');
+
+    const schemas = [
+      ...html.matchAll(/<script type="application\/ld\+json">([^<]+)<\/script>/g),
+    ].map((match) => JSON.parse(match[1]));
+    expect(schemas.some((s) => s['@type'] === 'BreadcrumbList')).toBe(true);
+    expect(schemas.some((s) => s['@type'] === 'WebApplication' && s.url === 'https://ipqc.cc/en/ipv6-test')).toBe(true);
+    expect(schemas.some((s) => s['@type'] === 'FAQPage')).toBe(true);
+
+    const htmlWithoutLangToggle = html.replace(/>中文</g, '><');
+    expect(htmlWithoutLangToggle).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(htmlWithoutLangToggle).not.toMatch(/\b(?:ad-free|no ads|kyc)\b/i);
+    expect(htmlWithoutLangToggle).not.toMatch(
+      /\b(?:clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo)\b/i,
+    );
   });
 });

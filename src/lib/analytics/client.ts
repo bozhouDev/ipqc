@@ -28,6 +28,7 @@ export type AnalyticsPageId =
   | 'network_boost'
   | 'en_residential_ip_check'
   | 'en_ip_leak_test'
+  | 'en_ipv6_test'
   | 'en_benchmarks'
   | 'claude'
   | 'chatgpt'
@@ -101,6 +102,8 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'en_residential_ip_check';
     case '/en/ip-leak-test':
       return 'en_ip_leak_test';
+    case '/en/ipv6-test':
+      return 'en_ipv6_test';
     case '/en/benchmarks':
       return 'en_benchmarks';
     case '/claude':

@@ -11,7 +11,7 @@ import { Fact, Finding, PrivateSummary, Retry } from './Controls';
 import s from './tools.module.css';
 
 export function NetworkTool({ id }: { id: ToolId }) {
-  const en = id === 'en/ip-leak-test';
+  const en = id.startsWith('en/');
   const [round, setRound] = useState(0);
   const [hidden, setHidden] = useState(true);
   const [data, setData] = useState<NetworkResult>();
@@ -114,16 +114,30 @@ export function NetworkTool({ id }: { id: ToolId }) {
             title={
               en
                 ? v6.scope === 'international'
-                  ? 'IPv6 observed on an IPv6-only endpoint'
+                  ? egress?.ipv4
+                    ? 'Dual-stack IPv4 & IPv6 observed'
+                    : 'IPv6-only connectivity observed'
                   : v6.ip
                     ? 'IPv6 observed on a regional endpoint only'
-                    : 'No IPv6 observed'
+                    : egress?.ipv4
+                      ? 'IPv4 only — no public IPv6 observed'
+                      : 'No public IPv4 or IPv6 observed'
                 : v6.statusLabel
             }
             tone={v6.ip && v6.scope === 'international' ? 'good' : 'muted'}
           >
             {en
-              ? 'This test reflects the current browser and connection only.'
+              ? v6.scope === 'international'
+                ? egress?.ipv4
+                  ? v6.hasCrossRegionConflict
+                    ? 'Both IPv4 and international IPv6-only endpoints replied with different regions. Compare each address family separately; this test reflects the current browser only.'
+                    : 'Both IPv4 and international IPv6-only endpoints returned public addresses. This test reflects the current browser and connection only.'
+                  : 'An international IPv6-only endpoint replied while no public IPv4 exit was observed. Legacy IPv4-only hosts may rely on NAT64/DNS64.'
+                : v6.ip
+                  ? 'A regional dual-stack endpoint returned IPv6 while international IPv6-only probes did not reply. International traffic appears to stay on IPv4 in this browser.'
+                  : egress?.ipv4
+                    ? 'Public IPv4 replied while IPv6 probes returned no public address. Silence reflects this browser session only and does not prove IPv6 is disabled device-wide.'
+                    : 'Neither IPv4 nor IPv6 probes returned a public address in this browser session.'
               : maskIpsInText(v6.summary, hidden)}
           </Finding>
           <dl>

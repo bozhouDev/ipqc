@@ -268,6 +268,9 @@ export default async function EnHomePage({
             <Link href="/en/ip-leak-test" className="underline-offset-4 hover:underline">
               WebRTC, DNS &amp; IPv6 leak test
             </Link>
+            <Link href="/en/ipv6-test" className="underline-offset-4 hover:underline">
+              IPv6 dual-stack test
+            </Link>
             <Link href="/en/benchmarks" className="underline-offset-4 hover:underline">
               68-IP open benchmarks
             </Link>

@@ -301,10 +301,9 @@ export function SiteHeader() {
           <Link
             href={
               pathname === '/residential-ip-check' ? '/en/residential-ip-check'
+                : pathname === '/ipv6-test' ? '/en/ipv6-test'
                 : pathname === '/benchmarks' ? '/en/benchmarks'
-                : pathname === '/webrtc-leak-test' ||
-                    pathname === '/dns-leak-test' ||
-                    pathname === '/ipv6-test'
+                : pathname === '/webrtc-leak-test' || pathname === '/dns-leak-test'
                   ? '/en/ip-leak-test'
                   : pathname.startsWith('/claude') ? '/en/claude' : '/en'
             }

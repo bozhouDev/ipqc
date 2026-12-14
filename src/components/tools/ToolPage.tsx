@@ -108,12 +108,15 @@ export function ToolShell({
     ...(!en && id !== 'tools' ? [{ name: '全部工具', href: '/tools' }] : []),
     { name: title, href: '/' + id },
   ];
+  const sibling = localizedTools[id as ToolId];
   const zhHref =
     id === 'en/ip-leak-test'
       ? '/webrtc-leak-test'
       : id === 'en/benchmarks'
         ? '/benchmarks'
-        : '/residential-ip-check';
+        : sibling
+          ? '/' + sibling
+          : '/residential-ip-check';
   const content = (
     <div className={s.page}>
       <JsonLd
@@ -217,10 +220,18 @@ export function ToolPage({ id, children }: { id: ToolId; children: ReactNode }) 
               </Link>
             ))}
           {en ? (
-            <Link href="/en">
-              IP purity report
-              <ArrowUpRight size={15} />
-            </Link>
+            <>
+              <Link href="/en">
+                IP purity report
+                <ArrowUpRight size={15} />
+              </Link>
+              {id === 'en/ipv6-test' && (
+                <Link href="/en/claude">
+                  Claude IP check
+                  <ArrowUpRight size={15} />
+                </Link>
+              )}
+            </>
           ) : (
             <Link href={info.group === 'network' ? '/compare' : '/benchmarks'}>
               {info.group === 'network' ? '与正常状态对比' : '查看评分实测样本'}

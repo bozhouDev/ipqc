@@ -209,7 +209,29 @@ export const tools = {
     question: 'Does every different address indicate a leak?',
     answer:
       'Split routing can be intentional. Compare public addresses within the same family. A DNS resolver is a separate server. Silence from a probe is inconclusive, and a browser test cannot establish how other apps connect.',
-    related: ['en/residential-ip-check'],
+    related: ['en/ipv6-test', 'en/residential-ip-check'],
+  },
+  'en/ipv6-test': {
+    name: 'IPv6 test',
+    title: 'IPv6 test & dual-stack connectivity check',
+    seoTitle: 'IPv6 Test – Free Dual-Stack IPv4/IPv6 & Leak Check',
+    seoDescription:
+      'Test IPv6 connectivity and dual-stack routing in your browser with no CAPTCHA. Compare IPv4, IPv6-only, and regional dual-stack exits to spot IPv6 leaks or fallback.',
+    keywords: [
+      'ipv6 test',
+      'test ipv6',
+      'ipv6 leak test',
+      'dual-stack ipv6 check',
+      'ipv4 ipv6 connectivity test',
+      'IPQC',
+    ] as const,
+    group: 'network',
+    intro:
+      'Check whether this browser reaches a public IPv6 exit alongside IPv4. Compare an international IPv6-only host and a regional dual-stack host to verify dual-stack parity or IPv4 fallback.',
+    question: 'Does seeing no IPv6 here prove my device does not support IPv6?',
+    answer:
+      'No. A missing reply only shows that this browser session did not receive a public IPv6 response from the tested endpoints. Router settings, ISP prefix delegation, firewall filters, and browser preferences can all produce an IPv4-only result.',
+    related: ['en/ip-leak-test', 'en/residential-ip-check'],
   },
 } as const;
 
@@ -218,5 +240,7 @@ export const toolIds = Object.keys(tools) as ToolId[];
 export const localizedTools: Partial<Record<ToolId, ToolId>> = {
   'residential-ip-check': 'en/residential-ip-check',
   'en/residential-ip-check': 'residential-ip-check',
+  'ipv6-test': 'en/ipv6-test',
+  'en/ipv6-test': 'ipv6-test',
 };
 export const toolPages = [...toolIds, 'tools', 'compare', 'benchmarks', 'en/benchmarks'] as const;

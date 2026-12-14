@@ -71,7 +71,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(32);
+    expect(entries).toHaveLength(33);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -107,14 +107,15 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       ...[
         'residential-ip-check', 'native-ip-check', 'ip-blacklist-check', 'vps-ip-check',
         'ip-outbound-test', 'webrtc-leak-test', 'dns-leak-test', 'ipv6-test',
-        'en/residential-ip-check', 'en/ip-leak-test', 'tools', 'compare', 'benchmarks',
-        'en/benchmarks',
+        'en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test', 'tools', 'compare',
+        'benchmarks', 'en/benchmarks',
       ].map((path) => ({ url: 'https://ipqc.cc/' + path, priority: 0.7, changeFrequency: 'weekly' })),
     ];
 
     expect(entries.map((item) => item.url)).toEqual(expected.map((item) => item.url));
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/network-boost');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/dns-leak-test');
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ipv6-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/benchmarks');
 
     const refreshed = new Set([
@@ -441,7 +442,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { from: '/benchmarks', expectedEnHref: '/en/benchmarks' },
       { from: '/webrtc-leak-test', expectedEnHref: '/en/ip-leak-test' },
       { from: '/dns-leak-test', expectedEnHref: '/en/ip-leak-test' },
-      { from: '/ipv6-test', expectedEnHref: '/en/ip-leak-test' },
+      { from: '/ipv6-test', expectedEnHref: '/en/ipv6-test' },
     ];
     for (const { from, expectedEnHref } of switcherCases) {
       mockPathname = from;
@@ -562,6 +563,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/guides/claude-stability-layers');
     expect(llms).toContain('https://ipqc.cc/methodology');
     expect(llms).toContain('https://ipqc.cc/dns-leak-test');
+    expect(llms).toContain('https://ipqc.cc/en/ipv6-test');
     expect(llms).toContain('https://ipqc.cc/en/benchmarks');
     expect(llms).not.toContain('能用');
     expect(llms).not.toContain('保证不封');

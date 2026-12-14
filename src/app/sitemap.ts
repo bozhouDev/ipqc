@@ -160,7 +160,17 @@ export default function sitemap(): MetadataRoute.Sitemap {
               },
             },
           }
-        : slug === 'benchmarks' || slug === 'en/benchmarks'
+        : slug === 'ipv6-test' || slug === 'en/ipv6-test'
+          ? {
+              alternates: {
+                languages: {
+                  'zh-CN': 'https://ipqc.cc/ipv6-test',
+                  en: 'https://ipqc.cc/en/ipv6-test',
+                  'x-default': 'https://ipqc.cc/ipv6-test',
+                },
+              },
+            }
+          : slug === 'benchmarks' || slug === 'en/benchmarks'
           ? {
               alternates: {
                 languages: {

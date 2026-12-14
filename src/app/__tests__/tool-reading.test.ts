@@ -31,10 +31,12 @@ function countEnWords(text: string): number {
 }
 
 describe('tool pages before JavaScript runs', () => {
-  it('keeps dns-leak-test active and includes en/benchmarks in toolPages', () => {
+  it('keeps dns-leak-test and en/ipv6-test active and includes en/benchmarks in toolPages', () => {
     expect(toolPages).toContain('dns-leak-test');
+    expect(toolPages).toContain('en/ipv6-test');
     expect(toolPages).toContain('en/benchmarks');
     expect('dns-leak-test' in tools).toBe(true);
+    expect('en/ipv6-test' in tools).toBe(true);
   });
 
   it.each(toolPages)('renders a canonical breadcrumb and useful static content for /%s', (id) => {
@@ -181,7 +183,7 @@ describe('tool pages before JavaScript runs', () => {
     expect(enBenchmarkWords).toBeLessThanOrEqual(1000);
   });
 
-  it('meets SSR character and word count targets across all 10 tool pages', () => {
+  it('meets SSR character and word count targets across all 11 tool pages', () => {
     const priorityZh = new Set([
       'residential-ip-check',
       'native-ip-check',

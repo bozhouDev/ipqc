@@ -763,6 +763,82 @@ export const readings: Record<ReadingId, Reading> = {
       'https://www.rfc-editor.org/rfc/rfc8489.html',
     ],
   },
+  'en/ipv6-test': {
+    heading: 'How to read IPv4-only, IPv6-only, and dual-stack IPv6 test results',
+    steps: [
+      'Check the HTTP IPv4 row first to confirm that this browser has a working public IPv4 exit, then inspect the international IPv6-only row (ipv6.icanhazip.com / api6.ipify.org). Pure AAAA-only endpoints force the browser to connect over IPv6 without falling back to IPv4.',
+      'Compare the regional dual-stack row (www.cloudflare-cn.com) against the international IPv6-only row. Many broadband and mobile networks route IPv6 only to domestic peers while keeping international traffic on IPv4, producing partial regional IPv6 visibility rather than global dual-stack reachability.',
+      'Review both address families separately when running an IPv6 leak test or verifying dual-stack routing. If IPv4 and IPv6 resolve to different countries or autonomous systems, inspect each public exit individually and retest after changing Wi-Fi networks, interfaces, or browser profiles.',
+    ],
+    matrix: {
+      title: 'Dual-Stack IPv4 and IPv6 Outcome Matrix',
+      headers: [
+        'Observed Probe Combination',
+        'Protocol State',
+        'Meaning and Next Verification Step',
+      ],
+      rows: [
+        [
+          'IPv4 + International IPv6 + Regional IPv6',
+          'Full dual-stack active',
+          'Both address families reach public endpoints; verify that IPv4 and IPv6 exits land in the same expected region',
+        ],
+        [
+          'IPv4 + Regional IPv6 only (no IPv6-only reply)',
+          'Partial regional IPv6',
+          'Local access carries IPv6 regionally while international traffic stays on IPv4; watch for direct IPv6 paths on dual-stack sites',
+        ],
+        [
+          'IPv4 + International IPv6 (no regional IPv6)',
+          'International dual-stack only',
+          'Global IPv6-only endpoints succeed while regional dual-stack fell back to IPv4 or timed out',
+        ],
+        [
+          'IPv4 only (both IPv6 rows not observed)',
+          'IPv4-only in this browser',
+          'Common when an ISP, router, or browser disables global IPv6; does not rule out IPv6 on other local applications',
+        ],
+        [
+          'International IPv6 only (no IPv4 observed)',
+          'IPv6-only connectivity',
+          'Traffic reaches IPv6 destinations directly; legacy IPv4-only hosts rely on network-side NAT64 and DNS64 translation',
+        ],
+      ],
+    },
+    example: {
+      title: 'IPv4 succeeds while both IPv6 rows report Not observed',
+      observation:
+        'In a December 13, 2026 browser check, the HTTP IPv4 probe returned a public address, while both the international IPv6-only endpoints (ipv6.icanhazip.com / api6.ipify.org) and the regional dual-stack host (www.cloudflare-cn.com) returned no public IPv6 exit.',
+      interpretation:
+        'This output confirms only that the current browser session observed an IPv4-only path during that run. Silence alone cannot distinguish missing global unicast assignment from disabled OS IPv6 or upstream router filtering.',
+    },
+    questions: [
+      [
+        'Why can I open dual-stack websites when this IPv6 test shows no IPv6?',
+        'Modern browsers implement Happy Eyeballs (RFC 8305) and race IPv6 against IPv4. When an IPv6 route fails or responds slowly, the browser silently falls back to IPv4 within hundreds of milliseconds, so normal page loads do not prove IPv6 transport is active.',
+      ],
+      [
+        'Why is my fe80:: local IPv6 address not shown in the result?',
+        'Addresses in fe80::/10 are link-local addresses valid only on your immediate LAN segment, and fc00::/7 addresses are private Unique Local Addresses (ULA). Neither is routable on the public internet, so external endpoints only observe global unicast IPv6 prefixes.',
+      ],
+      [
+        'What does an IPv6 leak mean on a dual-stack connection?',
+        'An IPv6 leak occurs when IPv4 traffic leaves through one expected exit while unrouted IPv6 traffic connects directly through a different ISP or region. Because dual-stack browsers often prefer IPv6, remote dual-stack servers can observe a second public address alongside IPv4.',
+      ],
+      [
+        'What are the limitations of a browser-based IPv6 test?',
+        'This tool measures only the current browser session against a fixed set of HTTP endpoints with no CAPTCHA and no server-side raw IP logging. It cannot inspect command-line tools, background desktop apps, non-HTTP UDP traffic, or whether an ISP assigns a static versus dynamic prefix.',
+      ],
+      [
+        'Why did the result not update immediately after I changed router or OS IPv6 settings?',
+        'Operating systems and browsers cache DNS AAAA records, neighbor discovery state, and keep-alive sockets. Wait roughly thirty seconds or open a fresh browser tab after changing network settings, then click Retest for a fresh observation.',
+      ],
+    ],
+    reference: [
+      'Happy Eyeballs dual-stack connection selection (RFC 8305)',
+      'https://www.rfc-editor.org/rfc/rfc8305.html',
+    ],
+  },
   compare: {
     heading: '怎样固定正常状态，并在换网或异常后准确对比差异？',
     steps: [
