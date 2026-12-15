@@ -363,6 +363,7 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     expect(shellHtml).toContain('href="/en/benchmarks"');
     expect(shellHtml).toContain('href="/en/ipv6-test"');
     expect(shellHtml).toContain('Benchmarks');
+    expect(shellHtml).toContain('mailto:contact@ipqc.cc');
     expect(shellHtml.replace(/>中文</g, '><')).not.toMatch(/[\u4e00-\u9fff]/);
   });
 

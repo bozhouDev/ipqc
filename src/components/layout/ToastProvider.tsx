@@ -58,6 +58,10 @@ export function useUi() {
   return ctx;
 }
 
+export function useOptionalUi() {
+  return useContext(UiContext);
+}
+
 function detectClientOs(): ClientOsKind {
   if (typeof navigator === 'undefined') return 'other';
   const ua = navigator.userAgent || '';

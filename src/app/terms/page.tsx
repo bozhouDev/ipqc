@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
+import { ContactEmail } from '@/components/ui/ContactEmail';
 
 const PAGE_TITLE = '使用条款';
 const PAGE_DESCRIPTION =
@@ -151,6 +152,16 @@ export default function TermsPage() {
             </h2>
             <p className="m-0">
               本站使用的公开地理定位与威胁情报数据集均遵循其原始开源许可（如 DB-IP Lite CC BY 4.0、PDDL、CC0、MIT、Unlicense）。本站原创界面设计、评分模型文档与文案归站点所有，转载评测结果时请保留来源链接。
+            </p>
+          </section>
+
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-2 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+              5. 联系与反馈
+            </h2>
+            <p className="m-0">
+              如你对本使用条款、第三方数据署名或接口合理使用范围有任何疑问，请通过官方邮箱{' '}
+              <ContactEmail subject="IPQC 使用条款咨询" /> 与我们联系。
             </p>
           </section>
         </div>

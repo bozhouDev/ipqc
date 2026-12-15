@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
+import { ContactEmail } from '@/components/ui/ContactEmail';
 
 const PAGE_TITLE = '隐私政策';
 const PAGE_DESCRIPTION =
@@ -299,6 +300,16 @@ export default function PrivacyPage() {
             </h2>
             <p className="m-0">
               本站不接入第三方广告网络，不放置跨站追踪像素，<strong>绝不出售用户数据</strong>，也不将查询记录用于广告画像、构建自有 IP 库或生成「共享人数」。除第 2 节为完成公网 IP 核验而向列明第三方核验服务发送纯公网 IP / ASN 外，本站不会向第三方披露你的其他数据。如站点启用自建无 Cookie 统计（Umami），仅用于了解页面访问趋势与功能使用率。
+            </p>
+          </section>
+
+          <section className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-2 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+              7. 隐私咨询与联系方式
+            </h2>
+            <p className="m-0">
+              如你对本隐私政策、服务端数据流向、缓存到期机制或纠错记录处理有任何疑问，请通过官方邮箱{' '}
+              <ContactEmail subject="IPQC 隐私政策咨询" /> 联系我们。
             </p>
           </section>
 

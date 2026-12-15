@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
+import { ContactEmail } from '@/components/ui/ContactEmail';
 
 const PAGE_TITLE = '关于我们';
 const PAGE_DESCRIPTION =
@@ -161,6 +162,32 @@ export default function AboutPage() {
               </Link>
               。
             </p>
+          </section>
+
+          <section id="contact" className="panel-surface p-5 sm:p-6">
+            <h2 className="font-serif-qc m-0 mb-2.5 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
+              联系我们
+            </h2>
+            <p className="m-0 mb-3.5">
+              如你有 IP 误判样本复核、批量网段证明、数据源与许可咨询、隐私问题、安全漏洞报告或功能建议，欢迎直接通过官方邮箱联系：
+            </p>
+            <ContactEmail variant="card" />
+            <ul className="m-0 mt-3.5 list-disc space-y-1.5 pl-5 text-[13px]">
+              <li>
+                单个 IP 归属地或类型误判，优先前往{' '}
+                <Link
+                  href="/corrections"
+                  className="font-semibold underline underline-offset-3"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  公开纠错页
+                </Link>{' '}
+                提交，便于统一归档；如需附带截图或注册局证明，请直接发邮件。
+              </li>
+              <li>
+                遵循站内评分中立原则，不接受商业调分、付费加白名单或代理推广类合作请求。
+              </li>
+            </ul>
           </section>
         </div>
       </div>

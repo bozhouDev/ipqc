@@ -1,8 +1,19 @@
+import { SITE_CONTACT_EMAIL } from '@/config/site-contact';
+
 export const SITE_ORGANIZATION_NODE = {
   '@type': 'Organization',
   '@id': 'https://ipqc.cc/#organization',
   name: 'IPQC',
   url: 'https://ipqc.cc/',
+  email: SITE_CONTACT_EMAIL,
+  contactPoint: [
+    {
+      '@type': 'ContactPoint',
+      contactType: 'customer support',
+      email: SITE_CONTACT_EMAIL,
+      availableLanguage: ['zh-CN', 'en'],
+    },
+  ],
   logo: {
     '@type': 'ImageObject',
     url: 'https://ipqc.cc/icon-512.png',

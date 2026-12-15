@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { UiProvider, useUi } from '@/components/layout/ToastProvider';
+import { ContactEmail } from '@/components/ui/ContactEmail';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 
 const EN_NAV_LINKS = [
@@ -240,7 +241,14 @@ function EnSiteFooter() {
           className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-[11.5px]"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
-          <span>Full dataset citations &amp; open-source licenses are listed on the Methodology page.</span>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="inline-flex items-center gap-1">
+              <span>Contact:</span>
+              <ContactEmail locale="en" showIcon />
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>Full dataset citations &amp; open-source licenses are listed on the Methodology page.</span>
+          </span>
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <a
               href="https://db-ip.com"

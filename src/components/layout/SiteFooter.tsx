@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { ContactEmail } from '@/components/ui/ContactEmail';
 
 const FOOTER_LINKS = [
   { href: '/tools', label: '全部工具' },
@@ -52,7 +53,14 @@ export function SiteFooter() {
           className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-[11.5px]"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
-          <span>完整数据源与开源许可详见页脚「评分方法」页</span>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="inline-flex items-center gap-1">
+              <span>联系我们：</span>
+              <ContactEmail showIcon />
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>完整数据源与开源许可详见页脚「评分方法」页</span>
+          </span>
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <a
               href="https://db-ip.com"

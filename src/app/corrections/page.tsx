@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { CorrectionForm } from '@/components/corrections/CorrectionForm';
 import { PageShell } from '@/components/layout/PageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
+import { ContactEmail } from '@/components/ui/ContactEmail';
 import { extractIpFromUserInput } from '@/components/ui/theme-tokens';
 
 interface CorrectionsPageProps {
@@ -219,6 +220,16 @@ export default async function CorrectionsPage({ searchParams }: CorrectionsPageP
             提交 IP 类型 / 地区误判线索
           </h2>
           <CorrectionForm initialIp={initialIp} />
+          <p
+            className="m-0 mt-3.5 border-t pt-3 text-[12.5px] leading-[1.68]"
+            style={{
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--ink-muted)',
+            }}
+          >
+            如需附带截图、注册局证明或提交批量网段纠错说明，也可以直接发邮件至{' '}
+            <ContactEmail subject="IPQC 误判纠错补充材料" />。
+          </p>
         </section>
 
         {/* Calibration & Correction Records */}

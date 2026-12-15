@@ -504,6 +504,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
 
   it('SITE_ENTITY_GRAPH, SiteFooter and ChangelogPage satisfy P1 Part A schema/semantics rules', async () => {
     expect(SITE_ORGANIZATION_NODE['@id']).toBe('https://ipqc.cc/#organization');
+    expect(SITE_ORGANIZATION_NODE.email).toBe('contact@ipqc.cc');
     expect(SITE_ORGANIZATION_NODE.sameAs).toEqual(['https://github.com/bozhouDev/ipqc-cli']);
     expect(SITE_WEBSITE_NODE['@id']).toBe('https://ipqc.cc/#website');
     expect(JSON.stringify(SITE_ENTITY_GRAPH)).not.toContain('SearchAction');
@@ -512,6 +513,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     const footerHtml = renderToStaticMarkup(React.createElement(SiteFooter));
     const methodologyLinks = footerHtml.match(/href="\/methodology"/g) ?? [];
     expect(methodologyLinks).toHaveLength(1);
+    expect(footerHtml).toContain('mailto:contact@ipqc.cc');
+    expect(footerHtml).toContain('contact@ipqc.cc');
     expect(footerHtml).toContain('https://db-ip.com');
     expect(footerHtml).toContain('https://www.routeviews.org/');
     expect(footerHtml).toContain('https://ris.ripe.net/');
