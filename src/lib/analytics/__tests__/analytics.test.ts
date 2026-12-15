@@ -293,5 +293,6 @@ describe('analytics privacy & Umami first-party relay', () => {
     expect(resolveAnalyticsPage('/en/ipv6-test')).toBe('en_ipv6_test');
     expect(resolveAnalyticsPage('/en/benchmarks')).toBe('en_benchmarks');
     expect(resolveAnalyticsPage('/en/benchmarks/')).toBe('en_benchmarks');
+    expect(resolveAnalyticsPage('/guides/google-unusual-traffic-check')).toBe('guide');
   });
 });

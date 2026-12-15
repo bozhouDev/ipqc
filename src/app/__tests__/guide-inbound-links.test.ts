@@ -22,6 +22,7 @@ import GeminiPage from '@/app/gemini/page';
 import HomePage, { generateMetadata as generateHomeMetadata } from '@/app/page';
 import Guide from '@/app/guides/fake-residential-backbone-ip/page';
 import ClaudeStabilityLayersGuidePage from '@/app/guides/claude-stability-layers/page';
+import GoogleUnusualTrafficGuidePage from '@/app/guides/google-unusual-traffic-check/page';
 import IpPurityScoreLevelsGuidePage from '@/app/guides/ip-purity-score-levels/page';
 import Methodology from '@/app/methodology/page';
 import { AddressTool } from '@/components/tools/AddressTool';
@@ -87,15 +88,27 @@ describe('guide inbound links', () => {
     const stabilityLayersHtml = renderToStaticMarkup(
       React.createElement(ClaudeStabilityLayersGuidePage),
     );
+    const googleTrafficHtml = renderToStaticMarkup(
+      React.createElement(GoogleUnusualTrafficGuidePage),
+    );
 
     const expectations: Array<[string, string, string[]]> = [
       ['/', extractMainHtml(homeHtml), ['/webrtc-leak-test', '/dns-leak-test', '/ipv6-test', '/benchmarks']],
       ['/claude', extractMainHtml(claudeHtml), ['/webrtc-leak-test', '/ipv6-test', '/ip-outbound-test']],
       ['/chatgpt', extractMainHtml(chatgptHtml), ['/ip-blacklist-check', '/webrtc-leak-test']],
-      ['/gemini', extractMainHtml(geminiHtml), ['/ipv6-test', '/native-ip-check']],
+      [
+        '/gemini',
+        extractMainHtml(geminiHtml),
+        ['/ipv6-test', '/native-ip-check', '/guides/google-unusual-traffic-check'],
+      ],
       ['/methodology', extractMainHtml(methodologyHtml), ['/benchmarks']],
       ['/guides/ip-purity-score-levels', extractMainHtml(scoreLevelsHtml), ['/benchmarks', '/vps-ip-check']],
       ['/guides/claude-stability-layers', extractMainHtml(stabilityLayersHtml), ['/ip-outbound-test', '/ipv6-test']],
+      [
+        '/guides/google-unusual-traffic-check',
+        extractMainHtml(googleTrafficHtml),
+        ['/ip-blacklist-check', '/network-boost', '/gemini'],
+      ],
     ];
 
     for (const [route, mainHtml, targets] of expectations) {

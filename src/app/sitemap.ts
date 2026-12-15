@@ -4,6 +4,7 @@ import { toolPages } from '@/lib/tools/catalog';
 const LAST_MODIFIED = '2026-12-11';
 const TOOL_UPDATE = '2026-12-13';
 const NETWORK_BOOST_UPDATE = '2026-12-14';
+const GUIDE_UPDATE = '2026-12-15';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const slugs = [...new Set([...toolPages, 'en/benchmarks'])];
@@ -106,6 +107,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
     {
       url: 'https://ipqc.cc/guides/claude-stability-layers',
       lastModified: TOOL_UPDATE,
+      changeFrequency: 'monthly',
+      priority: 0.7,
+    },
+    {
+      url: 'https://ipqc.cc/guides/google-unusual-traffic-check',
+      lastModified: GUIDE_UPDATE,
       changeFrequency: 'monthly',
       priority: 0.7,
     },

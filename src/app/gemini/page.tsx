@@ -305,6 +305,16 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
                 网段邻居黑名单密度过高，或出口命中商业 VPN 与公开实时黑名单，导致触发硬封顶与高频人机验证。
               </li>
             </ul>
+            <p className="m-0 mt-2.5" style={{ color: 'var(--ink-secondary)' }}>
+              若是在 Google 搜索页面遇到「我们的系统检测到您的计算机网络中存在异常流量」，可参阅{' '}
+              <Link
+                href="/guides/google-unusual-traffic-check"
+                className="font-semibold underline underline-offset-3"
+              >
+                Google 异常流量提示官方原因与自查指南
+              </Link>
+              ，对照官方 5 类原因并分清搜索人机校验与 Gemini 地区限制。
+            </p>
           </article>
 
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">

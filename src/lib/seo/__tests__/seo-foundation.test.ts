@@ -23,6 +23,9 @@ import GeminiTwitterImage from '@/app/gemini/twitter-image';
 import GuideBackboneOgImage from '@/app/guides/fake-residential-backbone-ip/opengraph-image';
 import { metadata as guideBackboneMetadata } from '@/app/guides/fake-residential-backbone-ip/page';
 import GuideBackboneTwitterImage from '@/app/guides/fake-residential-backbone-ip/twitter-image';
+import GoogleUnusualTrafficGuidePage, {
+  metadata as googleUnusualTrafficMetadata,
+} from '@/app/guides/google-unusual-traffic-check/page';
 import HomeOgImage from '@/app/opengraph-image';
 import HomeTwitterImage from '@/app/twitter-image';
 import { metadata as aboutMetadata } from '@/app/about/page';
@@ -71,7 +74,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(33);
+    expect(entries).toHaveLength(34);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -98,6 +101,11 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
         priority: 0.7,
         changeFrequency: 'monthly',
       },
+      {
+        url: 'https://ipqc.cc/guides/google-unusual-traffic-check',
+        priority: 0.7,
+        changeFrequency: 'monthly',
+      },
       { url: 'https://ipqc.cc/methodology', priority: 0.6, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/changelog', priority: 0.6, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/corrections', priority: 0.6, changeFrequency: 'weekly' },
@@ -117,6 +125,9 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/dns-leak-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ipv6-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/benchmarks');
+    expect(entries.map((item) => item.url)).toContain(
+      'https://ipqc.cc/guides/google-unusual-traffic-check',
+    );
 
     const refreshed = new Set([
       '/',
@@ -136,11 +147,13 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const entry = entries[i];
       const pathname = new URL(entry.url).pathname;
       const expectedLastModified =
-        pathname === '/network-boost'
-          ? '2026-12-14'
-          : i >= 18 || refreshed.has(pathname)
-            ? '2026-12-13'
-            : '2026-12-11';
+        pathname === '/guides/google-unusual-traffic-check'
+          ? '2026-12-15'
+          : pathname === '/network-boost'
+            ? '2026-12-14'
+            : i >= 19 || refreshed.has(pathname)
+              ? '2026-12-13'
+              : '2026-12-11';
       expect(entry.lastModified).toBe(expectedLastModified);
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
@@ -561,6 +574,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/card');
     expect(llms).toContain('https://ipqc.cc/guides/fake-residential-backbone-ip');
     expect(llms).toContain('https://ipqc.cc/guides/claude-stability-layers');
+    expect(llms).toContain('https://ipqc.cc/guides/google-unusual-traffic-check');
     expect(llms).toContain('https://ipqc.cc/methodology');
     expect(llms).toContain('https://ipqc.cc/dns-leak-test');
     expect(llms).toContain('https://ipqc.cc/en/ipv6-test');
@@ -786,5 +800,68 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       'utf8',
     );
     expect(cardPageSrc).not.toContain('与充斥商业代理横幅的挂件不同');
+  });
+
+  it('guide /guides/google-unusual-traffic-check enforces metadata, JSON-LD, official links, and strict compliance guardrails', () => {
+    const titleStr =
+      typeof googleUnusualTrafficMetadata.title === 'string'
+        ? googleUnusualTrafficMetadata.title
+        : '';
+    const descStr = googleUnusualTrafficMetadata.description ?? '';
+    expect(titleStr).toBeTruthy();
+    expect(titleStr).not.toContain('检测');
+    expect(descStr).not.toContain('检测');
+    expect(googleUnusualTrafficMetadata.alternates?.canonical).toBe(
+      '/guides/google-unusual-traffic-check',
+    );
+    expect(googleUnusualTrafficMetadata.openGraph?.url).toBe(
+      'https://ipqc.cc/guides/google-unusual-traffic-check',
+    );
+
+    const guideSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'guides', 'google-unusual-traffic-check', 'page.tsx'),
+      'utf8',
+    );
+
+    // H1 与面包屑不含「检测」二字
+    const h1Match = guideSrc.match(/const PAGE_H1\s*=\s*'([^']+)'/);
+    expect(h1Match?.[1]).toBeTruthy();
+    expect(h1Match?.[1]).not.toContain('检测');
+
+    // 红线词守卫：零验证码绕过词、零代理客户端名、零无广告措辞、零 ?ip= 与版本号
+    expect(guideSrc).not.toContain('/?ip=');
+    expect(guideSrc).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(guideSrc).not.toMatch(/无广告|ad-free/i);
+    expect(guideSrc).not.toMatch(
+      /绕过|跳过|打码|反风控|破解|伪装|保活|保证不封|能用/,
+    );
+    expect(guideSrc).not.toMatch(
+      /clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo/i,
+    );
+
+    // SSR 渲染验证：JSON-LD 三节点、官方帮助链接、核心区分与辅助只读入口
+    const html = renderToStaticMarkup(
+      React.createElement(UiProvider, null, React.createElement(GoogleUnusualTrafficGuidePage)),
+    );
+    expect(html).toContain('data-seo-protect="ipqc-guide-google-unusual-traffic"');
+    expect(html).toContain('https://support.google.com/websearch/answer/86640?hl=zh-Hans');
+    expect(html).toContain('https://support.google.com/websearch/answer/86640?hl=en');
+    expect(html).toContain('我们的系统检测到您的计算机网络中存在异常流量');
+    expect(html).toContain('不支持你所在的地区');
+    expect(html).toContain('href="/ip-blacklist-check"');
+    expect(html).toContain('href="/network-boost"');
+    expect(html).toContain('href="/gemini"');
+    expect(html).toContain('不代表 Google');
+
+    // 解析并核对 JSON-LD 结构（BreadcrumbList + TechArticle + FAQPage）
+    const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    expect(ldMatch?.[1]).toBeTruthy();
+    const jsonLd = JSON.parse(ldMatch![1].replace(/\\u003c/g, '<')) as {
+      '@graph': Array<{ '@type': string; '@id': string; mainEntity?: unknown[] }>;
+    };
+    const types = jsonLd['@graph'].map((node) => node['@type']);
+    expect(types).toEqual(['BreadcrumbList', 'TechArticle', 'FAQPage']);
+    const faqNode = jsonLd['@graph'].find((node) => node['@type'] === 'FAQPage');
+    expect(faqNode?.mainEntity?.length).toBeGreaterThanOrEqual(4);
   });
 });
