@@ -10,6 +10,10 @@ import {
   type ClientErrorTracker,
 } from './error-tracker';
 import { getFirstTouchAttributes } from './first-touch';
+import {
+  UMAMI_ERROR_INGEST_ENABLED,
+  UMAMI_REPLAY_INGEST_ENABLED,
+} from './ingest-flags';
 import { isClientOptedOut } from './opt-out';
 import type { UmamiScalar } from './payload';
 import { isExcludedReplayPath } from './replay-loader';
@@ -347,6 +351,7 @@ export function captureException(
   error: unknown,
   options?: CaptureExceptionOptions,
 ): boolean {
+  if (!UMAMI_ERROR_INGEST_ENABLED) return false;
   if (typeof window === 'undefined') return false;
   return getSharedErrorTracker().captureException(error, options);
 }
@@ -357,13 +362,23 @@ let globalErrorBridgeInstalled = false;
  * 根级挂载 `window.umami` 桥接对象与全局 JS 报错监听（error / unhandledrejection）。
  * 幂等安装，返回清理函数。
  */
-export function installUmamiErrorBridge(): () => void {
+export function installUmamiErrorBridge(options?: {
+  forceEnabledForTest?: boolean;
+}): () => void {
   if (typeof window === 'undefined') return () => {};
+
+  const errorEnabled = UMAMI_ERROR_INGEST_ENABLED || Boolean(options?.forceEnabledForTest);
+  const replayEnabled = UMAMI_REPLAY_INGEST_ENABLED || Boolean(options?.forceEnabledForTest);
+
+  if (!errorEnabled && !replayEnabled) {
+    return () => {};
+  }
 
   const tracker = getSharedErrorTracker();
   window.umami = {
     getSession: () => {
       const blocked =
+        !replayEnabled ||
         isExcludedReplayPath(window.location.pathname) ||
         window.location.search.length > 0;
       return {
@@ -371,11 +386,11 @@ export function installUmamiErrorBridge(): () => void {
         website: getClientWebsiteId(),
       };
     },
-    captureException: (error: unknown, options?: CaptureExceptionOptions) =>
-      tracker.captureException(error, options),
+    captureException: (error: unknown, captureOptions?: CaptureExceptionOptions) =>
+      errorEnabled ? tracker.captureException(error, captureOptions) : false,
   };
 
-  if (globalErrorBridgeInstalled) {
+  if (!errorEnabled || globalErrorBridgeInstalled) {
     return () => {};
   }
   globalErrorBridgeInstalled = true;

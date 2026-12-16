@@ -8,6 +8,10 @@ import {
   sendPageview,
 } from '@/lib/analytics/client';
 import { captureFirstTouch } from '@/lib/analytics/first-touch';
+import {
+  UMAMI_ERROR_INGEST_ENABLED,
+  UMAMI_REPLAY_INGEST_ENABLED,
+} from '@/lib/analytics/ingest-flags';
 import { applyOptOutQueryParam } from '@/lib/analytics/opt-out';
 import { maybeLoadUmamiRecorder } from '@/lib/analytics/replay-loader';
 
@@ -25,11 +29,18 @@ export function UmamiAnalytics() {
   useEffect(() => {
     applyOptOutQueryParam();
     captureFirstTouch();
-    const uninstallErrors = installUmamiErrorBridge();
-    const unsubscribeCache = onUmamiCacheChange(() => {
+    const uninstallErrors =
+      UMAMI_ERROR_INGEST_ENABLED || UMAMI_REPLAY_INGEST_ENABLED
+        ? installUmamiErrorBridge()
+        : () => {};
+    const unsubscribeCache = UMAMI_REPLAY_INGEST_ENABLED
+      ? onUmamiCacheChange(() => {
+          maybeLoadUmamiRecorder();
+        })
+      : () => {};
+    if (UMAMI_REPLAY_INGEST_ENABLED) {
       maybeLoadUmamiRecorder();
-    });
-    maybeLoadUmamiRecorder();
+    }
     return () => {
       unsubscribeCache();
       uninstallErrors();
@@ -38,7 +49,9 @@ export function UmamiAnalytics() {
 
   useEffect(() => {
     sendPageview(pathname || '/');
-    maybeLoadUmamiRecorder();
+    if (UMAMI_REPLAY_INGEST_ENABLED) {
+      maybeLoadUmamiRecorder();
+    }
   }, [pathname]);
 
   return null;

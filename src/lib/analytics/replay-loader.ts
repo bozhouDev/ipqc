@@ -10,6 +10,7 @@
  */
 
 import { getClientWebsiteId, isDoNotTrackEnabled } from './error-tracker';
+import { UMAMI_REPLAY_INGEST_ENABLED } from './ingest-flags';
 import { isClientOptedOut } from './opt-out';
 
 export const REPLAY_RECORDER_SCRIPT_SRC = 'https://stats.bozhouai.com/recorder.js';
@@ -91,7 +92,11 @@ export function isReplayEligible(input: ReplayEligibilityInput): boolean {
 export function maybeLoadUmamiRecorder(options?: {
   nodeEnv?: string;
   websiteId?: string;
+  forceEnabledForTest?: boolean;
 }): boolean {
+  if (!(UMAMI_REPLAY_INGEST_ENABLED || options?.forceEnabledForTest)) {
+    return false;
+  }
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
 
   const cache = window.umami?.getSession?.().cache;

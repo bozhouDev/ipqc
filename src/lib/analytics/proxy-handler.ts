@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cleanUmamiErrorBody, MAX_ERROR_BODY_BYTES } from './error-sanitize';
+import { UMAMI_ERROR_INGEST_ENABLED } from './ingest-flags';
 import { hasOptOutCookie } from './opt-out';
 import { cleanUmamiBody, MAX_BODY_BYTES } from './payload';
 import {
@@ -7,6 +8,8 @@ import {
   getUmamiServerConfig,
   type UmamiServerConfig,
 } from './umami-server';
+
+export { UMAMI_ERROR_INGEST_ENABLED } from './ingest-flags';
 
 const MAX_CACHE_LENGTH = 1000;
 const RELAY_TIMEOUT_MS = 3000;
@@ -61,6 +64,7 @@ export async function handleUmamiProxyRequest(
   request: Request,
   configOverride?: UmamiServerConfig | null,
   fetcher: typeof fetch = fetch,
+  options?: { forceEnabledForTest?: boolean },
 ): Promise<Response> {
   if (hasOptOutCookie(request.headers.get('cookie'))) {
     return new NextResponse(null, { status: 204 });
@@ -91,6 +95,17 @@ export async function handleUmamiProxyRequest(
     typeof parsed === 'object' &&
     !Array.isArray(parsed) &&
     (parsed as Record<string, unknown>).type === 'error';
+
+  // Phase 1 急停开关：停采 JS 报错通道，立即返回 204（no-store）且绝不转发上游；
+  // 普通 type: 'event'（PV 与转化漏斗事件）不受影响。
+  if (isErrorType && !(UMAMI_ERROR_INGEST_ENABLED || options?.forceEnabledForTest)) {
+    return new NextResponse(null, {
+      status: 204,
+      headers: {
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
 
   // 非 error 上报（event）维持 4 KB 硬上限；error 上报允许至 48 KB
   if (!isErrorType && bodyRead.byteLength > MAX_BODY_BYTES) {

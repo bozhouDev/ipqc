@@ -25,8 +25,11 @@ import {
   isValidIpv6Candidate,
   stripUrlQueryAndHash,
 } from './error-sanitize';
+import { UMAMI_REPLAY_INGEST_ENABLED } from './ingest-flags';
 import { hasOptOutCookie } from './opt-out';
 import { getUmamiServerConfig, type UmamiServerConfig } from './umami-server';
+
+export { UMAMI_REPLAY_INGEST_ENABLED } from './ingest-flags';
 
 export const MAX_REPLAY_RECORD_BYTES = 550 * 1024;
 export const MAX_UMAMI_CACHE_HEADER_LEN = 1000;
@@ -453,6 +456,7 @@ export async function handleReplayConfigRequest(
   websiteId: string,
   configOverride?: UmamiServerConfig | null,
   fetcher: typeof fetch = fetch,
+  options?: { forceEnabledForTest?: boolean },
 ): Promise<Response> {
   if (hasOptOutCookie(request.headers.get('cookie'))) {
     return noStoreJson({ replayEnabled: false }, 200);
@@ -461,6 +465,13 @@ export async function handleReplayConfigRequest(
   const config = configOverride === undefined ? getUmamiServerConfig() : configOverride;
   if (!config || !websiteId || websiteId !== config.website) {
     return noStoreJson({ error: 'Forbidden' }, 403);
+  }
+
+  if (!(UMAMI_REPLAY_INGEST_ENABLED || options?.forceEnabledForTest)) {
+    return noStoreJson(
+      { enabled: false, replayEnabled: false, heatmapEnabled: false },
+      200,
+    );
   }
 
   try {
@@ -493,8 +504,12 @@ export async function handleReplayRecordRequest(
   request: Request,
   configOverride?: UmamiServerConfig | null,
   fetcher: typeof fetch = fetch,
-  options?: { skipRateLimit?: boolean },
+  options?: { skipRateLimit?: boolean; forceEnabledForTest?: boolean },
 ): Promise<Response> {
+  if (!(UMAMI_REPLAY_INGEST_ENABLED || options?.forceEnabledForTest)) {
+    return noStoreEmpty(204);
+  }
+
   if (hasOptOutCookie(request.headers.get('cookie'))) {
     return noStoreEmpty(204);
   }

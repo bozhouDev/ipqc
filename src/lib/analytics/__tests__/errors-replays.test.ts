@@ -11,6 +11,7 @@ import { EGRESS, makeAssessment, makeVerdict } from '@/lib/ai-page/__tests__/fix
 import { makeReport, makeSplitState } from '@/lib/purity/__tests__/fixtures';
 import { clearRateLimitBuckets } from '@/lib/server/security';
 import {
+  captureException,
   getUmamiCacheToken,
   installUmamiErrorBridge,
   setUmamiCacheToken,
@@ -30,10 +31,14 @@ import {
   ERROR_QUEUE_MAX_SIZE,
   ERROR_RATE_LIMIT_PER_MIN,
 } from '../error-tracker';
-import { handleUmamiProxyRequest } from '../proxy-handler';
+import {
+  handleUmamiProxyRequest,
+  UMAMI_ERROR_INGEST_ENABLED,
+} from '../proxy-handler';
 import {
   isExcludedReplayPath,
   isReplayEligible,
+  maybeLoadUmamiRecorder,
   REPLAY_HOST_URL,
   REPLAY_RECORDER_SCRIPT_SRC,
 } from '../replay-loader';
@@ -43,6 +48,7 @@ import {
   isSensitiveReplayRoute,
   MAX_REPLAY_RECORD_BYTES,
   sanitizeReplayRecordPayload,
+  UMAMI_REPLAY_INGEST_ENABLED,
 } from '../replay-proxy';
 
 const TEST_SITE_ID = 'caf6bfa6-55ae-4fb9-b425-40d06dad12b7';
@@ -303,6 +309,7 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
       }),
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
+      { forceEnabledForTest: true },
     );
 
     expect(errRes.status).toBe(200);
@@ -332,6 +339,7 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
       }),
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
+      { forceEnabledForTest: true },
     );
     expect(hugeErrRes.status).toBe(413);
   });
@@ -368,6 +376,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
       TEST_SITE_ID,
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
+      { forceEnabledForTest: true },
     );
     expect(okRes.status).toBe(200);
     expect(okRes.headers.get('cache-control')).toBe('public, max-age=60');
@@ -393,7 +402,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
       }),
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
-      { skipRateLimit: true },
+      { skipRateLimit: true, forceEnabledForTest: true },
     );
     expect(noCacheRes.status).toBe(400);
     expect(noCacheRes.headers.get('cache-control')).toBe('no-store');
@@ -410,7 +419,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
       }),
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
-      { skipRateLimit: true },
+      { skipRateLimit: true, forceEnabledForTest: true },
     );
     expect(badSiteRes.status).toBe(403);
 
@@ -426,7 +435,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
       }),
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
-      { skipRateLimit: true },
+      { skipRateLimit: true, forceEnabledForTest: true },
     );
     expect(bigRes.status).toBe(413);
 
@@ -484,7 +493,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
       }),
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
-      { skipRateLimit: true },
+      { skipRateLimit: true, forceEnabledForTest: true },
     );
 
     expect(cleanRes.status).toBe(200);
@@ -539,7 +548,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
         }),
         { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
         fetchSpy as unknown as typeof fetch,
-        { skipRateLimit: true },
+        { skipRateLimit: true, forceEnabledForTest: true },
       );
       expect(dropRes.status).toBe(200);
       expect(await dropRes.json()).toEqual({ ok: true, dropped: true });
@@ -697,7 +706,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     vi.stubGlobal('window', fakeWindow);
     try {
       setUmamiCacheToken('live-session-cache-xyz');
-      const uninstall = installUmamiErrorBridge();
+      const uninstall = installUmamiErrorBridge({ forceEnabledForTest: true });
       const umami = (fakeWindow as { umami?: { getSession: () => { cache?: string; website: string } } }).umami;
       expect(umami).toBeDefined();
 
@@ -771,6 +780,231 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     expect(isReplayEligible({ ...baseEligible, optedOut: true })).toBe(false);
     expect(isReplayEligible({ ...baseEligible, cache: '' })).toBe(false);
     expect(isReplayEligible({ ...baseEligible, cache: null })).toBe(false);
+  });
+});
+
+describe('Phase 1 emergency pause: JS error & session replay ingestion disabled by default', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps both ingestion flags false by default', () => {
+    expect(UMAMI_ERROR_INGEST_ENABLED).toBe(false);
+    expect(UMAMI_REPLAY_INGEST_ENABLED).toBe(false);
+  });
+
+  it('drops POST /api/e type="error" with 204 no-store and 0 upstream fetches while forwarding PV and funnel events normally', async () => {
+    let callIdx = 0;
+    const fetchSpy = vi.fn(async () => {
+      callIdx += 1;
+      // 模拟上游既有带 cache 返回（200），也有无 cache 返回（204）
+      if (callIdx <= 2) {
+        return new Response(JSON.stringify({ cache: `cache-token-${callIdx}` }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    // 1. type: 'error' 必须立即返回 204 + Cache-Control: no-store，绝不转发上游
+    const errRes = await handleUmamiProxyRequest(
+      new Request('https://ipqc.cc/api/e', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-umami-cache': 'existing-tab-cache',
+        },
+        body: JSON.stringify({
+          type: 'error',
+          payload: {
+            version: 1,
+            website: TEST_SITE_ID,
+            name: 'TypeError',
+            message: 'Simulated error from already-open tab',
+            url: '/claude',
+            handled: false,
+          },
+        }),
+      }),
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+    );
+    expect(errRes.status).toBe(204);
+    expect(errRes.headers.get('cache-control')).toBe('no-store');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 2. 普通 PV（type: 'event'，无 name）100% 照常转发至 Umami /api/send
+    const pvRes = await handleUmamiProxyRequest(
+      new Request('https://ipqc.cc/api/e', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'event', url: '/claude', hostname: 'ipqc.cc' }),
+      }),
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+    );
+    expect(pvRes.status).toBe(200);
+    expect(await pvRes.json()).toEqual({ ok: true, cache: 'cache-token-1' });
+
+    // 3. 转化漏斗事件 scan_completed 照常转发
+    const scanRes = await handleUmamiProxyRequest(
+      new Request('https://ipqc.cc/api/e', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'event',
+          url: '/',
+          hostname: 'ipqc.cc',
+          name: 'scan_completed',
+          data: { page: 'home', ip_type: 'residential' },
+        }),
+      }),
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+    );
+    expect(scanRes.status).toBe(200);
+    expect(await scanRes.json()).toEqual({ ok: true, cache: 'cache-token-2' });
+
+    // 4. 转化漏斗事件 share_export（无 cache 返回时 204）照常转发
+    const shareRes = await handleUmamiProxyRequest(
+      new Request('https://ipqc.cc/api/e', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'event',
+          url: '/claude',
+          hostname: 'ipqc.cc',
+          name: 'share_export',
+          data: { format: 'markdown_copy', mask_ip: true },
+        }),
+      }),
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+    );
+    expect(shareRes.status).toBe(204);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    for (const [url, init] of fetchSpy.mock.calls as unknown as Array<[string, RequestInit]>) {
+      expect(url).toBe(`${TEST_UMAMI_BASE}/api/send`);
+      expect(JSON.parse(String(init.body)).type).toBe('event');
+    }
+  });
+
+  it('returns disabled no-store config on GET /recorder (preserving 403 for invalid websiteId) and drops POST /record with 204 no-store and 0 upstream fetches', async () => {
+    const fetchSpy = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+
+    // 1. 非法 websiteId 仍返回 403，且 0 次上游 fetch
+    const badRes = await handleReplayConfigRequest(
+      new Request('https://ipqc.cc/api/umami-replay/api/websites/invalid-site/recorder'),
+      'invalid-site',
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+    );
+    expect(badRes.status).toBe(403);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 2. 合法 websiteId 直接返回 200 disabled + Cache-Control: no-store，且 0 次上游 fetch
+    const okRes = await handleReplayConfigRequest(
+      new Request(`https://ipqc.cc/api/umami-replay/api/websites/${TEST_SITE_ID}/recorder`),
+      TEST_SITE_ID,
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get('cache-control')).toBe('no-store');
+    expect(okRes.headers.get('set-cookie')).toBeNull();
+    expect(await okRes.json()).toEqual({
+      enabled: false,
+      replayEnabled: false,
+      heatmapEnabled: false,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 3. POST /api/umami-replay/api/record 即使带合法 x-umami-cache 与 websiteId（已有打开标签页后续上报）也立即返回 204 no-store 且 0 次上游 fetch
+    const recRes = await handleReplayRecordRequest(
+      new Request('https://ipqc.cc/api/umami-replay/api/record', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-umami-cache': 'already-open-tab-cache',
+        },
+        body: JSON.stringify({
+          payload: {
+            website: TEST_SITE_ID,
+            url: 'https://ipqc.cc/',
+            events: [{ type: 4, data: { href: 'https://ipqc.cc/' } }],
+          },
+        }),
+      }),
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+      { skipRateLimit: true },
+    );
+    expect(recRes.status).toBe(204);
+    expect(recRes.headers.get('cache-control')).toBe('no-store');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('prevents recorder.js injection and suppresses client error listeners/reporting by default', async () => {
+    const appendChild = vi.fn();
+    const querySelector = vi.fn(() => null);
+    const addEventListener = vi.fn();
+    const removeEventListener = vi.fn();
+    const fetchSpy = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+
+    const fakeWindow = {
+      location: {
+        hostname: 'ipqc.cc',
+        pathname: '/',
+        search: '',
+        host: 'ipqc.cc',
+      },
+      screen: { width: 1440, height: 900 },
+      sessionStorage: {
+        getItem: () => 'live-session-cache',
+        setItem: () => {},
+      },
+      localStorage: {
+        getItem: () => null,
+      },
+      addEventListener,
+      removeEventListener,
+      umami: {
+        getSession: () => ({ cache: 'live-session-cache', website: TEST_SITE_ID }),
+        captureException: () => false,
+      },
+    };
+    const fakeDocument = {
+      cookie: '',
+      querySelector,
+      createElement: vi.fn(() => ({ setAttribute: vi.fn() })),
+      head: { appendChild },
+    };
+
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('navigator', { language: 'zh-CN', webdriver: false, doNotTrack: '0' });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    // 1. maybeLoadUmamiRecorder 返回 false 且绝不注入 script
+    expect(maybeLoadUmamiRecorder({ nodeEnv: 'production', websiteId: TEST_SITE_ID })).toBe(false);
+    expect(appendChild).not.toHaveBeenCalled();
+
+    // 2. installUmamiErrorBridge 不挂载全局 error / unhandledrejection 监听
+    const uninstall = installUmamiErrorBridge();
+    expect(addEventListener).not.toHaveBeenCalled();
+    uninstall();
+
+    // 3. captureException 与默认 createClientErrorTracker 均返回 false 且 0 网络请求
+    expect(captureException(new Error('paused-error'))).toBe(false);
+
+    const defaultTracker = createClientErrorTracker({
+      fetcher: fetchSpy as unknown as typeof fetch,
+      isOptedOut: () => false,
+    });
+    expect(defaultTracker.captureException(new Error('paused-capture'))).toBe(false);
+    expect(defaultTracker.handleWindowError({ error: new Error('paused-onerror'), message: 'paused' })).toBe(false);
+    expect(defaultTracker.handleUnhandledRejection({ reason: new Error('paused-rejection') })).toBe(false);
+    await defaultTracker.flush();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

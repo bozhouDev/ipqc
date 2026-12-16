@@ -19,6 +19,7 @@ import {
   type UmamiErrorPayload,
   type UmamiErrorSendBody,
 } from './error-sanitize';
+import { UMAMI_ERROR_INGEST_ENABLED } from './ingest-flags';
 import { isClientOptedOut } from './opt-out';
 
 export const DEFAULT_UMAMI_WEBSITE_ID = 'caf6bfa6-55ae-4fb9-b425-40d06dad12b7';
@@ -143,6 +144,7 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
   const isEnabled = (): boolean => {
     if (isOptedOutFn()) return false;
     if (typeof config.enabled === 'boolean') return config.enabled;
+    if (!UMAMI_ERROR_INGEST_ENABLED) return false;
     return isProductionIpqcHost();
   };
 
