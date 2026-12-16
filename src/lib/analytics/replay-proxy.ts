@@ -58,8 +58,48 @@ const IPV4_RE =
 const IPV6_CANDIDATE_RE =
   /(^|[\s([{"'=/,;:\\])(\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?)(?=$|[\s)\]}"'/,;?#&\\]|:\d+\b)/g;
 
-const FRAGMENT_META_OR_NAV_SENSITIVE_RE =
-  /"(?:href|url)"\s*:\s*"(?:https?:\/\/[^"\\]+)?\/(?:en\/)?(?:card|cli|compare|api)(?:\/|\?|#|"|\\)/i;
+const SENSITIVE_ROUTE_VALUE =
+  '(?:https?:\\/\\/[^"\\\\]+)?\\/(?:en\\/)?(?:card|cli|compare|api)(?:\\/|\\?|#|"|\\\\)';
+
+// 仅在分片内出现 Meta (type:4)、url-change 或 canonical 指向受禁路由时丢弃，
+// 避免首页 / 与 /claude FullSnapshot 中导航栏 <a href="/cli"> / <a href="/card"> 被误杀。
+const FRAGMENT_SENSITIVE_PATTERNS: readonly RegExp[] = [
+  // Meta 事件（"type":4 + "data":{"href":"..."}，兼容 timestamp 位置与字段顺序）
+  new RegExp(
+    `"type"\\s*:\\s*4\\b(?:\\s*,\\s*"timestamp"\\s*:\\s*\\d+)?\\s*,\\s*"data"\\s*:\\s*\\{[^}]{0,260}?"href"\\s*:\\s*"${SENSITIVE_ROUTE_VALUE}`,
+    'i',
+  ),
+  new RegExp(
+    `"data"\\s*:\\s*\\{[^}]{0,260}?"href"\\s*:\\s*"${SENSITIVE_ROUTE_VALUE}[^}]{0,260}?\\}(?:\\s*,\\s*"timestamp"\\s*:\\s*\\d+)?\\s*,\\s*"type"\\s*:\\s*4\\b`,
+    'i',
+  ),
+  new RegExp(
+    `"type"\\s*:\\s*4\\b[^}]{0,160}?"href"\\s*:\\s*"${SENSITIVE_ROUTE_VALUE}`,
+    'i',
+  ),
+  // url-change 自定义事件（兼容正反顺序）
+  new RegExp(
+    `"tag"\\s*:\\s*"(?:umami:)?url-change"[^\\x00]{0,260}?"(?:url|href)"\\s*:\\s*"${SENSITIVE_ROUTE_VALUE}`,
+    'i',
+  ),
+  new RegExp(
+    `"(?:url|href)"\\s*:\\s*"${SENSITIVE_ROUTE_VALUE}[^\\x00]{0,260}?"tag"\\s*:\\s*"(?:umami:)?url-change"`,
+    'i',
+  ),
+  // canonical 链接（限定在同一 attributes 对象内，绝不跨标签桥接到导航链接）
+  new RegExp(
+    `"rel"\\s*:\\s*"canonical"[^}]{0,220}?"href"\\s*:\\s*"${SENSITIVE_ROUTE_VALUE}`,
+    'i',
+  ),
+  new RegExp(
+    `"href"\\s*:\\s*"${SENSITIVE_ROUTE_VALUE}[^}]{0,220}?"rel"\\s*:\\s*"canonical"`,
+    'i',
+  ),
+];
+
+function hasSensitiveRouteInFragment(text: string): boolean {
+  return FRAGMENT_SENSITIVE_PATTERNS.some((re) => re.test(text));
+}
 
 function noStoreJson(data: unknown, status = 200): NextResponse {
   return NextResponse.json(data, {
@@ -193,17 +233,37 @@ function extractFragmentText(ev: Record<string, unknown>): string {
     parts.push(data);
   } else if (data && typeof data === 'object' && !Array.isArray(data)) {
     const rec = data as Record<string, unknown>;
+    if (typeof rec.value === 'string') parts.push(rec.value);
+    if (typeof rec.data === 'string') parts.push(rec.data);
     if (typeof rec.payload === 'string') {
       parts.push(rec.payload);
     } else if (rec.payload && typeof rec.payload === 'object' && !Array.isArray(rec.payload)) {
       const p = rec.payload as Record<string, unknown>;
+      if (typeof p.value === 'string') parts.push(p.value);
       if (typeof p.data === 'string') parts.push(p.data);
       if (typeof p.chunk === 'string') parts.push(p.chunk);
     }
-    if (typeof rec.data === 'string') parts.push(rec.data);
   }
   if (typeof ev.chunk === 'string') parts.push(ev.chunk);
   return parts.join('');
+}
+
+function getFragmentMeta(ev: Record<string, unknown>): { id: string; index: number } {
+  const data = ev.data;
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const rec = data as Record<string, unknown>;
+    const payloadRec =
+      rec.payload && typeof rec.payload === 'object' && !Array.isArray(rec.payload)
+        ? (rec.payload as Record<string, unknown>)
+        : null;
+    const rawId = rec.id ?? payloadRec?.id;
+    const rawIdx = rec.index ?? payloadRec?.index;
+    return {
+      id: typeof rawId === 'string' && rawId ? rawId : '__default__',
+      index: typeof rawIdx === 'number' && Number.isFinite(rawIdx) ? rawIdx : 0,
+    };
+  }
+  return { id: '__default__', index: 0 };
 }
 
 function sanitizeUrlField(val: string, checkSensitiveRoute: boolean): { dropped: boolean; value: string } {
@@ -229,7 +289,7 @@ function walkSanitizeValue(
     if (containsProxyShareUri(value)) {
       return { dropped: true, value: null };
     }
-    if (context.inFragment && FRAGMENT_META_OR_NAV_SENSITIVE_RE.test(value)) {
+    if (context.inFragment && hasSensitiveRouteInFragment(value)) {
       return { dropped: true, value: null };
     }
     return { dropped: false, value: sanitizeReplayFallbackText(value) };
@@ -336,21 +396,29 @@ export function sanitizeReplayRecordPayload(
       : null;
 
   if (rawEvents) {
-    // 2. 跨分片拼接预检：防止受禁路由或代理链接恰好被拆在两个相邻 fragment 之间
-    const fragmentJoinParts: string[] = [];
+    // 2. 按分片 id 归组拼接预检：防止受禁路由（Meta/url-change/canonical）或代理链接被拆在相邻分片之间
+    const fragmentGroups = new Map<string, Array<{ index: number; seq: number; text: string }>>();
+    let fragSeq = 0;
     for (const item of rawEvents) {
       if (item && typeof item === 'object' && !Array.isArray(item)) {
         const rec = item as Record<string, unknown>;
         if (isFragmentEvent(rec)) {
-          fragmentJoinParts.push(extractFragmentText(rec));
+          const text = extractFragmentText(rec);
+          if (text) {
+            const meta = getFragmentMeta(rec);
+            const bucket = fragmentGroups.get(meta.id) ?? [];
+            bucket.push({ index: meta.index, seq: fragSeq++, text });
+            fragmentGroups.set(meta.id, bucket);
+          }
         }
       }
     }
-    if (fragmentJoinParts.length > 0) {
-      const joinedFragments = fragmentJoinParts.join('');
+    for (const bucket of fragmentGroups.values()) {
+      bucket.sort((a, b) => (a.index !== b.index ? a.index - b.index : a.seq - b.seq));
+      const joinedFragments = bucket.map((b) => b.text).join('');
       if (
         containsProxyShareUri(joinedFragments) ||
-        FRAGMENT_META_OR_NAV_SENSITIVE_RE.test(joinedFragments)
+        hasSensitiveRouteInFragment(joinedFragments)
       ) {
         return { action: 'drop' };
       }

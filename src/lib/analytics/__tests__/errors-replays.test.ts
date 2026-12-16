@@ -11,6 +11,11 @@ import { EGRESS, makeAssessment, makeVerdict } from '@/lib/ai-page/__tests__/fix
 import { makeReport, makeSplitState } from '@/lib/purity/__tests__/fixtures';
 import { clearRateLimitBuckets } from '@/lib/server/security';
 import {
+  getUmamiCacheToken,
+  installUmamiErrorBridge,
+  setUmamiCacheToken,
+} from '../client';
+import {
   cleanUmamiErrorBody,
   MAX_ERROR_BODY_BYTES,
   MAX_ERROR_MESSAGE_LEN,
@@ -555,6 +560,172 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     expect(proxyDrop).toEqual({ action: 'drop' });
     // 确保丢弃的批次绝未转发给上游
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards homepage FullSnapshot data.value fragments containing nav <a href="/cli">/<a href="/card"> while dropping cross-fragment Meta/canonical/proxy leaks', () => {
+    // 1. 真实 recorder.js 分片格式：首页 FullSnapshot 含 canonical=/ 与导航栏 /cli、/card 链接，绝不能误丢弃
+    const homeFullSnapshot = JSON.stringify({
+      type: 2,
+      timestamp: 1_700_000_000_000,
+      data: {
+        node: {
+          type: 0,
+          childNodes: [
+            {
+              type: 2,
+              tagName: 'head',
+              childNodes: [
+                {
+                  type: 2,
+                  tagName: 'link',
+                  attributes: { rel: 'canonical', href: 'https://ipqc.cc/' },
+                },
+              ],
+            },
+            {
+              type: 2,
+              tagName: 'nav',
+              childNodes: [
+                { type: 2, tagName: 'a', attributes: { href: '/cli' }, childNodes: [] },
+                { type: 2, tagName: 'a', attributes: { href: '/card' }, childNodes: [] },
+                { type: 2, tagName: 'a', attributes: { href: '/compare' }, childNodes: [] },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const splitAt = Math.floor(homeFullSnapshot.length / 2);
+    const homeForward = sanitizeReplayRecordPayload({
+      payload: {
+        website: TEST_SITE_ID,
+        events: [
+          {
+            type: 'umami:rrweb-event-fragment',
+            timestamp: 1_700_000_000_000,
+            data: { id: 'home-snap-1', index: 0, total: 2, value: homeFullSnapshot.slice(0, splitAt) },
+          },
+          {
+            type: 'umami:rrweb-event-fragment',
+            timestamp: 1_700_000_000_001,
+            data: { id: 'home-snap-1', index: 1, total: 2, value: homeFullSnapshot.slice(splitAt) },
+          },
+        ],
+      },
+    });
+    expect(homeForward.action).toBe('forward');
+
+    // 2. 跨 data.value 分片边界拼接出的 Meta (type:4) 指向 /cli -> 必须丢弃
+    const metaCliDrop = sanitizeReplayRecordPayload({
+      payload: {
+        website: TEST_SITE_ID,
+        events: [
+          {
+            type: 'umami:rrweb-event-fragment',
+            timestamp: 1_700_000_000_010,
+            data: { id: 'meta-cli', index: 0, total: 2, value: '{"type":4,"data":{"href":"https://ipqc.cc' },
+          },
+          {
+            type: 'umami:rrweb-event-fragment',
+            timestamp: 1_700_000_000_011,
+            data: { id: 'meta-cli', index: 1, total: 2, value: '/cli?m=abc","width":1440,"height":900}}' },
+          },
+        ],
+      },
+    });
+    expect(metaCliDrop).toEqual({ action: 'drop' });
+
+    // 3. canonical 指向受禁路由 (/card) 的分片 -> 必须丢弃
+    const canonicalDrop = sanitizeReplayRecordPayload({
+      payload: {
+        website: TEST_SITE_ID,
+        events: [
+          {
+            type: 'umami:rrweb-event-fragment',
+            timestamp: 1_700_000_000_015,
+            data: {
+              id: 'canon-card',
+              index: 0,
+              total: 1,
+              value: '{"type":2,"tagName":"link","attributes":{"rel":"canonical","href":"https://ipqc.cc/card"}}',
+            },
+          },
+        ],
+      },
+    });
+    expect(canonicalDrop).toEqual({ action: 'drop' });
+
+    // 4. 跨 data.value 分片边界拆分的代理分享链接 (vmess://) -> 无条件整批丢弃
+    const crossFragProxyDrop = sanitizeReplayRecordPayload({
+      payload: {
+        website: TEST_SITE_ID,
+        events: [
+          {
+            type: 'umami:rrweb-event-fragment',
+            timestamp: 1_700_000_000_020,
+            data: { id: 'proxy-frag', index: 0, total: 2, value: '{"type":3,"data":{"text":"node vme' },
+          },
+          {
+            type: 'umami:rrweb-event-fragment',
+            timestamp: 1_700_000_000_021,
+            data: { id: 'proxy-frag', index: 1, total: 2, value: 'ss://eyJhZGQiOiIxLjIuMy40In0="}}' },
+          },
+        ],
+      },
+    });
+    expect(crossFragProxyDrop).toEqual({ action: 'drop' });
+  });
+
+  it('guards window.umami.getSession().cache in real time on SPA navigation to excluded routes or query URLs', () => {
+    const fakeLocation = {
+      hostname: 'ipqc.cc',
+      pathname: '/claude',
+      search: '',
+      host: 'ipqc.cc',
+    };
+    const fakeWindow = {
+      location: fakeLocation,
+      sessionStorage: {
+        getItem: () => null,
+        setItem: () => {},
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      umami: undefined as unknown,
+    };
+
+    vi.stubGlobal('window', fakeWindow);
+    try {
+      setUmamiCacheToken('live-session-cache-xyz');
+      const uninstall = installUmamiErrorBridge();
+      const umami = (fakeWindow as { umami?: { getSession: () => { cache?: string; website: string } } }).umami;
+      expect(umami).toBeDefined();
+
+      // 1. 常规页面 /claude 返回真实 cache
+      expect(umami!.getSession().cache).toBe('live-session-cache-xyz');
+      expect(umami!.getSession().website).toBe(TEST_SITE_ID);
+
+      // 2. SPA 跳到 /cli -> 立即返回 undefined 阻断 recorder.js 上传
+      fakeLocation.pathname = '/cli';
+      fakeLocation.search = '';
+      expect(umami!.getSession().cache).toBeUndefined();
+      // 内部 /api/e 埋点与报错缓存令牌不受影响
+      expect(getUmamiCacheToken()).toBe('live-session-cache-xyz');
+
+      // 3. SPA 跳到带 ?ip= 查询串 -> 立即返回 undefined
+      fakeLocation.pathname = '/';
+      fakeLocation.search = '?ip=1.2.3.4';
+      expect(umami!.getSession().cache).toBeUndefined();
+
+      // 4. 回到 /claude（无 query）-> 恢复返回真实 cache
+      fakeLocation.pathname = '/claude';
+      fakeLocation.search = '';
+      expect(umami!.getSession().cache).toBe('live-session-cache-xyz');
+
+      uninstall();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('guards recorder.js loading against non-prod hosts, query params, private routes, DNT, and opt-out', () => {

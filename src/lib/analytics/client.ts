@@ -12,6 +12,7 @@ import {
 import { getFirstTouchAttributes } from './first-touch';
 import { isClientOptedOut } from './opt-out';
 import type { UmamiScalar } from './payload';
+import { isExcludedReplayPath } from './replay-loader';
 import { cleanPath, cleanQuery, cleanReferrer } from './url-clean';
 
 export {
@@ -361,10 +362,15 @@ export function installUmamiErrorBridge(): () => void {
 
   const tracker = getSharedErrorTracker();
   window.umami = {
-    getSession: () => ({
-      cache: getUmamiCacheToken(),
-      website: getClientWebsiteId(),
-    }),
+    getSession: () => {
+      const blocked =
+        isExcludedReplayPath(window.location.pathname) ||
+        window.location.search.length > 0;
+      return {
+        cache: blocked ? undefined : getUmamiCacheToken(),
+        website: getClientWebsiteId(),
+      };
+    },
     captureException: (error: unknown, options?: CaptureExceptionOptions) =>
       tracker.captureException(error, options),
   };
