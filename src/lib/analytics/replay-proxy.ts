@@ -11,6 +11,7 @@
  *    - 服务端深度净化 rrweb 事件数组（含 umami:rrweb-event-fragment 分片）：
  *      * Meta (type === 4) 与 url-change 的 href/url 剥离全部 ?query 与 #hash；
  *      * 命中受禁敏感路由（/card、/cli、/compare、/api）或代理凭据链接直接丢弃整批并返回 { ok: true, dropped: true }；
+ *      * 深度防御：剥离 rrweb DOM 快照/增量事件（type: 2 / type: 3）attributes 中的非结构性文本属性（title/aria-label/alt/placeholder/value/srcdoc/非白名单 data-*）；
  *      * 兜底脱敏文本字段中的裸 IPv4/IPv6、?ip=/?m=/?t=、JWT；
  *    - 绝不在服务端打印任何回放载荷或访客 IP。
  */
@@ -251,7 +252,64 @@ function extractFragmentText(ev: Record<string, unknown>): string {
   return parts.join('');
 }
 
-function getFragmentMeta(ev: Record<string, unknown>): { id: string; index: number } {
+export const STRIPPED_RRWEB_TEXT_ATTRS = new Set([
+  'title',
+  'aria-label',
+  'aria-description',
+  'aria-valuetext',
+  'aria-roledescription',
+  'aria-placeholder',
+  'alt',
+  'placeholder',
+  'value',
+  'srcdoc',
+]);
+
+export const ALLOWED_RRWEB_DATA_ATTRS = new Set([
+  'data-replay-block',
+  'data-nosnippet',
+  'data-theme',
+  'data-open',
+  'data-tone',
+  'data-changed',
+  'data-error',
+  'data-locale',
+  'data-tool',
+  'data-export-hide',
+  'data-faq-accordion',
+  'data-faq-index',
+  'data-seo-protect',
+]);
+
+function shouldStripRrwebAttribute(attrName: string): boolean {
+  const lower = attrName.trim().toLowerCase();
+  if (!lower) return true;
+  if (STRIPPED_RRWEB_TEXT_ATTRS.has(lower)) return true;
+  if (lower.startsWith('data-') && !ALLOWED_RRWEB_DATA_ATTRS.has(lower)) {
+    return true;
+  }
+  return false;
+}
+
+function containsProxyUriDeep(value: unknown, depth = 0): boolean {
+  if (depth > 16) return false;
+  if (typeof value === 'string') return containsProxyShareUri(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => containsProxyUriDeep(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((v) =>
+      containsProxyUriDeep(v, depth + 1),
+    );
+  }
+  return false;
+}
+
+function getFragmentMeta(ev: Record<string, unknown>): {
+  id: string;
+  index: number;
+  total: number | null;
+} {
   const data = ev.data;
   if (data && typeof data === 'object' && !Array.isArray(data)) {
     const rec = data as Record<string, unknown>;
@@ -261,12 +319,55 @@ function getFragmentMeta(ev: Record<string, unknown>): { id: string; index: numb
         : null;
     const rawId = rec.id ?? payloadRec?.id;
     const rawIdx = rec.index ?? payloadRec?.index;
+    const rawTotal = rec.total ?? payloadRec?.total;
     return {
       id: typeof rawId === 'string' && rawId ? rawId : '__default__',
       index: typeof rawIdx === 'number' && Number.isFinite(rawIdx) ? rawIdx : 0,
+      total:
+        typeof rawTotal === 'number' && Number.isInteger(rawTotal) && rawTotal > 0
+          ? rawTotal
+          : null,
     };
   }
-  return { id: '__default__', index: 0 };
+  return { id: '__default__', index: 0, total: null };
+}
+
+function cloneFragmentWithText(
+  ev: Record<string, unknown>,
+  nextText: string,
+): Record<string, unknown> {
+  const data = ev.data;
+  if (typeof data === 'string') {
+    return { ...ev, data: nextText };
+  }
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const rec = data as Record<string, unknown>;
+    if (typeof rec.value === 'string') {
+      return { ...ev, data: { ...rec, value: nextText } };
+    }
+    if (typeof rec.data === 'string') {
+      return { ...ev, data: { ...rec, data: nextText } };
+    }
+    if (typeof rec.payload === 'string') {
+      return { ...ev, data: { ...rec, payload: nextText } };
+    }
+    if (rec.payload && typeof rec.payload === 'object' && !Array.isArray(rec.payload)) {
+      const p = rec.payload as Record<string, unknown>;
+      if (typeof p.value === 'string') {
+        return { ...ev, data: { ...rec, payload: { ...p, value: nextText } } };
+      }
+      if (typeof p.data === 'string') {
+        return { ...ev, data: { ...rec, payload: { ...p, data: nextText } } };
+      }
+      if (typeof p.chunk === 'string') {
+        return { ...ev, data: { ...rec, payload: { ...p, chunk: nextText } } };
+      }
+    }
+  }
+  if (typeof ev.chunk === 'string') {
+    return { ...ev, chunk: nextText };
+  }
+  return ev;
 }
 
 function sanitizeUrlField(val: string, checkSensitiveRoute: boolean): { dropped: boolean; value: string } {
@@ -280,9 +381,44 @@ function sanitizeUrlField(val: string, checkSensitiveRoute: boolean): { dropped:
   return { dropped: false, value: sanitizeReplayFallbackText(stripped) };
 }
 
+function sanitizeRrwebAttributesObject(
+  attrs: Record<string, unknown>,
+  context: { inMetaOrUrlChange: boolean; inFragment: boolean; inDomEvent: boolean; depth: number },
+): SanitizeWalkResult {
+  const out: Record<string, unknown> = {};
+  const isCanonical =
+    typeof attrs.rel === 'string' && attrs.rel.trim().toLowerCase() === 'canonical';
+
+  for (const [ak, av] of Object.entries(attrs)) {
+    if (shouldStripRrwebAttribute(ak)) {
+      // 剥离前先检查代理分享链接，命中仍必须触发整批丢弃
+      if (containsProxyUriDeep(av)) {
+        return { dropped: true, value: null };
+      }
+      continue;
+    }
+
+    if ((ak === 'href' || ak === 'url') && typeof av === 'string') {
+      const res = sanitizeUrlField(av, context.inMetaOrUrlChange || isCanonical);
+      if (res.dropped) return { dropped: true, value: null };
+      out[ak] = res.value;
+      continue;
+    }
+
+    const res = walkSanitizeValue(av, {
+      ...context,
+      depth: context.depth + 1,
+    });
+    if (res.dropped) return { dropped: true, value: null };
+    out[ak] = res.value;
+  }
+
+  return { dropped: false, value: out };
+}
+
 function walkSanitizeValue(
   value: unknown,
-  context: { inMetaOrUrlChange: boolean; inFragment: boolean; depth: number },
+  context: { inMetaOrUrlChange: boolean; inFragment: boolean; inDomEvent: boolean; depth: number },
 ): SanitizeWalkResult {
   if (context.depth > 64) {
     return { dropped: false, value };
@@ -316,6 +452,22 @@ function walkSanitizeValue(
     const out: Record<string, unknown> = {};
 
     for (const [k, v] of Object.entries(src)) {
+      if (
+        context.inDomEvent &&
+        k === 'attributes' &&
+        v &&
+        typeof v === 'object' &&
+        !Array.isArray(v)
+      ) {
+        const res = sanitizeRrwebAttributesObject(v as Record<string, unknown>, {
+          ...context,
+          depth: context.depth + 1,
+        });
+        if (res.dropped) return { dropped: true, value: null };
+        out[k] = res.value;
+        continue;
+      }
+
       if ((k === 'href' || k === 'url') && typeof v === 'string') {
         const res = sanitizeUrlField(v, context.inMetaOrUrlChange);
         if (res.dropped) return { dropped: true, value: null };
@@ -341,6 +493,7 @@ function sanitizeEventItem(event: unknown): SanitizeWalkResult {
     return walkSanitizeValue(event, {
       inMetaOrUrlChange: false,
       inFragment: false,
+      inDomEvent: false,
       depth: 0,
     });
   }
@@ -348,6 +501,7 @@ function sanitizeEventItem(event: unknown): SanitizeWalkResult {
   const ev = event as Record<string, unknown>;
   const inMetaOrUrlChange = ev.type === 4 || isUrlChangeCustomEvent(ev);
   const inFragment = isFragmentEvent(ev);
+  const inDomEvent = ev.type === 2 || ev.type === 3;
 
   // 对 url-change 若 payload 为纯字符串 URL 也做受禁路由校验
   if (inMetaOrUrlChange && ev.data && typeof ev.data === 'object' && !Array.isArray(ev.data)) {
@@ -361,6 +515,7 @@ function sanitizeEventItem(event: unknown): SanitizeWalkResult {
   return walkSanitizeValue(ev, {
     inMetaOrUrlChange,
     inFragment,
+    inDomEvent,
     depth: 0,
   });
 }
@@ -399,10 +554,15 @@ export function sanitizeReplayRecordPayload(
       : null;
 
   if (rawEvents) {
-    // 2. 按分片 id 归组拼接预检：防止受禁路由（Meta/url-change/canonical）或代理链接被拆在相邻分片之间
-    const fragmentGroups = new Map<string, Array<{ index: number; seq: number; text: string }>>();
+    // 2. 按分片 id 归组拼接预检：防止受禁路由（Meta/url-change/canonical）或代理链接被拆在相邻分片之间；
+    //    若完整分片组可解析为 rrweb type:2/type:3 DOM 事件，同步执行属性深度剥离后重新切片写回。
+    const fragmentGroups = new Map<
+      string,
+      Array<{ rawIndex: number; index: number; total: number | null; seq: number; text: string }>
+    >();
     let fragSeq = 0;
-    for (const item of rawEvents) {
+    for (let i = 0; i < rawEvents.length; i += 1) {
+      const item = rawEvents[i];
       if (item && typeof item === 'object' && !Array.isArray(item)) {
         const rec = item as Record<string, unknown>;
         if (isFragmentEvent(rec)) {
@@ -410,12 +570,20 @@ export function sanitizeReplayRecordPayload(
           if (text) {
             const meta = getFragmentMeta(rec);
             const bucket = fragmentGroups.get(meta.id) ?? [];
-            bucket.push({ index: meta.index, seq: fragSeq++, text });
+            bucket.push({
+              rawIndex: i,
+              index: meta.index,
+              total: meta.total,
+              seq: fragSeq++,
+              text,
+            });
             fragmentGroups.set(meta.id, bucket);
           }
         }
       }
     }
+
+    const rewrittenFragmentEvents = new Map<number, Record<string, unknown>>();
     for (const bucket of fragmentGroups.values()) {
       bucket.sort((a, b) => (a.index !== b.index ? a.index - b.index : a.seq - b.seq));
       const joinedFragments = bucket.map((b) => b.text).join('');
@@ -425,12 +593,44 @@ export function sanitizeReplayRecordPayload(
       ) {
         return { action: 'drop' };
       }
+
+      const expectedTotal = bucket[0]?.total;
+      if (expectedTotal && expectedTotal === bucket.length) {
+        try {
+          const parsedFrag = JSON.parse(joinedFragments) as unknown;
+          if (
+            parsedFrag &&
+            typeof parsedFrag === 'object' &&
+            !Array.isArray(parsedFrag) &&
+            ((parsedFrag as Record<string, unknown>).type === 2 ||
+              (parsedFrag as Record<string, unknown>).type === 3)
+          ) {
+            const cleanedFrag = sanitizeEventItem(parsedFrag);
+            if (cleanedFrag.dropped) {
+              return { action: 'drop' };
+            }
+            const serialized = JSON.stringify(cleanedFrag.value);
+            const chunkSize = Math.ceil(serialized.length / bucket.length);
+            for (let bi = 0; bi < bucket.length; bi += 1) {
+              const entry = bucket[bi];
+              const slice = serialized.slice(bi * chunkSize, (bi + 1) * chunkSize);
+              rewrittenFragmentEvents.set(
+                entry.rawIndex,
+                cloneFragmentWithText(rawEvents[entry.rawIndex] as Record<string, unknown>, slice),
+              );
+            }
+          }
+        } catch {
+          // 非完整 JSON 分片跳过结构化解析，保留下方文本级兜底脱敏
+        }
+      }
     }
 
     // 3. 逐条深度净化 rrweb 事件
     const sanitizedEvents: unknown[] = new Array(rawEvents.length);
     for (let i = 0; i < rawEvents.length; i += 1) {
-      const res = sanitizeEventItem(rawEvents[i]);
+      const targetEvent = rewrittenFragmentEvents.get(i) ?? rawEvents[i];
+      const res = sanitizeEventItem(targetEvent);
       if (res.dropped) return { action: 'drop' };
       sanitizedEvents[i] = res.value;
     }

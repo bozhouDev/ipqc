@@ -1,20 +1,203 @@
 /**
  * Umami v3.5.1 浏览器 JS 报错与会话回放共享脱敏工具（纯函数，客户端 + 服务端双重执行）。
  *
- * 隐私铁律：
- * - 剥离所有 URL 的 ?query 与 #hash；
- * - 将 IPv4、IPv6、邮箱、JWT、代理分享链接、?ip=/?m=/?t=/凭据键值对、ASN（AS\d+）替换为安全占位符；
- * - 剔除所有含敏感关键字的 tags 键，确保零 PII 进入统计库。
+ * Phase 2 隐私铁律（JS 报错通道彻底去原文、固定类别白名单化）：
+ * - 客户端与服务端均绝不透传原始 error.message、原始 error.stack、原始 event.message、原始 event.filename 或任意自定义 tags；
+ * - name 严格限定为闭集错误类别枚举（AllowedErrorName）；
+ * - message 严格限定为闭集安全错误代码枚举（AllowedErrorCode），零原始异常文本；
+ * - url 严格限定为受控静态路径枚举（resolveControlledErrorPath），/guides/* -> /guides/[slug]，其余 -> /other；
+ * - stack 仅允许最多 5 行本站第一方静态分片坐标（/^\/_next\/static\/chunks\/[A-Za-z0-9._-]+\.js:\d+:\d+$/），无匹配则省略；
+ * - tags 严格限定闭集键值白名单（page / source / category），丢弃全部其他键及非枚举值。
  */
 
 export const MAX_ERROR_BODY_BYTES = 48 * 1024;
-export const MAX_ERROR_NAME_LEN = 200;
-export const MAX_ERROR_MESSAGE_LEN = 2000;
-export const MAX_ERROR_STACK_LEN = 16000;
-export const MAX_ERROR_URL_LEN = 500;
-export const MAX_ERROR_TAGS_COUNT = 20;
-export const MAX_ERROR_TAG_KEY_LEN = 64;
-export const MAX_ERROR_TAG_VAL_LEN = 200;
+export const MAX_ERROR_NAME_LEN = 64;
+export const MAX_ERROR_MESSAGE_LEN = 64;
+export const MAX_ERROR_STACK_LEN = 1024;
+export const MAX_ERROR_URL_LEN = 128;
+export const MAX_ERROR_TAGS_COUNT = 3;
+export const MAX_ERROR_TAG_KEY_LEN = 32;
+export const MAX_ERROR_TAG_VAL_LEN = 64;
+export const MAX_SAFE_STACK_LINES = 5;
+
+export const ALLOWED_ERROR_NAMES = [
+  'TypeError',
+  'ReferenceError',
+  'RangeError',
+  'SyntaxError',
+  'URIError',
+  'ChunkLoadError',
+  'NetworkError',
+  'AbortError',
+  'SecurityError',
+  'QuotaExceededError',
+  'UnhandledRejection',
+  'ScriptError',
+  'UnknownError',
+] as const;
+
+export type AllowedErrorName = (typeof ALLOWED_ERROR_NAMES)[number];
+
+const ALLOWED_ERROR_NAME_SET = new Set<string>(ALLOWED_ERROR_NAMES);
+
+export const ALLOWED_ERROR_CODES = [
+  'chunk_load_failed',
+  'hydration_mismatch',
+  'network_fetch_failed',
+  'script_runtime_error',
+  'unhandled_promise_rejection',
+  'storage_quota_exceeded',
+  'abort_error',
+  'third_party_script_error',
+  'unknown_client_error',
+] as const;
+
+export type AllowedErrorCode = (typeof ALLOWED_ERROR_CODES)[number];
+
+const ALLOWED_ERROR_CODE_SET = new Set<string>(ALLOWED_ERROR_CODES);
+
+export const ALLOWED_ERROR_SOURCES = [
+  'window_error',
+  'unhandled_rejection',
+  'manual',
+] as const;
+
+export type AllowedErrorSource = (typeof ALLOWED_ERROR_SOURCES)[number];
+
+const ALLOWED_ERROR_SOURCE_SET = new Set<string>(ALLOWED_ERROR_SOURCES);
+
+export const ALLOWED_ERROR_PAGES = [
+  'home',
+  'en_home',
+  'en_claude',
+  'tools',
+  'compare',
+  'benchmarks',
+  'residential_ip_check',
+  'native_ip_check',
+  'ip_blacklist_check',
+  'vps_ip_check',
+  'ip_outbound_test',
+  'webrtc_leak_test',
+  'dns_leak_test',
+  'ipv6_test',
+  'network_boost',
+  'en_residential_ip_check',
+  'en_ip_leak_test',
+  'en_ipv6_test',
+  'en_benchmarks',
+  'claude',
+  'chatgpt',
+  'gemini',
+  'cli',
+  'card',
+  'guide',
+  'methodology',
+  'changelog',
+  'corrections',
+  'about',
+  'privacy',
+  'terms',
+  'other',
+] as const;
+
+export type AllowedErrorPage = (typeof ALLOWED_ERROR_PAGES)[number];
+
+const ALLOWED_ERROR_PAGE_SET = new Set<string>(ALLOWED_ERROR_PAGES);
+
+export const STATIC_CONTROLLED_ERROR_PATHS = [
+  '/',
+  '/en',
+  '/en/claude',
+  '/en/benchmarks',
+  '/en/residential-ip-check',
+  '/en/ip-leak-test',
+  '/en/ipv6-test',
+  '/claude',
+  '/chatgpt',
+  '/gemini',
+  '/tools',
+  '/compare',
+  '/benchmarks',
+  '/residential-ip-check',
+  '/native-ip-check',
+  '/ip-blacklist-check',
+  '/vps-ip-check',
+  '/ip-outbound-test',
+  '/webrtc-leak-test',
+  '/dns-leak-test',
+  '/ipv6-test',
+  '/network-boost',
+  '/cli',
+  '/card',
+  '/methodology',
+  '/changelog',
+  '/corrections',
+  '/about',
+  '/privacy',
+  '/terms',
+] as const;
+
+export const CONTROLLED_ERROR_PATHS = [
+  ...STATIC_CONTROLLED_ERROR_PATHS,
+  '/guides/[slug]',
+  '/other',
+] as const;
+
+export type ControlledErrorPath = (typeof CONTROLLED_ERROR_PATHS)[number];
+
+const STATIC_CONTROLLED_ERROR_PATH_SET = new Set<string>(STATIC_CONTROLLED_ERROR_PATHS);
+
+const PATH_TO_ERROR_PAGE: Record<ControlledErrorPath, AllowedErrorPage> = {
+  '/': 'home',
+  '/en': 'en_home',
+  '/en/claude': 'en_claude',
+  '/en/benchmarks': 'en_benchmarks',
+  '/en/residential-ip-check': 'en_residential_ip_check',
+  '/en/ip-leak-test': 'en_ip_leak_test',
+  '/en/ipv6-test': 'en_ipv6_test',
+  '/claude': 'claude',
+  '/chatgpt': 'chatgpt',
+  '/gemini': 'gemini',
+  '/tools': 'tools',
+  '/compare': 'compare',
+  '/benchmarks': 'benchmarks',
+  '/residential-ip-check': 'residential_ip_check',
+  '/native-ip-check': 'native_ip_check',
+  '/ip-blacklist-check': 'ip_blacklist_check',
+  '/vps-ip-check': 'vps_ip_check',
+  '/ip-outbound-test': 'ip_outbound_test',
+  '/webrtc-leak-test': 'webrtc_leak_test',
+  '/dns-leak-test': 'dns_leak_test',
+  '/ipv6-test': 'ipv6_test',
+  '/network-boost': 'network_boost',
+  '/cli': 'cli',
+  '/card': 'card',
+  '/methodology': 'methodology',
+  '/changelog': 'changelog',
+  '/corrections': 'corrections',
+  '/about': 'about',
+  '/privacy': 'privacy',
+  '/terms': 'terms',
+  '/guides/[slug]': 'guide',
+  '/other': 'other',
+};
+
+export const FIRST_PARTY_CHUNK_LINE_RE =
+  /^\/_next\/static\/chunks\/[A-Za-z0-9._-]+\.js:\d+:\d+$/;
+
+const FIRST_PARTY_HOSTS = new Set(['ipqc.cc', 'www.ipqc.cc']);
+
+const FIRST_PARTY_URL_CHUNK_RE =
+  /https?:\/\/([A-Za-z0-9.-]+)(\/_next\/static\/chunks\/[A-Za-z0-9._-]+\.js)(?:\?[^\s:)]*)?:(\d+):(\d+)/i;
+
+const RELATIVE_CHUNK_RE =
+  /(?:^|[\s(@])(\/_next\/static\/chunks\/[A-Za-z0-9._-]+\.js):(\d+):(\d+)(?=$|[\s)])/;
+
+const EXTENSION_OR_NON_FIRST_PARTY_SCHEME_RE =
+  /(?:chrome-extension|moz-extension|safari-extension|safari-web-extension|edge-extension|webkit-masked-url|file|webpack-internal):\/\//i;
+
+const ANY_HTTP_HOST_RE = /https?:\/\/([A-Za-z0-9.-]+)/i;
 
 export const PROXY_URI_RE =
   /\b(?:vless|vmess|trojan|ssr?|socks5h?|socks4a?|hysteria2?|hy2|tuic|wireguard|wg):\/\/[^\s"'<>)\]]+/gi;
@@ -40,6 +223,9 @@ const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const IPV4_GLOBAL_RE =
   /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g;
 
+const IPV4_TEST_RE =
+  /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/;
+
 // 匹配方括号或独立边界中的候选 IPv6 片段，再由 isValidIpv6Candidate 二次确认，避免误伤 HH:MM:SS 或 app.js:12:34
 const IPV6_CANDIDATE_RE =
   /(^|[\s([{"'=/,;:])(\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?)(?=$|[\s)\]}"'/,;?#&]|:\d+\b)/g;
@@ -49,25 +235,32 @@ const ASN_RE = /\bAS\d{1,10}\b/gi;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCREEN_RE = /^\d{1,5}x\d{1,5}$/;
 const LANG_RE = /^[a-z0-9_-]{2,32}$/i;
-const ENV_RE = /^[a-z0-9._-]{1,32}$/i;
+const RELEASE_RE = /^[a-z0-9._-]{1,40}$/i;
+const ALLOWED_ENVIRONMENTS = new Set(['production', 'development', 'staging', 'test']);
 
 export type ErrorTagScalar = string | number | boolean;
+
+export interface SafeErrorTags {
+  page?: AllowedErrorPage;
+  source?: AllowedErrorSource;
+  category?: AllowedErrorCode;
+}
 
 export interface UmamiErrorPayload {
   version: 1;
   website: string;
   eventId: string;
   timestamp: number;
-  name: string;
-  message: string;
+  name: AllowedErrorName;
+  message: AllowedErrorCode;
   stack?: string;
   handled: boolean;
-  url: string;
+  url: ControlledErrorPath;
   screen?: string;
   language?: string;
   release?: string;
   environment: string;
-  tags?: Record<string, ErrorTagScalar>;
+  tags?: SafeErrorTags;
 }
 
 export interface UmamiErrorSendBody {
@@ -172,70 +365,81 @@ export function stripUrlQueryAndHash(raw: string): string {
 }
 
 /**
- * 报错上报专用 url 规范化：仅保留 pathname，剥离 origin、?query、#hash，长度 <= 500。
+ * 受控报错路径白名单映射：
+ * - 剥离 origin、?query、#hash 及末尾斜杠；
+ * - 仅允许已知静态规范路由；
+ * - /guides/* 统一映射为 /guides/[slug]；
+ * - 其余任意未知或动态路径统一映射为 /other。
  */
-export function sanitizeErrorUrl(raw: unknown): string {
-  if (typeof raw !== 'string') return '/';
+export function resolveControlledErrorPath(raw: unknown): ControlledErrorPath {
+  if (typeof raw !== 'string') return '/other';
   const trimmed = raw.trim();
-  if (!trimmed) return '/';
+  if (!trimmed) return '/other';
 
   let pathname = trimmed;
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       pathname = new URL(trimmed).pathname || '/';
     } catch {
-      pathname = '/';
+      return '/other';
     }
   } else {
     pathname = trimmed.replace(/[?#].*$/, '');
   }
 
+  pathname = pathname.trim();
+  if (!pathname) return '/other';
   if (!pathname.startsWith('/')) {
     pathname = `/${pathname}`;
   }
-  const safePath = sanitizePathSegments(pathname);
-  return safePath.slice(0, MAX_ERROR_URL_LEN) || '/';
+
+  // 合并重复斜杠并去除末尾斜杠（根路径 / 除外）
+  pathname = pathname.replace(/\/{2,}/g, '/').toLowerCase();
+  if (pathname.length > 1 && pathname.endsWith('/')) {
+    pathname = pathname.slice(0, -1);
+  }
+
+  if (STATIC_CONTROLLED_ERROR_PATH_SET.has(pathname)) {
+    return pathname as ControlledErrorPath;
+  }
+
+  if (pathname === '/guides/[slug]' || pathname.startsWith('/guides/')) {
+    return '/guides/[slug]';
+  }
+
+  return '/other';
+}
+
+export function resolveErrorPageFromControlledPath(
+  controlledPath: ControlledErrorPath,
+): AllowedErrorPage {
+  return PATH_TO_ERROR_PAGE[controlledPath] ?? 'other';
 }
 
 /**
- * 强力文本脱敏（客户端 + 服务端双重执行）：
- * - 代理分享链接 -> [redacted]
- * - URL 的 ?query / #hash 剥离
- * - 独立 ?ip= / ?m= / ?t= / ?token= 等参数 -> [redacted]
- * - JWT / Bearer / 凭据键值 -> [token] / [redacted]
- * - 邮箱 -> [email]
- * - IPv4 / IPv6 -> [ip]
- * - ASN (AS\d+) -> [redacted]
+ * 报错上报专用 url 规范化：严格映射至受控静态路径枚举。
+ */
+export function sanitizeErrorUrl(raw: unknown): ControlledErrorPath {
+  return resolveControlledErrorPath(raw);
+}
+
+/**
+ * 通用敏感文本兜底脱敏工具（供回放通道及通用脱敏测试复用；JS 报错通道不再透传任何自由文本）。
  */
 export function sanitizeSensitiveText(raw: string, maxLen?: number): string {
   if (!raw) return '';
   let out = raw;
 
-  // 1. 代理分享链接优先整体脱敏
   out = out.replace(PROXY_URI_RE, '[redacted]');
-
-  // 2. 完整 URL 剥离 ?query 与 #hash
   out = out.replace(FULL_URL_WITH_QUERY_OR_HASH_RE, '$1');
-
-  // 3. 独立敏感查询参数
   out = out.replace(STANDALONE_SENSITIVE_QUERY_RE, '[redacted]');
-
-  // 4. JWT 令牌
   out = out.replace(JWT_RE, '[token]');
-
-  // 5. Bearer 与敏感凭据键值对
   out = out.replace(BEARER_RE, '$1[token]');
   out = out.replace(TOKEN_KV_RE, '$1[token]');
   out = out.replace(SECRET_KV_RE, '$1[redacted]');
-
-  // 6. 邮箱地址
   out = out.replace(EMAIL_RE, '[email]');
-
-  // 7. IPv4 与 IPv6
   out = out.replace(IPV4_GLOBAL_RE, '[ip]');
   out = replaceIpv6Literals(out);
-
-  // 8. ASN（如 AS25820 / AS7922）
   out = out.replace(ASN_RE, '[redacted]');
 
   if (typeof maxLen === 'number' && maxLen >= 0 && out.length > maxLen) {
@@ -244,52 +448,321 @@ export function sanitizeSensitiveText(raw: string, maxLen?: number): string {
   return out;
 }
 
-const SENSITIVE_TAG_KEY_SUBSTR_RE =
-  /(?:password|passwd|pwd|secret|token|cookie|email|auth|credential|user_agent|useragent|session_id)/i;
-const SENSITIVE_TAG_KEY_BOUNDARY_RE =
-  /(?:^|[_-])(?:ip|ipv4|ipv6|ipaddr|ipaddress|ptr|asn|ua)(?:$|[_-])/i;
-
-export function isSensitiveErrorTagKey(rawKey: string): boolean {
-  const key = rawKey.trim();
-  if (!key) return true;
-  // camelCase -> snake_case 以便统一识别 clientIp / userIp / ipAddress 等
-  const snake = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-  if (SENSITIVE_TAG_KEY_SUBSTR_RE.test(snake)) return true;
-  if (SENSITIVE_TAG_KEY_BOUNDARY_RE.test(snake)) return true;
-  return false;
-}
-
-export function sanitizeErrorTags(
-  input: unknown,
-): Record<string, ErrorTagScalar> | undefined {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
-  const out: Record<string, ErrorTagScalar> = {};
-  let count = 0;
-
-  for (const [rawKey, val] of Object.entries(input)) {
-    if (count >= MAX_ERROR_TAGS_COUNT) break;
-    const key = rawKey.trim().slice(0, MAX_ERROR_TAG_KEY_LEN);
-    if (!key || isSensitiveErrorTagKey(key)) continue;
-
-    if (typeof val === 'string') {
-      out[key] = sanitizeSensitiveText(val, MAX_ERROR_TAG_VAL_LEN);
-      count += 1;
-    } else if (typeof val === 'number') {
-      if (!Number.isFinite(val)) continue;
-      out[key] = val;
-      count += 1;
-    } else if (typeof val === 'boolean') {
-      out[key] = val;
-      count += 1;
-    }
+/**
+ * 服务端/客户端共享闭集错误类别白名单校验：不在枚举内一律归为 UnknownError。
+ */
+export function normalizeAllowedErrorName(raw: unknown): AllowedErrorName {
+  if (typeof raw !== 'string') return 'UnknownError';
+  const trimmed = raw.trim();
+  if (ALLOWED_ERROR_NAME_SET.has(trimmed)) {
+    return trimmed as AllowedErrorName;
   }
-
-  return count > 0 ? out : undefined;
+  return 'UnknownError';
 }
 
 /**
- * 服务端二次校验并脱敏 Umami v3.5.1 `type: "error"` 载荷。
- * 支持 `{ type: "error", payload: { ... } }` 与扁平 `{ type: "error", name, message, ... }`。
+ * 根据已知闭集错误类别映射到默认安全错误代码（用于服务端对旧客户端/任意自由文本强行重映射）。
+ */
+export function mapErrorNameToDefaultCode(name: AllowedErrorName): AllowedErrorCode {
+  switch (name) {
+    case 'ChunkLoadError':
+      return 'chunk_load_failed';
+    case 'NetworkError':
+      return 'network_fetch_failed';
+    case 'AbortError':
+      return 'abort_error';
+    case 'QuotaExceededError':
+      return 'storage_quota_exceeded';
+    case 'UnhandledRejection':
+      return 'unhandled_promise_rejection';
+    case 'ScriptError':
+      return 'third_party_script_error';
+    case 'TypeError':
+    case 'ReferenceError':
+    case 'RangeError':
+    case 'SyntaxError':
+    case 'URIError':
+    case 'SecurityError':
+      return 'script_runtime_error';
+    default:
+      return 'unknown_client_error';
+  }
+}
+
+/**
+ * 服务端闭集安全错误代码校验：仅放行严格命中 ALLOWED_ERROR_CODES 的代码，绝不透传任何自由文本。
+ */
+export function normalizeAllowedErrorCode(
+  raw: unknown,
+  fallbackName: AllowedErrorName = 'UnknownError',
+): AllowedErrorCode {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (ALLOWED_ERROR_CODE_SET.has(trimmed)) {
+      return trimmed as AllowedErrorCode;
+    }
+  }
+  return mapErrorNameToDefaultCode(fallbackName);
+}
+
+function extractFirstPartyChunkCoordFromLine(line: string): string | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  if (EXTENSION_OR_NON_FIRST_PARTY_SCHEME_RE.test(trimmed)) return null;
+
+  const urlMatch = FIRST_PARTY_URL_CHUNK_RE.exec(trimmed);
+  if (urlMatch) {
+    const host = urlMatch[1].toLowerCase();
+    if (!FIRST_PARTY_HOSTS.has(host)) return null;
+    const candidate = `${urlMatch[2]}:${urlMatch[3]}:${urlMatch[4]}`;
+    if (FIRST_PARTY_CHUNK_LINE_RE.test(candidate) && !IPV4_TEST_RE.test(candidate)) {
+      return candidate;
+    }
+    return null;
+  }
+
+  // 若行内含其它协议/域（如第三方 URL），直接丢弃
+  if (trimmed.includes('://')) return null;
+
+  const relMatch = RELATIVE_CHUNK_RE.exec(trimmed);
+  if (relMatch) {
+    const candidate = `${relMatch[1]}:${relMatch[2]}:${relMatch[3]}`;
+    if (FIRST_PARTY_CHUNK_LINE_RE.test(candidate) && !IPV4_TEST_RE.test(candidate)) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+function extractFirstPartyChunkCoordFromFilename(
+  filename: unknown,
+  lineno?: number,
+  colno?: number,
+): string | null {
+  if (typeof filename !== 'string') return null;
+  if (typeof lineno !== 'number' || !Number.isInteger(lineno) || lineno < 0) return null;
+  const col = typeof colno === 'number' && Number.isInteger(colno) && colno >= 0 ? colno : 0;
+  return extractFirstPartyChunkCoordFromLine(`${filename.trim()}:${lineno}:${col}`);
+}
+
+/**
+ * 提取受控安全堆栈：
+ * - 仅保留匹配 `/^\/_next\/static\/chunks\/[A-Za-z0-9._-]+\.js:\d+:\d+$/` 的本站第一方分片坐标；
+ * - 最多保留前 5 行；
+ * - 绝不含第三方 URL、浏览器扩展路径、查询串、代码片段或异常原文；
+ * - 无任何匹配时返回 undefined（省略 stack）。
+ */
+export function sanitizeSafeErrorStack(
+  rawStack: unknown,
+  fallbackFilename?: unknown,
+  lineno?: number,
+  colno?: number,
+): string | undefined {
+  const coords: string[] = [];
+
+  if (typeof rawStack === 'string' && rawStack.trim()) {
+    const lines = rawStack.split(/\r?\n/);
+    for (const line of lines) {
+      if (coords.length >= MAX_SAFE_STACK_LINES) break;
+      const coord = extractFirstPartyChunkCoordFromLine(line);
+      if (coord) {
+        coords.push(coord);
+      }
+    }
+  }
+
+  if (coords.length === 0) {
+    const fallbackCoord = extractFirstPartyChunkCoordFromFilename(
+      fallbackFilename,
+      lineno,
+      colno,
+    );
+    if (fallbackCoord) {
+      coords.push(fallbackCoord);
+    }
+  }
+
+  return coords.length > 0 ? coords.join('\n') : undefined;
+}
+
+function hasThirdPartyOriginSignal(rawStack?: string, filename?: string): boolean {
+  const probe = `${filename ?? ''}\n${rawStack ?? ''}`;
+  if (!probe.trim()) return false;
+  if (EXTENSION_OR_NON_FIRST_PARTY_SCHEME_RE.test(probe)) return true;
+
+  for (const line of probe.split(/\r?\n/)) {
+    const m = ANY_HTTP_HOST_RE.exec(line);
+    if (m && !FIRST_PARTY_HOSTS.has(m[1].toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 客户端本地报错分类器：
+ * 在浏览器本地把原始异常映射为闭集 (name, code, safeStack)，绝不输出任何原始异常文案或非第一方路径。
+ */
+export function classifyClientError(input: {
+  rawName?: string;
+  rawMessage?: string;
+  rawStack?: string;
+  filename?: string;
+  lineno?: number;
+  colno?: number;
+  source: AllowedErrorSource;
+}): {
+  name: AllowedErrorName;
+  code: AllowedErrorCode;
+  stack?: string;
+} {
+  const rawName = (input.rawName ?? '').trim();
+  const rawMessage = (input.rawMessage ?? '').trim();
+  const safeStack = sanitizeSafeErrorStack(
+    input.rawStack,
+    input.filename,
+    input.lineno,
+    input.colno,
+  );
+
+  const isChunkLoad =
+    rawName === 'ChunkLoadError' ||
+    /loading (?:css )?chunk|chunkloaderror|failed to fetch dynamically imported module|importing a module script failed/i.test(
+      rawMessage,
+    );
+
+  const isHydration =
+    /hydration|minified react error #(?:418|422|423|425)|text content does not match|did not match/i.test(
+      rawMessage,
+    );
+
+  const isAbort =
+    rawName === 'AbortError' ||
+    /\baborterror\b|signal is aborted|the user aborted a request|request aborted/i.test(
+      rawMessage,
+    );
+
+  const isQuota =
+    rawName === 'QuotaExceededError' ||
+    rawName === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    /quota\s*exceeded|exceeded the quota/i.test(rawMessage);
+
+  const isNetwork =
+    rawName === 'NetworkError' ||
+    /failed to fetch|networkerror|load failed|network request failed|err_network/i.test(
+      rawMessage,
+    );
+
+  const isScriptError =
+    rawName === 'ScriptError' || /^script error\.?$/i.test(rawMessage);
+
+  const isThirdPartyOnly =
+    isScriptError ||
+    (!safeStack && hasThirdPartyOriginSignal(input.rawStack, input.filename));
+
+  // 1. 归类闭集错误类别 name
+  let name: AllowedErrorName;
+  if (isChunkLoad) {
+    name = 'ChunkLoadError';
+  } else if (isAbort) {
+    name = 'AbortError';
+  } else if (isQuota) {
+    name = 'QuotaExceededError';
+  } else if (isNetwork) {
+    name = 'NetworkError';
+  } else if (isScriptError) {
+    name = 'ScriptError';
+  } else if (ALLOWED_ERROR_NAME_SET.has(rawName)) {
+    name = rawName as AllowedErrorName;
+  } else if (input.source === 'unhandled_rejection') {
+    name = 'UnhandledRejection';
+  } else {
+    name = 'UnknownError';
+  }
+
+  // 2. 归类闭集安全错误代码 message/category
+  let code: AllowedErrorCode;
+  if (isChunkLoad) {
+    code = 'chunk_load_failed';
+  } else if (isHydration) {
+    code = 'hydration_mismatch';
+  } else if (isAbort) {
+    code = 'abort_error';
+  } else if (isQuota) {
+    code = 'storage_quota_exceeded';
+  } else if (isNetwork) {
+    code = 'network_fetch_failed';
+  } else if (isThirdPartyOnly) {
+    code = 'third_party_script_error';
+  } else if (input.source === 'unhandled_rejection' || name === 'UnhandledRejection') {
+    code = 'unhandled_promise_rejection';
+  } else if (
+    name === 'TypeError' ||
+    name === 'ReferenceError' ||
+    name === 'RangeError' ||
+    name === 'SyntaxError' ||
+    name === 'URIError' ||
+    name === 'SecurityError'
+  ) {
+    code = 'script_runtime_error';
+  } else {
+    code = 'unknown_client_error';
+  }
+
+  return {
+    name,
+    code,
+    ...(safeStack ? { stack: safeStack } : {}),
+  };
+}
+
+/**
+ * 严格闭集 tags 白名单：
+ * 仅允许 page（AnalyticsPageId 枚举）、source（window_error | unhandled_rejection | manual）、
+ * category（AllowedErrorCode 枚举）；其余所有键及非枚举值一律丢弃。
+ */
+export function sanitizeErrorTags(input: unknown): SafeErrorTags | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const src = input as Record<string, unknown>;
+  const out: SafeErrorTags = {};
+
+  if (typeof src.page === 'string') {
+    const page = src.page.trim();
+    if (ALLOWED_ERROR_PAGE_SET.has(page)) {
+      out.page = page as AllowedErrorPage;
+    }
+  }
+
+  if (typeof src.source === 'string') {
+    const source = src.source.trim();
+    if (ALLOWED_ERROR_SOURCE_SET.has(source)) {
+      out.source = source as AllowedErrorSource;
+    }
+  }
+
+  if (typeof src.category === 'string') {
+    const category = src.category.trim();
+    if (ALLOWED_ERROR_CODE_SET.has(category)) {
+      out.category = category as AllowedErrorCode;
+    }
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function sanitizeErrorRelease(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !RELEASE_RE.test(trimmed) || IPV4_TEST_RE.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+/**
+ * 服务端硬校验并闭集白名单重映射 Umami v3.5.1 `type: "error"` 载荷。
+ * 无论请求来自新版客户端、旧客户端或任意构造请求，绝不放行任何自由文本、原始异常消息、非第一方堆栈或非白名单 tags。
  */
 export function cleanUmamiErrorBody(
   input: unknown,
@@ -304,18 +777,17 @@ export function cleanUmamiErrorBody(
       ? (raw.payload as Record<string, unknown>)
       : raw;
 
-  const rawName = typeof src.name === 'string' ? src.name.trim() : '';
-  const name = sanitizeSensitiveText(rawName || 'Error', MAX_ERROR_NAME_LEN) || 'Error';
-
-  const rawMessage = typeof src.message === 'string' ? src.message : '';
-  const message = sanitizeSensitiveText(rawMessage, MAX_ERROR_MESSAGE_LEN);
-
-  const rawStack = typeof src.stack === 'string' ? src.stack : '';
-  const stack = rawStack ? sanitizeSensitiveText(rawStack, MAX_ERROR_STACK_LEN) : undefined;
-
-  if (!message && !stack) {
+  const hasName = typeof src.name === 'string' && src.name.trim().length > 0;
+  const hasMessage = typeof src.message === 'string' && src.message.trim().length > 0;
+  const hasStack = typeof src.stack === 'string' && src.stack.trim().length > 0;
+  if (!hasName && !hasMessage && !hasStack) {
     return null;
   }
+
+  const name = normalizeAllowedErrorName(src.name);
+  const message = normalizeAllowedErrorCode(src.message, name);
+  const stack = sanitizeSafeErrorStack(src.stack);
+  const url = resolveControlledErrorPath(src.url);
 
   const rawEventId = typeof src.eventId === 'string' ? src.eventId.trim() : '';
   const eventId = UUID_RE.test(rawEventId) ? rawEventId : generateErrorEventId();
@@ -326,7 +798,8 @@ export function cleanUmamiErrorBody(
       ? Math.floor(rawTs)
       : Date.now();
 
-  const url = sanitizeErrorUrl(src.url);
+  const rawEnv = typeof src.environment === 'string' ? src.environment.trim() : '';
+  const environment = ALLOWED_ENVIRONMENTS.has(rawEnv) ? rawEnv : 'production';
 
   const payload: UmamiErrorPayload = {
     version: 1,
@@ -338,10 +811,7 @@ export function cleanUmamiErrorBody(
     ...(stack ? { stack } : {}),
     handled: Boolean(src.handled),
     url,
-    environment:
-      typeof src.environment === 'string' && ENV_RE.test(src.environment.trim())
-        ? src.environment.trim()
-        : 'production',
+    environment,
   };
 
   if (typeof src.screen === 'string' && SCREEN_RE.test(src.screen.trim())) {
@@ -350,9 +820,9 @@ export function cleanUmamiErrorBody(
   if (typeof src.language === 'string' && LANG_RE.test(src.language.trim())) {
     payload.language = src.language.trim();
   }
-  if (typeof src.release === 'string' && src.release.trim()) {
-    const cleanRelease = sanitizeSensitiveText(src.release.trim(), 64);
-    if (cleanRelease) payload.release = cleanRelease;
+  const cleanRelease = sanitizeErrorRelease(src.release);
+  if (cleanRelease) {
+    payload.release = cleanRelease;
   }
 
   const tags = sanitizeErrorTags(src.tags);

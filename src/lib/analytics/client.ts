@@ -16,8 +16,18 @@ import {
 } from './ingest-flags';
 import { isClientOptedOut } from './opt-out';
 import type { UmamiScalar } from './payload';
-import { isExcludedReplayPath } from './replay-loader';
+import {
+  checkAndLatchReplayLocation,
+  isReplayTerminatedForDocument,
+  terminateReplayForDocument,
+} from './replay-loader';
 import { cleanPath, cleanQuery, cleanReferrer } from './url-clean';
+
+export {
+  checkAndLatchReplayLocation,
+  isReplayTerminatedForDocument,
+  terminateReplayForDocument,
+} from './replay-loader';
 
 export {
   createClientErrorTracker,
@@ -311,6 +321,12 @@ export function trackEvent(
   options: { includeFirstTouch?: boolean } = {},
 ): void {
   if (typeof window === 'undefined') return;
+  if (
+    name === 'ip_lookup_submit' ||
+    (name === 'tool_action' && data.action === 'lookup')
+  ) {
+    terminateReplayForDocument();
+  }
   try {
     const merged: Record<string, UmamiScalar> = {};
     // 事件自身字段排在前面，避免 cleanData 的 12 键上限把 latency_bucket / revisit_bucket 截掉
@@ -357,9 +373,29 @@ export function captureException(
 }
 
 let globalErrorBridgeInstalled = false;
+let replayNavGuardInstalled = false;
+
+function checkHistoryTargetUrl(url: string | URL | null | undefined): void {
+  if (url === null || url === undefined || url === '') return;
+  try {
+    const base =
+      window.location.href && /^https?:\/\//i.test(window.location.href)
+        ? window.location.href
+        : `https://${window.location.hostname || 'ipqc.cc'}${window.location.pathname || '/'}`;
+    const parsed = new URL(String(url), base);
+    checkAndLatchReplayLocation(parsed.pathname, parsed.search);
+  } catch {
+    const raw = String(url);
+    const qIdx = raw.indexOf('?');
+    const pathname = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+    const search = qIdx >= 0 ? raw.slice(qIdx).replace(/#.*$/, '') : '';
+    checkAndLatchReplayLocation(pathname, search);
+  }
+}
 
 /**
- * 根级挂载 `window.umami` 桥接对象与全局 JS 报错监听（error / unhandledrejection）。
+ * 根级挂载 `window.umami` 桥接对象、不可逆回放路由熔断监听（pushState / replaceState / popstate）
+ * 与全局 JS 报错监听（error / unhandledrejection）。
  * 幂等安装，返回清理函数。
  */
 export function installUmamiErrorBridge(options?: {
@@ -374,13 +410,17 @@ export function installUmamiErrorBridge(options?: {
     return () => {};
   }
 
+  // 初始落地页检查：敏感路由或任意 query 立即触发文档级不可逆熔断
+  checkAndLatchReplayLocation(window.location.pathname, window.location.search);
+
   const tracker = getSharedErrorTracker();
   window.umami = {
     getSession: () => {
-      const blocked =
-        !replayEnabled ||
-        isExcludedReplayPath(window.location.pathname) ||
-        window.location.search.length > 0;
+      const terminated = checkAndLatchReplayLocation(
+        window.location.pathname,
+        window.location.search,
+      );
+      const blocked = !replayEnabled || terminated || isReplayTerminatedForDocument();
       return {
         cache: blocked ? undefined : getUmamiCacheToken(),
         website: getClientWebsiteId(),
@@ -390,31 +430,89 @@ export function installUmamiErrorBridge(options?: {
       errorEnabled ? tracker.captureException(error, captureOptions) : false,
   };
 
-  if (!errorEnabled || globalErrorBridgeInstalled) {
-    return () => {};
-  }
-  globalErrorBridgeInstalled = true;
+  const cleanups: Array<() => void> = [];
 
-  const onError = (event: ErrorEvent) => {
-    tracker.handleWindowError({
-      error: event.error,
-      message: event.message,
-      filename: event.filename,
-      lineno: event.lineno,
-      colno: event.colno,
+  if (replayEnabled && !replayNavGuardInstalled) {
+    replayNavGuardInstalled = true;
+    const hist = window.history;
+    const origPushState =
+      hist && typeof hist.pushState === 'function' ? hist.pushState : null;
+    const origReplaceState =
+      hist && typeof hist.replaceState === 'function' ? hist.replaceState : null;
+
+    if (hist && origPushState) {
+      hist.pushState = function patchedPushState(
+        data: unknown,
+        unused: string,
+        url?: string | URL | null,
+      ) {
+        checkHistoryTargetUrl(url);
+        const result = origPushState.call(this, data, unused, url);
+        checkAndLatchReplayLocation(window.location.pathname, window.location.search);
+        return result;
+      };
+    }
+
+    if (hist && origReplaceState) {
+      hist.replaceState = function patchedReplaceState(
+        data: unknown,
+        unused: string,
+        url?: string | URL | null,
+      ) {
+        checkHistoryTargetUrl(url);
+        const result = origReplaceState.call(this, data, unused, url);
+        checkAndLatchReplayLocation(window.location.pathname, window.location.search);
+        return result;
+      };
+    }
+
+    const onPopState = () => {
+      checkAndLatchReplayLocation(window.location.pathname, window.location.search);
+    };
+    window.addEventListener('popstate', onPopState);
+
+    cleanups.push(() => {
+      replayNavGuardInstalled = false;
+      if (hist && origPushState) {
+        hist.pushState = origPushState;
+      }
+      if (hist && origReplaceState) {
+        hist.replaceState = origReplaceState;
+      }
+      window.removeEventListener('popstate', onPopState);
     });
-  };
+  }
 
-  const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-    tracker.handleUnhandledRejection({ reason: event.reason });
-  };
+  if (errorEnabled && !globalErrorBridgeInstalled) {
+    globalErrorBridgeInstalled = true;
 
-  window.addEventListener('error', onError);
-  window.addEventListener('unhandledrejection', onUnhandledRejection);
+    const onError = (event: ErrorEvent) => {
+      tracker.handleWindowError({
+        error: event.error,
+        message: event.message,
+        filename: event.filename,
+        lineno: event.lineno,
+        colno: event.colno,
+      });
+    };
+
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      tracker.handleUnhandledRejection({ reason: event.reason });
+    };
+
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+
+    cleanups.push(() => {
+      globalErrorBridgeInstalled = false;
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    });
+  }
 
   return () => {
-    globalErrorBridgeInstalled = false;
-    window.removeEventListener('error', onError);
-    window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    for (const fn of cleanups) {
+      fn();
+    }
   };
 }

@@ -124,7 +124,7 @@ export function PurityHome(props: PurityHomeProps) {
             </button>
           </span>
         ) : (
-          <span className="qc-status" data-nosnippet>
+          <span className="qc-status" data-nosnippet data-replay-block="">
             <span
               className={`qc-status-dot ${mounted && !isScanning ? TONE_CLASS[status.tone] : ''}${
                 mounted && isScanning ? ' is-live' : ''
@@ -202,7 +202,7 @@ export function PurityHome(props: PurityHomeProps) {
       {/* ---- 需要处理 ---- */}
       {todos.length > 0 ? (
         <section className="qc-panel qc-rise" style={{ '--dl': '340ms' } as CSSProperties} aria-label="需要处理">
-          <div className="qc-panel-h" style={{ marginBottom: 8 }}>
+          <div className="qc-panel-h" style={{ marginBottom: 8 }} data-replay-block="">
             <h2>需要处理（{todos.length} 项）</h2>
             {isScanning ? <span>还在核验，可能还会增加</span> : null}
           </div>

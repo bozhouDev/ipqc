@@ -129,6 +129,7 @@ export function ChecklistSection({
     return (
       <div
         data-export-hide="true"
+        data-replay-block=""
         className="flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12.5px]"
         style={{
           borderColor: 'color-mix(in srgb, var(--tone-ok) 28%, var(--border-default))',
@@ -153,6 +154,7 @@ export function ChecklistSection({
   return (
     <div
       data-export-hide="true"
+      data-replay-block=""
       className="overflow-hidden rounded-xl border"
       style={{
         borderColor: 'var(--border-default)',

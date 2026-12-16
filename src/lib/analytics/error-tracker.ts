@@ -1,20 +1,20 @@
 /**
- * 客户端全局 JS 报错采集器（对齐 Umami v3.5.1 `type: "error"` 协议）：
+ * 客户端全局 JS 报错采集器（对齐 Umami v3.5.1 `type: "error"` 协议，Phase 2 闭集白名单加固）：
  * - 走同源第一方 `/api/e` 中转，零重复计 PV；
- * - 客户端强力脱敏（与服务端二次脱敏构成双保险）；
+ * - 彻底去除报错原文：客户端仅本地分类并上报闭集错误类别、闭集错误代码、受控路径、第一方静态分片坐标与闭集 tags；
  * - 严格频控：每分钟最多 20 条、同一错误对象/签名 1 秒去重、队列上限 20 条；
  * - 尊重 `localStorage['umami.disabled']`、`aoff=1`、`navigator.webdriver` 与 `navigator.doNotTrack === '1'`；
- * - 仅在生产域名 `ipqc.cc` 上报（支持测试环境注入配置进行单测）。
+ * - 仅在生产域名 `ipqc.cc` 且 `UMAMI_ERROR_INGEST_ENABLED === true` 时上报（支持测试环境注入配置进行单测）。
  */
 
 import {
+  classifyClientError,
   generateErrorEventId,
-  MAX_ERROR_MESSAGE_LEN,
-  MAX_ERROR_NAME_LEN,
-  MAX_ERROR_STACK_LEN,
+  resolveControlledErrorPath,
+  resolveErrorPageFromControlledPath,
+  sanitizeErrorRelease,
   sanitizeErrorTags,
-  sanitizeErrorUrl,
-  sanitizeSensitiveText,
+  type AllowedErrorSource,
   type ErrorTagScalar,
   type UmamiErrorPayload,
   type UmamiErrorSendBody,
@@ -35,7 +35,7 @@ export interface CaptureExceptionOptions {
 }
 
 export interface ErrorTrackerConfig {
-  /** 测试环境可显式注入；默认仅 NODE_ENV === 'production' && hostname === 'ipqc.cc' 开启 */
+  /** 测试环境可显式注入；默认仅 UMAMI_ERROR_INGEST_ENABLED && NODE_ENV === 'production' && hostname === 'ipqc.cc' 开启 */
   enabled?: boolean;
   fetcher?: typeof fetch;
   now?: () => number;
@@ -85,7 +85,8 @@ export function getClientWebsiteId(): string {
 
 export function getClientRelease(): string {
   const commit = process.env.APP_BUILD_COMMIT?.trim();
-  return commit && commit !== 'unknown' ? commit.slice(0, 64) : 'unknown';
+  const safe = sanitizeErrorRelease(commit);
+  return safe && safe !== 'unknown' ? safe : 'unknown';
 }
 
 export function isProductionIpqcHost(): boolean {
@@ -97,39 +98,39 @@ function defaultIsOptedOut(): boolean {
   return isClientOptedOut() || isDoNotTrackEnabled();
 }
 
-function normalizeErrorInput(
+function extractRawErrorSignals(
   input: unknown,
   fallbackMessage?: string,
-): { name: string; message: string; stack?: string; objectRef: object | null } {
+): { rawName: string; rawMessage: string; rawStack?: string; objectRef: object | null } {
   if (input instanceof Error) {
     return {
-      name: input.name || 'Error',
-      message: input.message || fallbackMessage || 'Error',
-      stack: typeof input.stack === 'string' ? input.stack : undefined,
+      rawName: input.name || 'Error',
+      rawMessage: input.message || fallbackMessage || '',
+      rawStack: typeof input.stack === 'string' ? input.stack : undefined,
       objectRef: input,
     };
   }
 
   if (input && typeof input === 'object') {
     const rec = input as Record<string, unknown>;
-    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name : 'Error';
-    const message =
+    const rawName = typeof rec.name === 'string' && rec.name.trim() ? rec.name : 'Error';
+    const rawMessage =
       typeof rec.message === 'string' && rec.message.trim()
         ? rec.message
-        : fallbackMessage || 'Non-Error exception thrown';
-    const stack = typeof rec.stack === 'string' && rec.stack.trim() ? rec.stack : undefined;
-    return { name, message, stack, objectRef: input };
+        : fallbackMessage || '';
+    const rawStack = typeof rec.stack === 'string' && rec.stack.trim() ? rec.stack : undefined;
+    return { rawName, rawMessage, rawStack, objectRef: input };
   }
 
   if (typeof input === 'string' && input.trim()) {
-    return { name: 'Error', message: input, objectRef: null };
+    return { rawName: 'Error', rawMessage: input, objectRef: null };
   }
 
   if (fallbackMessage && fallbackMessage.trim()) {
-    return { name: 'Error', message: fallbackMessage, objectRef: null };
+    return { rawName: 'Error', rawMessage: fallbackMessage, objectRef: null };
   }
 
-  return { name: 'Error', message: String(input ?? 'Unknown error'), objectRef: null };
+  return { rawName: 'Error', rawMessage: '', objectRef: null };
 }
 
 export function createClientErrorTracker(config: ErrorTrackerConfig = {}): ClientErrorTracker {
@@ -204,8 +205,11 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
   const enqueueError = (
     rawError: unknown,
     options: CaptureExceptionOptions & {
+      source: AllowedErrorSource;
       fallbackMessage?: string;
-      fallbackStack?: string;
+      filename?: string;
+      lineno?: number;
+      colno?: number;
       defaultHandled: boolean;
     },
   ): boolean => {
@@ -223,32 +227,31 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
         return false;
       }
 
-      const normalized = normalizeErrorInput(rawError, options.fallbackMessage);
+      const signals = extractRawErrorSignals(rawError, options.fallbackMessage);
 
       // 2. 同一错误对象 1 秒去重
-      if (normalized.objectRef) {
-        const prevObjTs = seenObjects.get(normalized.objectRef);
+      if (signals.objectRef) {
+        const prevObjTs = seenObjects.get(signals.objectRef);
         if (prevObjTs !== undefined && now - prevObjTs < ERROR_DEDUPE_WINDOW_MS) {
           return false;
         }
       }
 
-      const cleanName =
-        sanitizeSensitiveText(normalized.name, MAX_ERROR_NAME_LEN).trim() || 'Error';
-      const cleanMessage = sanitizeSensitiveText(
-        normalized.message,
-        MAX_ERROR_MESSAGE_LEN,
-      ).trim();
-      const rawStack = normalized.stack || options.fallbackStack || '';
-      const cleanStack = rawStack
-        ? sanitizeSensitiveText(rawStack, MAX_ERROR_STACK_LEN)
-        : undefined;
+      // 3. 本地闭集分类：绝不透传原始 message / stack / filename
+      const classified = classifyClientError({
+        rawName: signals.rawName,
+        rawMessage: signals.rawMessage,
+        rawStack: signals.rawStack,
+        filename: options.filename,
+        lineno: options.lineno,
+        colno: options.colno,
+        source: options.source,
+      });
 
-      if (!cleanMessage && !cleanStack) return false;
-
-      // 3. 同一错误签名 1 秒去重（兜底非 Error 对象或克隆错误）
-      const firstStackLine = cleanStack ? cleanStack.split('\n')[0] ?? '' : '';
-      const sig = `${cleanName}|${cleanMessage}|${firstStackLine}`;
+      // 4. 同一闭集错误签名 1 秒去重（内存中也不持有任何原始报错文本）
+      const firstStackLine = classified.stack ? (classified.stack.split('\n')[0] ?? '') : '';
+      const controlledUrl = resolveControlledErrorPath(options.url ?? getPathname());
+      const sig = `${classified.name}|${classified.code}|${controlledUrl}|${firstStackLine}`;
       const prevSigTs = seenSignatures.get(sig);
       if (prevSigTs !== undefined && now - prevSigTs < ERROR_DEDUPE_WINDOW_MS) {
         return false;
@@ -263,14 +266,20 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
         }
       }
 
-      if (normalized.objectRef) {
-        seenObjects.set(normalized.objectRef, now);
+      if (signals.objectRef) {
+        seenObjects.set(signals.objectRef, now);
       }
       seenSignatures.set(sig, now);
       sentTimestamps.push(now);
 
-      const cleanTags = sanitizeErrorTags(options.tags);
-      const release = config.release ?? getClientRelease();
+      const callerSafeTags = sanitizeErrorTags(options.tags);
+      const cleanTags = sanitizeErrorTags({
+        page: callerSafeTags?.page ?? resolveErrorPageFromControlledPath(controlledUrl),
+        source: options.source,
+        category: classified.code,
+      });
+
+      const release = sanitizeErrorRelease(config.release ?? getClientRelease());
       const screen = getScreen();
       const language = getLanguage();
 
@@ -279,11 +288,11 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
         website: config.websiteId ?? getClientWebsiteId(),
         eventId: generateErrorEventId(),
         timestamp: now,
-        name: cleanName,
-        message: cleanMessage,
-        ...(cleanStack ? { stack: cleanStack } : {}),
+        name: classified.name,
+        message: classified.code,
+        ...(classified.stack ? { stack: classified.stack } : {}),
         handled: options.handled ?? options.defaultHandled,
-        url: sanitizeErrorUrl(options.url ?? getPathname()),
+        url: controlledUrl,
         ...(screen ? { screen } : {}),
         ...(language ? { language } : {}),
         ...(release ? { release } : {}),
@@ -301,25 +310,28 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
 
   return {
     captureException(error: unknown, options: CaptureExceptionOptions = {}): boolean {
-      return enqueueError(error, { ...options, defaultHandled: true });
+      return enqueueError(error, {
+        ...options,
+        source: 'manual',
+        defaultHandled: true,
+      });
     },
     handleWindowError(event): boolean {
-      const loc =
-        event.filename && typeof event.lineno === 'number'
-          ? `at ${sanitizeSensitiveText(event.filename)}:${event.lineno}:${event.colno ?? 0}`
-          : undefined;
       return enqueueError(event.error ?? event.message, {
+        source: 'window_error',
         handled: false,
         defaultHandled: false,
         fallbackMessage: event.message,
-        fallbackStack: loc,
+        filename: event.filename,
+        lineno: event.lineno,
+        colno: event.colno,
       });
     },
     handleUnhandledRejection(event): boolean {
       return enqueueError(event.reason, {
+        source: 'unhandled_rejection',
         handled: false,
         defaultHandled: false,
-        fallbackMessage: 'Unhandled promise rejection',
       });
     },
     flush,

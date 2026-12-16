@@ -641,7 +641,7 @@ export function AiPageHome(props: AiPageHomeProps) {
     <div className="qc-home" data-seo-protect="ai-platform-workbench">
       {/* ---- 工具条：左边检测状态，右边说明本页只测本机出口 ---- */}
       <div className="qc-toolbar">
-        <span className="qc-status" data-nosnippet>
+        <span className="qc-status" data-nosnippet data-replay-block="">
           <span
             className={`qc-status-dot ${mounted && status && !isScanning ? TONE_CLASS[status.tone] : ''}${
               mounted && isScanning ? ' is-live' : ''
@@ -755,7 +755,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         style={{ '--dl': '260ms', scrollMarginTop: 80 } as CSSProperties}
         aria-label="分数扣在哪"
       >
-        <div className="qc-panel-h" style={{ marginBottom: 4 }}>
+        <div className="qc-panel-h" style={{ marginBottom: 4 }} data-replay-block="">
           <h2>
             {view.score !== null
               ? `${view.score} 分扣在哪${
@@ -851,7 +851,7 @@ export function AiPageHome(props: AiPageHomeProps) {
       </section>
 
       {/* ---- 环境体检 9 项 + 网页能读到的本机信号 ---- */}
-      <div className="qc-rise" style={{ '--dl': '340ms' } as CSSProperties}>
+      <div className="qc-rise" style={{ '--dl': '340ms' } as CSSProperties} data-replay-block="">
         {props.envSlot}
       </div>
 
@@ -913,7 +913,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         >
           <div className="accordion-inner">
             {props.advancedOpen ? (
-              <div style={{ display: 'grid', gap: 16, paddingTop: 12 }}>{props.advancedSlot}</div>
+              <div style={{ display: 'grid', gap: 16, paddingTop: 12 }} data-replay-block="">{props.advancedSlot}</div>
             ) : null}
           </div>
         </div>

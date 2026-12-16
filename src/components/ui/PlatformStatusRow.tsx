@@ -272,7 +272,7 @@ export function PlatformStatusRow({
     );
 
   return (
-    <div className="my-4" id="ai-row">
+    <div className="my-4" id="ai-row" data-replay-block="">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <span
           className="inline-flex items-center gap-1.5 text-[14px] font-semibold"

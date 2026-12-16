@@ -6,6 +6,8 @@ import { EnClaudeIdentityCard } from '@/components/en/EnClaudeIdentityCard';
 import { PurityHome, type PurityHomeProps } from '@/components/purity/PurityHome';
 import { AddressTool } from '@/components/tools/AddressTool';
 import { NetworkTool } from '@/components/tools/NetworkTool';
+import { ChecklistSection } from '@/components/ui/ChecklistSection';
+import { PlatformStatusRow } from '@/components/ui/PlatformStatusRow';
 import { buildHeaderRules } from '@/config/security-headers';
 import { EGRESS, makeAssessment, makeVerdict } from '@/lib/ai-page/__tests__/fixtures';
 import { makeReport, makeSplitState } from '@/lib/purity/__tests__/fixtures';
@@ -14,16 +16,22 @@ import {
   captureException,
   getUmamiCacheToken,
   installUmamiErrorBridge,
+  isReplayTerminatedForDocument,
   setUmamiCacheToken,
+  terminateReplayForDocument,
+  trackEvent,
 } from '../client';
 import {
+  ALLOWED_ERROR_CODES,
+  ALLOWED_ERROR_NAMES,
   cleanUmamiErrorBody,
+  FIRST_PARTY_CHUNK_LINE_RE,
   MAX_ERROR_BODY_BYTES,
-  MAX_ERROR_MESSAGE_LEN,
-  MAX_ERROR_NAME_LEN,
-  MAX_ERROR_STACK_LEN,
+  MAX_SAFE_STACK_LINES,
+  resolveControlledErrorPath,
   sanitizeErrorTags,
   sanitizeErrorUrl,
+  sanitizeSafeErrorStack,
   sanitizeSensitiveText,
 } from '../error-sanitize';
 import {
@@ -36,6 +44,7 @@ import {
   UMAMI_ERROR_INGEST_ENABLED,
 } from '../proxy-handler';
 import {
+  __resetReplayLatchForTest,
   isExcludedReplayPath,
   isReplayEligible,
   maybeLoadUmamiRecorder,
@@ -54,115 +63,147 @@ import {
 const TEST_SITE_ID = 'caf6bfa6-55ae-4fb9-b425-40d06dad12b7';
 const TEST_UMAMI_BASE = 'https://stats.bozhouai.com';
 
-describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay', () => {
+// 全量隔离虚构测试数据（绝不触碰任何真实用户或生产数据）
+const MOCK_IPV4 = '203.0.113.42';
+const MOCK_IPV6 = '2001:db8::99';
+const MOCK_ISP = 'MockISP-ExampleNet';
+const MOCK_ASN = 'AS64512';
+const MOCK_PTR = 'ptr-fake.example.test';
+const MOCK_CITY = 'TestCity';
+const MOCK_PROXY_URI = 'vless://fake-uuid@203.0.113.42:443#fake';
+const MOCK_JWT =
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmYWtlLXVzZXIifQ.FakeSignatureValue1234567890';
+const MOCK_SENSITIVE_TOKENS = [
+  MOCK_IPV4,
+  MOCK_IPV6,
+  MOCK_ISP,
+  MOCK_ASN,
+  MOCK_PTR,
+  MOCK_CITY,
+  'vless://',
+  'fake-uuid',
+  'eyJhbGci',
+  't=secret',
+  '?ip=',
+  'chrome-extension://',
+  'evil.example',
+];
+
+describe('Phase 2 JS error closed-set whitelist sanitization, dedupe, rate limit & /api/e relay', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('scrubs IPv4, IPv6, query/hash, ?ip=/?m=/?t=, email, JWT, proxy URIs, credentials & ASN while preserving stack line numbers', () => {
-    const jwt =
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+  it('keeps generic sanitizeSensitiveText working for fallback text scrubbing', () => {
     const raw = [
-      'Failed for 73.158.20.5 and 2606:4700:4700::1111 and [2001:db8::1]',
-      'url=https://ipqc.cc/claude?ip=203.0.113.16&m=mob123&t=tok456#section',
-      'params ?ip=198.51.100.7 &m=sync99 &t=cli88',
-      'user alice@example.com',
-      `jwt=${jwt}`,
-      'proxy vless://uuid-123@1.2.3.4:443?security=reality#my-node',
-      'other vmess://eyJhZGQiOiIxLjIuMy40In0= trojan://pass@host:443 ss://YWVz socks5://u:p@1.2.3.4:1080 hysteria2://pw@host:443',
-      'asn AS25820 and AS7922 password=SuperSecret123 cookie=sid_abc',
+      `Failed for ${MOCK_IPV4} and ${MOCK_IPV6} and [${MOCK_IPV6}]`,
+      `url=https://ipqc.cc/claude?ip=${MOCK_IPV4}&m=mob123&t=secret#section`,
+      `jwt=${MOCK_JWT}`,
+      `proxy ${MOCK_PROXY_URI}`,
+      `asn ${MOCK_ASN} password=SuperSecret123 cookie=sid_abc`,
       'at fn (https://ipqc.cc/_next/static/chunks/app.js:123:45) at 12:34:56',
     ].join(' | ');
 
     const cleaned = sanitizeSensitiveText(raw);
-
-    expect(cleaned).not.toContain('73.158.20.5');
-    expect(cleaned).not.toContain('2606:4700:4700::1111');
-    expect(cleaned).not.toContain('2001:db8::1');
-    expect(cleaned).not.toContain('203.0.113.16');
-    expect(cleaned).not.toContain('198.51.100.7');
+    expect(cleaned).not.toContain(MOCK_IPV4);
+    expect(cleaned).not.toContain(MOCK_IPV6);
     expect(cleaned).not.toContain('mob123');
-    expect(cleaned).not.toContain('tok456');
-    expect(cleaned).not.toContain('sync99');
-    expect(cleaned).not.toContain('cli88');
-    expect(cleaned).not.toContain('alice@example.com');
+    expect(cleaned).not.toContain('t=secret');
     expect(cleaned).not.toContain('eyJhbGci');
     expect(cleaned).not.toContain('vless://');
-    expect(cleaned).not.toContain('vmess://');
-    expect(cleaned).not.toContain('trojan://');
-    expect(cleaned).not.toContain('ss://');
-    expect(cleaned).not.toContain('socks5://');
-    expect(cleaned).not.toContain('hysteria2://');
-    expect(cleaned).not.toContain('AS25820');
-    expect(cleaned).not.toContain('AS7922');
+    expect(cleaned).not.toContain(MOCK_ASN);
     expect(cleaned).not.toContain('SuperSecret123');
     expect(cleaned).not.toContain('sid_abc');
     expect(cleaned).not.toContain('#section');
-
-    expect(cleaned).toContain('[ip]');
-    expect(cleaned).toContain('[email]');
-    expect(cleaned).toContain('[token]');
-    expect(cleaned).toContain('[redacted]');
-    // 堆栈行号与时间戳不应被 IPv6 正则误伤
     expect(cleaned).toContain('https://ipqc.cc/_next/static/chunks/app.js:123:45');
     expect(cleaned).toContain('12:34:56');
-
-    expect(sanitizeErrorUrl('https://ipqc.cc/claude?ip=73.158.20.5&t=abc#hash')).toBe('/claude');
-    expect(sanitizeErrorUrl('/api/ip/73.158.20.5?offline=1')).toBe('/api/ip/[ip]');
   });
 
-  it('drops sensitive tag keys and enforces length limits on error payloads', () => {
-    const tags = sanitizeErrorTags({
-      component: 'PurityHome',
-      password: '123',
-      secretKey: 'abc',
-      authToken: 'xyz',
-      cookie: 'aoff=0',
-      userEmail: 'a@b.com',
-      clientIp: '1.2.3.4',
-      ip: '1.2.3.4',
-      authorization: 'Bearer 12345678',
-      note: 'seen 73.158.20.5 on AS7922',
-      retryCount: 2,
-      recoverable: true,
-    });
-
-    expect(tags).toEqual({
-      component: 'PurityHome',
-      note: 'seen [ip] on [redacted]',
-      retryCount: 2,
-      recoverable: true,
-    });
-
-    const cleaned = cleanUmamiErrorBody(
-      {
-        type: 'error',
-        payload: {
-          version: 99,
-          website: 'spoofed',
-          name: 'N'.repeat(MAX_ERROR_NAME_LEN + 50),
-          message: 'M'.repeat(MAX_ERROR_MESSAGE_LEN + 50),
-          stack: 'S'.repeat(MAX_ERROR_STACK_LEN + 50),
-          url: 'https://ipqc.cc/network-boost?review=1&ip=1.2.3.4#top',
-          handled: false,
-          tags: { phase: 'probing', user_token: 'secret', ip_address: '1.1.1.1' },
-        },
-      },
-      TEST_SITE_ID,
+  it('resolves controlled error paths strictly (static allowlist, /guides/[slug], /other) and filters first-party chunk stacks only', () => {
+    expect(resolveControlledErrorPath(`https://ipqc.cc/claude?ip=${MOCK_IPV4}&t=secret#frag`)).toBe(
+      '/claude',
     );
+    expect(resolveControlledErrorPath('/en/claude/')).toBe('/en/claude');
+    expect(resolveControlledErrorPath('/residential-ip-check?foo=bar')).toBe(
+      '/residential-ip-check',
+    );
+    expect(resolveControlledErrorPath('/guides/claude-kyc-verification?ip=203.0.113.42')).toBe(
+      '/guides/[slug]',
+    );
+    expect(resolveControlledErrorPath(`/api/ip/${MOCK_IPV4}?offline=1`)).toBe('/other');
+    expect(resolveControlledErrorPath(`/unknown/${MOCK_CITY}/${MOCK_ISP}`)).toBe('/other');
+    expect(sanitizeErrorUrl('/network-boost?review=1&ip=203.0.113.42#top')).toBe('/network-boost');
 
-    expect(cleaned).not.toBeNull();
-    expect(cleaned?.type).toBe('error');
-    expect(cleaned?.payload.version).toBe(1);
-    expect(cleaned?.payload.website).toBe(TEST_SITE_ID);
-    expect(cleaned?.payload.name.length).toBe(MAX_ERROR_NAME_LEN);
-    expect(cleaned?.payload.message.length).toBe(MAX_ERROR_MESSAGE_LEN);
-    expect(cleaned?.payload.stack?.length).toBe(MAX_ERROR_STACK_LEN);
-    expect(cleaned?.payload.url).toBe('/network-boost');
-    expect(cleaned?.payload.tags).toEqual({ phase: 'probing' });
+    // 仅保留本站第一方静态分片坐标，最多 5 行；彻底过滤扩展、第三方 URL、查询串、异常原文
+    const mixedStack = [
+      `TypeError: Failed for ${MOCK_IPV4} ${MOCK_ISP} ${MOCK_ASN} ${MOCK_PTR} ${MOCK_CITY}`,
+      `    at extFn (chrome-extension://fakeid/content.js:12:34)`,
+      `    at thirdParty (https://evil.example/_next/static/chunks/spoof.js:1:2)`,
+      `    at a (https://ipqc.cc/_next/static/chunks/app-111.js?ip=${MOCK_IPV4}&t=secret:10:20)`,
+      `    at b (https://www.ipqc.cc/_next/static/chunks/main_222.js:30:40)`,
+      `    at c (/_next/static/chunks/vendor.333.js:50:60)`,
+      `    at d (https://ipqc.cc/_next/static/chunks/chunk-4.js:70:80)`,
+      `    at e (https://ipqc.cc/_next/static/chunks/chunk-5.js:90:100)`,
+      `    at f (https://ipqc.cc/_next/static/chunks/chunk-6.js:110:120)`,
+    ].join('\n');
+
+    const safeStack = sanitizeSafeErrorStack(mixedStack);
+    expect(safeStack).toBeDefined();
+    const lines = safeStack!.split('\n');
+    expect(lines).toHaveLength(MAX_SAFE_STACK_LINES);
+    for (const line of lines) {
+      expect(FIRST_PARTY_CHUNK_LINE_RE.test(line)).toBe(true);
+    }
+    expect(lines).toEqual([
+      '/_next/static/chunks/app-111.js:10:20',
+      '/_next/static/chunks/main_222.js:30:40',
+      '/_next/static/chunks/vendor.333.js:50:60',
+      '/_next/static/chunks/chunk-4.js:70:80',
+      '/_next/static/chunks/chunk-5.js:90:100',
+    ]);
+    for (const tok of MOCK_SENSITIVE_TOKENS) {
+      expect(safeStack).not.toContain(tok);
+    }
+
+    // 纯第三方/扩展堆栈无匹配时直接省略
+    const thirdPartyOnlyStack = [
+      `Error: ${MOCK_ISP} ${MOCK_CITY}`,
+      '    at inject (chrome-extension://fakeid/inject.js:10:5)',
+      '    at widget (https://evil.example/widget.js:2:3)',
+    ].join('\n');
+    expect(sanitizeSafeErrorStack(thirdPartyOnlyStack)).toBeUndefined();
   });
 
-  it('enforces client-side 1s dedupe, 20/min rate limit, queue cap, opt-out/DNT, and Umami v3.5.1 error payload shape', async () => {
+  it('enforces closed-set tags whitelist and strips all arbitrary free-text on both client and server', async () => {
+    // 1. tags 闭集白名单校验
+    const tags = sanitizeErrorTags({
+      page: 'claude',
+      source: 'window_error',
+      category: 'script_runtime_error',
+      isp: MOCK_ISP,
+      asn: MOCK_ASN,
+      city: MOCK_CITY,
+      area: 'probe',
+      route: 'claude',
+      clientIp: MOCK_IPV4,
+      note: `seen ${MOCK_PTR}`,
+    });
+    expect(tags).toEqual({
+      page: 'claude',
+      source: 'window_error',
+      category: 'script_runtime_error',
+    });
+
+    // 非枚举值全部丢弃
+    expect(
+      sanitizeErrorTags({
+        page: MOCK_CITY,
+        source: 'forged_source',
+        category: MOCK_ISP,
+      }),
+    ).toBeUndefined();
+
+    // 2. 客户端报错采集器：注入全套虚构敏感词，断言输出零残留
     let clock = 1_700_000_000_000;
     const sentBodies: Array<{ body: Record<string, unknown>; cacheHeader?: string }> = [];
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -179,25 +220,69 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
       fetcher: fetchMock as unknown as typeof fetch,
       now: () => clock,
       websiteId: TEST_SITE_ID,
-      release: '003876b',
-      getPathname: () => '/claude?ip=73.158.20.5',
+      release: '2b99816',
+      getPathname: () => `/claude?ip=${MOCK_IPV4}&t=secret`,
       getScreen: () => '1440x900',
       getLanguage: () => 'zh-CN',
       getCache: () => 'cached-session-token',
       isOptedOut: () => false,
     });
 
-    const err = new TypeError('Cannot read 73.158.20.5 from AS25820 for user@example.com');
-    expect(tracker.handleWindowError({ error: err, message: err.message })).toBe(true);
+    const richErr = new TypeError(
+      `Probe crashed ip=${MOCK_IPV4} ipv6=${MOCK_IPV6} isp=${MOCK_ISP} asn=${MOCK_ASN} ptr=${MOCK_PTR} city=${MOCK_CITY} jwt=${MOCK_JWT} proxy=${MOCK_PROXY_URI} ?ip=${MOCK_IPV4}&t=secret`,
+    );
+    richErr.stack = [
+      `TypeError: ${richErr.message}`,
+      '    at ext (chrome-extension://fakeid/inject.js:11:22)',
+      `    at third (https://evil.example/app.js?ip=${MOCK_IPV4}:9:1)`,
+      `    at run (https://ipqc.cc/_next/static/chunks/app-2b99816.js?t=secret:123:45)`,
+    ].join('\n');
+
+    expect(
+      tracker.handleWindowError({
+        error: richErr,
+        message: richErr.message,
+        filename: `chrome-extension://fakeid/inject.js?ip=${MOCK_IPV4}`,
+        lineno: 11,
+        colno: 22,
+      }),
+    ).toBe(true);
+
     // 同一错误对象 1 秒内去重
     clock += 500;
-    expect(tracker.handleWindowError({ error: err, message: err.message })).toBe(false);
-    // 超过 1 秒允许再次上报
+    expect(tracker.handleWindowError({ error: richErr, message: richErr.message })).toBe(false);
+
+    // 超过 1 秒触发手动 captureException（附带非法自定义 tags，应全部丢弃）
     clock += 600;
-    expect(tracker.captureException(err, { tags: { area: 'probe', secret_key: 'no' } })).toBe(true);
+    const thirdPartyErr = new Error(
+      `Extension broke for ${MOCK_ISP} ${MOCK_CITY} ${MOCK_PTR} ${MOCK_IPV4}`,
+    );
+    thirdPartyErr.stack = 'Error\n at fn (chrome-extension://fakeid/ext.js:4:5)';
+    expect(
+      tracker.captureException(thirdPartyErr, {
+        url: `/guides/claude-kyc-verification?ip=${MOCK_IPV4}&t=secret`,
+        tags: {
+          page: 'guide',
+          customIsp: MOCK_ISP,
+          rawIp: MOCK_IPV4,
+          area: 'probe',
+        },
+      }),
+    ).toBe(true);
 
     await tracker.flush();
     expect(sentBodies).toHaveLength(2);
+
+    for (const entry of sentBodies) {
+      const rawJson = JSON.stringify(entry.body);
+      for (const tok of MOCK_SENSITIVE_TOKENS) {
+        expect(rawJson).not.toContain(tok);
+      }
+      const p = entry.body.payload as Record<string, unknown>;
+      expect(ALLOWED_ERROR_NAMES).toContain(p.name);
+      expect(ALLOWED_ERROR_CODES).toContain(p.message);
+    }
+
     expect(sentBodies[0].cacheHeader).toBe('cached-session-token');
     expect(sentBodies[0].body).toMatchObject({
       type: 'error',
@@ -205,32 +290,121 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
         version: 1,
         website: TEST_SITE_ID,
         name: 'TypeError',
-        message: 'Cannot read [ip] from [redacted] for [email]',
+        message: 'script_runtime_error',
+        stack: '/_next/static/chunks/app-2b99816.js:123:45',
         handled: false,
         url: '/claude',
         screen: '1440x900',
         language: 'zh-CN',
-        release: '003876b',
+        release: '2b99816',
         environment: 'production',
+        tags: {
+          page: 'claude',
+          source: 'window_error',
+          category: 'script_runtime_error',
+        },
       },
     });
-    expect(typeof (sentBodies[0].body.payload as Record<string, unknown>).eventId).toBe('string');
-    expect(sentBodies[1].body.payload).toMatchObject({
-      handled: true,
-      tags: { area: 'probe' },
+
+    expect(sentBodies[1].body).toMatchObject({
+      type: 'error',
+      payload: {
+        name: 'UnknownError',
+        message: 'third_party_script_error',
+        handled: true,
+        url: '/guides/[slug]',
+        tags: {
+          page: 'guide',
+          source: 'manual',
+          category: 'third_party_script_error',
+        },
+      },
+    });
+    expect((sentBodies[1].body.payload as Record<string, unknown>).stack).toBeUndefined();
+
+    // 3. 服务端硬校验：模拟旧客户端或恶意请求直接发原文，绝不放行任何自由文本
+    const cleanedServer = cleanUmamiErrorBody(
+      {
+        type: 'error',
+        payload: {
+          version: 99,
+          website: 'spoofed',
+          name: `CustomError:${MOCK_IPV4}:${MOCK_ISP}`,
+          message: `Raw crash ${MOCK_IPV4} ${MOCK_IPV6} ${MOCK_ISP} ${MOCK_ASN} ${MOCK_PTR} ${MOCK_CITY} ${MOCK_JWT} ${MOCK_PROXY_URI} ?ip=${MOCK_IPV4}&t=secret`,
+          stack: [
+            `Error: ${MOCK_ISP} ${MOCK_CITY}`,
+            '    at ext (chrome-extension://fakeid/inject.js:1:2)',
+            `    at evil (https://evil.example/a.js?ip=${MOCK_IPV4}:3:4)`,
+            `    at ok (https://ipqc.cc/_next/static/chunks/framework-abc.js?t=secret:88:9)`,
+          ].join('\n'),
+          url: `https://ipqc.cc/api/ip/${MOCK_IPV4}?ip=${MOCK_IPV4}&t=secret#frag`,
+          handled: false,
+          release: `bad-${MOCK_IPV4}`,
+          environment: `evil-${MOCK_ISP}`,
+          tags: {
+            page: 'claude',
+            source: 'manual',
+            category: 'chunk_load_failed',
+            isp: MOCK_ISP,
+            ptr: MOCK_PTR,
+            city: MOCK_CITY,
+            extra: 'must-drop',
+          },
+        },
+      },
+      TEST_SITE_ID,
+    );
+
+    expect(cleanedServer).not.toBeNull();
+    const cleanedServerJson = JSON.stringify(cleanedServer);
+    for (const tok of MOCK_SENSITIVE_TOKENS) {
+      expect(cleanedServerJson).not.toContain(tok);
+    }
+    expect(cleanedServer).toMatchObject({
+      type: 'error',
+      payload: {
+        version: 1,
+        website: TEST_SITE_ID,
+        name: 'UnknownError',
+        message: 'unknown_client_error',
+        stack: '/_next/static/chunks/framework-abc.js:88:9',
+        url: '/other',
+        environment: 'production',
+        tags: {
+          page: 'claude',
+          source: 'manual',
+          category: 'chunk_load_failed',
+        },
+      },
+    });
+    expect(cleanedServer?.payload.release).toBeUndefined();
+  });
+
+  it('enforces client-side 1s dedupe, 20/min rate limit, queue cap, and opt-out/DNT', async () => {
+    let clock = 1_700_000_000_000;
+    const fetchMock = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+
+    const tracker = createClientErrorTracker({
+      enabled: true,
+      fetcher: fetchMock as unknown as typeof fetch,
+      now: () => clock,
+      websiteId: TEST_SITE_ID,
+      isOptedOut: () => false,
     });
 
-    // 速率限制：每分钟最多 20 条（已发 2 条，再发 18 条应全部通过，第 21 条被限流）
-    for (let i = 0; i < ERROR_RATE_LIMIT_PER_MIN - 2; i += 1) {
+    // 每分钟最多 20 条（每次间隔 1.1s 绕过 1s 去重，总跨度 22s < 60s）
+    for (let i = 0; i < ERROR_RATE_LIMIT_PER_MIN; i += 1) {
+      clock += 1_100;
       expect(tracker.handleUnhandledRejection({ reason: new Error(`err-${i}`) })).toBe(true);
     }
+    clock += 1_100;
     expect(tracker.handleUnhandledRejection({ reason: new Error('over-limit') })).toBe(false);
 
     // 跨过 60 秒窗口后恢复
     clock += 61_000;
     expect(tracker.handleUnhandledRejection({ reason: new Error('next-window') })).toBe(true);
 
-    // 队列上限 20 条（挂起 fetch 模拟拥塞）
+    // 队列上限 20 条
     let releasePending!: () => void;
     const blockingFetch = vi.fn(
       () =>
@@ -244,7 +418,6 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
       now: () => clock,
       isOptedOut: () => false,
     });
-    // 第一条立即被 flush 取走开始发送，后续 20 条进队，再多会被上限拦下（这里顺带把窗口限制设为验证队列）
     expect(queuedTracker.captureException(new Error('in-flight'))).toBe(true);
     expect(queuedTracker.getQueueLength()).toBeLessThanOrEqual(ERROR_QUEUE_MAX_SIZE);
     releasePending();
@@ -261,7 +434,7 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
     expect(optedOutFetch).not.toHaveBeenCalled();
   });
 
-  it('routes /api/e type="error" to Umami /api/send with x-umami-cache header passthrough and returns { ok: true, cache }', async () => {
+  it('routes /api/e type="error" to Umami /api/send with strict server whitelist remap and 48KB cap', async () => {
     const fetchSpy = vi.fn(async () => {
       return new Response(JSON.stringify({ cache: 'fresh-cache-token' }), { status: 200 });
     });
@@ -284,7 +457,7 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
     const [, eventInit] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
     expect((eventInit.headers as Record<string, string>)['x-umami-cache']).toBe('header-cache-123');
 
-    // 2. type: "error" 服务端二次脱敏转发
+    // 2. type: "error" 服务端强闭集白名单重映射，零残留虚构敏感词
     const errRes = await handleUmamiProxyRequest(
       new Request('https://ipqc.cc/api/e', {
         method: 'POST',
@@ -298,12 +471,24 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
           payload: {
             version: 1,
             website: 'spoofed-site',
-            name: 'Error',
-            message: 'Crash on 73.158.20.5 with vless://abc@1.2.3.4:443#x',
-            stack: 'Error\n at https://ipqc.cc/?ip=73.158.20.5&t=secret',
-            url: 'https://ipqc.cc/claude?ip=73.158.20.5#frag',
+            name: 'TypeError',
+            message: `Crash on ${MOCK_IPV4} ${MOCK_IPV6} ${MOCK_ISP} ${MOCK_ASN} ${MOCK_PTR} ${MOCK_CITY} ${MOCK_JWT} ${MOCK_PROXY_URI}`,
+            stack: [
+              `TypeError: ${MOCK_ISP}`,
+              `    at ext (chrome-extension://fakeid/a.js:1:2)`,
+              `    at fn (https://ipqc.cc/_next/static/chunks/page-abc.js?ip=${MOCK_IPV4}&t=secret:42:7)`,
+            ].join('\n'),
+            url: `https://ipqc.cc/claude?ip=${MOCK_IPV4}&t=secret#frag`,
             handled: false,
-            tags: { route: 'claude', password: 'leak', clientIp: '73.158.20.5' },
+            tags: {
+              page: 'claude',
+              source: 'window_error',
+              category: 'script_runtime_error',
+              route: 'claude',
+              isp: MOCK_ISP,
+              password: 'leak',
+              clientIp: MOCK_IPV4,
+            },
           },
         }),
       }),
@@ -317,15 +502,27 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
     const [errUrl, errInit] = fetchSpy.mock.calls[1] as unknown as [string, RequestInit];
     expect(errUrl).toBe(`${TEST_UMAMI_BASE}/api/send`);
     expect((errInit.headers as Record<string, string>)['x-umami-cache']).toBe('err-cache-456');
-    const forwarded = JSON.parse(String(errInit.body));
-    expect(forwarded.type).toBe('error');
-    expect(forwarded.payload.website).toBe(TEST_SITE_ID);
-    expect(forwarded.payload.url).toBe('/claude');
-    expect(forwarded.payload.message).not.toContain('73.158.20.5');
-    expect(forwarded.payload.message).not.toContain('vless://');
-    expect(forwarded.payload.stack).not.toContain('73.158.20.5');
-    expect(forwarded.payload.stack).not.toContain('t=secret');
-    expect(forwarded.payload.tags).toEqual({ route: 'claude' });
+    const forwardedStr = String(errInit.body);
+    for (const tok of MOCK_SENSITIVE_TOKENS) {
+      expect(forwardedStr).not.toContain(tok);
+    }
+    const forwarded = JSON.parse(forwardedStr);
+    expect(forwarded).toMatchObject({
+      type: 'error',
+      payload: {
+        version: 1,
+        website: TEST_SITE_ID,
+        name: 'TypeError',
+        message: 'script_runtime_error',
+        stack: '/_next/static/chunks/page-abc.js:42:7',
+        url: '/claude',
+        tags: {
+          page: 'claude',
+          source: 'window_error',
+          category: 'script_runtime_error',
+        },
+      },
+    });
 
     // 3. 超过 48 KB 的 error 请求返回 413
     const hugeErrRes = await handleUmamiProxyRequest(
@@ -345,13 +542,16 @@ describe('Umami v3.5.1 JS error sanitization, dedupe, rate limit & /api/e relay'
   });
 });
 
-describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards', () => {
+describe('Phase 2 session replay proxy (/api/umami-replay), attribute stripping & irreversible document latch', () => {
   beforeEach(() => {
     clearRateLimitBuckets('umami-replay:');
+    __resetReplayLatchForTest();
   });
 
   afterEach(() => {
+    __resetReplayLatchForTest();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('enforces websiteId allowlist on GET /recorder (403 mismatch) and caches matching config for 60s', async () => {
@@ -383,11 +583,188 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     expect(okRes.headers.get('set-cookie')).toBeNull();
     expect(await okRes.json()).toMatchObject({ replayEnabled: true, maskLevel: 'strict' });
 
-    // 验证 security-headers 规则未对 /api/umami-replay/api/websites/* 强写 no-store
     const noStoreRule = buildHeaderRules().find((r) =>
       r.headers.some((h) => h.key === 'Cache-Control' && h.value.includes('no-store')),
     );
     expect(noStoreRule?.source).toContain('umami-replay/api/websites/');
+  });
+
+  it('strips non-structural text & custom data-* attributes in rrweb type:2/type:3 events and fragments while preserving layout/style attributes', () => {
+    const res = sanitizeReplayRecordPayload({
+      payload: {
+        website: TEST_SITE_ID,
+        url: 'https://ipqc.cc/claude',
+        events: [
+          {
+            type: 2,
+            timestamp: 1_700_000_000_000,
+            data: {
+              node: {
+                type: 0,
+                childNodes: [
+                  {
+                    type: 2,
+                    tagName: 'div',
+                    attributes: {
+                      class: 'qc-card',
+                      id: 'hero-1',
+                      style: 'display:flex;gap:8px',
+                      role: 'region',
+                      lang: 'zh-CN',
+                      dir: 'ltr',
+                      'data-replay-block': '',
+                      'data-theme': 'dark',
+                      'data-open': 'true',
+                      title: `${MOCK_IPV4} · ${MOCK_ISP} · ${MOCK_ASN}`,
+                      'aria-label': `Exit ${MOCK_CITY} ${MOCK_PTR}`,
+                      'aria-description': `Diagnosis ${MOCK_ISP}`,
+                      'aria-valuetext': `Score 88 ${MOCK_CITY}`,
+                      alt: `Preview ${MOCK_ISP}`,
+                      placeholder: `Enter ${MOCK_IPV4}`,
+                      value: `${MOCK_PTR}`,
+                      srcdoc: `<p>${MOCK_ISP}</p>`,
+                      'data-isp': MOCK_ISP,
+                      'data-asn': MOCK_ASN,
+                      'data-city': MOCK_CITY,
+                      'data-ptr': MOCK_PTR,
+                    },
+                    childNodes: [
+                      {
+                        type: 2,
+                        tagName: 'svg',
+                        attributes: {
+                          width: '24',
+                          height: '24',
+                          viewBox: '0 0 24 24',
+                          fill: 'none',
+                          stroke: 'currentColor',
+                          xmlns: 'http://www.w3.org/2000/svg',
+                        },
+                        childNodes: [
+                          {
+                            type: 2,
+                            tagName: 'path',
+                            attributes: {
+                              d: 'M12 2L2 22h20L12 2z',
+                              title: `svg-${MOCK_CITY}`,
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+          {
+            type: 3,
+            timestamp: 1_700_000_000_050,
+            data: {
+              source: 0,
+              attributes: [
+                {
+                  id: 42,
+                  attributes: {
+                    class: 'qc-badge is-ok',
+                    title: `${MOCK_ISP} (${MOCK_ASN})`,
+                    'aria-label': `${MOCK_CITY} ${MOCK_PTR}`,
+                    'data-isp': MOCK_ISP,
+                    'data-tone': 'ok',
+                    value: MOCK_IPV4,
+                  },
+                },
+              ],
+              adds: [
+                {
+                  parentId: 1,
+                  nextId: null,
+                  node: {
+                    type: 2,
+                    tagName: 'input',
+                    attributes: {
+                      type: 'text',
+                      class: 'qc-input',
+                      placeholder: `Lookup ${MOCK_ISP}`,
+                      value: `${MOCK_IPV6}`,
+                      'data-verdict': `residential-${MOCK_CITY}`,
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    expect(res.action).toBe('forward');
+    if (res.action !== 'forward') return;
+
+    const serialized = JSON.stringify(res.body);
+    for (const leaked of [MOCK_IPV4, MOCK_IPV6, MOCK_ISP, MOCK_ASN, MOCK_PTR, MOCK_CITY]) {
+      expect(serialized).not.toContain(leaked);
+    }
+
+    const events = (res.body.payload as { events: Array<Record<string, unknown>> }).events;
+    // type:2 attributes 保留结构与样式，剥离全部文本与非白名单 data-* 属性
+    const divNode = (
+      (events[0].data as { node: { childNodes: Array<Record<string, unknown>> } }).node.childNodes[0]
+    );
+    expect(divNode.attributes).toEqual({
+      class: 'qc-card',
+      id: 'hero-1',
+      style: 'display:flex;gap:8px',
+      role: 'region',
+      lang: 'zh-CN',
+      dir: 'ltr',
+      'data-replay-block': '',
+      'data-theme': 'dark',
+      'data-open': 'true',
+    });
+
+    const svgNode = (divNode.childNodes as Array<Record<string, unknown>>)[0];
+    expect(svgNode.attributes).toEqual({
+      width: '24',
+      height: '24',
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      xmlns: 'http://www.w3.org/2000/svg',
+    });
+    const pathNode = (svgNode.childNodes as Array<Record<string, unknown>>)[0];
+    expect(pathNode.attributes).toEqual({ d: 'M12 2L2 22h20L12 2z' });
+
+    // type:3 mutation attributes 与 adds 均完成剥离并保留结构/样式
+    const mutData = events[1].data as {
+      attributes: Array<{ id: number; attributes: Record<string, unknown> }>;
+      adds: Array<{ node: { attributes: Record<string, unknown> } }>;
+    };
+    expect(mutData.attributes[0].attributes).toEqual({
+      class: 'qc-badge is-ok',
+      'data-tone': 'ok',
+    });
+    expect(mutData.adds[0].node.attributes).toEqual({
+      type: 'text',
+      class: 'qc-input',
+    });
+
+    // 若被剥离属性中暗藏代理分享 URI，仍必须触发整批丢弃
+    const proxyInAttrDrop = sanitizeReplayRecordPayload({
+      payload: {
+        website: TEST_SITE_ID,
+        events: [
+          {
+            type: 3,
+            data: {
+              source: 0,
+              attributes: [{ id: 7, attributes: { title: MOCK_PROXY_URI } }],
+            },
+          },
+        ],
+      },
+    });
+    expect(proxyInAttrDrop).toEqual({ action: 'drop' });
   });
 
   it('validates website & x-umami-cache, enforces 550 KB cap, strips Meta/url-change query & scrubs bare IPs/tokens, and drops sensitive routes or proxy URIs', async () => {
@@ -439,9 +816,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     );
     expect(bigRes.status).toBe(413);
 
-    // 4. Meta href 与 url-change 剥离 ?ip=/?m=，文本兜底脱敏裸 IPv4/IPv6/JWT，但导航链接 /cli 不会误丢弃
-    const jwt =
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+    // 4. Meta href 与 url-change 剥离 ?ip=/?m=，文本兜底脱敏裸 IPv4/IPv6/JWT，导航链接 /cli 不误丢弃
     const cleanRes = await handleReplayRecordRequest(
       new Request('https://ipqc.cc/api/umami-replay/api/record', {
         method: 'POST',
@@ -452,17 +827,17 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
         body: JSON.stringify({
           payload: {
             website: TEST_SITE_ID,
-            url: 'https://ipqc.cc/?ip=73.158.20.5&m=sync1',
+            url: `https://ipqc.cc/?ip=${MOCK_IPV4}&m=sync1`,
             events: [
               {
                 type: 4,
-                data: { href: 'https://ipqc.cc/?ip=1.2.3.4&m=abc#top', width: 1440, height: 900 },
+                data: { href: `https://ipqc.cc/?ip=${MOCK_IPV4}&m=abc#top`, width: 1440, height: 900 },
               },
               {
                 type: 5,
                 data: {
                   tag: 'url-change',
-                  payload: { url: 'https://ipqc.cc/claude?t=tok123&ip=8.8.8.8' },
+                  payload: { url: `https://ipqc.cc/claude?t=tok123&ip=${MOCK_IPV4}` },
                 },
               },
               {
@@ -470,8 +845,8 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
                 data: {
                   node: {
                     tagName: 'a',
-                    attributes: { href: '/cli' },
-                    textContent: `exit 73.158.20.5 v6 2606:4700::1 ?ip=9.9.9.9 ${jwt}`,
+                    attributes: { href: '/cli', title: `${MOCK_ISP} ${MOCK_CITY}` },
+                    textContent: `exit ${MOCK_IPV4} v6 ${MOCK_IPV6} ?ip=${MOCK_IPV4} ${MOCK_JWT}`,
                   },
                 },
               },
@@ -483,7 +858,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
                     id: 'frag-1',
                     index: 0,
                     total: 1,
-                    data: '{"href":"https://ipqc.cc/?ip=198.51.100.7","note":"203.0.113.10"}',
+                    data: `{"href":"https://ipqc.cc/?ip=${MOCK_IPV4}","note":"${MOCK_IPV4}"}`,
                   },
                 },
               },
@@ -504,13 +879,10 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     expect((recInit.headers as Record<string, string>)['x-umami-cache']).toBe('valid-cache-abc');
 
     const sentStr = String(recInit.body);
-    expect(sentStr).not.toContain('1.2.3.4');
-    expect(sentStr).not.toContain('73.158.20.5');
-    expect(sentStr).not.toContain('2606:4700::1');
-    expect(sentStr).not.toContain('8.8.8.8');
-    expect(sentStr).not.toContain('9.9.9.9');
-    expect(sentStr).not.toContain('198.51.100.7');
-    expect(sentStr).not.toContain('203.0.113.10');
+    expect(sentStr).not.toContain(MOCK_IPV4);
+    expect(sentStr).not.toContain(MOCK_IPV6);
+    expect(sentStr).not.toContain(MOCK_ISP);
+    expect(sentStr).not.toContain(MOCK_CITY);
     expect(sentStr).not.toContain('eyJhbGci');
     expect(sentStr).not.toContain('?ip=');
     expect(sentStr).not.toContain('m=abc');
@@ -561,18 +933,16 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
         events: [
           {
             type: 3,
-            data: { text: 'vless://secret-uuid@1.2.3.4:443?security=reality#node' },
+            data: { text: MOCK_PROXY_URI },
           },
         ],
       },
     });
     expect(proxyDrop).toEqual({ action: 'drop' });
-    // 确保丢弃的批次绝未转发给上游
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('forwards homepage FullSnapshot data.value fragments containing nav <a href="/cli">/<a href="/card"> while dropping cross-fragment Meta/canonical/proxy leaks', () => {
-    // 1. 真实 recorder.js 分片格式：首页 FullSnapshot 含 canonical=/ 与导航栏 /cli、/card 链接，绝不能误丢弃
+  it('forwards homepage FullSnapshot data.value fragments with attribute stripping while dropping cross-fragment Meta/canonical/proxy leaks', () => {
     const homeFullSnapshot = JSON.stringify({
       type: 2,
       timestamp: 1_700_000_000_000,
@@ -597,7 +967,16 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
               childNodes: [
                 { type: 2, tagName: 'a', attributes: { href: '/cli' }, childNodes: [] },
                 { type: 2, tagName: 'a', attributes: { href: '/card' }, childNodes: [] },
-                { type: 2, tagName: 'a', attributes: { href: '/compare' }, childNodes: [] },
+                {
+                  type: 2,
+                  tagName: 'span',
+                  attributes: {
+                    class: 'qc-tag',
+                    title: `${MOCK_ISP} ${MOCK_CITY}`,
+                    'data-isp': MOCK_ISP,
+                  },
+                  childNodes: [],
+                },
               ],
             },
           ],
@@ -623,8 +1002,15 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
       },
     });
     expect(homeForward.action).toBe('forward');
+    if (homeForward.action === 'forward') {
+      const str = JSON.stringify(homeForward.body);
+      expect(str).not.toContain(MOCK_ISP);
+      expect(str).not.toContain(MOCK_CITY);
+      expect(str).not.toContain('data-isp');
+      expect(str).toContain('qc-tag');
+    }
 
-    // 2. 跨 data.value 分片边界拼接出的 Meta (type:4) 指向 /cli -> 必须丢弃
+    // 跨分片 Meta -> /cli 必须丢弃
     const metaCliDrop = sanitizeReplayRecordPayload({
       payload: {
         website: TEST_SITE_ID,
@@ -644,7 +1030,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     });
     expect(metaCliDrop).toEqual({ action: 'drop' });
 
-    // 3. canonical 指向受禁路由 (/card) 的分片 -> 必须丢弃
+    // canonical 指向 /card -> 必须丢弃
     const canonicalDrop = sanitizeReplayRecordPayload({
       payload: {
         website: TEST_SITE_ID,
@@ -664,7 +1050,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     });
     expect(canonicalDrop).toEqual({ action: 'drop' });
 
-    // 4. 跨 data.value 分片边界拆分的代理分享链接 (vmess://) -> 无条件整批丢弃
+    // 跨分片拆分代理链接 -> 无条件丢弃
     const crossFragProxyDrop = sanitizeReplayRecordPayload({
       payload: {
         website: TEST_SITE_ID,
@@ -672,12 +1058,12 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
           {
             type: 'umami:rrweb-event-fragment',
             timestamp: 1_700_000_000_020,
-            data: { id: 'proxy-frag', index: 0, total: 2, value: '{"type":3,"data":{"text":"node vme' },
+            data: { id: 'proxy-frag', index: 0, total: 2, value: '{"type":3,"data":{"text":"node vle' },
           },
           {
             type: 'umami:rrweb-event-fragment',
             timestamp: 1_700_000_000_021,
-            data: { id: 'proxy-frag', index: 1, total: 2, value: 'ss://eyJhZGQiOiIxLjIuMy40In0="}}' },
+            data: { id: 'proxy-frag', index: 1, total: 2, value: 'ss://fake-uuid@203.0.113.42:443#fake"}}' },
           },
         ],
       },
@@ -685,59 +1071,182 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
     expect(crossFragProxyDrop).toEqual({ action: 'drop' });
   });
 
-  it('guards window.umami.getSession().cache in real time on SPA navigation to excluded routes or query URLs', () => {
-    const fakeLocation = {
-      hostname: 'ipqc.cc',
-      pathname: '/claude',
-      search: '',
-      host: 'ipqc.cc',
-    };
-    const fakeWindow = {
-      location: fakeLocation,
-      sessionStorage: {
-        getItem: () => null,
-        setItem: () => {},
-      },
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      umami: undefined as unknown,
+  it('latches replay irreversibly on <100ms SPA round-trip (/ -> /cli -> /, / -> /?ip= -> /) and on ip_lookup_submit with zero buffer carry-back', () => {
+    const makeSpaEnv = (initialPath = '/', initialSearch = '') => {
+      const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const fakeLocation = {
+        hostname: 'ipqc.cc',
+        host: 'ipqc.cc',
+        pathname: initialPath,
+        search: initialSearch,
+        get href() {
+          return `https://${this.hostname}${this.pathname}${this.search}`;
+        },
+      };
+      const applyUrl = (url?: string | URL | null) => {
+        if (!url) return;
+        const parsed = new URL(String(url), fakeLocation.href);
+        fakeLocation.pathname = parsed.pathname;
+        fakeLocation.search = parsed.search;
+      };
+      const fakeHistory = {
+        pushState: vi.fn((_data: unknown, _unused: string, url?: string | URL | null) => {
+          applyUrl(url);
+        }),
+        replaceState: vi.fn((_data: unknown, _unused: string, url?: string | URL | null) => {
+          applyUrl(url);
+        }),
+      };
+      const appendChild = vi.fn();
+      const fakeDocument = {
+        cookie: '',
+        querySelector: vi.fn(() => null),
+        createElement: vi.fn(() => ({ setAttribute: vi.fn() })),
+        head: { appendChild },
+      };
+      const fakeWindow = {
+        location: fakeLocation,
+        history: fakeHistory,
+        screen: { width: 1440, height: 900 },
+        sessionStorage: {
+          getItem: () => 'live-session-cache-xyz',
+          setItem: () => {},
+        },
+        localStorage: {
+          getItem: () => null,
+        },
+        addEventListener: vi.fn((ev: string, fn: (...args: unknown[]) => void) => {
+          const set = listeners.get(ev) ?? new Set();
+          set.add(fn);
+          listeners.set(ev, set);
+        }),
+        removeEventListener: vi.fn((ev: string, fn: (...args: unknown[]) => void) => {
+          listeners.get(ev)?.delete(fn);
+        }),
+        dispatchEvent: (ev: string) => {
+          for (const fn of listeners.get(ev) ?? []) fn();
+        },
+        umami: undefined as
+          | { getSession: () => { cache?: string; website: string }; captureException: () => boolean }
+          | undefined,
+      };
+      vi.stubGlobal('window', fakeWindow);
+      vi.stubGlobal('document', fakeDocument);
+      vi.stubGlobal('navigator', { language: 'zh-CN', webdriver: false, doNotTrack: '0' });
+      return { fakeWindow, fakeLocation, fakeHistory, appendChild };
     };
 
-    vi.stubGlobal('window', fakeWindow);
-    try {
+    // Case 1: / -> /cli -> / 快速往返 (<100ms，模拟小于 recorder.js 2 秒刷出周期)
+    {
+      __resetReplayLatchForTest();
+      const { fakeWindow, fakeLocation, fakeHistory, appendChild } = makeSpaEnv('/', '');
       setUmamiCacheToken('live-session-cache-xyz');
       const uninstall = installUmamiErrorBridge({ forceEnabledForTest: true });
-      const umami = (fakeWindow as { umami?: { getSession: () => { cache?: string; website: string } } }).umami;
-      expect(umami).toBeDefined();
 
-      // 1. 常规页面 /claude 返回真实 cache
-      expect(umami!.getSession().cache).toBe('live-session-cache-xyz');
-      expect(umami!.getSession().website).toBe(TEST_SITE_ID);
+      expect(isReplayTerminatedForDocument()).toBe(false);
+      expect(fakeWindow.umami!.getSession().cache).toBe('live-session-cache-xyz');
 
-      // 2. SPA 跳到 /cli -> 立即返回 undefined 阻断 recorder.js 上传
-      fakeLocation.pathname = '/cli';
-      fakeLocation.search = '';
-      expect(umami!.getSession().cache).toBeUndefined();
-      // 内部 /api/e 埋点与报错缓存令牌不受影响
-      expect(getUmamiCacheToken()).toBe('live-session-cache-xyz');
+      // t=0ms: SPA 进入 /cli
+      fakeHistory.pushState({}, '', '/cli');
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
 
-      // 3. SPA 跳到带 ?ip= 查询串 -> 立即返回 undefined
+      // t=50ms: 访客极速返回 /（即使 pathname 恢复为 '/' 且 search 为 ''，熔断绝不复位！）
       fakeLocation.pathname = '/';
-      fakeLocation.search = '?ip=1.2.3.4';
-      expect(umami!.getSession().cache).toBeUndefined();
-
-      // 4. 回到 /claude（无 query）-> 恢复返回真实 cache
-      fakeLocation.pathname = '/claude';
       fakeLocation.search = '';
-      expect(umami!.getSession().cache).toBe('live-session-cache-xyz');
+      fakeWindow.dispatchEvent('popstate');
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
 
+      // 熔断后 maybeLoadUmamiRecorder 永不再加载 recorder.js
+      expect(
+        maybeLoadUmamiRecorder({
+          nodeEnv: 'production',
+          websiteId: TEST_SITE_ID,
+          forceEnabledForTest: true,
+        }),
+      ).toBe(false);
+      expect(appendChild).not.toHaveBeenCalled();
+
+      // 内部 /api/e 普通 PV 与漏斗事件缓存令牌完全不受影响
+      expect(getUmamiCacheToken()).toBe('live-session-cache-xyz');
       uninstall();
-    } finally {
-      vi.unstubAllGlobals();
+    }
+
+    // Case 2: / -> /?ip=203.0.113.42 -> / 快速往返 (<100ms)
+    {
+      __resetReplayLatchForTest();
+      const { fakeWindow, fakeHistory, appendChild } = makeSpaEnv('/', '');
+      setUmamiCacheToken('live-session-cache-xyz');
+      const uninstall = installUmamiErrorBridge({ forceEnabledForTest: true });
+
+      expect(fakeWindow.umami!.getSession().cache).toBe('live-session-cache-xyz');
+
+      // t=0ms: 进入带 ?ip= 查询串
+      fakeHistory.pushState({}, '', `/?ip=${MOCK_IPV4}`);
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+
+      // t=50ms: replaceState 清洗回无参 /，依然永久熔断
+      fakeHistory.replaceState({}, '', '/');
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+      expect(
+        maybeLoadUmamiRecorder({
+          nodeEnv: 'production',
+          websiteId: TEST_SITE_ID,
+          forceEnabledForTest: true,
+        }),
+      ).toBe(false);
+      expect(appendChild).not.toHaveBeenCalled();
+      uninstall();
+    }
+
+    // Case 3: 停留在 /（URL 无变化）触发主动查 IP 事件 ip_lookup_submit -> 立即不可逆熔断
+    {
+      __resetReplayLatchForTest();
+      const { fakeWindow, appendChild } = makeSpaEnv('/', '');
+      setUmamiCacheToken('live-session-cache-xyz');
+      const uninstall = installUmamiErrorBridge({ forceEnabledForTest: true });
+
+      expect(isReplayTerminatedForDocument()).toBe(false);
+      expect(fakeWindow.umami!.getSession().cache).toBe('live-session-cache-xyz');
+
+      trackEvent('ip_lookup_submit', { page: 'home', source: 'search_bar' });
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+      expect(
+        maybeLoadUmamiRecorder({
+          nodeEnv: 'production',
+          websiteId: TEST_SITE_ID,
+          forceEnabledForTest: true,
+        }),
+      ).toBe(false);
+      expect(appendChild).not.toHaveBeenCalled();
+      uninstall();
+    }
+
+    // Case 4: 直接调用 terminateReplayForDocument() 后 isReplayEligible / getSession 均永久阻断
+    {
+      __resetReplayLatchForTest();
+      terminateReplayForDocument();
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(
+        isReplayEligible({
+          nodeEnv: 'production',
+          hostname: 'ipqc.cc',
+          pathname: '/',
+          search: '',
+          doNotTrack: '0',
+          optedOut: false,
+          cache: 'live-session-cache-xyz',
+          terminated: isReplayTerminatedForDocument(),
+        }),
+      ).toBe(false);
     }
   });
 
-  it('guards recorder.js loading against non-prod hosts, query params, private routes, DNT, and opt-out', () => {
+  it('guards recorder.js loading against non-prod hosts, query params, private routes, DNT, opt-out, and document termination', () => {
     expect(REPLAY_RECORDER_SCRIPT_SRC).toBe('https://stats.bozhouai.com/recorder.js');
     expect(REPLAY_HOST_URL).toBe('/api/umami-replay');
 
@@ -750,6 +1259,7 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
       umamiDisabled: null,
       optedOut: false,
       cache: 'umami-session-cache',
+      terminated: false,
     };
 
     expect(isReplayEligible(baseEligible)).toBe(true);
@@ -758,23 +1268,20 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
       true,
     );
 
-    // 非生产域名或非 production 环境
     expect(isReplayEligible({ ...baseEligible, hostname: 'localhost' })).toBe(false);
     expect(isReplayEligible({ ...baseEligible, hostname: 'preview.ipqc.cc' })).toBe(false);
     expect(isReplayEligible({ ...baseEligible, nodeEnv: 'development' })).toBe(false);
+    expect(isReplayEligible({ ...baseEligible, terminated: true })).toBe(false);
 
-    // 任何查询参数全部禁止
-    for (const qs of ['?ip=1.2.3.4', '?m=abc', '?t=xyz', '?host=example.com', '?rejected=1']) {
+    for (const qs of [`?ip=${MOCK_IPV4}`, '?m=abc', '?t=xyz', '?host=example.test', '?rejected=1']) {
       expect(isReplayEligible({ ...baseEligible, search: qs })).toBe(false);
     }
 
-    // 敏感/私密路由前缀全部禁止
-    for (const p of ['/card', '/card/preview', '/cli', '/compare', '/api/whoami', '/en/cli']) {
+    for (const p of ['/card', '/card/preview', '/cli', '/compare', '/api/whoami', '/en/cli', '/en/card', '/en/compare']) {
       expect(isExcludedReplayPath(p)).toBe(true);
       expect(isReplayEligible({ ...baseEligible, pathname: p })).toBe(false);
     }
 
-    // DNT / umami.disabled / aoff / 缺 cache 全部禁止
     expect(isReplayEligible({ ...baseEligible, doNotTrack: '1' })).toBe(false);
     expect(isReplayEligible({ ...baseEligible, umamiDisabled: '1' })).toBe(false);
     expect(isReplayEligible({ ...baseEligible, optedOut: true })).toBe(false);
@@ -783,8 +1290,13 @@ describe('Umami v3.5.1 session replay proxy (/api/umami-replay) & loader guards'
   });
 });
 
-describe('Phase 1 emergency pause: JS error & session replay ingestion disabled by default', () => {
+describe('Phase 1/2 default pause: JS error & session replay ingestion remain disabled by default', () => {
+  beforeEach(() => {
+    __resetReplayLatchForTest();
+  });
+
   afterEach(() => {
+    __resetReplayLatchForTest();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -794,11 +1306,10 @@ describe('Phase 1 emergency pause: JS error & session replay ingestion disabled 
     expect(UMAMI_REPLAY_INGEST_ENABLED).toBe(false);
   });
 
-  it('drops POST /api/e type="error" with 204 no-store and 0 upstream fetches while forwarding PV and funnel events normally', async () => {
+  it('drops POST /api/e type="error" with 204 no-store and 0 upstream fetches while forwarding PV and all 5 funnel events normally', async () => {
     let callIdx = 0;
     const fetchSpy = vi.fn(async () => {
       callIdx += 1;
-      // 模拟上游既有带 cache 返回（200），也有无 cache 返回（204）
       if (callIdx <= 2) {
         return new Response(JSON.stringify({ cache: `cache-token-${callIdx}` }), { status: 200 });
       }
@@ -819,7 +1330,7 @@ describe('Phase 1 emergency pause: JS error & session replay ingestion disabled 
             version: 1,
             website: TEST_SITE_ID,
             name: 'TypeError',
-            message: 'Simulated error from already-open tab',
+            message: 'script_runtime_error',
             url: '/claude',
             handled: false,
           },
@@ -832,56 +1343,60 @@ describe('Phase 1 emergency pause: JS error & session replay ingestion disabled 
     expect(errRes.headers.get('cache-control')).toBe('no-store');
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // 2. 普通 PV（type: 'event'，无 name）100% 照常转发至 Umami /api/send
-    const pvRes = await handleUmamiProxyRequest(
-      new Request('https://ipqc.cc/api/e', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'event', url: '/claude', hostname: 'ipqc.cc' }),
-      }),
-      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
-      fetchSpy as unknown as typeof fetch,
-    );
-    expect(pvRes.status).toBe(200);
-    expect(await pvRes.json()).toEqual({ ok: true, cache: 'cache-token-1' });
+    // 2. 普通 PV + 全部 5 条转化漏斗事件 100% 照常转发至 Umami /api/send
+    const normalPayloads = [
+      { type: 'event', url: '/claude', hostname: 'ipqc.cc' },
+      {
+        type: 'event',
+        url: '/',
+        hostname: 'ipqc.cc',
+        name: 'scan_completed',
+        data: { page: 'home', ip_type: 'residential' },
+      },
+      {
+        type: 'event',
+        url: '/',
+        hostname: 'ipqc.cc',
+        name: 'ip_lookup_submit',
+        data: { page: 'home', source: 'search_bar' },
+      },
+      {
+        type: 'event',
+        url: '/claude',
+        hostname: 'ipqc.cc',
+        name: 'retest_click',
+        data: { page: 'claude', mode: 'self' },
+      },
+      {
+        type: 'event',
+        url: '/claude',
+        hostname: 'ipqc.cc',
+        name: 'share_export',
+        data: { format: 'markdown_copy', mask_ip: true },
+      },
+      {
+        type: 'event',
+        url: '/',
+        hostname: 'ipqc.cc',
+        name: 'ai_nav_click',
+        data: { from: 'home', to: 'claude', source: 'home_dedicated_bar' },
+      },
+    ];
 
-    // 3. 转化漏斗事件 scan_completed 照常转发
-    const scanRes = await handleUmamiProxyRequest(
-      new Request('https://ipqc.cc/api/e', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          type: 'event',
-          url: '/',
-          hostname: 'ipqc.cc',
-          name: 'scan_completed',
-          data: { page: 'home', ip_type: 'residential' },
+    for (let i = 0; i < normalPayloads.length; i += 1) {
+      const res = await handleUmamiProxyRequest(
+        new Request('https://ipqc.cc/api/e', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(normalPayloads[i]),
         }),
-      }),
-      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
-      fetchSpy as unknown as typeof fetch,
-    );
-    expect(scanRes.status).toBe(200);
-    expect(await scanRes.json()).toEqual({ ok: true, cache: 'cache-token-2' });
+        { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+        fetchSpy as unknown as typeof fetch,
+      );
+      expect(res.status).toBe(i < 2 ? 200 : 204);
+    }
 
-    // 4. 转化漏斗事件 share_export（无 cache 返回时 204）照常转发
-    const shareRes = await handleUmamiProxyRequest(
-      new Request('https://ipqc.cc/api/e', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          type: 'event',
-          url: '/claude',
-          hostname: 'ipqc.cc',
-          name: 'share_export',
-          data: { format: 'markdown_copy', mask_ip: true },
-        }),
-      }),
-      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
-      fetchSpy as unknown as typeof fetch,
-    );
-    expect(shareRes.status).toBe(204);
-    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(fetchSpy).toHaveBeenCalledTimes(normalPayloads.length);
     for (const [url, init] of fetchSpy.mock.calls as unknown as Array<[string, RequestInit]>) {
       expect(url).toBe(`${TEST_UMAMI_BASE}/api/send`);
       expect(JSON.parse(String(init.body)).type).toBe('event');
@@ -891,7 +1406,6 @@ describe('Phase 1 emergency pause: JS error & session replay ingestion disabled 
   it('returns disabled no-store config on GET /recorder (preserving 403 for invalid websiteId) and drops POST /record with 204 no-store and 0 upstream fetches', async () => {
     const fetchSpy = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
 
-    // 1. 非法 websiteId 仍返回 403，且 0 次上游 fetch
     const badRes = await handleReplayConfigRequest(
       new Request('https://ipqc.cc/api/umami-replay/api/websites/invalid-site/recorder'),
       'invalid-site',
@@ -901,7 +1415,6 @@ describe('Phase 1 emergency pause: JS error & session replay ingestion disabled 
     expect(badRes.status).toBe(403);
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // 2. 合法 websiteId 直接返回 200 disabled + Cache-Control: no-store，且 0 次上游 fetch
     const okRes = await handleReplayConfigRequest(
       new Request(`https://ipqc.cc/api/umami-replay/api/websites/${TEST_SITE_ID}/recorder`),
       TEST_SITE_ID,
@@ -918,7 +1431,6 @@ describe('Phase 1 emergency pause: JS error & session replay ingestion disabled 
     });
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // 3. POST /api/umami-replay/api/record 即使带合法 x-umami-cache 与 websiteId（已有打开标签页后续上报）也立即返回 204 no-store 且 0 次上游 fetch
     const recRes = await handleReplayRecordRequest(
       new Request('https://ipqc.cc/api/umami-replay/api/record', {
         method: 'POST',
@@ -984,16 +1496,13 @@ describe('Phase 1 emergency pause: JS error & session replay ingestion disabled 
     vi.stubGlobal('navigator', { language: 'zh-CN', webdriver: false, doNotTrack: '0' });
     vi.stubGlobal('fetch', fetchSpy);
 
-    // 1. maybeLoadUmamiRecorder 返回 false 且绝不注入 script
     expect(maybeLoadUmamiRecorder({ nodeEnv: 'production', websiteId: TEST_SITE_ID })).toBe(false);
     expect(appendChild).not.toHaveBeenCalled();
 
-    // 2. installUmamiErrorBridge 不挂载全局 error / unhandledrejection 监听
     const uninstall = installUmamiErrorBridge();
     expect(addEventListener).not.toHaveBeenCalled();
     uninstall();
 
-    // 3. captureException 与默认 createClientErrorTracker 均返回 false 且 0 网络请求
     expect(captureException(new Error('paused-error'))).toBe(false);
 
     const defaultTracker = createClientErrorTracker({
@@ -1008,8 +1517,8 @@ describe('Phase 1 emergency pause: JS error & session replay ingestion disabled 
   });
 });
 
-describe('DOM data-replay-block coverage on core workbenches', () => {
-  it('marks dynamic diagnostic cards, exits, local env, bill & search on PurityHome (/) while leaving static nav outside', () => {
+describe('DOM data-replay-block coverage on core workbenches & dynamic diagnostic components', () => {
+  it('marks dynamic diagnostic cards, status, exits, local env, bill & search on PurityHome (/) while leaving static nav outside', () => {
     const report = makeReport();
     const state = makeSplitState(report);
     const noop = () => {};
@@ -1022,7 +1531,7 @@ describe('DOM data-replay-block coverage on core workbenches', () => {
       isStageError: false,
       displayIpRaw: report.ip,
       displayIpText: report.ip,
-      geoSummary: '美国 · 洛杉矶',
+      geoSummary: 'TestCountry · TestCity',
       maskIp: false,
       copiedIp: false,
       status: { text: '检测完成', tone: 'ok' },
@@ -1042,16 +1551,16 @@ describe('DOM data-replay-block coverage on core workbenches', () => {
     };
 
     const html = renderToStaticMarkup(React.createElement(PurityHome, props));
+    expect(html).toContain('class="qc-status" data-nosnippet="true" data-replay-block=""');
     expect(html).toContain('aria-label="IP 纯净度检测结果" data-nosnippet="true" data-replay-block=""');
     expect(html).toContain('aria-label="出口一览" data-nosnippet="true" data-replay-block=""');
     expect(html).toContain('class="qc-env" data-nosnippet="true" data-replay-block=""');
     expect(html).toContain('class="qc-bill" id="qc-bill" data-replay-block=""');
     expect(html).toContain('class="qc-search" data-replay-block=""');
-    // 静态专项检测导航保留在屏蔽区之外
     expect(html).toContain('<nav id="dedicated-ai-links">专项检测</nav>');
   });
 
-  it('marks dynamic diagnostic output on AiPageHome (/claude) and EnClaudeIdentityCard (/en/claude) and Tools', () => {
+  it('marks dynamic diagnostic output on AiPageHome (/claude), EnClaudeIdentityCard (/en/claude), ChecklistSection, PlatformStatusRow, and Tools', () => {
     const report = makeReport();
     const s = makeSplitState(report);
     const noop = () => {};
@@ -1073,15 +1582,17 @@ describe('DOM data-replay-block coverage on core workbenches', () => {
       envSlot: React.createElement('section', { id: 'env-slot' }, '环境体检'),
       exportSlot: React.createElement('div', { id: 'export-slot' }, '分享结果'),
       advancedSlot: React.createElement('div', { id: 'advanced-slot' }, '进阶工具'),
-      advancedOpen: false,
+      advancedOpen: true,
       onToggleAdvanced: noop,
     };
 
     const claudeHtml = renderToStaticMarkup(React.createElement(AiPageHome, aiProps));
+    expect(claudeHtml).toContain('class="qc-status" data-nosnippet="true" data-replay-block=""');
     expect(claudeHtml).toContain(
       'aria-label="Claude 环境检测结果" data-nosnippet="true" data-replay-block=""',
     );
     expect(claudeHtml).toContain('aria-label="出口线路" data-nosnippet="true" data-replay-block=""');
+    expect(claudeHtml).toContain('class="qc-panel-h" style="margin-bottom:4px" data-replay-block=""');
     expect(claudeHtml).toContain('class="qc-eps" data-nosnippet="true" data-replay-block=""');
 
     const enClaudeHtml = renderToStaticMarkup(
@@ -1117,6 +1628,26 @@ describe('DOM data-replay-block coverage on core workbenches', () => {
     expect(enClaudeHtml).toContain(
       'aria-label="Claude environment audit result" data-nosnippet="true" data-replay-block=""',
     );
+
+    const checklistHtml = renderToStaticMarkup(
+      React.createElement(ChecklistSection, {
+        suggestions: [],
+        isScanning: false,
+        phase: 'complete',
+        isLookupMode: true,
+      }),
+    );
+    expect(checklistHtml).toContain('data-replay-block=""');
+
+    const statusRowHtml = renderToStaticMarkup(
+      React.createElement(PlatformStatusRow, {
+        platforms: { claude: makeVerdict(), chatgpt: null, gemini: null },
+        isLoading: false,
+        isLookupMode: false,
+        hasRealIpReport: true,
+      }),
+    );
+    expect(statusRowHtml).toContain('id="ai-row" data-replay-block=""');
 
     const addrHtml = renderToStaticMarkup(
       React.createElement(AddressTool, { id: 'residential-ip-check', initial: null }),

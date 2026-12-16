@@ -13,7 +13,10 @@ import {
   UMAMI_REPLAY_INGEST_ENABLED,
 } from '@/lib/analytics/ingest-flags';
 import { applyOptOutQueryParam } from '@/lib/analytics/opt-out';
-import { maybeLoadUmamiRecorder } from '@/lib/analytics/replay-loader';
+import {
+  checkAndLatchReplayLocation,
+  maybeLoadUmamiRecorder,
+} from '@/lib/analytics/replay-loader';
 
 /**
  * 第一方无 Cookie Umami 统计、JS 报错采集与隐私安全回放加载组件（不渲染任何 DOM）：
@@ -27,6 +30,9 @@ export function UmamiAnalytics() {
   const pathname = usePathname();
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      checkAndLatchReplayLocation(window.location.pathname, window.location.search);
+    }
     applyOptOutQueryParam();
     captureFirstTouch();
     const uninstallErrors =
@@ -48,6 +54,9 @@ export function UmamiAnalytics() {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      checkAndLatchReplayLocation(pathname || '/', window.location.search);
+    }
     sendPageview(pathname || '/');
     if (UMAMI_REPLAY_INGEST_ENABLED) {
       maybeLoadUmamiRecorder();

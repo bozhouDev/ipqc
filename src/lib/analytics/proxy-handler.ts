@@ -96,7 +96,8 @@ export async function handleUmamiProxyRequest(
     !Array.isArray(parsed) &&
     (parsed as Record<string, unknown>).type === 'error';
 
-  // Phase 1 急停开关：停采 JS 报错通道，立即返回 204（no-store）且绝不转发上游；
+  // Phase 1/2 急停开关：默认停采 JS 报错通道，立即返回 204（no-store）且绝不转发上游；
+  // 开启后经 cleanUmamiErrorBody 强制执行闭集白名单重映射，绝不放行任何原始异常文案；
   // 普通 type: 'event'（PV 与转化漏斗事件）不受影响。
   if (isErrorType && !(UMAMI_ERROR_INGEST_ENABLED || options?.forceEnabledForTest)) {
     return new NextResponse(null, {

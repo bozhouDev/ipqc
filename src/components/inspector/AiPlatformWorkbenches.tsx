@@ -845,6 +845,7 @@ function PlatformEndpointDiagnosticSection({
         className="rounded-xl border p-4"
         style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
         aria-label="Gemini 双轨地区策略与 API 实测"
+        data-replay-block=""
       >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[13.5px] font-bold">
@@ -970,6 +971,7 @@ function PlatformEndpointDiagnosticSection({
       className="rounded-xl border p-4"
       style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
       aria-label={isClaude ? 'Claude 多域名出口与耗时排障矩阵' : 'OpenAI 多域名出口与耗时排障矩阵'}
+      data-replay-block=""
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[13.5px] font-bold">
@@ -1974,7 +1976,7 @@ function AiPlatformDedicatedBody({
       {/* 2. 优先核对：紧跟结论卡，一眼看懂需重点核查项 */}
       <div className="mt-5">
         {mounted ? (
-          <div data-nosnippet>
+          <div data-nosnippet data-replay-block="">
             <ChecklistSection
               suggestions={effectiveAssessment?.priorityActions ?? []}
               isScanning={isScanning}
@@ -2098,6 +2100,7 @@ function AiPlatformDedicatedBody({
 
         {showAdvanced ? (
           <div
+            data-replay-block=""
             className="space-y-4 border-t p-4 sm:p-5"
             style={{ borderColor: 'var(--border-default)', background: 'var(--bg-paper)' }}
           >
@@ -2148,6 +2151,7 @@ function AiLookupRejectedBanner({
   return (
     <div
       role="status"
+      data-replay-block=""
       className="mt-3 flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3 text-[12.5px] leading-[1.6]"
       style={{
         borderColor: 'color-mix(in srgb, var(--tone-warn) 32%, var(--border-default))',

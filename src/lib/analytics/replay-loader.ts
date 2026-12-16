@@ -1,12 +1,14 @@
 /**
- * Umami v3.5.1 会话回放（recorder.js）按需安全加载器。
+ * Umami v3.5.1 会话回放（recorder.js）按需安全加载器与文档级不可逆熔断闩锁。
  *
- * 严格排除守卫（满足任一即绝不加载 recorder.js）：
+ * 严格排除守卫（满足任一即绝不加载 recorder.js，并触发当前文档生命周期内不可逆熔断）：
  * - 非生产主机（hostname !== 'ipqc.cc'）或非 production 环境；
  * - URL 含任何查询参数（search.length > 0，彻底排除 ?ip= / ?m= / ?t= / ?host= / ?rejected=1）；
- * - 路径命中敏感/私密路由前缀：/card、/cli、/compare、/api；
+ * - 路径命中敏感/私密路由前缀：/card、/cli、/compare、/api 及其 /en/ 对应路由；
+ * - 主动提交查 IP 事件（ip_lookup_submit / tool_action:lookup）；
  * - navigator.doNotTrack === '1' 或 localStorage['umami.disabled'] / aoff=1 / navigator.webdriver；
- * - 尚未拿到 window.umami.getSession().cache 会话令牌。
+ * - 尚未拿到 window.umami.getSession().cache 会话令牌；
+ * - 当前文档实例已触发不可逆熔断（isReplayTerminatedForDocument() === true）。
  */
 
 import { getClientWebsiteId, isDoNotTrackEnabled } from './error-tracker';
@@ -36,6 +38,28 @@ export interface ReplayEligibilityInput {
   umamiDisabled?: string | null;
   optedOut?: boolean;
   cache?: string | null;
+  terminated?: boolean;
+}
+
+/**
+ * 当前页面文档生命周期内不可逆的回放熔断闩锁：
+ * 一旦置位 true，在该文档实例余下生命周期内永不复位，彻底杜绝 SPA 快速往返把内存缓冲带回上传。
+ */
+let replayTerminatedForDocument = false;
+
+export function isReplayTerminatedForDocument(): boolean {
+  return replayTerminatedForDocument;
+}
+
+export function terminateReplayForDocument(): void {
+  replayTerminatedForDocument = true;
+}
+
+/**
+ * 仅供单元测试在用例间重置隔离状态，生产代码绝不调用。
+ */
+export function __resetReplayLatchForTest(): void {
+  replayTerminatedForDocument = false;
 }
 
 export function isExcludedReplayPath(pathname: string): boolean {
@@ -45,6 +69,19 @@ export function isExcludedReplayPath(pathname: string): boolean {
     if (clean === prefix || clean.startsWith(`${prefix}/`)) {
       return true;
     }
+  }
+  return false;
+}
+
+export function shouldTerminateReplayForLocation(pathname: string, search: string): boolean {
+  return isExcludedReplayPath(pathname) || search.length > 0;
+}
+
+export function checkAndLatchReplayLocation(pathname: string, search: string): boolean {
+  if (replayTerminatedForDocument) return true;
+  if (shouldTerminateReplayForLocation(pathname, search)) {
+    terminateReplayForDocument();
+    return true;
   }
   return false;
 }
@@ -59,6 +96,9 @@ function isTruthyDisabledFlag(val: string | null | undefined): boolean {
  * 纯函数守卫：判定当前页面与会话是否允许加载 recorder.js。
  */
 export function isReplayEligible(input: ReplayEligibilityInput): boolean {
+  if (input.terminated) {
+    return false;
+  }
   if (input.nodeEnv !== undefined && input.nodeEnv !== 'production') {
     return false;
   }
@@ -87,7 +127,7 @@ export function isReplayEligible(input: ReplayEligibilityInput): boolean {
 }
 
 /**
- * 浏览器运行时尝试注入 recorder.js（全局幂等，仅注入一次）。
+ * 浏览器运行时尝试注入 recorder.js（全局幂等，仅注入一次；熔断后永不再加载）。
  */
 export function maybeLoadUmamiRecorder(options?: {
   nodeEnv?: string;
@@ -98,6 +138,10 @@ export function maybeLoadUmamiRecorder(options?: {
     return false;
   }
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  if (isReplayTerminatedForDocument()) return false;
+  if (checkAndLatchReplayLocation(window.location.pathname, window.location.search)) {
+    return false;
+  }
 
   const cache = window.umami?.getSession?.().cache;
   const eligible = isReplayEligible({
@@ -108,6 +152,7 @@ export function maybeLoadUmamiRecorder(options?: {
     doNotTrack: isDoNotTrackEnabled() ? '1' : '0',
     optedOut: isClientOptedOut(),
     cache,
+    terminated: isReplayTerminatedForDocument(),
   });
 
   if (!eligible) return false;
