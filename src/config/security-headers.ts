@@ -32,7 +32,7 @@ export function buildHeaderRules(): HeaderRule[] {
       headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }],
     },
     {
-      source: '/api/:path((?!card$).*)',
+      source: '/api/:path((?!card$|umami-replay/api/websites/).*)',
       headers: [
         { key: 'Cache-Control', value: 'no-store, no-cache, must-revalidate' },
       ],

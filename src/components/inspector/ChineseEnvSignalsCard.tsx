@@ -56,6 +56,7 @@ export function ChineseEnvSignalsCard({
   return (
     <section
       data-nosnippet
+      data-replay-block=""
       data-browser-signals-card="true"
       aria-label="网页能读到的本机信号"
       className="mt-4 overflow-hidden rounded-2xl border"

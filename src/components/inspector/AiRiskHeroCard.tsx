@@ -305,6 +305,7 @@ export function AiRiskHeroCard({
   return (
     <div
       className="mb-4 overflow-hidden rounded-xl border"
+      data-replay-block=""
       style={{
         borderColor: activeVisual
           ? `color-mix(in srgb, ${activeVisual.vividVar} 28%, var(--border-default))`

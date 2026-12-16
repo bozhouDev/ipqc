@@ -114,7 +114,13 @@ export function IdentityCard({
   const isLongIp = Boolean(displayIp && displayIp.includes(':') && displayIp.length > 20);
 
   return (
-    <section className={cardClass} style={cardStyle} aria-label="IP 纯净度检测结果" data-nosnippet>
+    <section
+      className={cardClass}
+      style={cardStyle}
+      aria-label="IP 纯净度检测结果"
+      data-nosnippet
+      data-replay-block=""
+    >
       <div className="qc-scan" aria-hidden="true" />
 
       {/* ---- 书脊：仪表 + 档位说明 ---- */}

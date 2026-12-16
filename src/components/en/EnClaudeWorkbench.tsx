@@ -123,6 +123,7 @@ function RejectedLookupNotice({ ip }: { ip: string }) {
   return (
     <div
       role="status"
+      data-replay-block=""
       className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-950"
     >
       <div className="flex items-start gap-2.5">
@@ -1286,7 +1287,12 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       />
 
       {/* Multi-Path Exit Strip */}
-      <section className="qc-exits is-ai" aria-label="Multi-path Claude egress comparison" data-nosnippet>
+      <section
+        className="qc-exits is-ai"
+        aria-label="Multi-path Claude egress comparison"
+        data-nosnippet
+        data-replay-block=""
+      >
         {view.exits.map((exit) => {
           const isCliTile = exit.key === 'terminal';
           return (
@@ -1349,7 +1355,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       )}
 
       {/* Expandable Score Deduction Ledger (#qc-why-claude) */}
-      <section id="qc-why-claude" className="qc-ded" data-nosnippet>
+      <section id="qc-why-claude" className="qc-ded" data-nosnippet data-replay-block="">
         <button
           type="button"
           className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
@@ -1432,7 +1438,12 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       </section>
 
       {/* 9-Dimension Environment Breakdown (#qc-chk-<key>) */}
-      <section className="mt-5" aria-label="Environment dimensions" data-nosnippet>
+      <section
+        className="mt-5"
+        aria-label="Environment dimensions"
+        data-nosnippet
+        data-replay-block=""
+      >
         <div className="mb-2.5 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
             9-Dimension Claude Environment Audit
@@ -1494,7 +1505,13 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       </section>
 
       {/* 4-Domain Anthropic Reachability Bars (#qc-eps-claude) */}
-      <section id="qc-eps-claude" className="qc-eps mt-5" aria-label="Anthropic 4-domain reachability" data-nosnippet>
+      <section
+        id="qc-eps-claude"
+        className="qc-eps mt-5"
+        aria-label="Anthropic 4-domain reachability"
+        data-nosnippet
+        data-replay-block=""
+      >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
             Anthropic 4-Endpoint Reachability
@@ -1546,7 +1563,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       </section>
 
       {/* Advanced Diagnostics Accordion (#qc-adv-claude) */}
-      <section className="mt-5" data-nosnippet>
+      <section className="mt-5" data-nosnippet data-replay-block="">
         <button
           type="button"
           id="qc-adv-claude"

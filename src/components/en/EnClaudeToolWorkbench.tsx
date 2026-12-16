@@ -615,7 +615,12 @@ export function EnClaudeToolWorkbench({
   const officialHasIncident = statusView.incidents.length > 0;
 
   return (
-    <section className="qc-wb" id="qc-workbench" aria-label="Claude troubleshooting workbench">
+    <section
+      className="qc-wb"
+      id="qc-workbench"
+      aria-label="Claude troubleshooting workbench"
+      data-replay-block=""
+    >
       {/* Quick symptom bar */}
       <div className="qc-wb-quick">
         <span className="qc-wb-quick-k">Seeing an error?</span>

@@ -89,6 +89,7 @@ export function FeedbackBar({
 
   return (
     <div
+      data-replay-block=""
       className="mt-3.5 rounded-[12px] border border-dashed px-4 py-3 transition-colors"
       style={{
         background: 'var(--bg-paper)',

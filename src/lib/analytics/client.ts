@@ -3,12 +3,41 @@
  * 所有事件经同源 `/api/e` 转发至自托管 Umami，不加载第三方 script.js、不种追踪 Cookie、不回传 IP/PTR/指纹。
  */
 
+import {
+  createClientErrorTracker,
+  getClientWebsiteId,
+  type CaptureExceptionOptions,
+  type ClientErrorTracker,
+} from './error-tracker';
 import { getFirstTouchAttributes } from './first-touch';
 import { isClientOptedOut } from './opt-out';
 import type { UmamiScalar } from './payload';
 import { cleanPath, cleanQuery, cleanReferrer } from './url-clean';
 
+export {
+  createClientErrorTracker,
+  DEFAULT_UMAMI_WEBSITE_ID,
+  getClientRelease,
+  getClientWebsiteId,
+  isDoNotTrackEnabled,
+  isProductionIpqcHost,
+  type CaptureExceptionOptions,
+  type ClientErrorTracker,
+  type ErrorTrackerConfig,
+} from './error-tracker';
+
 export const UMAMI_CACHE_STORAGE_KEY = 'ipqc:umami-cache';
+
+export interface UmamiWindowBridge {
+  getSession: () => { cache: string | undefined; website: string };
+  captureException: (error: unknown, options?: CaptureExceptionOptions) => boolean;
+}
+
+declare global {
+  interface Window {
+    umami?: UmamiWindowBridge;
+  }
+}
 
 export type AnalyticsPageId =
   | 'home'
@@ -173,20 +202,48 @@ export function bucketRevisitDays(daysSinceLast: number | null): string {
   return '7d+';
 }
 
-function readCacheToken(): string | undefined {
+let memoryCacheToken: string | undefined;
+const cacheListeners = new Set<(token: string) => void>();
+
+export function getUmamiCacheToken(): string | undefined {
+  if (memoryCacheToken) return memoryCacheToken;
+  if (typeof window === 'undefined') return undefined;
   try {
-    return window.sessionStorage.getItem(UMAMI_CACHE_STORAGE_KEY) ?? undefined;
+    const stored = window.sessionStorage.getItem(UMAMI_CACHE_STORAGE_KEY) ?? undefined;
+    if (stored) {
+      memoryCacheToken = stored;
+    }
+    return stored;
   } catch {
     return undefined;
   }
 }
 
-function writeCacheToken(token: string): void {
-  try {
-    window.sessionStorage.setItem(UMAMI_CACHE_STORAGE_KEY, token);
-  } catch {
-    // ignore
+export function setUmamiCacheToken(token: string): void {
+  const trimmed = token.trim();
+  if (!trimmed) return;
+  memoryCacheToken = trimmed;
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(UMAMI_CACHE_STORAGE_KEY, trimmed);
+    } catch {
+      // ignore
+    }
   }
+  for (const listener of cacheListeners) {
+    try {
+      listener(trimmed);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function onUmamiCacheChange(listener: (token: string) => void): () => void {
+  cacheListeners.add(listener);
+  return () => {
+    cacheListeners.delete(listener);
+  };
 }
 
 let pendingFirstReferrer = true;
@@ -194,10 +251,14 @@ let pendingFirstReferrer = true;
 function postToRelay(payload: Record<string, unknown>): void {
   try {
     if (!isAnalyticsEnabledOnClient()) return;
-    const cache = readCacheToken();
+    const cache = getUmamiCacheToken();
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (cache) {
+      headers['x-umami-cache'] = cache;
+    }
     void fetch('/api/e', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers,
       body: JSON.stringify({
         type: 'event',
         hostname: window.location.hostname,
@@ -212,7 +273,7 @@ function postToRelay(payload: Record<string, unknown>): void {
         if (res.status !== 200) return;
         const json = (await res.json().catch(() => null)) as { cache?: unknown } | null;
         if (typeof json?.cache === 'string' && json.cache) {
-          writeCacheToken(json.cache);
+          setUmamiCacheToken(json.cache);
         }
       })
       .catch(() => {});
@@ -268,4 +329,71 @@ export function trackEvent(
   } catch {
     // ignore
   }
+}
+
+let sharedErrorTracker: ClientErrorTracker | null = null;
+
+function getSharedErrorTracker(): ClientErrorTracker {
+  if (!sharedErrorTracker) {
+    sharedErrorTracker = createClientErrorTracker({
+      getCache: getUmamiCacheToken,
+    });
+  }
+  return sharedErrorTracker;
+}
+
+export function captureException(
+  error: unknown,
+  options?: CaptureExceptionOptions,
+): boolean {
+  if (typeof window === 'undefined') return false;
+  return getSharedErrorTracker().captureException(error, options);
+}
+
+let globalErrorBridgeInstalled = false;
+
+/**
+ * 根级挂载 `window.umami` 桥接对象与全局 JS 报错监听（error / unhandledrejection）。
+ * 幂等安装，返回清理函数。
+ */
+export function installUmamiErrorBridge(): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  const tracker = getSharedErrorTracker();
+  window.umami = {
+    getSession: () => ({
+      cache: getUmamiCacheToken(),
+      website: getClientWebsiteId(),
+    }),
+    captureException: (error: unknown, options?: CaptureExceptionOptions) =>
+      tracker.captureException(error, options),
+  };
+
+  if (globalErrorBridgeInstalled) {
+    return () => {};
+  }
+  globalErrorBridgeInstalled = true;
+
+  const onError = (event: ErrorEvent) => {
+    tracker.handleWindowError({
+      error: event.error,
+      message: event.message,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    });
+  };
+
+  const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+    tracker.handleUnhandledRejection({ reason: event.reason });
+  };
+
+  window.addEventListener('error', onError);
+  window.addEventListener('unhandledrejection', onUnhandledRejection);
+
+  return () => {
+    globalErrorBridgeInstalled = false;
+    window.removeEventListener('error', onError);
+    window.removeEventListener('unhandledrejection', onUnhandledRejection);
+  };
 }

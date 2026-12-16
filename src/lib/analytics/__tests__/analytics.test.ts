@@ -204,7 +204,7 @@ describe('analytics privacy & Umami first-party relay', () => {
 
     expect(okRes.status).toBe(200);
     expect(okRes.headers.get('set-cookie')).toBeNull();
-    expect(await okRes.json()).toEqual({ cache: 'signed-umami-cache-token' });
+    expect(await okRes.json()).toEqual({ ok: true, cache: 'signed-umami-cache-token' });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [targetUrl, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];

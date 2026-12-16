@@ -73,7 +73,7 @@ export function NetworkTool({ id }: { id: ToolId }) {
     .filter(Boolean)
     .join('\n');
   return (
-    <div className={s.panel} data-nosnippet>
+    <div className={s.panel} data-nosnippet data-replay-block="">
       <div className={s.toolbar}>
         <span>
           {en ? 'HTTP exit' : '网页出口'}　<strong>{data ? show(address) : '…'}</strong> {country}

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { cleanUmamiErrorBody, MAX_ERROR_BODY_BYTES } from './error-sanitize';
 import { hasOptOutCookie } from './opt-out';
 import { cleanUmamiBody, MAX_BODY_BYTES } from './payload';
 import {
@@ -10,10 +11,13 @@ import {
 const MAX_CACHE_LENGTH = 1000;
 const RELAY_TIMEOUT_MS = 3000;
 
-async function readBodyLimited(request: Request, maxBytes: number): Promise<string | null> {
+async function readBodyLimited(
+  request: Request,
+  maxBytes: number,
+): Promise<{ text: string; byteLength: number } | null> {
   const declared = Number(request.headers.get('content-length') ?? '0');
   if (declared > maxBytes) return null;
-  if (!request.body) return '';
+  if (!request.body) return { text: '', byteLength: 0 };
 
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -36,15 +40,21 @@ async function readBodyLimited(request: Request, maxBytes: number): Promise<stri
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(merged);
+  return { text: new TextDecoder().decode(merged), byteLength: total };
+}
+
+function sanitizeCacheToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_CACHE_LENGTH || /[\r\n]/.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 function pickCache(input: unknown): string | undefined {
   if (!input || typeof input !== 'object') return undefined;
-  const cache = (input as Record<string, unknown>).cache;
-  return typeof cache === 'string' && cache.length > 0 && cache.length <= MAX_CACHE_LENGTH
-    ? cache
-    : undefined;
+  return sanitizeCacheToken((input as Record<string, unknown>).cache);
 }
 
 export async function handleUmamiProxyRequest(
@@ -56,25 +66,42 @@ export async function handleUmamiProxyRequest(
     return new NextResponse(null, { status: 204 });
   }
 
-  let rawText: string | null;
+  let bodyRead: { text: string; byteLength: number } | null;
   try {
-    rawText = await readBodyLimited(request, MAX_BODY_BYTES);
+    bodyRead = await readBodyLimited(request, MAX_ERROR_BODY_BYTES);
   } catch {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
   }
-  if (rawText === null) {
+  if (bodyRead === null) {
     return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(bodyRead.text);
   } catch {
+    if (bodyRead.byteLength > MAX_BODY_BYTES) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
   }
 
+  const isErrorType =
+    Boolean(parsed) &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    (parsed as Record<string, unknown>).type === 'error';
+
+  // 非 error 上报（event）维持 4 KB 硬上限；error 上报允许至 48 KB
+  if (!isErrorType && bodyRead.byteLength > MAX_BODY_BYTES) {
+    return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+  }
+
   const config = configOverride === undefined ? getUmamiServerConfig() : configOverride;
-  const body = cleanUmamiBody(parsed, config?.website ?? 'unconfigured');
+  const targetWebsite = config?.website ?? 'unconfigured';
+  const body = isErrorType
+    ? cleanUmamiErrorBody(parsed, targetWebsite)
+    : cleanUmamiBody(parsed, targetWebsite);
   if (!body) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
   }
@@ -90,7 +117,9 @@ export async function handleUmamiProxyRequest(
   const clientIp = extractUmamiClientIp(request.headers);
   if (clientIp) headers['x-pw-client-ip'] = clientIp;
 
-  const cache = pickCache(parsed);
+  const headerCache = sanitizeCacheToken(request.headers.get('x-umami-cache'));
+  const bodyCache = pickCache(parsed);
+  const cache = headerCache ?? bodyCache;
   if (cache) headers['x-umami-cache'] = cache;
 
   try {
@@ -103,7 +132,10 @@ export async function handleUmamiProxyRequest(
     const upstream = (await res.json().catch(() => null)) as { cache?: unknown } | null;
     const nextCache = pickCache(upstream);
     if (nextCache) {
-      return NextResponse.json({ cache: nextCache });
+      return NextResponse.json({ ok: true, cache: nextCache });
+    }
+    if (isErrorType && res.ok) {
+      return NextResponse.json({ ok: true });
     }
   } catch {
     // 统计失败不影响用户业务

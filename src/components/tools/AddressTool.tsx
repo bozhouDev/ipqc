@@ -82,7 +82,7 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
 
   const report = result?.report;
   return (
-    <div className={s.panel} data-nosnippet>
+    <div className={s.panel} data-nosnippet data-replay-block="">
       <form
         className={s.form}
         onSubmit={(e) => {

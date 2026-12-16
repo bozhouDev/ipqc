@@ -2,15 +2,22 @@
 
 import { usePathname } from 'next/navigation';
 import { useEffect } from 'react';
-import { sendPageview } from '@/lib/analytics/client';
+import {
+  installUmamiErrorBridge,
+  onUmamiCacheChange,
+  sendPageview,
+} from '@/lib/analytics/client';
 import { captureFirstTouch } from '@/lib/analytics/first-touch';
 import { applyOptOutQueryParam } from '@/lib/analytics/opt-out';
+import { maybeLoadUmamiRecorder } from '@/lib/analytics/replay-loader';
 
 /**
- * 第一方无 Cookie Umami 统计组件（不渲染任何 DOM）：
+ * 第一方无 Cookie Umami 统计、JS 报错采集与隐私安全回放加载组件（不渲染任何 DOM）：
  * 1. 处理 `?aoff=1` / `?aoff=0` 自己人排除开关并清理地址栏参数；
  * 2. 写入一次性首次来源记录到 localStorage（不种 Cookie）；
- * 3. 路由变化时发送脱敏后的 pageview 到同源 `/api/e`。
+ * 3. 根级挂载 `window.umami`（含 `getSession().cache` 与 `captureException`）及全局 JS 报错监听；
+ * 4. 路由变化时发送脱敏后的 pageview 到同源 `/api/e`（绝不重复加载 script.js）；
+ * 5. 水合并取得有效 `cache` 会话令牌后，仅在通过全部安全守卫时按需注入 `recorder.js`。
  */
 export function UmamiAnalytics() {
   const pathname = usePathname();
@@ -18,10 +25,20 @@ export function UmamiAnalytics() {
   useEffect(() => {
     applyOptOutQueryParam();
     captureFirstTouch();
+    const uninstallErrors = installUmamiErrorBridge();
+    const unsubscribeCache = onUmamiCacheChange(() => {
+      maybeLoadUmamiRecorder();
+    });
+    maybeLoadUmamiRecorder();
+    return () => {
+      unsubscribeCache();
+      uninstallErrors();
+    };
   }, []);
 
   useEffect(() => {
     sendPageview(pathname || '/');
+    maybeLoadUmamiRecorder();
   }, [pathname]);
 
   return null;

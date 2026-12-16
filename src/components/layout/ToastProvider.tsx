@@ -243,6 +243,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
         className="pointer-events-none fixed right-5 bottom-5 z-95 flex justify-end max-sm:right-4 max-sm:bottom-4 max-sm:left-4"
         role="status"
         aria-live="polite"
+        data-replay-block=""
       >
         <AnimatePresence mode="wait">
           {toast ? (

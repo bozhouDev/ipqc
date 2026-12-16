@@ -714,6 +714,7 @@ export function EnPurityWorkbench({
     >
       {/* Top Lookup Bar */}
       <div
+        data-replay-block=""
         className="rounded-2xl border p-3.5 sm:p-4"
         style={{
           borderColor: 'var(--border-hairline)',
@@ -829,7 +830,7 @@ export function EnPurityWorkbench({
       {!mounted ? (
         <SkeletonWorkbench />
       ) : (
-        <div data-nosnippet className="space-y-5">
+        <div data-nosnippet data-replay-block="" className="space-y-5">
           {/* Previous vs Current Exit Comparison Banner (Self-Check only) */}
           {prevDiff && !isLookup && (
             <div

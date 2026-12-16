@@ -780,7 +780,7 @@ export function InspectionWorkbench({
 
   // 查其他 IP 的搜索框：首页放在身份页上方的工具条里，专页仍在原位置（专页不显示搜索）
   const searchArea = showSearchBar ? (
-                <div className="shrink-0 lg:w-[370px]">
+                <div className="shrink-0 lg:w-[370px]" data-replay-block="">
                   {!searchOpen && !isLookup ? (
                     <div className="flex lg:justify-end">
                       <button
@@ -1069,6 +1069,7 @@ export function InspectionWorkbench({
                 type="button"
                 onClick={openHistory}
                 title="查看本地检测历史对比"
+                data-replay-block=""
                 className="lift-hover hidden h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] md:inline-flex"
                 style={{
                   background: 'var(--bg-glass)',
@@ -1180,6 +1181,7 @@ export function InspectionWorkbench({
           <button
             type="button"
             onClick={openHistory}
+            data-replay-block=""
             className="mb-2.5 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[12px] md:hidden"
             style={{
               background: 'var(--bg-paper)',
@@ -1266,7 +1268,7 @@ export function InspectionWorkbench({
               className="relative flex flex-col gap-3 border-b px-4 py-3.5 sm:px-6 sm:py-4.5 lg:flex-row lg:items-center lg:justify-between lg:gap-6"
               style={{ borderColor: 'var(--border-default)' }}
             >
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1" data-replay-block="">
                 {/* Label + live status */}
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
                   {isLookup ? (
@@ -1781,7 +1783,7 @@ export function InspectionWorkbench({
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="p-4.5">
+              <div className="p-4.5" data-replay-block="">
                 <CliLinkageWidget
                   platform={focusPlatform}
                   browserIp={displayIpRaw}

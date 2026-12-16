@@ -91,7 +91,7 @@ export function CompareTool() {
         ? '先核对变化项是否符合预期。数据库更新和解析器轮换也可能影响结果。'
         : '如果问题依旧，继续核对目标服务的状态和具体报错。';
   return (
-    <div className={s.panel} data-nosnippet>
+    <div className={s.panel} data-nosnippet data-replay-block="">
       <div className={s.toolbar}>
         <span>{current ? '本次检测　' + timestamp(current.timestamp) : '本机网络对比'}</span>
         <Retry

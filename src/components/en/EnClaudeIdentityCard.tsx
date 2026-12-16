@@ -415,6 +415,7 @@ export function EnClaudeIdentityCard({
       style={cardStyle}
       aria-label={`${platformName} environment audit result`}
       data-nosnippet
+      data-replay-block=""
     >
       <div className="qc-scan" aria-hidden="true" />
 

@@ -1044,30 +1044,32 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
       ) : null}
 
       {stage === 'running' ? (
-        <RunningView
-          progress={progress}
-          isRetest={runningIsRetest}
-          isPresetRun={runningIsPreset}
-          env={env}
-          symptom={symptom}
-          askEnvDuringWait={askEnvDuringWait}
-          animateEnter={animateStage}
-          onSelectWaitEnv={(next) => {
-            envRef.current = next;
-            setEnv(next);
-            clearAiDrafts();
-          }}
-          onStop={handleStopRunning}
-          onSkipPreset={
-            runningIsPreset && report
-              ? () => finishPresetRetest(report.scenarioId, simRetest)
-              : undefined
-          }
-        />
+        <div data-replay-block="">
+          <RunningView
+            progress={progress}
+            isRetest={runningIsRetest}
+            isPresetRun={runningIsPreset}
+            env={env}
+            symptom={symptom}
+            askEnvDuringWait={askEnvDuringWait}
+            animateEnter={animateStage}
+            onSelectWaitEnv={(next) => {
+              envRef.current = next;
+              setEnv(next);
+              clearAiDrafts();
+            }}
+            onStop={handleStopRunning}
+            onSkipPreset={
+              runningIsPreset && report
+                ? () => finishPresetRetest(report.scenarioId, simRetest)
+                : undefined
+            }
+          />
+        </div>
       ) : null}
 
       {stage === 'report' && effectiveReport && activeReport ? (
-        <>
+        <div data-replay-block="">
           <ReportCard
             report={effectiveReport}
             retest={effectiveRetest}
@@ -1163,7 +1165,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
             onClearManualBandwidth={handleClearManualBandwidth}
             onRescanWithSpeed={handleRescanWithSpeed}
           />
-        </>
+        </div>
       ) : null}
 
       {/* Workbench auxiliary links above global SiteFooter */}
@@ -1230,7 +1232,8 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
 
       {/* Right-Side AI Drawer */}
       {effectiveReport ? (
-        <AiPromptDrawer
+        <div data-replay-block="">
+          <AiPromptDrawer
           open={drawerOpen}
           mode={aiMode}
           focus={aiFocus}
@@ -1274,25 +1277,28 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
           onClose={() => setDrawerOpen(false)}
           onCloseAndRetest={handleCloseAndRetest}
         />
+        </div>
       ) : null}
 
       {/* Accessible Modals */}
-      <BoostModals
-        modal={modal}
-        report={effectiveReport}
-        retest={effectiveRetest}
-        env={env}
-        envDisplayLabel={envDisplayLabel}
-        os={os}
-        browser={browser}
-        history={history}
-        onClose={() => setModal('none')}
-        onClearHistory={() => {
-          clearBoostHistory();
-          setHistory([]);
-        }}
-        onCopiedAction={handleCopiedAny}
-      />
+      <div data-replay-block="">
+        <BoostModals
+          modal={modal}
+          report={effectiveReport}
+          retest={effectiveRetest}
+          env={env}
+          envDisplayLabel={envDisplayLabel}
+          os={os}
+          browser={browser}
+          history={history}
+          onClose={() => setModal('none')}
+          onClearHistory={() => {
+            clearBoostHistory();
+            setHistory([]);
+          }}
+          onCopiedAction={handleCopiedAny}
+        />
+      </div>
 
       {/* Optional Review Bar — STRICTLY only rendered when ?review=1 */}
       {reviewParamEnabled ? (

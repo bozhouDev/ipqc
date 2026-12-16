@@ -141,6 +141,7 @@ export function AiEnvironmentMatrix({
         background: 'var(--bg-elevated)',
       }}
       aria-label="环境体检"
+      data-replay-block=""
     >
       {/* Header */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">

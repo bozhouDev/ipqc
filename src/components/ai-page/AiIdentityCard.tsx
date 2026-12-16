@@ -160,7 +160,13 @@ export function AiIdentityCard({
       : null;
 
   return (
-    <section className={cardClass} style={cardStyle} aria-label={`${platformName} 环境检测结果`} data-nosnippet>
+    <section
+      className={cardClass}
+      style={cardStyle}
+      aria-label={`${platformName} 环境检测结果`}
+      data-nosnippet
+      data-replay-block=""
+    >
       <div className="qc-scan" aria-hidden="true" />
 
       {/* ---- 书脊：五档环境分仪表 + 档位说明 + 覆盖度条 + 官方状态 ---- */}

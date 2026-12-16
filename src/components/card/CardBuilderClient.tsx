@@ -145,6 +145,7 @@ export function CardBuilderClient() {
 
           {/* Preview Canvas */}
           <div
+            data-replay-block=""
             className="mt-4 flex min-h-[176px] items-center justify-center rounded-xl border p-4 transition-colors duration-200 sm:p-6"
             style={{
               backgroundColor: surface === 'dark' ? '#0B0D11' : '#F3F5F8',

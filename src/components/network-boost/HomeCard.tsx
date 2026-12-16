@@ -63,7 +63,7 @@ export function HomeCard({
         aria-label="开始网络体检"
       >
         <div className={s.detectBlock}>
-          <div className={s.detectRow}>
+          <div className={s.detectRow} data-replay-block="">
             <span className={`${s.statusDot} ${s.isPulse}`} aria-hidden="true" />
             <span>
               已自动识别&nbsp;&nbsp;{os} · {browser}

@@ -216,7 +216,7 @@ export function EnMobileSyncView({ token }: EnMobileSyncViewProps) {
     : 'Unclassified';
 
   return (
-    <main className="mx-auto max-w-xl px-4 py-8 sm:py-12" data-nosnippet="">
+    <main className="mx-auto max-w-xl px-4 py-8 sm:py-12" data-nosnippet="" data-replay-block="">
       <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 shadow-xs sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
           <div className="flex items-center gap-2.5">

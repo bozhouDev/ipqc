@@ -366,7 +366,7 @@ export function CliLinkageWidget({
   };
 
   return (
-    <div className="flex flex-col gap-3.5">
+    <div className="flex flex-col gap-3.5" data-replay-block="">
       {/* Scope Statement ABOVE the two cards so users know exactly what is being compared */}
       <div
         className="flex flex-wrap items-center justify-between gap-2 text-[12px]"

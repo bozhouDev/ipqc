@@ -161,6 +161,7 @@ export function PlatformStabilityCard({
   return (
     <div
       className="flex h-full flex-col gap-4 rounded-xl border p-4"
+      data-replay-block=""
       style={{
         borderColor: 'var(--border-default)',
         background: 'var(--bg-elevated)',

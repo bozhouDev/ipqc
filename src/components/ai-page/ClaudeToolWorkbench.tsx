@@ -524,7 +524,13 @@ export function ClaudeToolWorkbench({
   const lastWatchIpEntry = [...watchLog].reverse().find((e) => e.ip);
 
   return (
-    <section id="qc-workbench" className="qc-wb qc-rise qc-jump" aria-label="Claude 工具工作台" data-nosnippet>
+    <section
+      id="qc-workbench"
+      className="qc-wb qc-rise qc-jump"
+      aria-label="Claude 工具工作台"
+      data-nosnippet
+      data-replay-block=""
+    >
       {/* ---- 顶部一行快捷症状入口：保留「遇到问题了？」和 #triage-* 锚点，点选直达报错对照器 ---- */}
       <div className="qc-wb-quick">
         <span className="qc-tri-h">遇到问题了？</span>

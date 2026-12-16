@@ -220,7 +220,7 @@ export function CliWorkbenchPageClient({ mobileToken = null }: CliWorkbenchPageC
   };
 
   return (
-    <div className="space-y-5" data-nosnippet>
+    <div className="space-y-5" data-nosnippet data-replay-block="">
       {mobileToken ? (
         <section className="cert-card-surface" aria-label="手机出口同步">
           <div

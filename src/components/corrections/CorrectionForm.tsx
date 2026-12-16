@@ -89,6 +89,7 @@ export function CorrectionForm({ initialIp = '' }: CorrectionFormProps) {
   if (receipt) {
     return (
       <div
+        data-replay-block=""
         className="rounded-xl border p-4 text-[13px]"
         style={{
           borderColor: 'color-mix(in srgb, var(--tone-ok) 35%, transparent)',
@@ -129,7 +130,7 @@ export function CorrectionForm({ initialIp = '' }: CorrectionFormProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-3">
+    <form onSubmit={handleSubmit} className="space-y-3" data-replay-block="">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label

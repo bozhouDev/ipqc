@@ -292,7 +292,7 @@ export function EgressComparisonPanel({
   const primaryIsV6 = primaryVersion === 6;
 
   return (
-    <div className="panel-surface mt-3.5 overflow-hidden">
+    <div className="panel-surface mt-3.5 overflow-hidden" data-replay-block="">
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
         style={{
@@ -1126,6 +1126,7 @@ export function DetailsSection({
       id="details"
       aria-label="全维度质检明细"
       data-seo-protect="ipqc-details-section"
+      data-replay-block=""
     >
       {/* Header + Filter Tabs */}
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">

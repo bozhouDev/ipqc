@@ -611,6 +611,7 @@ export function ExportActions({
             role="dialog"
             aria-modal="true"
             aria-labelledby="share-modal-title"
+            data-replay-block=""
             onClick={(e) => {
               if (e.target === e.currentTarget) setShareOpen(false);
             }}

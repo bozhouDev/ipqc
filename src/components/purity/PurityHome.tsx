@@ -134,7 +134,11 @@ export function PurityHome(props: PurityHomeProps) {
             <span>{mounted ? status.text : '正在准备检测…'}</span>
           </span>
         )}
-        {props.searchSlot ? <div className="qc-search">{props.searchSlot}</div> : null}
+        {props.searchSlot ? (
+          <div className="qc-search" data-replay-block="">
+            {props.searchSlot}
+          </div>
+        ) : null}
       </div>
 
       <IdentityCard
@@ -168,7 +172,7 @@ export function PurityHome(props: PurityHomeProps) {
             <h2>本机环境</h2>
             <span>只在你的浏览器里计算，不上传</span>
           </div>
-          <div className="qc-env" data-nosnippet>
+          <div className="qc-env" data-nosnippet data-replay-block="">
             {(view.env.length > 0 ? view.env : PENDING_ENV).map((c) => (
               <EnvCell key={c.key} cell={c} />
             ))}
@@ -179,6 +183,7 @@ export function PurityHome(props: PurityHomeProps) {
                 view.envSummary && view.envSummary.tone !== 'pending' ? TONE_CLASS[view.envSummary.tone] : ''
               }`}
               data-nosnippet
+              data-replay-block=""
             >
               {view.envSummary?.text ?? '正在核验网络通道…'}
             </span>
@@ -201,7 +206,7 @@ export function PurityHome(props: PurityHomeProps) {
             <h2>需要处理（{todos.length} 项）</h2>
             {isScanning ? <span>还在核验，可能还会增加</span> : null}
           </div>
-          <div data-nosnippet>
+          <div data-nosnippet data-replay-block="">
             {todos.map((t, i) => (
               <div key={t.id} className="qc-todo-it">
                 <span className={`qc-todo-n${t.severity === 'medium' ? ' is-medium' : ''}`}>{i + 1}</span>
@@ -231,7 +236,7 @@ export function PurityHome(props: PurityHomeProps) {
 
       {/* ---- 证据：账单展开，逐项明细默认折叠 ---- */}
       <section className="qc-panel qc-rise" style={{ '--dl': '420ms' } as CSSProperties} aria-label="评分账单与证据">
-        <div className="qc-bill" id="qc-bill">
+        <div className="qc-bill" id="qc-bill" data-replay-block="">
           <h3>{view.bill?.total !== null && view.bill?.total !== undefined ? `${view.bill.total} 分是怎么来的` : '分数是怎么来的'}</h3>
           {view.bill ? (
             <div data-nosnippet>
@@ -316,6 +321,7 @@ function ExitStrip({
       style={{ '--dl': '180ms', '--n': rows.length } as CSSProperties}
       aria-label="出口一览"
       data-nosnippet
+      data-replay-block=""
     >
       <div className="qc-exits-h">出口一览</div>
       {rows.map((e) => (

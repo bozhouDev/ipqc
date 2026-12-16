@@ -1,0 +1,121 @@
+/**
+ * Umami v3.5.1 会话回放（recorder.js）按需安全加载器。
+ *
+ * 严格排除守卫（满足任一即绝不加载 recorder.js）：
+ * - 非生产主机（hostname !== 'ipqc.cc'）或非 production 环境；
+ * - URL 含任何查询参数（search.length > 0，彻底排除 ?ip= / ?m= / ?t= / ?host= / ?rejected=1）；
+ * - 路径命中敏感/私密路由前缀：/card、/cli、/compare、/api；
+ * - navigator.doNotTrack === '1' 或 localStorage['umami.disabled'] / aoff=1 / navigator.webdriver；
+ * - 尚未拿到 window.umami.getSession().cache 会话令牌。
+ */
+
+import { getClientWebsiteId, isDoNotTrackEnabled } from './error-tracker';
+import { isClientOptedOut } from './opt-out';
+
+export const REPLAY_RECORDER_SCRIPT_SRC = 'https://stats.bozhouai.com/recorder.js';
+export const REPLAY_HOST_URL = '/api/umami-replay';
+export const REPLAY_SCRIPT_ATTR = 'data-ipqc-umami-replay';
+
+export const EXCLUDED_REPLAY_PATH_PREFIXES = [
+  '/card',
+  '/cli',
+  '/compare',
+  '/api',
+  '/en/card',
+  '/en/cli',
+  '/en/compare',
+] as const;
+
+export interface ReplayEligibilityInput {
+  nodeEnv?: string;
+  hostname: string;
+  pathname: string;
+  search: string;
+  doNotTrack?: string | null;
+  umamiDisabled?: string | null;
+  optedOut?: boolean;
+  cache?: string | null;
+}
+
+export function isExcludedReplayPath(pathname: string): boolean {
+  const normalized = (pathname.trim() || '/').toLowerCase();
+  const clean = normalized.startsWith('/') ? normalized : `/${normalized}`;
+  for (const prefix of EXCLUDED_REPLAY_PATH_PREFIXES) {
+    if (clean === prefix || clean.startsWith(`${prefix}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isTruthyDisabledFlag(val: string | null | undefined): boolean {
+  if (!val) return false;
+  const normalized = val.trim().toLowerCase();
+  return normalized !== '' && normalized !== '0' && normalized !== 'false';
+}
+
+/**
+ * 纯函数守卫：判定当前页面与会话是否允许加载 recorder.js。
+ */
+export function isReplayEligible(input: ReplayEligibilityInput): boolean {
+  if (input.nodeEnv !== undefined && input.nodeEnv !== 'production') {
+    return false;
+  }
+  if (input.hostname !== 'ipqc.cc') {
+    return false;
+  }
+  if (input.search.length > 0) {
+    return false;
+  }
+  if (isExcludedReplayPath(input.pathname)) {
+    return false;
+  }
+  if (input.doNotTrack === '1') {
+    return false;
+  }
+  if (isTruthyDisabledFlag(input.umamiDisabled)) {
+    return false;
+  }
+  if (input.optedOut) {
+    return false;
+  }
+  if (!input.cache || !input.cache.trim()) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 浏览器运行时尝试注入 recorder.js（全局幂等，仅注入一次）。
+ */
+export function maybeLoadUmamiRecorder(options?: {
+  nodeEnv?: string;
+  websiteId?: string;
+}): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+
+  const cache = window.umami?.getSession?.().cache;
+  const eligible = isReplayEligible({
+    nodeEnv: options?.nodeEnv ?? process.env.NODE_ENV,
+    hostname: window.location.hostname,
+    pathname: window.location.pathname,
+    search: window.location.search,
+    doNotTrack: isDoNotTrackEnabled() ? '1' : '0',
+    optedOut: isClientOptedOut(),
+    cache,
+  });
+
+  if (!eligible) return false;
+  if (document.querySelector(`script[${REPLAY_SCRIPT_ATTR}="1"]`)) {
+    return false;
+  }
+
+  const script = document.createElement('script');
+  script.defer = true;
+  script.src = REPLAY_RECORDER_SCRIPT_SRC;
+  script.setAttribute('data-website-id', options?.websiteId ?? getClientWebsiteId());
+  script.setAttribute('data-host-url', REPLAY_HOST_URL);
+  script.setAttribute(REPLAY_SCRIPT_ATTR, '1');
+  document.head.appendChild(script);
+  return true;
+}

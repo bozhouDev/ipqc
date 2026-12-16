@@ -778,7 +778,7 @@ export function AiPageHome(props: AiPageHomeProps) {
             <span className="qc-sk" style={{ width: '55%', margin: '10px 0 4px' }} />
           </div>
         ) : (
-          <div data-nosnippet>
+          <div data-nosnippet data-replay-block="">
             {view.deductions.length === 0 ? (
               <p className="qc-sum qc-ok" style={{ margin: '8px 0 4px' }}>
                 已测网络与环境信号里没有扣分项。
@@ -866,7 +866,7 @@ export function AiPageHome(props: AiPageHomeProps) {
           <h2>{view.endpoints.length > 0 ? `${view.endpoints.length} 个域名实测` : '域名实测'}</h2>
           <span>浏览器直连，各发一次请求</span>
         </div>
-        <div className="qc-eps" data-nosnippet>
+        <div className="qc-eps" data-nosnippet data-replay-block="">
           {view.endpoints.length > 0 ? (
             view.endpoints.map((e, i) => (
               <div key={e.id} className={`qc-ep is-${e.tone}`} style={{ '--i': i } as CSSProperties}>
@@ -968,6 +968,7 @@ function ExitRoute({
       style={{ '--dl': '180ms', '--n': rows.length } as CSSProperties}
       aria-label="出口线路"
       data-nosnippet
+      data-replay-block=""
     >
       <div className="qc-exits-h">
         <span>出口线路</span>

@@ -167,6 +167,7 @@ function PlatformDomainPillStrip({
   return (
     <div
       data-domain-pill-strip={platform}
+      data-replay-block=""
       className={containerClass}
       style={{ borderColor: 'var(--border-hairline)', background: 'var(--bg-paper)' }}
     >
@@ -325,7 +326,7 @@ function PlatformEndpointMatrix({
   );
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2.5" data-replay-block="">
       {diag ? (
         <div
           className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px] leading-[1.55]"
@@ -717,6 +718,7 @@ function LookupTargetFactsCard({
   return (
     <div
       className="flex h-full flex-col justify-between rounded-xl border p-4"
+      data-replay-block=""
       style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
     >
       <div>

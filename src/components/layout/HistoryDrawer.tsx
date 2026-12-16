@@ -76,6 +76,7 @@ export function HistoryDrawer() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="ipqc-history-title"
+          data-replay-block=""
           onClick={(e) => {
             if (e.target === e.currentTarget) closeHistory();
           }}
