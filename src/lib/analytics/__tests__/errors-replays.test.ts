@@ -1290,7 +1290,7 @@ describe('Phase 2 session replay proxy (/api/umami-replay), attribute stripping 
   });
 });
 
-describe('Phase 1/2 default pause: JS error & session replay ingestion remain disabled by default', () => {
+describe('Phase 2 conditional rollout: allowlisted JS error enabled by default while session replay stays disabled', () => {
   beforeEach(() => {
     __resetReplayLatchForTest();
   });
@@ -1301,22 +1301,22 @@ describe('Phase 1/2 default pause: JS error & session replay ingestion remain di
     vi.unstubAllGlobals();
   });
 
-  it('keeps both ingestion flags false by default', () => {
-    expect(UMAMI_ERROR_INGEST_ENABLED).toBe(false);
+  it('keeps UMAMI_ERROR_INGEST_ENABLED=true and UMAMI_REPLAY_INGEST_ENABLED=false by default', () => {
+    expect(UMAMI_ERROR_INGEST_ENABLED).toBe(true);
     expect(UMAMI_REPLAY_INGEST_ENABLED).toBe(false);
   });
 
-  it('drops POST /api/e type="error" with 204 no-store and 0 upstream fetches while forwarding PV and all 5 funnel events normally', async () => {
+  it('forwards POST /api/e type="error" only after strict closed-set whitelist remapping while forwarding PV and all 5 funnel events normally', async () => {
     let callIdx = 0;
     const fetchSpy = vi.fn(async () => {
       callIdx += 1;
-      if (callIdx <= 2) {
+      if (callIdx <= 3) {
         return new Response(JSON.stringify({ cache: `cache-token-${callIdx}` }), { status: 200 });
       }
       return new Response('{}', { status: 200 });
     });
 
-    // 1. type: 'error' 必须立即返回 204 + Cache-Control: no-store，绝不转发上游
+    // 1. 默认开启状态下，type: 'error' 必须经闭集白名单硬校验后转发，绝不泄漏任何原文/虚构敏感词
     const errRes = await handleUmamiProxyRequest(
       new Request('https://ipqc.cc/api/e', {
         method: 'POST',
@@ -1328,20 +1328,51 @@ describe('Phase 1/2 default pause: JS error & session replay ingestion remain di
           type: 'error',
           payload: {
             version: 1,
-            website: TEST_SITE_ID,
-            name: 'TypeError',
-            message: 'script_runtime_error',
-            url: '/claude',
+            website: 'spoofed-site',
+            name: 'CustomDiagnosticError',
+            message: `Probe failed for ${MOCK_IPV4} ${MOCK_ISP} ${MOCK_ASN} ${MOCK_CITY} ${MOCK_PTR}`,
+            stack: `Error: ${MOCK_CITY}\n at https://evil.test/x.js:1:2\n at https://ipqc.cc/_next/static/chunks/app-abc123.js:42:17\n at chrome-extension://ext/a.js:9:9`,
+            url: `/claude?ip=${MOCK_IPV4}&m=secret#hash`,
             handled: false,
+            tags: {
+              isp: MOCK_ISP,
+              city: MOCK_CITY,
+              rawIp: MOCK_IPV4,
+              page: 'claude',
+              source: 'window_error',
+            },
           },
         }),
       }),
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
     );
-    expect(errRes.status).toBe(204);
-    expect(errRes.headers.get('cache-control')).toBe('no-store');
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(errRes.status).toBe(200);
+    expect(await errRes.json()).toEqual({ ok: true, cache: 'cache-token-1' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [errUrl, errInit] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+    expect(errUrl).toBe(`${TEST_UMAMI_BASE}/api/send`);
+    const forwardedErrRaw = String(errInit.body);
+    for (const tok of MOCK_SENSITIVE_TOKENS) {
+      expect(forwardedErrRaw).not.toContain(tok);
+    }
+    const forwardedErr = JSON.parse(forwardedErrRaw);
+    expect(forwardedErr).toMatchObject({
+      type: 'error',
+      payload: {
+        version: 1,
+        website: TEST_SITE_ID,
+        name: 'UnknownError',
+        message: 'unknown_client_error',
+        stack: '/_next/static/chunks/app-abc123.js:42:17',
+        url: '/claude',
+        handled: false,
+        tags: {
+          page: 'claude',
+          source: 'window_error',
+        },
+      },
+    });
 
     // 2. 普通 PV + 全部 5 条转化漏斗事件 100% 照常转发至 Umami /api/send
     const normalPayloads = [
@@ -1396,8 +1427,8 @@ describe('Phase 1/2 default pause: JS error & session replay ingestion remain di
       expect(res.status).toBe(i < 2 ? 200 : 204);
     }
 
-    expect(fetchSpy).toHaveBeenCalledTimes(normalPayloads.length);
-    for (const [url, init] of fetchSpy.mock.calls as unknown as Array<[string, RequestInit]>) {
+    expect(fetchSpy).toHaveBeenCalledTimes(1 + normalPayloads.length);
+    for (const [url, init] of (fetchSpy.mock.calls.slice(1) as unknown as Array<[string, RequestInit]>)) {
       expect(url).toBe(`${TEST_UMAMI_BASE}/api/send`);
       expect(JSON.parse(String(init.body)).type).toBe('event');
     }
@@ -1455,7 +1486,7 @@ describe('Phase 1/2 default pause: JS error & session replay ingestion remain di
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('prevents recorder.js injection and suppresses client error listeners/reporting by default', async () => {
+  it('prevents recorder.js injection and keeps replay cache undefined while mounting client JS error listeners by default', async () => {
     const appendChild = vi.fn();
     const querySelector = vi.fn(() => null);
     const addEventListener = vi.fn();
@@ -1479,10 +1510,9 @@ describe('Phase 1/2 default pause: JS error & session replay ingestion remain di
       },
       addEventListener,
       removeEventListener,
-      umami: {
-        getSession: () => ({ cache: 'live-session-cache', website: TEST_SITE_ID }),
-        captureException: () => false,
-      },
+      umami: undefined as
+        | { getSession: () => { cache?: string; website: string }; captureException: (e: unknown) => boolean }
+        | undefined,
     };
     const fakeDocument = {
       cookie: '',
@@ -1496,22 +1526,28 @@ describe('Phase 1/2 default pause: JS error & session replay ingestion remain di
     vi.stubGlobal('navigator', { language: 'zh-CN', webdriver: false, doNotTrack: '0' });
     vi.stubGlobal('fetch', fetchSpy);
 
+    // 1. 回放通道默认关闭：绝不注入 recorder.js，且 window.umami.getSession().cache 始终为 undefined
     expect(maybeLoadUmamiRecorder({ nodeEnv: 'production', websiteId: TEST_SITE_ID })).toBe(false);
     expect(appendChild).not.toHaveBeenCalled();
 
     const uninstall = installUmamiErrorBridge();
-    expect(addEventListener).not.toHaveBeenCalled();
+    expect(fakeWindow.umami).toBeDefined();
+    expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+
+    // 2. JS 报错全局监听默认挂载（error + unhandledrejection），卸载时完整清理
+    const addedEvents = addEventListener.mock.calls.map((c) => c[0]);
+    expect(addedEvents).toContain('error');
+    expect(addedEvents).toContain('unhandledrejection');
+    expect(addedEvents).not.toContain('popstate');
     uninstall();
 
-    expect(captureException(new Error('paused-error'))).toBe(false);
-
+    // 3. 在非 production（vitest 默认 NODE_ENV='test'）下默认不向外部上报，保障本地零触碰
+    expect(captureException(new Error('non-prod-test-error'))).toBe(false);
     const defaultTracker = createClientErrorTracker({
       fetcher: fetchSpy as unknown as typeof fetch,
       isOptedOut: () => false,
     });
-    expect(defaultTracker.captureException(new Error('paused-capture'))).toBe(false);
-    expect(defaultTracker.handleWindowError({ error: new Error('paused-onerror'), message: 'paused' })).toBe(false);
-    expect(defaultTracker.handleUnhandledRejection({ reason: new Error('paused-rejection') })).toBe(false);
+    expect(defaultTracker.captureException(new Error('non-prod-capture'))).toBe(false);
     await defaultTracker.flush();
     expect(fetchSpy).not.toHaveBeenCalled();
   });

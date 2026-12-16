@@ -140,7 +140,7 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
   const seenObjects = new WeakMap<object, number>();
   const seenSignatures = new Map<string, number>();
   const queue: UmamiErrorSendBody[] = [];
-  let flushing = false;
+  let flushPromise: Promise<void> | null = null;
 
   const isEnabled = (): boolean => {
     if (isOptedOutFn()) return false;
@@ -168,38 +168,40 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
   };
 
   const flush = async (): Promise<void> => {
-    if (flushing) return;
-    flushing = true;
-    try {
-      const fetchImpl = config.fetcher ?? (typeof fetch === 'function' ? fetch : undefined);
-      if (!fetchImpl) {
-        queue.length = 0;
-        return;
-      }
+    if (flushPromise) return flushPromise;
+    flushPromise = (async () => {
+      try {
+        const fetchImpl = config.fetcher ?? (typeof fetch === 'function' ? fetch : undefined);
+        if (!fetchImpl) {
+          queue.length = 0;
+          return;
+        }
 
-      while (queue.length > 0) {
-        const nextBody = queue.shift()!;
-        const cache = config.getCache?.();
-        const headers: Record<string, string> = {
-          'content-type': 'application/json',
-        };
-        if (cache) {
-          headers['x-umami-cache'] = cache;
+        while (queue.length > 0) {
+          const nextBody = queue.shift()!;
+          const cache = config.getCache?.();
+          const headers: Record<string, string> = {
+            'content-type': 'application/json',
+          };
+          if (cache) {
+            headers['x-umami-cache'] = cache;
+          }
+          try {
+            await fetchImpl('/api/e', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(nextBody),
+              keepalive: true,
+            });
+          } catch {
+            // 报错上报失败绝不反向触发异常或阻塞业务
+          }
         }
-        try {
-          await fetchImpl('/api/e', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(nextBody),
-            keepalive: true,
-          });
-        } catch {
-          // 报错上报失败绝不反向触发异常或阻塞业务
-        }
+      } finally {
+        flushPromise = null;
       }
-    } finally {
-      flushing = false;
-    }
+    })();
+    return flushPromise;
   };
 
   const enqueueError = (
@@ -340,7 +342,7 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
       sentTimestamps.length = 0;
       seenSignatures.clear();
       queue.length = 0;
-      flushing = false;
+      flushPromise = null;
     },
   };
 }
