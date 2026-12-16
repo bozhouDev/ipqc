@@ -1290,8 +1290,9 @@ describe('Phase 2 session replay proxy (/api/umami-replay), attribute stripping 
   });
 });
 
-describe('Phase 2 conditional rollout: allowlisted JS error enabled by default while session replay stays disabled', () => {
+describe('Phase 2 verified rollout: allowlisted JS error & hardened session replay enabled by default with all guards active', () => {
   beforeEach(() => {
+    clearRateLimitBuckets('umami-replay:');
     __resetReplayLatchForTest();
   });
 
@@ -1301,9 +1302,9 @@ describe('Phase 2 conditional rollout: allowlisted JS error enabled by default w
     vi.unstubAllGlobals();
   });
 
-  it('keeps UMAMI_ERROR_INGEST_ENABLED=true and UMAMI_REPLAY_INGEST_ENABLED=false by default', () => {
+  it('keeps both UMAMI_ERROR_INGEST_ENABLED=true and UMAMI_REPLAY_INGEST_ENABLED=true by default', () => {
     expect(UMAMI_ERROR_INGEST_ENABLED).toBe(true);
-    expect(UMAMI_REPLAY_INGEST_ENABLED).toBe(false);
+    expect(UMAMI_REPLAY_INGEST_ENABLED).toBe(true);
   });
 
   it('forwards POST /api/e type="error" only after strict closed-set whitelist remapping while forwarding PV and all 5 funnel events normally', async () => {
@@ -1434,41 +1435,57 @@ describe('Phase 2 conditional rollout: allowlisted JS error enabled by default w
     }
   });
 
-  it('returns disabled no-store config on GET /recorder (preserving 403 for invalid websiteId) and drops POST /record with 204 no-store and 0 upstream fetches', async () => {
-    const fetchSpy = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+  it('enforces websiteId 403, missing x-umami-cache 400, sensitive attribute stripping, and sensitive route/proxy URI drop on /api/umami-replay by default', async () => {
+    const fetchSpy = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/recorder')) {
+        return new Response(
+          JSON.stringify({
+            replayEnabled: true,
+            sampleRate: 0.05,
+            maskLevel: 'strict',
+            maxDuration: 180,
+            heatmapEnabled: false,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
 
-    const badRes = await handleReplayConfigRequest(
+    // 1. GET /recorder: 非法 websiteId 返回 403，零上游请求
+    const badCfgRes = await handleReplayConfigRequest(
       new Request('https://ipqc.cc/api/umami-replay/api/websites/invalid-site/recorder'),
       'invalid-site',
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
     );
-    expect(badRes.status).toBe(403);
+    expect(badCfgRes.status).toBe(403);
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    const okRes = await handleReplayConfigRequest(
+    // 2. GET /recorder: 合法 websiteId 默认开启转发，返回 60s 缓存与零 Set-Cookie
+    const okCfgRes = await handleReplayConfigRequest(
       new Request(`https://ipqc.cc/api/umami-replay/api/websites/${TEST_SITE_ID}/recorder`),
       TEST_SITE_ID,
       { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
       fetchSpy as unknown as typeof fetch,
     );
-    expect(okRes.status).toBe(200);
-    expect(okRes.headers.get('cache-control')).toBe('no-store');
-    expect(okRes.headers.get('set-cookie')).toBeNull();
-    expect(await okRes.json()).toEqual({
-      enabled: false,
-      replayEnabled: false,
+    expect(okCfgRes.status).toBe(200);
+    expect(okCfgRes.headers.get('cache-control')).toBe('public, max-age=60');
+    expect(okCfgRes.headers.get('set-cookie')).toBeNull();
+    expect(await okCfgRes.json()).toMatchObject({
+      replayEnabled: true,
+      sampleRate: 0.05,
+      maskLevel: 'strict',
+      maxDuration: 180,
       heatmapEnabled: false,
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-    const recRes = await handleReplayRecordRequest(
+    // 3. POST /record: 缺少 x-umami-cache 返回 400（no-store），零上游请求
+    const missingCacheRes = await handleReplayRecordRequest(
       new Request('https://ipqc.cc/api/umami-replay/api/record', {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-umami-cache': 'already-open-tab-cache',
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           payload: {
             website: TEST_SITE_ID,
@@ -1481,75 +1498,315 @@ describe('Phase 2 conditional rollout: allowlisted JS error enabled by default w
       fetchSpy as unknown as typeof fetch,
       { skipRateLimit: true },
     );
-    expect(recRes.status).toBe(204);
-    expect(recRes.headers.get('cache-control')).toBe('no-store');
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(missingCacheRes.status).toBe(400);
+    expect(missingCacheRes.headers.get('cache-control')).toBe('no-store');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 4. POST /record: 非法 websiteId 返回 403（no-store），零上游请求
+    const badSiteRecRes = await handleReplayRecordRequest(
+      new Request('https://ipqc.cc/api/umami-replay/api/record', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-umami-cache': 'already-open-tab-cache',
+        },
+        body: JSON.stringify({
+          payload: {
+            website: 'invalid-site',
+            url: 'https://ipqc.cc/',
+            events: [{ type: 4, data: { href: 'https://ipqc.cc/' } }],
+          },
+        }),
+      }),
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+      { skipRateLimit: true },
+    );
+    expect(badSiteRecRes.status).toBe(403);
+    expect(badSiteRecRes.headers.get('cache-control')).toBe('no-store');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 5. POST /record: 敏感路由（/cli）或代理凭据 URI（vless://）直接丢弃并返回 { ok: true, dropped: true }，零上游请求
+    for (const dropBody of [
+      {
+        payload: {
+          website: TEST_SITE_ID,
+          events: [{ type: 4, data: { href: 'https://ipqc.cc/cli?m=secret' } }],
+        },
+      },
+      {
+        payload: {
+          website: TEST_SITE_ID,
+          events: [
+            {
+              type: 3,
+              data: { source: 0, attributes: [{ id: 9, attributes: { title: MOCK_PROXY_URI } }] },
+            },
+          ],
+        },
+      },
+    ]) {
+      const dropRes = await handleReplayRecordRequest(
+        new Request('https://ipqc.cc/api/umami-replay/api/record', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-umami-cache': 'already-open-tab-cache',
+          },
+          body: JSON.stringify(dropBody),
+        }),
+        { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+        fetchSpy as unknown as typeof fetch,
+        { skipRateLimit: true },
+      );
+      expect(dropRes.status).toBe(200);
+      expect(dropRes.headers.get('cache-control')).toBe('no-store');
+      expect(await dropRes.json()).toEqual({ ok: true, dropped: true });
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 6. POST /record: 合法路由默认转发前剥离敏感文本属性、非白名单 data-* 与 URL 查询参数
+    const okRecRes = await handleReplayRecordRequest(
+      new Request('https://ipqc.cc/api/umami-replay/api/record', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-umami-cache': 'already-open-tab-cache',
+        },
+        body: JSON.stringify({
+          payload: {
+            website: TEST_SITE_ID,
+            url: `https://ipqc.cc/claude?ip=${MOCK_IPV4}&t=secret`,
+            events: [
+              { type: 4, data: { href: `https://ipqc.cc/claude?ip=${MOCK_IPV4}` } },
+              {
+                type: 2,
+                data: {
+                  node: {
+                    type: 2,
+                    tagName: 'div',
+                    attributes: {
+                      class: 'qc-card',
+                      'data-replay-block': '',
+                      title: `${MOCK_ISP} ${MOCK_ASN}`,
+                      'aria-label': `${MOCK_CITY} ${MOCK_PTR}`,
+                      'data-isp': MOCK_ISP,
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        }),
+      }),
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+      { skipRateLimit: true },
+    );
+    expect(okRecRes.status).toBe(200);
+    expect(okRecRes.headers.get('cache-control')).toBe('no-store');
+    expect(await okRecRes.json()).toEqual({ ok: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    const [recUrl, recInit] = fetchSpy.mock.calls[1] as unknown as [string, RequestInit];
+    expect(recUrl).toBe(`${TEST_UMAMI_BASE}/api/record`);
+    expect((recInit.headers as Record<string, string>)['x-umami-cache']).toBe('already-open-tab-cache');
+    const forwardedStr = String(recInit.body);
+    for (const tok of MOCK_SENSITIVE_TOKENS) {
+      expect(forwardedStr).not.toContain(tok);
+    }
+    const forwardedObj = JSON.parse(forwardedStr);
+    expect(forwardedObj.payload.url).toBe('https://ipqc.cc/claude');
+    expect(forwardedObj.payload.events[0].data.href).toBe('https://ipqc.cc/claude');
+    expect(forwardedObj.payload.events[1].data.node.attributes).toEqual({
+      class: 'qc-card',
+      'data-replay-block': '',
+    });
   });
 
-  it('prevents recorder.js injection and keeps replay cache undefined while mounting client JS error listeners by default', async () => {
-    const appendChild = vi.fn();
-    const querySelector = vi.fn(() => null);
-    const addEventListener = vi.fn();
-    const removeEventListener = vi.fn();
-    const fetchSpy = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
-
-    const fakeWindow = {
-      location: {
+  it('loads recorder.js on eligible production pages by default while irreversibly latching on sensitive routes, query params, and ip_lookup_submit with zero buffer carry-back', async () => {
+    const createSpaHarness = (initialPath = '/', initialSearch = '') => {
+      const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const appendedScripts: Array<{ src: string; defer: boolean; attrs: Record<string, string> }> = [];
+      const fakeLocation = {
         hostname: 'ipqc.cc',
-        pathname: '/',
-        search: '',
         host: 'ipqc.cc',
-      },
-      screen: { width: 1440, height: 900 },
-      sessionStorage: {
-        getItem: () => 'live-session-cache',
-        setItem: () => {},
-      },
-      localStorage: {
-        getItem: () => null,
-      },
-      addEventListener,
-      removeEventListener,
-      umami: undefined as
-        | { getSession: () => { cache?: string; website: string }; captureException: (e: unknown) => boolean }
-        | undefined,
+        pathname: initialPath,
+        search: initialSearch,
+        get href() {
+          return `https://${this.hostname}${this.pathname}${this.search}`;
+        },
+      };
+      const applyUrl = (url?: string | URL | null) => {
+        if (!url) return;
+        const parsed = new URL(String(url), fakeLocation.href);
+        fakeLocation.pathname = parsed.pathname;
+        fakeLocation.search = parsed.search;
+      };
+      const fakeHistory = {
+        pushState: vi.fn((_data: unknown, _unused: string, url?: string | URL | null) => {
+          applyUrl(url);
+        }),
+        replaceState: vi.fn((_data: unknown, _unused: string, url?: string | URL | null) => {
+          applyUrl(url);
+        }),
+      };
+      const appendChild = vi.fn((el: { src: string; defer: boolean; attrs: Record<string, string> }) => {
+        appendedScripts.push(el);
+      });
+      const querySelector = vi.fn((selector: string) =>
+        selector.includes('data-ipqc-umami-replay') && appendedScripts.length > 0 ? appendedScripts[0] : null,
+      );
+      const createElement = vi.fn(() => {
+        const attrs: Record<string, string> = {};
+        return {
+          src: '',
+          defer: false,
+          attrs,
+          setAttribute: vi.fn((k: string, v: string) => {
+            attrs[k] = v;
+          }),
+        };
+      });
+      const addEventListener = vi.fn((ev: string, fn: (...args: unknown[]) => void) => {
+        const set = listeners.get(ev) ?? new Set();
+        set.add(fn);
+        listeners.set(ev, set);
+      });
+      const removeEventListener = vi.fn((ev: string, fn: (...args: unknown[]) => void) => {
+        listeners.get(ev)?.delete(fn);
+      });
+      const fetchSpy = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+
+      const fakeWindow = {
+        location: fakeLocation,
+        history: fakeHistory,
+        screen: { width: 1440, height: 900 },
+        sessionStorage: {
+          getItem: () => 'live-session-cache',
+          setItem: () => {},
+        },
+        localStorage: {
+          getItem: () => null,
+        },
+        addEventListener,
+        removeEventListener,
+        dispatchEvent: (ev: string) => {
+          for (const fn of listeners.get(ev) ?? []) fn();
+        },
+        umami: undefined as
+          | { getSession: () => { cache?: string; website: string }; captureException: (e: unknown) => boolean }
+          | undefined,
+      };
+      const fakeDocument = {
+        cookie: '',
+        querySelector,
+        createElement,
+        head: { appendChild },
+      };
+
+      vi.stubGlobal('window', fakeWindow);
+      vi.stubGlobal('document', fakeDocument);
+      vi.stubGlobal('navigator', { language: 'zh-CN', webdriver: false, doNotTrack: '0' });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      return {
+        fakeWindow,
+        fakeLocation,
+        fakeHistory,
+        appendChild,
+        appendedScripts,
+        addEventListener,
+        fetchSpy,
+      };
     };
-    const fakeDocument = {
-      cookie: '',
-      querySelector,
-      createElement: vi.fn(() => ({ setAttribute: vi.fn() })),
-      head: { appendChild },
-    };
 
-    vi.stubGlobal('window', fakeWindow);
-    vi.stubGlobal('document', fakeDocument);
-    vi.stubGlobal('navigator', { language: 'zh-CN', webdriver: false, doNotTrack: '0' });
-    vi.stubGlobal('fetch', fetchSpy);
+    // 1. 默认开启状态下：挂载 window.umami、全局报错监听与 SPA 路由熔断监听，生产合规页可按需加载 recorder.js（幂等一次）
+    {
+      __resetReplayLatchForTest();
+      const { fakeWindow, fakeLocation, fakeHistory, appendChild, appendedScripts, addEventListener, fetchSpy } =
+        createSpaHarness('/', '');
+      setUmamiCacheToken('live-session-cache');
 
-    // 1. 回放通道默认关闭：绝不注入 recorder.js，且 window.umami.getSession().cache 始终为 undefined
-    expect(maybeLoadUmamiRecorder({ nodeEnv: 'production', websiteId: TEST_SITE_ID })).toBe(false);
-    expect(appendChild).not.toHaveBeenCalled();
+      const uninstall = installUmamiErrorBridge();
+      expect(fakeWindow.umami).toBeDefined();
+      expect(fakeWindow.umami!.getSession().cache).toBe('live-session-cache');
 
-    const uninstall = installUmamiErrorBridge();
-    expect(fakeWindow.umami).toBeDefined();
-    expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+      const addedEvents = addEventListener.mock.calls.map((c) => c[0]);
+      expect(addedEvents).toContain('error');
+      expect(addedEvents).toContain('unhandledrejection');
+      expect(addedEvents).toContain('popstate');
 
-    // 2. JS 报错全局监听默认挂载（error + unhandledrejection），卸载时完整清理
-    const addedEvents = addEventListener.mock.calls.map((c) => c[0]);
-    expect(addedEvents).toContain('error');
-    expect(addedEvents).toContain('unhandledrejection');
-    expect(addedEvents).not.toContain('popstate');
-    uninstall();
+      // 在非 production（vitest 默认 NODE_ENV='test'）下默认绝不注入 recorder.js 也不向外部上报
+      expect(maybeLoadUmamiRecorder({ websiteId: TEST_SITE_ID })).toBe(false);
+      expect(appendChild).not.toHaveBeenCalled();
 
-    // 3. 在非 production（vitest 默认 NODE_ENV='test'）下默认不向外部上报，保障本地零触碰
-    expect(captureException(new Error('non-prod-test-error'))).toBe(false);
-    const defaultTracker = createClientErrorTracker({
-      fetcher: fetchSpy as unknown as typeof fetch,
-      isOptedOut: () => false,
-    });
-    expect(defaultTracker.captureException(new Error('non-prod-capture'))).toBe(false);
-    await defaultTracker.flush();
-    expect(fetchSpy).not.toHaveBeenCalled();
+      // 在 production 合规页（ipqc.cc / 无 query / 有效 cache）按需注入一次 recorder.js
+      expect(maybeLoadUmamiRecorder({ nodeEnv: 'production', websiteId: TEST_SITE_ID })).toBe(true);
+      expect(maybeLoadUmamiRecorder({ nodeEnv: 'production', websiteId: TEST_SITE_ID })).toBe(false);
+      expect(appendChild).toHaveBeenCalledTimes(1);
+      expect(appendedScripts[0].src).toBe(REPLAY_RECORDER_SCRIPT_SRC);
+      expect(appendedScripts[0].attrs['data-website-id']).toBe(TEST_SITE_ID);
+      expect(appendedScripts[0].attrs['data-host-url']).toBe(REPLAY_HOST_URL);
+
+      // SPA 途经敏感页 /cli 再快速返回 /：文档级不可逆熔断，cache 永久 undefined（零缓冲带回），普通埋点令牌不受影响
+      fakeHistory.pushState({}, '', '/cli');
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+
+      fakeLocation.pathname = '/';
+      fakeLocation.search = '';
+      fakeWindow.dispatchEvent('popstate');
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+      expect(getUmamiCacheToken()).toBe('live-session-cache');
+
+      uninstall();
+
+      // 非 production 下默认不触发外部报错上报
+      expect(captureException(new Error('non-prod-test-error'))).toBe(false);
+      const defaultTracker = createClientErrorTracker({
+        fetcher: fetchSpy as unknown as typeof fetch,
+        isOptedOut: () => false,
+      });
+      expect(defaultTracker.captureException(new Error('non-prod-capture'))).toBe(false);
+      await defaultTracker.flush();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+
+    // 2. 默认开启状态下：带参 URL（?ip=）与主动查 IP（ip_lookup_submit）均立即触发不可逆熔断且永不加载 recorder.js
+    {
+      __resetReplayLatchForTest();
+      const { fakeWindow, fakeHistory, appendChild } = createSpaHarness('/', '');
+      setUmamiCacheToken('live-session-cache');
+      const uninstall = installUmamiErrorBridge();
+
+      fakeHistory.pushState({}, '', `/?ip=${MOCK_IPV4}`);
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+
+      fakeHistory.replaceState({}, '', '/');
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+      expect(maybeLoadUmamiRecorder({ nodeEnv: 'production', websiteId: TEST_SITE_ID })).toBe(false);
+      expect(appendChild).not.toHaveBeenCalled();
+      uninstall();
+    }
+
+    {
+      __resetReplayLatchForTest();
+      const { fakeWindow, appendChild } = createSpaHarness('/', '');
+      setUmamiCacheToken('live-session-cache');
+      const uninstall = installUmamiErrorBridge();
+
+      expect(fakeWindow.umami!.getSession().cache).toBe('live-session-cache');
+      trackEvent('ip_lookup_submit', { page: 'home', source: 'search_bar' });
+      expect(isReplayTerminatedForDocument()).toBe(true);
+      expect(fakeWindow.umami!.getSession().cache).toBeUndefined();
+      expect(maybeLoadUmamiRecorder({ nodeEnv: 'production', websiteId: TEST_SITE_ID })).toBe(false);
+      expect(appendChild).not.toHaveBeenCalled();
+      uninstall();
+    }
   });
 });
 
