@@ -54,6 +54,7 @@ import {
 import {
   handleReplayConfigRequest,
   handleReplayRecordRequest,
+  hasNonEmptyUrlQuery,
   isSensitiveReplayRoute,
   MAX_REPLAY_RECORD_BYTES,
   sanitizeReplayRecordPayload,
@@ -1277,7 +1278,7 @@ describe('Phase 2 session replay proxy (/api/umami-replay), attribute stripping 
       expect(isReplayEligible({ ...baseEligible, search: qs })).toBe(false);
     }
 
-    for (const p of ['/card', '/card/preview', '/cli', '/compare', '/api/whoami', '/en/cli', '/en/card', '/en/compare']) {
+    for (const p of ['/card', '/card/preview', '/cli', '/compare', '/api/whoami', '/en/cli', '/en/card', '/en/compare', '/en/api/whoami']) {
       expect(isExcludedReplayPath(p)).toBe(true);
       expect(isReplayEligible({ ...baseEligible, pathname: p })).toBe(false);
     }
@@ -1287,6 +1288,343 @@ describe('Phase 2 session replay proxy (/api/umami-replay), attribute stripping 
     expect(isReplayEligible({ ...baseEligible, optedOut: true })).toBe(false);
     expect(isReplayEligible({ ...baseEligible, cache: '' })).toBe(false);
     expect(isReplayEligible({ ...baseEligible, cache: null })).toBe(false);
+  });
+
+  it('enforces heatmap server allowlist, drops sensitive routes/queries/proxy URIs/unknown types, and forwards clean public click/scroll batches', async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    // 0. hasNonEmptyUrlQuery 辅助检查
+    expect(hasNonEmptyUrlQuery('https://ipqc.cc/')).toBe(false);
+    expect(hasNonEmptyUrlQuery('https://ipqc.cc/claude#faq')).toBe(false);
+    expect(hasNonEmptyUrlQuery(`https://ipqc.cc/?ip=${MOCK_IPV4}`)).toBe(true);
+    expect(hasNonEmptyUrlQuery('/claude?m=secret')).toBe(true);
+    expect(hasNonEmptyUrlQuery('/en?t=tok#top')).toBe(true);
+
+    // 1. 合法公开页 click + scroll 批次：透传白名单字段、剥离 #hash、剥离顶层与事件级未知字段
+    const validRes = await handleReplayRecordRequest(
+      new Request('https://ipqc.cc/api/umami-replay/api/record', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-umami-cache': 'heatmap-cache-1',
+        },
+        body: JSON.stringify({
+          type: 'heatmap',
+          extraTop: `${MOCK_ISP} ${MOCK_IPV4}`,
+          payload: {
+            website: TEST_SITE_ID,
+            timestamp: 1_700_000_000,
+            extraPayloadField: `${MOCK_CITY} ${MOCK_PTR}`,
+            events: [
+              {
+                type: 'click',
+                url: 'https://ipqc.cc/claude#details',
+                x: 320,
+                y: 480,
+                pageX: 320,
+                pageY: 640,
+                pageW: 1440,
+                pageH: 2400,
+                viewportW: 1440,
+                viewportH: 900,
+                timestamp: 1_700_000_000_123,
+                // 伪造非白名单敏感字段应全部剥离
+                target: `div.result ${MOCK_IPV4}`,
+                selector: `#ip-${MOCK_ASN}`,
+                text: `${MOCK_ISP} ${MOCK_CITY}`,
+                title: MOCK_PTR,
+                ariaLabel: `Exit ${MOCK_IPV6}`,
+                attributes: { 'data-isp': MOCK_ISP, value: MOCK_IPV4 },
+                snapshot: { html: `<p>${MOCK_CITY}</p>` },
+                value: MOCK_IPV4,
+                html: `<span>${MOCK_ISP}</span>`,
+                data: { note: MOCK_PTR },
+              },
+              {
+                type: 'scroll',
+                url: 'https://ipqc.cc/en/claude#top',
+                scrollPct: 65,
+                viewportW: 1440,
+                viewportH: 900,
+                pageW: 1440,
+                pageH: 2200,
+                timestamp: 1_700_000_000_456,
+                // click 专属字段及未知字段在 scroll 中均不保留
+                x: 100,
+                y: 200,
+                target: 'window',
+                text: `${MOCK_ISP} ${MOCK_CITY}`,
+              },
+            ],
+          },
+        }),
+      }),
+      { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+      fetchSpy as unknown as typeof fetch,
+      { skipRateLimit: true, forceEnabledForTest: true },
+    );
+
+    expect(validRes.status).toBe(200);
+    expect(await validRes.json()).toEqual({ ok: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const [, forwardedInit] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+    const forwardedRaw = String(forwardedInit.body);
+    for (const tok of MOCK_SENSITIVE_TOKENS) {
+      expect(forwardedRaw).not.toContain(tok);
+    }
+    const forwarded = JSON.parse(forwardedRaw);
+    expect(forwarded).toEqual({
+      type: 'heatmap',
+      payload: {
+        website: TEST_SITE_ID,
+        timestamp: 1_700_000_000,
+        events: [
+          {
+            type: 'click',
+            url: 'https://ipqc.cc/claude',
+            x: 320,
+            y: 480,
+            pageX: 320,
+            pageY: 640,
+            pageW: 1440,
+            pageH: 2400,
+            viewportW: 1440,
+            viewportH: 900,
+            timestamp: 1_700_000_000_123,
+          },
+          {
+            type: 'scroll',
+            url: 'https://ipqc.cc/en/claude',
+            scrollPct: 65,
+            viewportW: 1440,
+            viewportH: 900,
+            pageW: 1440,
+            pageH: 2200,
+            timestamp: 1_700_000_000_456,
+          },
+        ],
+      },
+    });
+
+    // 2. 敏感路由（事件级 + 顶层）全部整批丢弃，0 上游转发
+    for (const badRoute of [
+      'https://ipqc.cc/cli',
+      'https://ipqc.cc/card',
+      'https://ipqc.cc/compare',
+      'https://ipqc.cc/api/whoami',
+      'https://ipqc.cc/en/cli',
+      'https://ipqc.cc/en/card',
+      'https://ipqc.cc/en/compare',
+      'https://ipqc.cc/en/api/whoami',
+    ]) {
+      const dropRes = await handleReplayRecordRequest(
+        new Request('https://ipqc.cc/api/umami-replay/api/record', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-umami-cache': 'heatmap-cache-1',
+          },
+          body: JSON.stringify({
+            type: 'heatmap',
+            payload: {
+              website: TEST_SITE_ID,
+              timestamp: 1_700_000_001,
+              events: [
+                {
+                  type: 'click',
+                  url: badRoute,
+                  x: 10,
+                  y: 20,
+                  pageX: 10,
+                  pageY: 20,
+                  pageW: 1440,
+                  pageH: 900,
+                  viewportW: 1440,
+                  viewportH: 900,
+                  timestamp: 1_700_000_001_000,
+                },
+              ],
+            },
+          }),
+        }),
+        { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+        fetchSpy as unknown as typeof fetch,
+        { skipRateLimit: true, forceEnabledForTest: true },
+      );
+      expect(dropRes.status).toBe(200);
+      expect(await dropRes.json()).toEqual({ ok: true, dropped: true });
+    }
+
+    // 顶层 payload.url / payload.href 命中敏感路由同样整批丢弃
+    expect(
+      sanitizeReplayRecordPayload({
+        type: 'heatmap',
+        payload: {
+          website: TEST_SITE_ID,
+          url: 'https://ipqc.cc/cli',
+          events: [{ type: 'scroll', url: 'https://ipqc.cc/', scrollPct: 50, timestamp: 1 }],
+        },
+      }),
+    ).toEqual({ action: 'drop' });
+
+    // 3. 带非空查询串 / 令牌参数的 URL 全部整批丢弃，0 上游转发
+    for (const queryUrl of [
+      `https://ipqc.cc/?ip=${MOCK_IPV4}`,
+      'https://ipqc.cc/claude?m=secret',
+      'https://ipqc.cc/en?t=tok',
+      'https://ipqc.cc/?host=example.test',
+      'https://ipqc.cc/en/claude?token=abc',
+      `/?ip=${MOCK_IPV4}&t=secret`,
+    ]) {
+      const dropRes = await handleReplayRecordRequest(
+        new Request('https://ipqc.cc/api/umami-replay/api/record', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-umami-cache': 'heatmap-cache-1',
+          },
+          body: JSON.stringify({
+            type: 'heatmap',
+            payload: {
+              website: TEST_SITE_ID,
+              timestamp: 1_700_000_002,
+              events: [
+                {
+                  type: 'scroll',
+                  url: queryUrl,
+                  scrollPct: 40,
+                  viewportW: 1440,
+                  viewportH: 900,
+                  pageW: 1440,
+                  pageH: 1800,
+                  timestamp: 1_700_000_002_000,
+                },
+              ],
+            },
+          }),
+        }),
+        { base: TEST_UMAMI_BASE, website: TEST_SITE_ID },
+        fetchSpy as unknown as typeof fetch,
+        { skipRateLimit: true, forceEnabledForTest: true },
+      );
+      expect(dropRes.status).toBe(200);
+      expect(await dropRes.json()).toEqual({ ok: true, dropped: true });
+    }
+
+    // 顶层 payload.href 带查询串同样整批丢弃
+    expect(
+      sanitizeReplayRecordPayload({
+        type: 'heatmap',
+        payload: {
+          website: TEST_SITE_ID,
+          href: 'https://ipqc.cc/?t=secret',
+          events: [{ type: 'click', url: 'https://ipqc.cc/', x: 1, y: 2, timestamp: 1 }],
+        },
+      }),
+    ).toEqual({ action: 'drop' });
+
+    // 4. 代理分享 URI 藏于 URL 或待剥离未知字段中 -> 剥离前即触发整批丢弃
+    for (const proxyBatch of [
+      {
+        type: 'heatmap',
+        payload: {
+          website: TEST_SITE_ID,
+          events: [{ type: 'click', url: `https://ipqc.cc/#${MOCK_PROXY_URI}`, x: 1, y: 2, timestamp: 1 }],
+        },
+      },
+      {
+        type: 'heatmap',
+        payload: {
+          website: TEST_SITE_ID,
+          events: [
+            {
+              type: 'click',
+              url: 'https://ipqc.cc/',
+              x: 1,
+              y: 2,
+              timestamp: 1,
+              attributes: { title: MOCK_PROXY_URI },
+            },
+          ],
+        },
+      },
+      {
+        type: 'heatmap',
+        payload: {
+          website: TEST_SITE_ID,
+          extra: { leaked: MOCK_PROXY_URI },
+          events: [{ type: 'scroll', url: 'https://ipqc.cc/', scrollPct: 20, timestamp: 1 }],
+        },
+      },
+    ]) {
+      expect(sanitizeReplayRecordPayload(proxyBatch)).toEqual({ action: 'drop' });
+    }
+
+    // 5. 非 click/scroll 事件混入热图批次、伪造 type: "record" 混入 click、或非法非数值字段 -> 整批丢弃
+    expect(
+      sanitizeReplayRecordPayload({
+        type: 'heatmap',
+        payload: {
+          website: TEST_SITE_ID,
+          events: [
+            { type: 'click', url: 'https://ipqc.cc/', x: 1, y: 2, timestamp: 1 },
+            { type: 2, data: { node: {} } },
+          ],
+        },
+      }),
+    ).toEqual({ action: 'drop' });
+
+    expect(
+      sanitizeReplayRecordPayload({
+        type: 'record',
+        payload: {
+          website: TEST_SITE_ID,
+          events: [
+            { type: 'click', url: 'https://ipqc.cc/cli', x: 1, y: 2, timestamp: 1 },
+          ],
+        },
+      }),
+    ).toEqual({ action: 'drop' });
+
+    expect(
+      sanitizeReplayRecordPayload({
+        type: 'heatmap',
+        payload: {
+          website: TEST_SITE_ID,
+          events: [
+            {
+              type: 'click',
+              url: 'https://ipqc.cc/',
+              x: Number.NaN,
+              y: 2,
+              timestamp: 1,
+            },
+          ],
+        },
+      }),
+    ).toEqual({ action: 'drop' });
+
+    expect(
+      sanitizeReplayRecordPayload({
+        type: 'heatmap',
+        payload: {
+          website: TEST_SITE_ID,
+          events: [
+            {
+              type: 'click',
+              url: 'https://ipqc.cc/',
+              x: MOCK_IPV4,
+              y: 2,
+              timestamp: 1,
+            },
+          ],
+        },
+      }),
+    ).toEqual({ action: 'drop' });
+
+    // 上述所有丢弃用例均绝不触发上游转发
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });
 

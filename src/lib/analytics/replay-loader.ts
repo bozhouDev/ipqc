@@ -27,6 +27,7 @@ export const EXCLUDED_REPLAY_PATH_PREFIXES = [
   '/en/card',
   '/en/cli',
   '/en/compare',
+  '/en/api',
 ] as const;
 
 export interface ReplayEligibilityInput {
@@ -64,7 +65,7 @@ export function __resetReplayLatchForTest(): void {
 
 export function isExcludedReplayPath(pathname: string): boolean {
   const normalized = (pathname.trim() || '/').toLowerCase();
-  const clean = normalized.startsWith('/') ? normalized : `/${normalized}`;
+  const clean = (normalized.startsWith('/') ? normalized : `/${normalized}`).replace(/\/{2,}/g, '/');
   for (const prefix of EXCLUDED_REPLAY_PATH_PREFIXES) {
     if (clean === prefix || clean.startsWith(`${prefix}/`)) {
       return true;

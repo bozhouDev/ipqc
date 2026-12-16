@@ -8,10 +8,11 @@
  * 2. POST /api/umami-replay/api/record
  *    - 强制校验 payload.website === configuredWebsiteId 与非空 x-umami-cache 请求头；
  *    - 体积硬上限 550 KB（超限 413）、轻量按 IP 限流、返回 Cache-Control: no-store；
- *    - 服务端深度净化 rrweb 事件数组（含 umami:rrweb-event-fragment 分片）：
+ *    - 服务端深度净化 `type: "record"`（rrweb 事件数组，含 umami:rrweb-event-fragment 分片）与 `type: "heatmap"`（点击/滚动批次）：
  *      * Meta (type === 4) 与 url-change 的 href/url 剥离全部 ?query 与 #hash；
- *      * 命中受禁敏感路由（/card、/cli、/compare、/api）或代理凭据链接直接丢弃整批并返回 { ok: true, dropped: true }；
+ *      * 命中受禁敏感路由（/card、/cli、/compare、/api 及其 /en/ 对应路由）或代理凭据链接直接丢弃整批并返回 { ok: true, dropped: true }；
  *      * 深度防御：剥离 rrweb DOM 快照/增量事件（type: 2 / type: 3）attributes 中的非结构性文本属性（title/aria-label/alt/placeholder/value/srcdoc/非白名单 data-*）；
+ *      * 热图通道（type: "heatmap" 或含 click/scroll 事件）严格执行闭集字段白名单、拦截任意非空 ?query 与受禁路由、丢弃非 click/scroll 异常事件、顶层仅保留 website/events/timestamp；
  *      * 兜底脱敏文本字段中的裸 IPv4/IPv6、?ip=/?m=/?t=、JWT；
  *    - 绝不在服务端打印任何回放载荷或访客 IP。
  */
@@ -46,6 +47,28 @@ export const BLOCKED_REPLAY_ROUTE_PREFIXES = [
   '/en/card',
   '/en/cli',
   '/en/compare',
+  '/en/api',
+] as const;
+
+export const HEATMAP_CLICK_NUMERIC_FIELDS = [
+  'x',
+  'y',
+  'pageX',
+  'pageY',
+  'pageW',
+  'pageH',
+  'viewportW',
+  'viewportH',
+  'timestamp',
+] as const;
+
+export const HEATMAP_SCROLL_NUMERIC_FIELDS = [
+  'scrollPct',
+  'viewportW',
+  'viewportH',
+  'pageW',
+  'pageH',
+  'timestamp',
 ] as const;
 
 const FULL_URL_QUERY_HASH_RE =
@@ -138,7 +161,13 @@ export function isSensitiveReplayRoute(urlOrPath: string): boolean {
       pathname = trimmed.replace(/^https?:\/\/[^/?#]+/i, '');
     }
   }
-  pathname = pathname.replace(/[?#].*$/, '').toLowerCase();
+  pathname = pathname.replace(/[?#].*$/, '');
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    // ignore malformed percent encoding
+  }
+  pathname = pathname.replace(/\/{2,}/g, '/').toLowerCase();
   if (!pathname.startsWith('/')) {
     pathname = `/${pathname}`;
   }
@@ -149,6 +178,23 @@ export function isSensitiveReplayRoute(urlOrPath: string): boolean {
     }
   }
   return false;
+}
+
+export function hasNonEmptyUrlQuery(urlOrPath: string): boolean {
+  const trimmed = urlOrPath.trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.search.length > 1;
+    } catch {
+      // fall back to string parsing below
+    }
+  }
+  const hashIdx = trimmed.indexOf('#');
+  const beforeHash = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const qIdx = beforeHash.indexOf('?');
+  return qIdx >= 0 && qIdx < beforeHash.length - 1;
 }
 
 export function sanitizeReplayFallbackText(raw: string): string {
@@ -298,8 +344,8 @@ function containsProxyUriDeep(value: unknown, depth = 0): boolean {
     return value.some((item) => containsProxyUriDeep(item, depth + 1));
   }
   if (value && typeof value === 'object') {
-    return Object.values(value as Record<string, unknown>).some((v) =>
-      containsProxyUriDeep(v, depth + 1),
+    return Object.entries(value as Record<string, unknown>).some(
+      ([k, v]) => containsProxyShareUri(k) || containsProxyUriDeep(v, depth + 1),
     );
   }
   return false;
@@ -520,6 +566,131 @@ function sanitizeEventItem(event: unknown): SanitizeWalkResult {
   });
 }
 
+function isHeatmapPayload(
+  input: Record<string, unknown>,
+  rawEvents: unknown[] | null,
+): boolean {
+  if (input.type === 'heatmap') return true;
+  if (!rawEvents) return false;
+  return rawEvents.some(
+    (item) =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      ((item as Record<string, unknown>).type === 'click' ||
+        (item as Record<string, unknown>).type === 'scroll'),
+  );
+}
+
+function isDisallowedHeatmapUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  return (
+    containsProxyShareUri(trimmed) ||
+    isSensitiveReplayRoute(trimmed) ||
+    hasNonEmptyUrlQuery(trimmed)
+  );
+}
+
+function sanitizeHeatmapEventUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (isDisallowedHeatmapUrl(trimmed)) return null;
+  const stripped = stripUrlQueryAndHash(trimmed);
+  if (!stripped || isSensitiveReplayRoute(stripped)) return null;
+  return sanitizeReplayFallbackText(stripped);
+}
+
+function sanitizeHeatmapRecordPayload(
+  input: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  rawEvents: unknown[] | null,
+): { action: 'drop' } | { action: 'forward'; body: Record<string, unknown> } {
+  // 1. 剥离任意未知字段前，先对整批做代理分享 URI 递归扫描，命中即整批丢弃
+  if (containsProxyUriDeep(input)) {
+    return { action: 'drop' };
+  }
+
+  // 2. 顶层 url/href 命中敏感路由或带非空查询串直接整批丢弃
+  if (
+    isDisallowedHeatmapUrl(payload.url) ||
+    isDisallowedHeatmapUrl(payload.href) ||
+    isDisallowedHeatmapUrl(input.url) ||
+    isDisallowedHeatmapUrl(input.href)
+  ) {
+    return { action: 'drop' };
+  }
+
+  if (typeof payload.website !== 'string' || !payload.website.trim()) {
+    return { action: 'drop' };
+  }
+
+  if (!rawEvents || rawEvents.length === 0) {
+    return { action: 'drop' };
+  }
+
+  // 3. 仅允许闭集 click / scroll 事件与闭集字段白名单，杜绝快照/DOM 属性/文本混入
+  const sanitizedEvents: Array<Record<string, unknown>> = new Array(rawEvents.length);
+  for (let i = 0; i < rawEvents.length; i += 1) {
+    const item = rawEvents[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { action: 'drop' };
+    }
+    const ev = item as Record<string, unknown>;
+    if (ev.type !== 'click' && ev.type !== 'scroll') {
+      return { action: 'drop' };
+    }
+    if (isDisallowedHeatmapUrl(ev.href)) {
+      return { action: 'drop' };
+    }
+    const safeUrl = sanitizeHeatmapEventUrl(ev.url);
+    if (!safeUrl) {
+      return { action: 'drop' };
+    }
+
+    const cleanEvent: Record<string, unknown> = {
+      type: ev.type,
+      url: safeUrl,
+    };
+    const numericFields =
+      ev.type === 'click'
+        ? HEATMAP_CLICK_NUMERIC_FIELDS
+        : HEATMAP_SCROLL_NUMERIC_FIELDS;
+    for (const field of numericFields) {
+      const val = ev[field];
+      if (val === undefined) continue;
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        return { action: 'drop' };
+      }
+      cleanEvent[field] = val;
+    }
+
+    sanitizedEvents[i] = cleanEvent;
+  }
+
+  // 4. 顶层 payload 仅保留 website、events、timestamp
+  const cleanPayload: Record<string, unknown> = {
+    website: payload.website,
+    events: sanitizedEvents,
+  };
+  if (payload.timestamp !== undefined) {
+    if (typeof payload.timestamp !== 'number' || !Number.isFinite(payload.timestamp)) {
+      return { action: 'drop' };
+    }
+    cleanPayload.timestamp = payload.timestamp;
+  }
+
+  return {
+    action: 'forward',
+    body: {
+      type: 'heatmap',
+      payload: cleanPayload,
+    },
+  };
+}
+
 /**
  * 对完整 `/api/record` 载荷执行服务端深度净化。
  */
@@ -535,6 +706,17 @@ export function sanitizeReplayRecordPayload(
     return { action: 'drop' };
   }
 
+  const rawEvents = Array.isArray(payload.events)
+    ? payload.events
+    : Array.isArray(input.events)
+      ? input.events
+      : null;
+
+  // 热图批次（type: "heatmap" 或事件数组含 click/scroll）走专用硬丢弃 + 闭集字段白名单净化
+  if (isHeatmapPayload(input, rawEvents)) {
+    return sanitizeHeatmapRecordPayload(input, payload, rawEvents);
+  }
+
   // 1. 顶层 payload.url / payload.href 校验与剥离 query/hash
   if (typeof payload.url === 'string') {
     const res = sanitizeUrlField(payload.url, true);
@@ -546,12 +728,6 @@ export function sanitizeReplayRecordPayload(
     if (res.dropped) return { action: 'drop' };
     payload.href = res.value;
   }
-
-  const rawEvents = Array.isArray(payload.events)
-    ? payload.events
-    : Array.isArray(input.events)
-      ? input.events
-      : null;
 
   if (rawEvents) {
     // 2. 按分片 id 归组拼接预检：防止受禁路由（Meta/url-change/canonical）或代理链接被拆在相邻分片之间；
