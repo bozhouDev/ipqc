@@ -199,6 +199,7 @@ const SYMPTOMS: readonly SymptomCard[] = [
     cannotCheck: '触发核验或停用的真实内部原因、历史支付与注册信息、以及账号是否可恢复。',
     nextStep: '以 Anthropic 官方邮件指引与官方帮助中心入口为准，切勿向任何第三方网站提交会话 Cookie、账号凭证或身份证明。',
     links: [
+      { label: 'Claude 手机验证与身份验证（KYC）官方流程说明 →', href: '/guides/claude-kyc-verification' },
       { label: 'Anthropic 帮助中心 ↗', href: SUPPORT_URL, external: true },
       { label: 'Anthropic 支持地区名单 ↗', href: REGIONS_URL, external: true },
     ],

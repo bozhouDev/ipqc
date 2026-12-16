@@ -453,7 +453,14 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
             <Link href="/" className="font-semibold underline underline-offset-3">
               IP 纯净度检测
             </Link>{' '}
-            首页交叉核对。
+            首页交叉核对；如需了解官方账号手机验证与 Persona 身份验证（KYC）流程及材料要求，可参阅{' '}
+            <Link
+              href="/guides/claude-kyc-verification"
+              className="font-semibold underline underline-offset-3"
+            >
+              Claude 手机验证与身份验证（KYC）官方流程说明
+            </Link>
+            。
           </p>
         </div>
 

@@ -26,6 +26,9 @@ import GuideBackboneTwitterImage from '@/app/guides/fake-residential-backbone-ip
 import GoogleUnusualTrafficGuidePage, {
   metadata as googleUnusualTrafficMetadata,
 } from '@/app/guides/google-unusual-traffic-check/page';
+import ClaudeKycVerificationGuidePage, {
+  metadata as claudeKycMetadata,
+} from '@/app/guides/claude-kyc-verification/page';
 import HomeOgImage from '@/app/opengraph-image';
 import HomeTwitterImage from '@/app/twitter-image';
 import { metadata as aboutMetadata } from '@/app/about/page';
@@ -74,7 +77,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(34);
+    expect(entries).toHaveLength(35);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -106,6 +109,11 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
         priority: 0.7,
         changeFrequency: 'monthly',
       },
+      {
+        url: 'https://ipqc.cc/guides/claude-kyc-verification',
+        priority: 0.7,
+        changeFrequency: 'monthly',
+      },
       { url: 'https://ipqc.cc/methodology', priority: 0.6, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/changelog', priority: 0.6, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/corrections', priority: 0.6, changeFrequency: 'weekly' },
@@ -128,6 +136,9 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(entries.map((item) => item.url)).toContain(
       'https://ipqc.cc/guides/google-unusual-traffic-check',
     );
+    expect(entries.map((item) => item.url)).toContain(
+      'https://ipqc.cc/guides/claude-kyc-verification',
+    );
 
     const refreshed = new Set([
       '/',
@@ -147,13 +158,15 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const entry = entries[i];
       const pathname = new URL(entry.url).pathname;
       const expectedLastModified =
-        pathname === '/guides/google-unusual-traffic-check'
-          ? '2026-12-15'
-          : pathname === '/network-boost'
-            ? '2026-12-14'
-            : i >= 19 || refreshed.has(pathname)
-              ? '2026-12-13'
-              : '2026-12-11';
+        pathname === '/guides/claude-kyc-verification'
+          ? '2026-12-16'
+          : pathname === '/guides/google-unusual-traffic-check'
+            ? '2026-12-15'
+            : pathname === '/network-boost'
+              ? '2026-12-14'
+              : i >= 20 || refreshed.has(pathname)
+                ? '2026-12-13'
+                : '2026-12-11';
       expect(entry.lastModified).toBe(expectedLastModified);
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
@@ -578,6 +591,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/guides/fake-residential-backbone-ip');
     expect(llms).toContain('https://ipqc.cc/guides/claude-stability-layers');
     expect(llms).toContain('https://ipqc.cc/guides/google-unusual-traffic-check');
+    expect(llms).toContain('https://ipqc.cc/guides/claude-kyc-verification');
     expect(llms).toContain('https://ipqc.cc/methodology');
     expect(llms).toContain('https://ipqc.cc/dns-leak-test');
     expect(llms).toContain('https://ipqc.cc/en/ipv6-test');
@@ -866,5 +880,76 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(types).toEqual(['BreadcrumbList', 'TechArticle', 'FAQPage']);
     const faqNode = jsonLd['@graph'].find((node) => node['@type'] === 'FAQPage');
     expect(faqNode?.mainEntity?.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('guide /guides/claude-kyc-verification enforces metadata, JSON-LD, official links, zero-IP attribution, and strict compliance guardrails', () => {
+    const titleStr = typeof claudeKycMetadata.title === 'string' ? claudeKycMetadata.title : '';
+    const descStr = claudeKycMetadata.description ?? '';
+    expect(titleStr).toBeTruthy();
+    expect(titleStr).not.toContain('检测');
+    expect(descStr).not.toContain('检测');
+    expect(claudeKycMetadata.alternates?.canonical).toBe('/guides/claude-kyc-verification');
+    expect(claudeKycMetadata.openGraph?.url).toBe(
+      'https://ipqc.cc/guides/claude-kyc-verification',
+    );
+
+    const guideSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'app', 'guides', 'claude-kyc-verification', 'page.tsx'),
+      'utf8',
+    );
+
+    // H1 与面包屑严格不含「检测」二字
+    const h1Match = guideSrc.match(/const PAGE_H1\s*=\s*'([^']+)'/);
+    expect(h1Match?.[1]).toBeTruthy();
+    expect(h1Match?.[1]).not.toContain('检测');
+    const breadcrumbMatch = guideSrc.match(/breadcrumbLabel="([^"]+)"/);
+    expect(breadcrumbMatch?.[1]).toBeTruthy();
+    expect(breadcrumbMatch?.[1]).not.toContain('检测');
+
+    // 红线词守卫：零绕过/接码/代认证/虚拟号/代理客户端/无广告/保活/版本号/?ip=
+    expect(guideSrc).not.toContain('/?ip=');
+    expect(guideSrc).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(guideSrc).not.toMatch(/无广告|ad-free/i);
+    expect(guideSrc).not.toMatch(
+      /绕过|规避|跳过|接码|代认证|买海外卡|虚拟号|打码|反风控|破解|伪装|保活|保证不封|能用/,
+    );
+    expect(guideSrc).not.toMatch(
+      /clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo/i,
+    );
+
+    // 严守不将验证归因于 IP / IPv6 且不做风控推测
+    expect(guideSrc).not.toMatch(
+      /(?:IP|IPv6|家宽|机房|网络分数).{0,8}(?:导致|引发|触发).{0,8}(?:手机验证|身份验证|KYC)|风控阈值|避免触发验证|不会触发验证/,
+    );
+
+    // SSR 渲染验证：官方 4 条实测 URL、Persona、零收集声明、非归因声明与站内链接
+    const html = renderToStaticMarkup(
+      React.createElement(UiProvider, null, React.createElement(ClaudeKycVerificationGuidePage)),
+    );
+    expect(html).toContain('data-seo-protect="ipqc-guide-claude-kyc-verification"');
+    expect(html).toContain('https://support.claude.com/en/');
+    expect(html).toContain('https://www.anthropic.com/legal/supported-regions');
+    expect(html).toContain('https://platform.claude.com/docs/en/api/supported-regions');
+    expect(html).toContain('https://code.claude.com/docs/en/troubleshooting');
+    expect(html).toContain('Persona Identities');
+    expect(html).toContain('withpersona.com');
+    expect(html).toContain('不收集、不存储、不经手任何身份证件');
+    expect(html).toContain('不把验证归因于');
+    expect(html).toContain('不做任何风控推测');
+    expect(html).toContain('公开评分算法、免人机验证、不做商业调分');
+    expect(html).toContain('href="/claude"');
+    expect(html).toContain('href="/ip-outbound-test"');
+    expect(html).toContain('href="/guides/claude-stability-layers"');
+
+    // 解析并核对 JSON-LD 结构（BreadcrumbList + TechArticle + FAQPage 含 5 条 FAQ）
+    const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    expect(ldMatch?.[1]).toBeTruthy();
+    const jsonLd = JSON.parse(ldMatch![1].replace(/\\u003c/g, '<')) as {
+      '@graph': Array<{ '@type': string; '@id': string; mainEntity?: unknown[] }>;
+    };
+    const types = jsonLd['@graph'].map((node) => node['@type']);
+    expect(types).toEqual(['BreadcrumbList', 'TechArticle', 'FAQPage']);
+    const faqNode = jsonLd['@graph'].find((node) => node['@type'] === 'FAQPage');
+    expect(faqNode?.mainEntity).toHaveLength(5);
   });
 });

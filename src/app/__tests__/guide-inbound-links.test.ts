@@ -22,6 +22,7 @@ import GeminiPage from '@/app/gemini/page';
 import HomePage, { generateMetadata as generateHomeMetadata } from '@/app/page';
 import Guide from '@/app/guides/fake-residential-backbone-ip/page';
 import ClaudeStabilityLayersGuidePage from '@/app/guides/claude-stability-layers/page';
+import ClaudeKycVerificationGuidePage from '@/app/guides/claude-kyc-verification/page';
 import GoogleUnusualTrafficGuidePage from '@/app/guides/google-unusual-traffic-check/page';
 import IpPurityScoreLevelsGuidePage from '@/app/guides/ip-purity-score-levels/page';
 import Methodology from '@/app/methodology/page';
@@ -91,10 +92,17 @@ describe('guide inbound links', () => {
     const googleTrafficHtml = renderToStaticMarkup(
       React.createElement(GoogleUnusualTrafficGuidePage),
     );
+    const claudeKycHtml = renderToStaticMarkup(
+      React.createElement(ClaudeKycVerificationGuidePage),
+    );
 
     const expectations: Array<[string, string, string[]]> = [
       ['/', extractMainHtml(homeHtml), ['/webrtc-leak-test', '/dns-leak-test', '/ipv6-test', '/benchmarks']],
-      ['/claude', extractMainHtml(claudeHtml), ['/webrtc-leak-test', '/ipv6-test', '/ip-outbound-test']],
+      [
+        '/claude',
+        extractMainHtml(claudeHtml),
+        ['/webrtc-leak-test', '/ipv6-test', '/ip-outbound-test', '/guides/claude-kyc-verification'],
+      ],
       ['/chatgpt', extractMainHtml(chatgptHtml), ['/ip-blacklist-check', '/webrtc-leak-test']],
       [
         '/gemini',
@@ -103,11 +111,20 @@ describe('guide inbound links', () => {
       ],
       ['/methodology', extractMainHtml(methodologyHtml), ['/benchmarks']],
       ['/guides/ip-purity-score-levels', extractMainHtml(scoreLevelsHtml), ['/benchmarks', '/vps-ip-check']],
-      ['/guides/claude-stability-layers', extractMainHtml(stabilityLayersHtml), ['/ip-outbound-test', '/ipv6-test']],
+      [
+        '/guides/claude-stability-layers',
+        extractMainHtml(stabilityLayersHtml),
+        ['/ip-outbound-test', '/ipv6-test', '/guides/claude-kyc-verification'],
+      ],
       [
         '/guides/google-unusual-traffic-check',
         extractMainHtml(googleTrafficHtml),
         ['/ip-blacklist-check', '/network-boost', '/gemini'],
+      ],
+      [
+        '/guides/claude-kyc-verification',
+        extractMainHtml(claudeKycHtml),
+        ['/claude', '/ip-outbound-test', '/guides/claude-stability-layers'],
       ],
     ];
 
