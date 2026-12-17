@@ -10,8 +10,9 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
+import { useModalA11y } from '@/components/ui/use-modal-a11y';
 
 function KeyCap({ children }: { children: string }) {
   return (
@@ -42,6 +43,8 @@ export function BookmarkPrompt() {
 
   const [siteUrl, setSiteUrl] = useState('https://ipqc.cc');
   const [copiedLink, setCopiedLink] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.origin) {
@@ -49,14 +52,12 @@ export function BookmarkPrompt() {
     }
   }, []);
 
-  useEffect(() => {
-    if (!bookmarkOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeBookmark();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bookmarkOpen, closeBookmark]);
+  useModalA11y({
+    open: bookmarkOpen,
+    containerRef: dialogRef,
+    initialFocusRef: closeBtnRef,
+    onEscape: closeBookmark,
+  });
 
   const handleCopyUrl = async () => {
     try {
@@ -94,11 +95,13 @@ export function BookmarkPrompt() {
           }}
         >
           <motion.div
+            ref={dialogRef}
+            tabIndex={-1}
             initial={{ opacity: 0, y: 12, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.97 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="w-full max-w-[440px] overflow-hidden"
+            className="w-full max-w-[440px] overflow-hidden outline-none"
             style={{
               background: 'var(--bg-paper)',
               border: '1px solid var(--border-default)',
@@ -136,10 +139,11 @@ export function BookmarkPrompt() {
               </div>
 
               <button
+                ref={closeBtnRef}
                 type="button"
                 onClick={closeBookmark}
                 aria-label="关闭收藏提示"
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-subtle)]"
+                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-subtle)]"
                 style={{ color: 'var(--ink-muted)' }}
               >
                 <X className="h-4 w-4" />

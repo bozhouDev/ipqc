@@ -188,13 +188,14 @@ export function setBaseline(entry: HistoryEntry | null, storage: StorageLike | n
   } catch { return false; }
 }
 
-export function clearHistory(storage: StorageLike | null = getDefaultStorage()): void {
-  if (!storage) return;
+export function clearHistory(storage: StorageLike | null = getDefaultStorage()): boolean {
+  if (!storage) return false;
   try {
     storage.removeItem(HISTORY_STORAGE_KEY);
     storage.removeItem(BASELINE_STORAGE_KEY);
+    return true;
   } catch {
-    // 忽略存储异常
+    return false;
   }
 }
 

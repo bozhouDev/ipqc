@@ -46,6 +46,16 @@ export function SiteFooter() {
                 {link.label}
               </Link>
             ))}
+            <a
+              href="https://github.com/bozhouDev/ipqc"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 transition-colors hover:text-[var(--ink-primary)] hover:underline hover:underline-offset-4"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              <span>GitHub 开源代码</span>
+              <span aria-hidden="true">↗</span>
+            </a>
           </nav>
         </div>
 

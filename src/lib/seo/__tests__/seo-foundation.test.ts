@@ -528,6 +528,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     const footerHtml = renderToStaticMarkup(React.createElement(SiteFooter));
     const methodologyLinks = footerHtml.match(/href="\/methodology"/g) ?? [];
     expect(methodologyLinks).toHaveLength(1);
+    expect(footerHtml).toContain('https://github.com/bozhouDev/ipqc');
     expect(footerHtml).toContain('mailto:contact@ipqc.cc');
     expect(footerHtml).toContain('contact@ipqc.cc');
     expect(footerHtml).toContain('https://db-ip.com');

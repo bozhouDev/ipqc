@@ -17,8 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import { usePathname } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
+import { useModalA11y } from '@/components/ui/use-modal-a11y';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import {
   countryCodeToFlag,
@@ -191,6 +192,8 @@ export function ExportActions({
 }: ExportActionsProps) {
   const { showToast } = useUi();
   const shareCardRef = useRef<HTMLDivElement | null>(null);
+  const shareDialogRef = useRef<HTMLDivElement | null>(null);
+  const shareCloseBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const [shareOpen, setShareOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'image' | 'markdown'>('image');
@@ -220,15 +223,12 @@ export function ExportActions({
   );
   const isProbingIncomplete = pendingDimensions.length > 0;
 
-  // Close modal on Escape
-  useEffect(() => {
-    if (!shareOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShareOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [shareOpen]);
+  useModalA11y({
+    open: shareOpen && Boolean(report),
+    containerRef: shareDialogRef,
+    initialFocusRef: shareCloseBtnRef,
+    onEscape: () => setShareOpen(false),
+  });
 
   const primaryIp = report?.ip ?? scanState.targetIp ?? scanState.whoami?.ip ?? null;
   const shareDisplayIp = formatDisplayIp(primaryIp, !revealTargetIp);
@@ -617,11 +617,13 @@ export function ExportActions({
             }}
           >
             <motion.div
+              ref={shareDialogRef}
+              tabIndex={-1}
               initial={{ opacity: 0, y: 12, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.98 }}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-              className="flex max-h-[90vh] w-full max-w-[660px] flex-col overflow-hidden"
+              className="flex max-h-[90vh] w-full max-w-[660px] flex-col overflow-hidden outline-none"
               style={{
                 background: 'var(--bg-paper)',
                 border: '1px solid var(--border-default)',
@@ -684,10 +686,11 @@ export function ExportActions({
                 </div>
 
                 <button
+                  ref={shareCloseBtnRef}
                   type="button"
                   onClick={() => setShareOpen(false)}
                   aria-label="关闭分享弹窗"
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--bg-subtle)]"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--bg-subtle)]"
                   style={{ color: 'var(--ink-muted)' }}
                 >
                   <X className="h-4 w-4" />

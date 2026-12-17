@@ -271,7 +271,13 @@ export function AiIdentityCard({
                 <span className={`qc-ip${isLongIp ? ' is-long' : ''}`} title={displayIp}>
                   <ScrambleText text={displayIp} />
                 </span>
-                <button type="button" className={`qc-mini${copied ? ' is-on' : ''}`} onClick={onCopy}>
+                <button
+                  type="button"
+                  className={`qc-mini${copied ? ' is-on' : ''}`}
+                  onClick={onCopy}
+                  title={maskIp ? '复制完整 IP' : '复制 IP 地址'}
+                  aria-label={maskIp ? '复制完整 IP' : '复制 IP 地址'}
+                >
                   {copied ? '已复制 ✓' : '复制'}
                 </button>
                 <button

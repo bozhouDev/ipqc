@@ -38,6 +38,7 @@ import { BookmarkBanner } from '@/components/ui/BookmarkBanner';
 import type { ProbeChannelStep } from '@/components/ui/ChecklistSection';
 import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
 import { ExportActions } from '@/components/ui/ExportActions';
+import { useModalA11y } from '@/components/ui/use-modal-a11y';
 import {
   bucketFirstPaintMs,
   bucketRevisitDays,
@@ -55,6 +56,7 @@ import {
   isValidIpInput,
   parseUserTargetInput,
 } from '@/components/ui/theme-tokens';
+import { formatCompletedAgeZh } from '@/lib/probes/cache-freshness';
 import type { ExtendedFullScanState } from '@/lib/probes/orchestrator';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { extractConciseScoreTags } from '@/lib/scoring/engine';
@@ -147,8 +149,22 @@ export function InspectionWorkbench({
 }: InspectionWorkbenchProps) {
   const router = useRouter();
   const pathname = usePathname() || '/';
-  const { openHistory, bumpHistory, showToast } = useUi();
+  const {
+    openHistory,
+    bumpHistory,
+    showToast,
+    maskIp,
+    maskIpReady,
+    setMaskIp,
+    pendingLookupIp,
+    pendingLookupTarget,
+    clearPendingLookup,
+    requestInPageLookup,
+  } = useUi();
+  const effectiveMaskIp = maskIpReady ? maskIp : true;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const cliDialogRef = useRef<HTMLDivElement | null>(null);
+  const cliCloseBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const scanOptions = useMemo(
     () =>
@@ -166,6 +182,8 @@ export function InspectionWorkbench({
   const {
     state,
     history,
+    restoredFromCache,
+    completedAtMs,
     startSelfScan,
     lookupIp,
     rescan,
@@ -231,7 +249,7 @@ export function InspectionWorkbench({
     () => typeof window !== 'undefined' && state.phase === 'complete' && Boolean(state.ipReport),
   );
   const [searchOpen, setSearchOpen] = useState(Boolean(initialLookupIp));
-  const [searchInput, setSearchInput] = useState(initialLookupIp ?? '');
+  const [searchInput, setSearchInput] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
   const [resolvingDomain, setResolvingDomain] = useState(false);
   const [resolvedDomainInfo, setResolvedDomainInfo] = useState<{
@@ -242,10 +260,11 @@ export function InspectionWorkbench({
     ips: string[];
   } | null>(null);
   const resolveAbortRef = useRef<AbortController | null>(null);
+  const prevInitialLookupRef = useRef<string | null | undefined>(undefined);
   const [shakeKey, setShakeKey] = useState(0);
-  const [maskIp, setMaskIp] = useState(false);
   const [copiedIp, setCopiedIp] = useState(false);
   const [cliModalOpen, setCliModalOpen] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   // 首页（非 AI 专页）走「IP 质检身份页」布局；证据明细在首页默认折叠
   const isHome = !renderDedicatedBody;
   const [detailsExpanded, setDetailsExpanded] = useState(isHome ? false : !collapseDetailsByDefault);
@@ -256,6 +275,15 @@ export function InspectionWorkbench({
       resolveAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (state.phase !== 'complete' || completedAtMs === null) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [state.phase, completedAtMs]);
 
   const isLookup = state.mode === 'lookup';
   // 专页用身份页布局：只在自查时生效，查指定 IP 仍走旧卡片
@@ -273,9 +301,16 @@ export function InspectionWorkbench({
 
   // Keep input and expanded state in sync when URL query changes or when Stage 3 error hits
   useEffect(() => {
-    setSearchInput(initialLookupIp ?? '');
+    if (!maskIpReady) return;
+    if (maskIp) {
+      setSearchInput('');
+    } else if (prevInitialLookupRef.current !== initialLookupIp) {
+      setSearchInput(initialLookupIp ?? '');
+    }
+    prevInitialLookupRef.current = initialLookupIp;
+
     if (initialLookupIp) {
-      setSearchOpen(true);
+      setSearchOpen(!maskIp);
       setResolvedDomainInfo((prev) =>
         prev && prev.ips.includes(initialLookupIp)
           ? { ...prev, activeIp: initialLookupIp }
@@ -284,7 +319,31 @@ export function InspectionWorkbench({
     } else {
       setResolvedDomainInfo(null);
     }
-  }, [initialLookupIp]);
+  }, [initialLookupIp, maskIpReady, maskIp]);
+
+  // Consume masked in-page lookup requests only on the home workbench when targeted to '/'
+  useEffect(() => {
+    if (!pendingLookupIp || !showSearchBar || pathname !== '/') return;
+    if (pendingLookupTarget && pendingLookupTarget !== '/') return;
+    const targetIp = pendingLookupIp;
+    clearPendingLookup();
+    resolveAbortRef.current?.abort();
+    setResolvingDomain(false);
+    setResolvedDomainInfo(null);
+    setSearchInput('');
+    setInputError(null);
+    setSearchOpen(false);
+    trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
+    void lookupIp(targetIp);
+  }, [
+    pendingLookupIp,
+    pendingLookupTarget,
+    showSearchBar,
+    pathname,
+    clearPendingLookup,
+    lookupIp,
+    analyticsPage,
+  ]);
 
   useEffect(() => {
     if (isStageError && showSearchBar) {
@@ -353,15 +412,12 @@ export function InspectionWorkbench({
     });
   }, [state.phase, state.startedAt, state.mode, report, analyticsPage]);
 
-  // Escape closes CLI modal
-  useEffect(() => {
-    if (!cliModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setCliModalOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cliModalOpen]);
+  useModalA11y({
+    open: cliModalOpen && !isLookup,
+    containerRef: cliDialogRef,
+    initialFocusRef: cliCloseBtnRef,
+    onEscape: () => setCliModalOpen(false),
+  });
 
   // "/" opens & focuses the IP search field
   useEffect(() => {
@@ -399,7 +455,7 @@ export function InspectionWorkbench({
   const candidateIp = report?.ip ?? state.targetIp ?? state.whoami?.ip ?? null;
   const displayIpRaw =
     !isLookup && isPrivateOrLoopbackIp(candidateIp) ? null : candidateIp;
-  const displayIpText = formatDisplayIp(displayIpRaw, maskIp);
+  const displayIpText = formatDisplayIp(displayIpRaw, effectiveMaskIp);
 
   const geoSummary = useMemo(() => {
     if (!report) return null;
@@ -473,14 +529,18 @@ export function InspectionWorkbench({
       if (state.error && report) {
         return { text: '已展示离线库保底结果（在线复核未完成）', tone: 'warn' as Tone };
       }
+      const ageText =
+        completedAtMs !== null
+          ? formatCompletedAgeZh(completedAtMs, nowMs, restoredFromCache)
+          : '检测完成';
       if (report?.dataFreshness.degraded) {
-        return { text: '检测完成 · 离线库模式', tone: 'neutral' as Tone };
+        return { text: `${ageText} · 离线库模式`, tone: 'neutral' as Tone };
       }
       if (report?.anonymousNetwork?.overallState === 'partial_unavailable') {
-        return { text: '检测完成 · 部分来源未查询', tone: 'neutral' as Tone };
+        return { text: `${ageText} · 部分来源未查询`, tone: 'neutral' as Tone };
       }
       return {
-        text: '检测完成',
+        text: ageText,
         tone: 'ok' as Tone,
       };
     }
@@ -520,6 +580,9 @@ export function InspectionWorkbench({
     report,
     isLookup,
     focusPlatform,
+    completedAtMs,
+    nowMs,
+    restoredFromCache,
   ]);
 
   const scrollToScoreLedger = useCallback(() => {
@@ -563,16 +626,21 @@ export function InspectionWorkbench({
       setResolvingDomain(false);
       setResolvedDomainInfo(null);
       const cleanedIp = parsed.ip;
-      setSearchInput(cleanedIp);
       setInputError(null);
       searchInputRef.current?.blur();
-      if (showSearchBar) {
-        router.push(`${pathname}?ip=${encodeURIComponent(cleanedIp)}`, { scroll: false });
+      if (effectiveMaskIp) {
+        setSearchInput('');
+        setSearchOpen(false);
+      } else {
+        setSearchInput(cleanedIp);
+        if (showSearchBar) {
+          router.push(`${pathname}?ip=${encodeURIComponent(cleanedIp)}`, { scroll: false });
+        }
       }
       trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
       void lookupIp(cleanedIp);
       showToast(
-        parsed.cleaned ? `已自动脱敏提取 IP：${cleanedIp}，正在检测…` : `正在检测指定 IP：${cleanedIp}`,
+        parsed.cleaned ? '已自动脱敏提取 IP，正在检测…' : '正在检测指定 IP…',
         'info',
       );
       return;
@@ -634,15 +702,19 @@ export function InspectionWorkbench({
         ipv6: Array.isArray(data.ipv6) ? data.ipv6.filter((ip) => isValidIpInput(ip)) : [],
         ips: candidateIps.length > 0 ? candidateIps : [primaryIp],
       });
-      setSearchInput(primaryIp);
       setInputError(null);
       searchInputRef.current?.blur();
-      if (showSearchBar) {
-        router.push(`${pathname}?ip=${encodeURIComponent(primaryIp)}`, { scroll: false });
+      if (effectiveMaskIp) {
+        setSearchInput('');
+      } else {
+        setSearchInput(primaryIp);
+        if (showSearchBar) {
+          router.push(`${pathname}?ip=${encodeURIComponent(primaryIp)}`, { scroll: false });
+        }
       }
       trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
       void lookupIp(primaryIp);
-      showToast(`已解析域名 ${resolvedHost} ➔ ${primaryIp}，正在检测…`, 'info');
+      showToast(`已解析域名 ${resolvedHost}，正在检测…`, 'info');
     } catch (err) {
       if (controller.signal.aborted) return;
       const isAbort = err instanceof Error && err.name === 'AbortError';
@@ -660,28 +732,37 @@ export function InspectionWorkbench({
   const handleSelectResolvedIp = (candidateIp: string) => {
     if (!isValidIpInput(candidateIp)) return;
     setResolvedDomainInfo((prev) => (prev ? { ...prev, activeIp: candidateIp } : null));
-    setSearchInput(candidateIp);
     setInputError(null);
-    if (showSearchBar) {
-      router.push(`${pathname}?ip=${encodeURIComponent(candidateIp)}`, { scroll: false });
+    if (effectiveMaskIp) {
+      setSearchInput('');
+    } else {
+      setSearchInput(candidateIp);
+      if (showSearchBar) {
+        router.push(`${pathname}?ip=${encodeURIComponent(candidateIp)}`, { scroll: false });
+      }
     }
     trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
     void lookupIp(candidateIp);
-    showToast(`已切换检测入口 IP：${candidateIp}`, 'info');
+    showToast('已切换检测入口 IP，正在检测…', 'info');
   };
 
   const handleLookupSecondaryIp = (secondaryIp: string) => {
     if (!isValidIpInput(secondaryIp)) return;
     setResolvedDomainInfo(null);
-    setSearchInput(secondaryIp);
     setInputError(null);
-    setSearchOpen(true);
-    if (showSearchBar) {
-      router.push(`${pathname}?ip=${encodeURIComponent(secondaryIp)}`, { scroll: false });
+    if (effectiveMaskIp) {
+      setSearchInput('');
+      setSearchOpen(false);
+    } else {
+      setSearchInput(secondaryIp);
+      setSearchOpen(true);
+      if (showSearchBar) {
+        router.push(`${pathname}?ip=${encodeURIComponent(secondaryIp)}`, { scroll: false });
+      }
     }
     trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
     void lookupIp(secondaryIp);
-    showToast(`正在检测另一协议栈出口：${secondaryIp}`, 'info');
+    showToast('正在检测另一协议栈出口…', 'info');
   };
 
   const handleBackToSelf = () => {
@@ -706,15 +787,18 @@ export function InspectionWorkbench({
 
   const handleToggleMaskIp = useCallback(
     (source: 'top_switch' | 'inline_eye' = 'top_switch') => {
-      const next = !maskIp;
+      const next = !effectiveMaskIp;
       setMaskIp(next);
+      if (next) {
+        setSearchInput('');
+      }
       showToast(
         next ? '已在当前页面隐藏 IP 中间段' : '已恢复页面显示完整 IP',
         'info',
       );
       trackEvent('hide_ip_toggle', { page: analyticsPage, enabled: next, source });
     },
-    [maskIp, showToast, analyticsPage],
+    [effectiveMaskIp, setMaskIp, showToast, analyticsPage],
   );
 
   const openCliModal = useCallback(
@@ -733,10 +817,10 @@ export function InspectionWorkbench({
     try {
       await navigator.clipboard.writeText(displayIpRaw);
       setCopiedIp(true);
-      showToast(`已复制 IP：${displayIpRaw}`);
+      showToast(effectiveMaskIp ? '已复制完整 IP' : '已复制 IP');
       setTimeout(() => setCopiedIp(false), 1400);
     } catch {
-      showToast('复制失败，请手动选中 IP', 'warn');
+      showToast('复制失败，请检查浏览器权限或使用 HTTPS', 'warn');
     }
   };
 
@@ -757,15 +841,20 @@ export function InspectionWorkbench({
   const handleLookupExitIp = (exitIp: string) => {
     if (!isValidIpInput(exitIp)) return;
     setResolvedDomainInfo(null);
-    setSearchInput(exitIp);
     setInputError(null);
-    setSearchOpen(true);
-    if (showSearchBar) {
-      router.push(`${pathname}?ip=${encodeURIComponent(exitIp)}`, { scroll: false });
+    if (effectiveMaskIp) {
+      setSearchInput('');
+      setSearchOpen(false);
+    } else {
+      setSearchInput(exitIp);
+      setSearchOpen(true);
+      if (showSearchBar) {
+        router.push(`${pathname}?ip=${encodeURIComponent(exitIp)}`, { scroll: false });
+      }
     }
     trackEvent('ip_lookup_submit', { page: analyticsPage, source: 'search_bar' });
     void lookupIp(exitIp);
-    showToast(`正在查询出口地址：${formatDisplayIp(exitIp, maskIp)}`, 'info');
+    showToast('正在查询所选出口地址…', 'info');
   };
 
   /** 首页证据明细的展开 / 收起 */
@@ -840,6 +929,7 @@ export function InspectionWorkbench({
                           placeholder="输入 IP / 域名 / 节点链接（本地脱敏提取）"
                           aria-label="输入 IP 地址、域名或代理分享链接查询"
                           aria-invalid={Boolean(inputError)}
+                          aria-describedby={inputError ? 'ipqc-search-error' : undefined}
                           autoComplete="off"
                           spellCheck={false}
                           className="font-mono-qc min-w-0 flex-1 border-0 bg-transparent px-2 text-[13.5px] font-medium outline-none placeholder:font-sans placeholder:text-[12.5px] placeholder:font-normal placeholder:text-[var(--ink-muted)]"
@@ -889,6 +979,7 @@ export function InspectionWorkbench({
 
                       {inputError ? (
                         <p
+                          id="ipqc-search-error"
                           className="m-0 mt-1.5 text-[12px] font-medium"
                           style={{ color: 'var(--tone-bad)' }}
                           role="alert"
@@ -914,7 +1005,7 @@ export function InspectionWorkbench({
                             </span>{' '}
                             ➔{' '}
                             <span className="font-mono-qc font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                              {formatDisplayIp(resolvedDomainInfo.activeIp, maskIp)}
+                              {formatDisplayIp(resolvedDomainInfo.activeIp, effectiveMaskIp)}
                             </span>
                             （从服务端解析到的入口地址，中转/CDN 节点可能与实际出口不同）
                           </div>
@@ -947,7 +1038,7 @@ export function InspectionWorkbench({
                                     }
                                   >
                                     <span className="opacity-75">{family}</span>
-                                    <span>{formatDisplayIp(candIp, maskIp)}</span>
+                                    <span>{formatDisplayIp(candIp, effectiveMaskIp)}</span>
                                   </button>
                                 );
                               })}
@@ -1013,7 +1104,7 @@ export function InspectionWorkbench({
   const homeDetailsSlot = isHome ? (
     <DetailsSection
       scanState={state}
-      maskIp={maskIp}
+      maskIp={effectiveMaskIp}
       feedbackPlatform={feedbackPlatform}
       onBackToSelf={isLookup ? handleBackToSelf : undefined}
     />
@@ -1024,7 +1115,7 @@ export function InspectionWorkbench({
     state,
     effectiveReport: report,
     hasRealIpReport,
-    maskIp,
+    maskIp: effectiveMaskIp,
     onToggleMaskIp: handleToggleMaskIp,
     channelSteps,
     isLookup,
@@ -1124,29 +1215,29 @@ export function InspectionWorkbench({
             <button
               type="button"
               role="switch"
-              aria-checked={maskIp}
+              aria-checked={effectiveMaskIp}
               onClick={() => handleToggleMaskIp('top_switch')}
-              title={maskIp ? '点击恢复完整 IP 显示' : '一键隐藏页面中所有 IP 地址，方便截图分享'}
+              title={effectiveMaskIp ? '点击恢复完整 IP 显示' : '一键隐藏页面中所有 IP 地址，方便截图分享'}
               className="lift-hover inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border px-3 text-[13px] font-medium transition-colors sm:px-3.5"
               style={{
-                background: maskIp ? 'var(--bg-subtle)' : 'var(--bg-glass)',
-                borderColor: maskIp ? 'var(--border-strong)' : 'var(--border-default)',
-                color: maskIp ? 'var(--ink-primary)' : 'var(--ink-secondary)',
+                background: effectiveMaskIp ? 'var(--bg-subtle)' : 'var(--bg-glass)',
+                borderColor: effectiveMaskIp ? 'var(--border-strong)' : 'var(--border-default)',
+                color: effectiveMaskIp ? 'var(--ink-primary)' : 'var(--ink-secondary)',
                 backdropFilter: 'blur(8px)',
               }}
             >
-              <span className="whitespace-nowrap">{maskIp ? '已隐藏 IP' : '隐藏 IP'}</span>
+              <span className="whitespace-nowrap">{effectiveMaskIp ? '已隐藏 IP' : '隐藏 IP'}</span>
               <span
                 aria-hidden="true"
                 className="relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-colors duration-200"
                 style={{
-                  background: maskIp ? 'var(--vivid-tier5)' : 'var(--border-strong)',
+                  background: effectiveMaskIp ? 'var(--vivid-tier5)' : 'var(--border-strong)',
                 }}
               >
                 <span
                   className="inline-block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform duration-200"
                   style={{
-                    transform: maskIp ? 'translateX(16px)' : 'translateX(2px)',
+                    transform: effectiveMaskIp ? 'translateX(16px)' : 'translateX(2px)',
                   }}
                 />
               </span>
@@ -1158,6 +1249,11 @@ export function InspectionWorkbench({
               onClick={handleRetest}
               disabled={!mounted || isScanning}
               aria-label={mounted && isScanning ? '检测中' : '重新检测'}
+              title={
+                mounted && restoredFromCache
+                  ? '已切换网络或代理？重新检测当前出口'
+                  : undefined
+              }
               className="lift-hover inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold disabled:cursor-default disabled:opacity-60 sm:px-3.5"
               style={{
                 background: 'var(--bg-glass)',
@@ -1224,7 +1320,7 @@ export function InspectionWorkbench({
             displayIpRaw={displayIpRaw}
             displayIpText={displayIpText}
             geoSummary={geoSummary}
-            maskIp={maskIp}
+            maskIp={effectiveMaskIp}
             copiedIp={copiedIp}
             status={statusLine}
             onCopyIp={handleCopyIp}
@@ -1376,9 +1472,9 @@ export function InspectionWorkbench({
                       <button
                         type="button"
                         onClick={handleCopyIp}
-                        title="复制 IP 地址"
-                        aria-label="复制 IP 地址"
-                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle)]"
+                        title={effectiveMaskIp ? '复制完整 IP' : '复制 IP 地址'}
+                        aria-label={effectiveMaskIp ? '复制完整 IP' : '复制 IP 地址'}
+                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle)]"
                         style={
                           copiedIp
                             ? { color: 'var(--tone-ok)', background: 'var(--tone-ok-bg)' }
@@ -1390,15 +1486,15 @@ export function InspectionWorkbench({
                       <button
                         type="button"
                         onClick={() => handleToggleMaskIp('inline_eye')}
-                        title={maskIp ? '恢复显示完整 IP' : '在当前屏幕隐藏 IP 中间段（分享导出默认脱敏）'}
-                        aria-label={maskIp ? '恢复显示完整 IP' : '隐藏 IP 中间段'}
-                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle)]"
+                        title={effectiveMaskIp ? '恢复显示完整 IP' : '在当前屏幕隐藏 IP 中间段（分享导出默认脱敏）'}
+                        aria-label={effectiveMaskIp ? '恢复显示完整 IP' : '隐藏 IP 中间段'}
+                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle)]"
                         style={{
-                          color: maskIp ? 'var(--active-tone)' : 'var(--ink-muted)',
-                          background: maskIp ? 'var(--active-tone-bg)' : 'transparent',
+                          color: effectiveMaskIp ? 'var(--active-tone)' : 'var(--ink-muted)',
+                          background: effectiveMaskIp ? 'var(--active-tone-bg)' : 'transparent',
                         }}
                       >
-                        {maskIp ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        {effectiveMaskIp ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                       </button>
                     </div>
                   ) : null}
@@ -1494,7 +1590,7 @@ export function InspectionWorkbench({
                         className="font-mono-qc font-semibold"
                         style={{ color: 'var(--ink-primary)' }}
                       >
-                        {formatDisplayIp(secondaryStack.ip, maskIp)}
+                        {formatDisplayIp(secondaryStack.ip, effectiveMaskIp)}
                       </span>
                       <span
                         className="rounded-full px-2 py-[1px] text-[11px] font-semibold"
@@ -1507,6 +1603,23 @@ export function InspectionWorkbench({
                         <button
                           type="button"
                           onClick={() => handleLookupSecondaryIp(secondaryStack.ip)}
+                          className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-paper)',
+                            color: 'var(--ink-primary)',
+                          }}
+                        >
+                          <span>查该 IP</span>
+                          <ArrowRight className="h-3 w-3" />
+                        </button>
+                      ) : effectiveMaskIp ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            requestInPageLookup(secondaryStack.ip);
+                            router.push('/');
+                          }}
                           className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
                           style={{
                             borderColor: 'var(--border-default)',
@@ -1654,7 +1767,7 @@ export function InspectionWorkbench({
 
         {/* Optional Secondary Platform Panel */}
         {renderPlatformPanel ? (
-          <div className="mt-5">{renderPlatformPanel(state, maskIp)}</div>
+          <div className="mt-5">{renderPlatformPanel(state, effectiveMaskIp)}</div>
         ) : null}
 
         {/* Full Details Section */}
@@ -1702,7 +1815,7 @@ export function InspectionWorkbench({
               <div className="mt-3">
                 <DetailsSection
                   scanState={state}
-                  maskIp={maskIp}
+                  maskIp={effectiveMaskIp}
                   feedbackPlatform={feedbackPlatform}
                   onBackToSelf={isLookup ? handleBackToSelf : undefined}
                 />
@@ -1712,7 +1825,7 @@ export function InspectionWorkbench({
         ) : (
           <DetailsSection
             scanState={state}
-            maskIp={maskIp}
+            maskIp={effectiveMaskIp}
             feedbackPlatform={feedbackPlatform}
             onBackToSelf={isLookup ? handleBackToSelf : undefined}
           />
@@ -1740,11 +1853,13 @@ export function InspectionWorkbench({
             }}
           >
             <motion.div
+              ref={cliDialogRef}
+              tabIndex={-1}
               initial={{ opacity: 0, y: 14, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 10, scale: 0.98 }}
               transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-              className="w-full max-w-[640px] overflow-hidden"
+              className="w-full max-w-[640px] overflow-hidden outline-none"
               style={{
                 background: 'var(--bg-paper)',
                 border: '1px solid var(--border-default)',
@@ -1774,10 +1889,11 @@ export function InspectionWorkbench({
                   </Link>
                 </div>
                 <button
+                  ref={cliCloseBtnRef}
                   type="button"
                   onClick={() => setCliModalOpen(false)}
                   aria-label="关闭终端对比窗口"
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--bg-subtle)]"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--bg-subtle)]"
                   style={{ color: 'var(--ink-muted)' }}
                 >
                   <X className="h-4 w-4" />
@@ -1790,7 +1906,7 @@ export function InspectionWorkbench({
                   browserGeo={geoSummary}
                   browserScore={report?.score.value ?? null}
                   browserGradeLabel={report?.score.label ?? null}
-                  maskIp={maskIp}
+                  maskIp={effectiveMaskIp}
                   variant="modal"
                   autoStart
                   onLinkageResult={

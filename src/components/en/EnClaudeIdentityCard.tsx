@@ -541,6 +541,8 @@ export function EnClaudeIdentityCard({
                   type="button"
                   className={`qc-mini${copied ? ' is-on' : ''}`}
                   onClick={onCopy}
+                  title={maskIp ? 'Copy full IP' : 'Copy IP address'}
+                  aria-label={maskIp ? 'Copy full IP' : 'Copy IP address'}
                 >
                   {copied ? 'Copied ✓' : 'Copy'}
                 </button>

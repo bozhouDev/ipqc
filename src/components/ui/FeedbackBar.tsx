@@ -3,7 +3,7 @@
 import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { useUi } from '@/components/layout/ToastProvider';
+import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { trackEvent } from '@/lib/analytics/client';
 import type { FeedbackOutcome, FeedbackPlatform } from '@/types/ipqc';
 
@@ -27,7 +27,9 @@ export function FeedbackBar({
   platform = 'general',
   disabled = false,
 }: FeedbackBarProps) {
-  const { showToast } = useUi();
+  const ui = useOptionalUi();
+  const effectiveMaskIp = ui ? (ui.maskIpReady ? ui.maskIp : true) : true;
+  const showToast = ui?.showToast;
   const [selectedPlatform, setSelectedPlatform] = useState<FeedbackPlatform>(platform);
   const [submitting, setSubmitting] = useState<FeedbackOutcome | null>(null);
   const [submitted, setSubmitted] = useState<FeedbackOutcome | null>(null);
@@ -72,12 +74,12 @@ export function FeedbackBar({
           challenge: '已匿名记录「遇到人机验证」校准样本，谢谢反馈',
           blocked: '已匿名记录「账号异常或被封」校准样本，谢谢反馈',
         };
-        showToast(toastMap[outcome]);
+        showToast?.(toastMap[outcome]);
       } else {
-        showToast(data?.message || '提交未能完成，请重新检测后再试', 'warn');
+        showToast?.(data?.message || '提交未能完成，请重新检测后再试', 'warn');
       }
     } catch {
-      showToast('网络波动，回报提交未成功', 'warn');
+      showToast?.('网络波动，回报提交未成功', 'warn');
     } finally {
       setSubmitting(null);
     }
@@ -134,7 +136,7 @@ export function FeedbackBar({
             ) : null}
 
             <Link
-              href={`/corrections?ip=${encodeURIComponent(ip)}`}
+              href={effectiveMaskIp ? '/corrections' : `/corrections?ip=${encodeURIComponent(ip)}`}
               className="underline underline-offset-3 transition-colors hover:text-[var(--ink-primary)]"
               style={{ color: 'var(--ink-muted)' }}
             >

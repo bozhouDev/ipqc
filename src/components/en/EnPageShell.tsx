@@ -166,7 +166,7 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
                 to_lang: 'zh',
               })
             }
-            className="inline-flex h-7 items-center justify-center rounded-full border px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] sm:h-8 sm:px-3"
+            className="inline-flex h-9 min-w-9 items-center justify-center rounded-full border px-3 text-[12px] font-medium whitespace-nowrap transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]"
             style={{
               borderColor: 'var(--border-default)',
               background: 'var(--bg-paper)',
@@ -181,7 +181,7 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
             onClick={(e) => toggleTheme(e)}
             aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
             title="Toggle light / dark theme"
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.94] sm:h-8 sm:w-8"
+            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.94]"
             style={{ color: 'var(--ink-primary)' }}
           >
             <span
@@ -235,6 +235,16 @@ function EnSiteFooter() {
                 {link.label}
               </Link>
             ))}
+            <a
+              href="https://github.com/bozhouDev/ipqc"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 transition-colors hover:text-[var(--ink-primary)] hover:underline hover:underline-offset-4"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              <span>Source on GitHub</span>
+              <span aria-hidden="true">↗</span>
+            </a>
           </nav>
         </div>
 

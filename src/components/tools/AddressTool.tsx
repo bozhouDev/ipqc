@@ -14,6 +14,7 @@ import { trackEvent } from '@/lib/analytics/client';
 import { tools, type ToolId } from '@/lib/tools/catalog';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
 import { formatDnsblMeaningEn } from '@/lib/en/purity-en-view';
+import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
 import type { IpReport, RegistryLookupResult } from '@/types/ipqc';
 import { Fact, Finding, PrivateSummary, Retry } from './Controls';
@@ -21,8 +22,18 @@ import s from './tools.module.css';
 
 export function AddressTool({ id, initial }: { id: ToolId; initial: string | null }) {
   const en = id.startsWith('en/');
+  const ui = useOptionalUi();
+  const effectiveMaskIp = ui ? (ui.maskIpReady ? ui.maskIp : true) : false;
+  const expectedPath = '/' + id;
+  const pendingLookupIp = ui?.pendingLookupIp ?? null;
+  const pendingLookupTarget = ui?.pendingLookupTarget ?? null;
+  const clearPendingLookup = ui?.clearPendingLookup;
+  const handedOffIp =
+    !initial && pendingLookupIp && pendingLookupTarget === expectedPath
+      ? publicAddress(pendingLookupIp)
+      : null;
   const [input, setInput] = useState('');
-  const [target, setTarget] = useState(initial);
+  const [target, setTarget] = useState(initial ?? handedOffIp);
   const [round, setRound] = useState(0);
   const [invalid, setInvalid] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof addressReport>>>();
@@ -30,6 +41,19 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
   const [hidden, setHidden] = useState(true);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+
+  useEffect(() => {
+    if (!pendingLookupIp || pendingLookupTarget !== expectedPath) return;
+    const nextIp = publicAddress(pendingLookupIp);
+    clearPendingLookup?.();
+    if (!initial && nextIp) {
+      setInvalid(false);
+      setError('');
+      setResult(undefined);
+      setHidden(true);
+      setTarget(nextIp);
+    }
+  }, [pendingLookupIp, pendingLookupTarget, clearPendingLookup, expectedPath, initial]);
   const busy = !error && !result;
 
   useEffect(() => {
@@ -200,7 +224,16 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
               key={slug}
               className={s.link}
               prefetch={false}
-              href={target && report ? `/${slug}?ip=${encodeURIComponent(report.ip)}` : '/' + slug}
+              href={
+                target && report && !effectiveMaskIp
+                  ? `/${slug}?ip=${encodeURIComponent(report.ip)}`
+                  : '/' + slug
+              }
+              onClick={() => {
+                if (target && report && effectiveMaskIp) {
+                  ui?.requestInPageLookup(report.ip, '/' + slug);
+                }
+              }}
             >
               {tools[slug].name}
             </Link>

@@ -22,7 +22,8 @@ import s from './tasks.module.css';
 
 export function HomeTasks({ state }: { state: FullScanState }) {
   const router = useRouter();
-  const { showToast, historyVersion } = useUi();
+  const { showToast, historyVersion, maskIp, maskIpReady, requestInPageLookup } = useUi();
+  const effectiveMaskIp = maskIpReady ? maskIp : true;
   const [saved, setSaved] = useState(false);
   const report = state.ipReport;
   const lookup = state.mode === 'lookup';
@@ -43,6 +44,11 @@ export function HomeTasks({ state }: { state: FullScanState }) {
   function open(tool: string) {
     if (!report) return;
     action(tool);
+    if (lookup && effectiveMaskIp) {
+      requestInPageLookup(report.ip, '/' + tool);
+      router.push('/' + tool);
+      return;
+    }
     const query = lookup ? '?ip=' + encodeURIComponent(report.ip) : '';
     router.push('/' + tool + query);
   }

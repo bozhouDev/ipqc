@@ -1,3 +1,5 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FullScanState, IpReport } from '@/types/ipqc';
 import type { ScanOrchestrator, ScanOrchestratorOptions, ScanRunOptions } from '../orchestrator';
@@ -15,7 +17,9 @@ vi.mock('../orchestrator', async (importOriginal) => {
 
 import {
   clearScanSessionCacheForTest,
+  resolveScanCompletedAtMs,
   SCAN_SESSION_CACHE_TTL_MS,
+  useIpqcScan,
 } from '../use-ipqc-scan';
 
 function makeFakeReport(ip: string): IpReport {
@@ -303,5 +307,64 @@ describe('useIpqcScan browser session cache across tab switches', () => {
     await restoredHome.orchestrator.startSelfScan({ refresh: true });
     expect(onLiveEvent).toHaveBeenCalledTimes(6);
     expect(onLiveEvent).toHaveBeenLastCalledWith('completed', restoredHome.state);
+  });
+
+  it('exposes restoredFromCache and real scan completion timestamp without extending 10-minute TTL', async () => {
+    vi.useFakeTimers();
+    const scanCompletedIso = '2026-12-11T00:00:01.000Z';
+    const scanCompletedMs = Date.parse(scanCompletedIso);
+    vi.setSystemTime(scanCompletedMs);
+
+    expect(SCAN_SESSION_CACHE_TTL_MS).toBe(10 * 60 * 1000);
+
+    const { __scanSessionCacheForTest } = await import('../use-ipqc-scan');
+
+    function ProbeHookConsumer() {
+      const { state, restoredFromCache, completedAtMs } = useIpqcScan({
+        autoStart: false,
+        scanOptions: { skipAi: true, egressProfile: 'home' },
+      });
+      return React.createElement('div', {
+        'data-phase': state.phase,
+        'data-restored': String(restoredFromCache),
+        'data-completed-at': String(completedAtMs),
+      });
+    }
+
+    // Empty cache -> not restored, no completedAtMs
+    const initialHtml = renderToStaticMarkup(React.createElement(ProbeHookConsumer));
+    expect(initialHtml).toContain('data-phase="idle"');
+    expect(initialHtml).toContain('data-restored="false"');
+    expect(initialHtml).toContain('data-completed-at="null"');
+
+    // Complete a self scan at T+0
+    const homeEntry = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    await homeEntry.orchestrator.startSelfScan({ skipAi: true, egressProfile: 'home' });
+
+    // Advance clock by 4 minutes (still inside 10-minute TTL)
+    vi.advanceTimersByTime(4 * 60 * 1000);
+    const cachedHtml = renderToStaticMarkup(React.createElement(ProbeHookConsumer));
+    expect(cachedHtml).toContain('data-phase="complete"');
+    expect(cachedHtml).toContain('data-restored="true"');
+    // Must reflect real scan completion timestamp, NOT current mount time (T+4m)
+    expect(cachedHtml).toContain(`data-completed-at="${scanCompletedMs}"`);
+
+    // Calling updateCliLinkage / clearPlatformStability on cached entry must NOT extend TTL
+    homeEntry.orchestrator.clearPlatformStability();
+    vi.advanceTimersByTime(6 * 60 * 1000);
+    expect(__scanSessionCacheForTest.isReusableComplete(homeEntry)).toBe(false);
+
+    const expiredHtml = renderToStaticMarkup(React.createElement(ProbeHookConsumer));
+    expect(expiredHtml).toContain('data-phase="idle"');
+    expect(expiredHtml).toContain('data-restored="false"');
+    expect(expiredHtml).toContain('data-completed-at="null"');
+
+    // Helper checks: null unless phase === 'complete', prefers state.completedAt, falls back to cachedAt
+    const completeState = makeCompleteState('203.0.113.10');
+    expect(resolveScanCompletedAtMs({ ...completeState, phase: 'probing' }, scanCompletedMs)).toBeNull();
+    expect(resolveScanCompletedAtMs(completeState, scanCompletedMs + 5_000)).toBe(scanCompletedMs);
+    expect(resolveScanCompletedAtMs({ ...completeState, completedAt: null }, scanCompletedMs + 5_000)).toBe(
+      scanCompletedMs + 5_000,
+    );
   });
 });

@@ -26,7 +26,16 @@ interface ToastState {
   tone: ToastTone;
 }
 
+interface PendingLookupRequest {
+  ip: string;
+  targetPath: string;
+}
+
 const BOOKMARK_STORAGE_KEY = 'ipqc-bookmark-dismissed';
+export const MASK_IP_STORAGE_KEY = 'ipqc-mask-ip';
+
+// In-memory bridge for cross-page masked lookup handoff (e.g. /claude HistoryDrawer -> /, HomeTasks -> /native-ip-check)
+let pendingLookupMemory: PendingLookupRequest | null = null;
 
 interface UiContextValue {
   showToast: (message: string, tone?: ToastTone) => void;
@@ -46,6 +55,14 @@ interface UiContextValue {
   hydrated: boolean;
   canInstallPwa: boolean;
   triggerPwaInstall: () => Promise<void>;
+  maskIp: boolean;
+  maskIpReady: boolean;
+  setMaskIp: (next: boolean) => void;
+  toggleMaskIp: () => boolean;
+  pendingLookupIp: string | null;
+  pendingLookupTarget: string | null;
+  requestInPageLookup: (ip: string, targetPath?: string) => void;
+  clearPendingLookup: () => void;
 }
 
 const UiContext = createContext<UiContextValue | null>(null);
@@ -100,8 +117,41 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [osKind, setOsKind] = useState<ClientOsKind>('windows');
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
+  const [maskIp, setMaskIpState] = useState(false);
+  const [maskIpReady, setMaskIpReady] = useState(false);
+  const [pendingLookup, setPendingLookup] = useState<PendingLookupRequest | null>(() =>
+    typeof window !== 'undefined' ? pendingLookupMemory : null,
+  );
 
+  const maskIpRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const setMaskIp = useCallback((next: boolean) => {
+    maskIpRef.current = next;
+    setMaskIpState(next);
+    try {
+      localStorage.setItem(MASK_IP_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // 忽略无痕模式存储异常
+    }
+  }, []);
+
+  const toggleMaskIp = useCallback(() => {
+    const next = !maskIpRef.current;
+    setMaskIp(next);
+    return next;
+  }, [setMaskIp]);
+
+  const requestInPageLookup = useCallback((ip: string, targetPath = '/') => {
+    const next = { ip, targetPath };
+    pendingLookupMemory = next;
+    setPendingLookup(next);
+  }, []);
+
+  const clearPendingLookup = useCallback(() => {
+    pendingLookupMemory = null;
+    setPendingLookup(null);
+  }, []);
 
   const showToast = useCallback((message: string, tone: ToastTone = 'success') => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -175,6 +225,21 @@ export function UiProvider({ children }: { children: ReactNode }) {
     } catch {
       setBookmarkBannerDismissed(false);
     }
+
+    let savedMask = false;
+    try {
+      savedMask = localStorage.getItem(MASK_IP_STORAGE_KEY) === '1';
+    } catch {
+      savedMask = false;
+    }
+    maskIpRef.current = savedMask;
+    setMaskIpState(savedMask);
+    setMaskIpReady(true);
+
+    if (pendingLookupMemory !== null) {
+      setPendingLookup(pendingLookupMemory);
+    }
+
     setHydrated(true);
 
     const onBeforeInstallPrompt = (e: Event) => {
@@ -197,14 +262,27 @@ export function UiProvider({ children }: { children: ReactNode }) {
       }
     };
 
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === MASK_IP_STORAGE_KEY) {
+        const next = e.newValue === '1';
+        maskIpRef.current = next;
+        setMaskIpState(next);
+      } else if (e.key === null) {
+        maskIpRef.current = false;
+        setMaskIpState(false);
+      }
+    };
+
     window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
     window.addEventListener('appinstalled', onAppInstalled);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('storage', onStorage);
 
     return () => {
       window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
       window.removeEventListener('appinstalled', onAppInstalled);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('storage', onStorage);
     };
   }, [markBookmarked, showToast]);
 
@@ -234,6 +312,14 @@ export function UiProvider({ children }: { children: ReactNode }) {
         hydrated,
         canInstallPwa: Boolean(deferredPrompt),
         triggerPwaInstall,
+        maskIp,
+        maskIpReady,
+        setMaskIp,
+        toggleMaskIp,
+        pendingLookupIp: pendingLookup?.ip ?? null,
+        pendingLookupTarget: pendingLookup?.targetPath ?? null,
+        requestInPageLookup,
+        clearPendingLookup,
       }}
     >
       {children}

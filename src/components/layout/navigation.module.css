@@ -217,6 +217,17 @@
     padding: 6px 7px;
   }
 }
+@media (max-width: 374px) {
+  .primary > a,
+  .trigger,
+  .primary > a.boostLink {
+    font-size: 11px;
+    padding: 6px 3px;
+  }
+  .primary > a.boostLink svg {
+    display: none;
+  }
+}
 @media (max-width: 367px) {
   .tabs a {
     padding: 6px 4px;

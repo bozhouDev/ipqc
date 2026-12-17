@@ -362,10 +362,30 @@ kbd.kbd-qc {
 }
 
 /* Search input focus ring */
+:where(
+  a,
+  button,
+  summary,
+  input,
+  select,
+  textarea,
+  [role="button"],
+  [role="switch"],
+  [role="tab"],
+  [tabindex]:not([tabindex="-1"])
+):focus-visible {
+  outline: 2px solid var(--tone-tier4);
+  outline-offset: 2px;
+}
+
 .search-field {
   background: var(--bg-elevated);
   border-color: var(--border-default);
   transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out), background-color 160ms var(--ease-out);
+}
+
+.search-field input:focus-visible {
+  outline: none;
 }
 
 .search-field:focus-within {

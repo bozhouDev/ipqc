@@ -10,7 +10,9 @@ import {
   getHistoryEntryEnvBadges,
   getRevisitDays,
   loadHistory,
+  readBaseline,
   saveHistoryEntry,
+  setBaseline,
   type StorageLike,
 } from '../history';
 
@@ -158,8 +160,22 @@ describe('history', () => {
     expect(list[0].webrtcHasExtraIp).toBe(false);
     expect(list[1].webrtcHasExtraIp).toBe(true);
 
-    clearHistory(storage);
+    expect(setBaseline(first, storage)).toBe(true);
+    expect(readBaseline(storage)?.id).toBe('scan_1');
+
+    expect(clearHistory(storage)).toBe(true);
     expect(loadHistory(storage)).toHaveLength(0);
+    expect(readBaseline(storage)).toBeNull();
+
+    expect(clearHistory(null)).toBe(false);
+    const throwingStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {
+        throw new Error('quota/security error');
+      },
+    };
+    expect(clearHistory(throwingStorage)).toBe(false);
   });
 
   it('uses elapsed days from the latest valid pre-scan record without rounding across bucket boundaries', () => {

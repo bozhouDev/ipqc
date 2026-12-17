@@ -56,6 +56,7 @@ import {
   type EnPurityView,
   type EnTone,
 } from '@/lib/en/purity-en-view';
+import { formatCompletedAgeEn } from '@/lib/probes/cache-freshness';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import {
   GAUGE,
@@ -360,11 +361,11 @@ export function EnPurityWorkbench({
   initialIp?: string | null;
 }) {
   const router = useRouter();
-  const { showToast } = useUi();
+  const { showToast, maskIp, maskIpReady, setMaskIp } = useUi();
+  const effectiveMaskIp = maskIpReady ? maskIp : true;
 
   const [mounted, setMounted] = useState(false);
-  const [maskIp, setMaskIp] = useState(false);
-  const [searchInput, setSearchInput] = useState(initialIp ?? '');
+  const [searchInput, setSearchInput] = useState('');
   const [resolvingTarget, setResolvingTarget] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [resolvedCandidates, setResolvedCandidates] = useState<{
@@ -375,6 +376,7 @@ export function EnPurityWorkbench({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [prevDiff, setPrevDiff] = useState<PreviousExitDiff | null>(null);
   const [showMarkdownPreview, setShowMarkdownPreview] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const [neighborOverride, setNeighborOverride] = useState<{
     ip: string;
@@ -384,6 +386,8 @@ export function EnPurityWorkbench({
 
   const {
     state,
+    restoredFromCache,
+    completedAtMs,
     startSelfScan,
     lookupIp,
     rescan,
@@ -450,12 +454,26 @@ export function EnPurityWorkbench({
     };
   }, []);
 
-  const prevInitialIpRef = useRef<string | null>(initialIp);
   useEffect(() => {
+    if (state.phase !== 'complete' || completedAtMs === null) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [state.phase, completedAtMs]);
+
+  const prevInitialIpRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!maskIpReady) return;
+    if (maskIp) {
+      setSearchInput('');
+    } else if (prevInitialIpRef.current !== initialIp) {
+      setSearchInput(initialIp ?? '');
+    }
     const prev = prevInitialIpRef.current;
-    if (prev === initialIp) return;
     prevInitialIpRef.current = initialIp;
-    setSearchInput(initialIp ?? '');
+    if (prev === undefined || prev === initialIp) return;
     setSearchError(null);
     setResolvedCandidates(null);
     setNeighborOverride(null);
@@ -464,7 +482,7 @@ export function EnPurityWorkbench({
     } else {
       startSelfScan();
     }
-  }, [initialIp, lookupIp, startSelfScan]);
+  }, [initialIp, maskIpReady, maskIp, lookupIp, startSelfScan]);
 
   const isLookup = Boolean(initialIp) || state.mode === 'lookup';
   const liveReport = mounted ? state.ipReport : null;
@@ -497,8 +515,8 @@ export function EnPurityWorkbench({
   }, [state.phase, state.startedAt, state.mode, liveReport]);
 
   const view: EnPurityView = useMemo(
-    () => buildEnPurityView(state, liveReport, { maskIp }),
-    [state, liveReport, maskIp],
+    () => buildEnPurityView(state, liveReport, { maskIp: effectiveMaskIp }),
+    [state, liveReport, effectiveMaskIp],
   );
 
   // Feature 2: Track Previous-vs-Current Exit Comparison in sessionStorage (self-check only)
@@ -537,11 +555,28 @@ export function EnPurityWorkbench({
           setCopiedKey((curr) => (curr === key ? null : curr));
         }, 1800);
       } catch {
-        showToast('Clipboard permission denied in this browser', 'warn');
+        showToast('Copy failed — check browser clipboard permission or use HTTPS', 'warn');
       }
     },
     [showToast],
   );
+
+  const handleBackToSelf = useCallback(() => {
+    setSearchInput('');
+    setSearchError(null);
+    setResolvedCandidates(null);
+    setNeighborOverride(null);
+    trackEvent('retest_click', {
+      page: 'en_home',
+      lang: 'en',
+      mode: 'back_to_self',
+    });
+    if (initialIp) {
+      router.push('/en');
+    } else {
+      void startSelfScan();
+    }
+  }, [initialIp, router, startSelfScan]);
 
   const handleLookupSubmit = useCallback(
     async (e: FormEvent) => {
@@ -551,12 +586,7 @@ export function EnPurityWorkbench({
       const raw = searchInput.trim();
       if (!raw) {
         if (isLookup) {
-          trackEvent('retest_click', {
-            page: 'en_home',
-            lang: 'en',
-            mode: 'back_to_self',
-          });
-          router.push('/en');
+          handleBackToSelf();
         }
         return;
       }
@@ -576,7 +606,13 @@ export function EnPurityWorkbench({
           lang: 'en',
           source: 'search_bar',
         });
-        router.push(`/en?ip=${encodeURIComponent(directIp)}`);
+        if (effectiveMaskIp) {
+          setSearchInput('');
+          setNeighborOverride(null);
+          void lookupIp(directIp);
+        } else {
+          router.push(`/en?ip=${encodeURIComponent(directIp)}`);
+        }
         return;
       }
 
@@ -623,14 +659,20 @@ export function EnPurityWorkbench({
           lang: 'en',
           source: 'search_bar',
         });
-        router.push(`/en?ip=${encodeURIComponent(candidates[0])}`);
+        if (effectiveMaskIp) {
+          setSearchInput('');
+          setNeighborOverride(null);
+          void lookupIp(candidates[0]);
+        } else {
+          router.push(`/en?ip=${encodeURIComponent(candidates[0])}`);
+        }
       } catch {
         setSearchError('Domain resolution request failed. Check your network and try again.');
       } finally {
         setResolvingTarget(false);
       }
     },
-    [isLookup, router, searchInput],
+    [effectiveMaskIp, handleBackToSelf, isLookup, lookupIp, router, searchInput],
   );
 
   const handleSampleNeighbors = useCallback(async () => {
@@ -681,10 +723,23 @@ export function EnPurityWorkbench({
   const tierIndex = liveReport ? tierIndexOfGrade(liveReport.score.grade) : null;
   const isInsufficient = liveReport?.score.grade === 'insufficient';
   const displayIp = liveReport
-    ? maskIp
+    ? effectiveMaskIp
       ? formatDisplayIp(liveReport.ip, true)
       : compactIpv6En(liveReport.ip)
     : '';
+  const freshnessLabel =
+    mounted && state.phase === 'complete' && completedAtMs !== null
+      ? state.error && liveReport
+        ? 'Offline fallback · previous result'
+        : (() => {
+            const baseAge = formatCompletedAgeEn(completedAtMs, nowMs, restoredFromCache);
+            if (liveReport?.dataFreshness.degraded) return `${baseAge} · Offline mode`;
+            if (liveReport?.anonymousNetwork?.overallState === 'partial_unavailable') {
+              return `${baseAge} · Partial sources`;
+            }
+            return baseAge;
+          })()
+      : null;
   const countryFlag = liveReport?.geo.primary.countryCode
     ? countryCodeToFlag(liveReport.geo.primary.countryCode)
     : '🌐';
@@ -740,6 +795,8 @@ export function EnPurityWorkbench({
               }}
               placeholder="Check any public IPv4, IPv6, or domain (e.g. 1.1.1.1)"
               aria-label="Lookup any public IPv4, IPv6 address, or domain"
+              aria-invalid={Boolean(searchError)}
+              aria-describedby={searchError ? 'ipqc-en-search-error' : undefined}
               className="h-10 w-full rounded-xl border pr-3 pl-10 text-[13.5px] outline-none transition-colors focus:border-[var(--border-strong)]"
               style={{
                 borderColor: 'var(--border-default)',
@@ -766,14 +823,7 @@ export function EnPurityWorkbench({
             {isLookup && (
               <button
                 type="button"
-                onClick={() => {
-                  trackEvent('retest_click', {
-                    page: 'en_home',
-                    lang: 'en',
-                    mode: 'back_to_self',
-                  });
-                  router.push('/en');
-                }}
+                onClick={handleBackToSelf}
                 className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[13px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
                 style={{
                   borderColor: 'var(--border-default)',
@@ -789,7 +839,11 @@ export function EnPurityWorkbench({
         </form>
 
         {searchError && (
-          <p className="mt-2 flex items-center gap-1.5 text-[12.5px] text-rose-600 dark:text-rose-400">
+          <p
+            id="ipqc-en-search-error"
+            role="alert"
+            className="mt-2 flex items-center gap-1.5 text-[12.5px] text-rose-600 dark:text-rose-400"
+          >
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{searchError}</span>
           </p>
@@ -811,7 +865,13 @@ export function EnPurityWorkbench({
                     lang: 'en',
                     source: 'search_bar',
                   });
-                  router.push(`/en?ip=${encodeURIComponent(cand)}`);
+                  if (effectiveMaskIp) {
+                    setSearchInput('');
+                    setNeighborOverride(null);
+                    void lookupIp(cand);
+                  } else {
+                    router.push(`/en?ip=${encodeURIComponent(cand)}`);
+                  }
                 }}
                 className="font-mono-qc cursor-pointer rounded-md border px-2 py-0.5 transition-colors hover:bg-[var(--bg-subtle)]"
                 style={{
@@ -819,7 +879,7 @@ export function EnPurityWorkbench({
                   color: 'var(--ink-primary)',
                 }}
               >
-                {maskIp ? formatDisplayIp(cand, true) : cand}
+                {effectiveMaskIp ? formatDisplayIp(cand, true) : cand}
               </button>
             ))}
           </div>
@@ -896,13 +956,14 @@ export function EnPurityWorkbench({
                 <button
                   type="button"
                   onClick={() => {
+                    const retryIp = state.targetIp ?? initialIp;
                     trackEvent('retest_click', {
                       page: 'en_home',
                       lang: 'en',
-                      mode: initialIp ? 'lookup' : state.mode,
+                      mode: retryIp ? 'lookup' : state.mode,
                     });
-                    if (initialIp) {
-                      lookupIp(initialIp);
+                    if (retryIp) {
+                      lookupIp(retryIp);
                     } else {
                       rescan();
                     }
@@ -1011,6 +1072,18 @@ export function EnPurityWorkbench({
                             {view.subleaseLabel}
                           </span>
                         )}
+                        {freshnessLabel && (
+                          <span
+                            className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              background: 'var(--bg-subtle)',
+                              color: state.error ? 'var(--tone-warn)' : 'var(--ink-muted)',
+                            }}
+                          >
+                            {freshnessLabel}
+                          </span>
+                        )}
                       </div>
 
                       <div className="mt-2 flex flex-wrap items-baseline gap-2.5">
@@ -1043,9 +1116,17 @@ export function EnPurityWorkbench({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
+                        aria-pressed={effectiveMaskIp}
                         onClick={() => {
-                          const next = !maskIp;
+                          const next = !effectiveMaskIp;
                           setMaskIp(next);
+                          if (next) {
+                            setSearchInput('');
+                          }
+                          showToast(
+                            next ? 'Masked IPs across pages' : 'Restored full IP display',
+                            'info',
+                          );
                           trackEvent('hide_ip_toggle', {
                             page: 'en_home',
                             lang: 'en',
@@ -1058,7 +1139,7 @@ export function EnPurityWorkbench({
                           color: 'var(--ink-primary)',
                         }}
                       >
-                        {maskIp ? (
+                        {effectiveMaskIp ? (
                           <>
                             <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                             Show IP
@@ -1073,11 +1154,13 @@ export function EnPurityWorkbench({
 
                       <button
                         type="button"
+                        title={effectiveMaskIp ? 'Copy full IP' : 'Copy IP address'}
+                        aria-label={effectiveMaskIp ? 'Copy full IP' : 'Copy IP address'}
                         onClick={() =>
                           copyWithFeedback(
-                            displayIp,
+                            liveReport.ip,
                             'ip',
-                            maskIp ? 'Masked IP copied' : 'IP address copied',
+                            effectiveMaskIp ? 'Full IP copied' : 'IP address copied',
                           )
                         }
                         className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
@@ -1096,14 +1179,21 @@ export function EnPurityWorkbench({
 
                       <button
                         type="button"
+                        title={
+                          restoredFromCache
+                            ? 'Switched network or proxy? Re-check current exit'
+                            : undefined
+                        }
                         onClick={() => {
                           trackEvent('retest_click', {
                             page: 'en_home',
                             lang: 'en',
-                            mode: isLookup && initialIp ? 'lookup' : state.mode,
+                            mode: isLookup ? 'lookup' : state.mode,
                           });
-                          if (isLookup && initialIp) {
-                            lookupIp(initialIp);
+                          if (state.mode === 'lookup' && state.targetIp) {
+                            rescan();
+                          } else if (isLookup && initialIp) {
+                            lookupIp(initialIp, { refresh: true });
                           } else {
                             rescan();
                           }
@@ -1156,7 +1246,7 @@ export function EnPurityWorkbench({
                         color: 'var(--ink-primary)',
                       }}
                     >
-                      {maskIpsInText(view.verdict, maskIp)}
+                      {maskIpsInText(view.verdict, effectiveMaskIp)}
                       {isInsufficient && (
                         <span className="ml-1.5 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
                           ({view.evidenceCount} / 2 independent sources returned evidence.)
@@ -1481,7 +1571,7 @@ export function EnPurityWorkbench({
                             <p style={{ color: 'var(--ink-muted)' }}>
                               Dominant PTR pattern:{' '}
                               <code className="font-mono-qc">
-                                {maskPtrTemplate(effectiveNeighborPtr.template, maskIp)}
+                                {maskPtrTemplate(effectiveNeighborPtr.template, effectiveMaskIp)}
                               </code>
                             </p>
                           )}
@@ -1843,14 +1933,7 @@ export function EnPurityWorkbench({
                     </p>
                     <button
                       type="button"
-                      onClick={() => {
-                        trackEvent('retest_click', {
-                          page: 'en_home',
-                          lang: 'en',
-                          mode: 'back_to_self',
-                        });
-                        router.push('/en');
-                      }}
+                      onClick={handleBackToSelf}
                       className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] font-semibold transition-colors hover:bg-[var(--bg-paper)]"
                       style={{
                         borderColor: 'var(--border-default)',

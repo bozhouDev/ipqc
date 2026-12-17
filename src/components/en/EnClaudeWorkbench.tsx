@@ -17,6 +17,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { EnClaudeIdentityCard, type EnAiIdentityPhase } from '@/components/en/EnClaudeIdentityCard';
+import { useUi } from '@/components/layout/ToastProvider';
+import { formatCompletedAgeEn } from '@/lib/probes/cache-freshness';
 import {
   EnClaudeToolWorkbench,
   type EnCheckupCliDeep,
@@ -168,11 +170,13 @@ function buildCliLinkageFeedback(
 }
 
 export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbenchProps) {
+  const { showToast, maskIp, maskIpReady, setMaskIp } = useUi();
+  const effectiveMaskIp = maskIpReady ? maskIp : true;
   const [mounted, setMounted] = useState(false);
   const [siteOrigin, setSiteOrigin] = useState('https://ipqc.cc');
-  const [maskIp, setMaskIp] = useState(false);
   const [copiedIp, setCopiedIp] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Workbench UI state
   const [workbenchTab, setWorkbenchTab] = useState<EnWorkbenchTab>('checklist');
@@ -211,7 +215,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
   const recordedRunRef = useRef<string | null>(null);
 
   // Primary IPQC scan with AI egress profile
-  const { state, rescan } = useIpqcScan({
+  const { state, rescan, restoredFromCache, completedAtMs } = useIpqcScan({
     initialLookupIp: null,
     autoStart: true,
     scanOptions: {
@@ -307,6 +311,15 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
     }
   }, [phase, isScanning, report?.ip, state.completedAt]);
 
+  useEffect(() => {
+    if (phase !== 'complete' || completedAtMs === null) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [phase, completedAtMs]);
+
   // Track live scan start & emit scan_timing once per real live self-scan (never on 10-min cache restore)
   useEffect(() => {
     if (state.startedAt && (state.phase === 'initializing' || state.phase === 'probing')) {
@@ -381,14 +394,18 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
   }, [rescan]);
 
   const handleToggleMaskIp = useCallback(() => {
-    const next = !maskIp;
+    const next = !effectiveMaskIp;
     setMaskIp(next);
+    showToast(
+      next ? 'Masked IPs across pages' : 'Restored full IP display',
+      'info',
+    );
     trackEvent('hide_ip_toggle', {
       page: 'en_claude',
       lang: 'en',
       enabled: next,
     });
-  }, [maskIp]);
+  }, [effectiveMaskIp, setMaskIp, showToast]);
 
   const handleWorkbenchTabChange = useCallback(
     (nextTab: EnWorkbenchTab, source: 'click' | 'jump' = 'click') => {
@@ -483,14 +500,14 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       asn: report?.asn?.asn ?? null,
     });
 
-    setPlatformStability(readPlatformStability('claude', maskIp));
-  }, [mounted, isScanning, phase, scanRunKey, report, verdict, maskIp]);
+    setPlatformStability(readPlatformStability('claude', effectiveMaskIp));
+  }, [mounted, isScanning, phase, scanRunKey, report, verdict, effectiveMaskIp]);
 
   // Refresh masked records when maskIp toggles
   useEffect(() => {
     if (!mounted) return;
-    setPlatformStability(readPlatformStability('claude', maskIp));
-  }, [mounted, maskIp]);
+    setPlatformStability(readPlatformStability('claude', effectiveMaskIp));
+  }, [mounted, effectiveMaskIp]);
 
   // Create or refresh CLI / Phone sync session
   const createOrRefreshSession = useCallback(async () => {
@@ -772,9 +789,9 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       assessment,
       verdict,
       report,
-      maskIp,
+      maskIp: effectiveMaskIp,
     };
-  }, [assessment, verdict, report, maskIp]);
+  }, [assessment, verdict, report, effectiveMaskIp]);
 
   const egressData = egress?.data ?? null;
   const webrtcData = webrtc?.data ?? null;
@@ -790,10 +807,10 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         egressData,
         webrtcData,
         cliLinkage,
-        maskIp,
+        effectiveMaskIp,
         completedAtIso
       ),
-    [assessmentCtx, verdict, report, egressData, webrtcData, cliLinkage, maskIp, completedAtIso]
+    [assessmentCtx, verdict, report, egressData, webrtcData, cliLinkage, effectiveMaskIp, completedAtIso]
   );
 
   const statusView = useMemo(
@@ -883,9 +900,9 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         report,
         browserSignals,
         isScanning,
-        maskIp,
+        maskIp: effectiveMaskIp,
       }),
-    [report, browserSignals, isScanning, maskIp]
+    [report, browserSignals, isScanning, effectiveMaskIp]
   );
 
   const checkupModel = useMemo(() => {
@@ -905,7 +922,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       cliDeep,
       mobileSync,
       manualChecks,
-      maskIp,
+      maskIp: effectiveMaskIp,
       isScanning,
       dns: dnsData,
       webrtc: webrtcData,
@@ -925,7 +942,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
     cliDeep,
     mobileSync,
     manualChecks,
-    maskIp,
+    effectiveMaskIp,
     isScanning,
     dnsData,
     webrtcData,
@@ -939,7 +956,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
   }, [mounted, phase, report?.ip, isScanning]);
 
   const rawHeroIp = verdict?.seenIp || report?.ip || null;
-  const displayIp = rawHeroIp ? formatDisplayIp(rawHeroIp, maskIp) : null;
+  const displayIp = rawHeroIp ? formatDisplayIp(rawHeroIp, effectiveMaskIp) : null;
 
   const locLine = useMemo(() => {
     if (!mounted || heroPhase !== 'ready') return null;
@@ -958,15 +975,16 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
   }, [mounted, heroPhase, verdict?.seenCountry, report?.geo?.primary, report?.asn]);
 
   const handleCopyIp = useCallback(async () => {
-    if (!displayIp) return;
+    if (!rawHeroIp) return;
     try {
-      await navigator.clipboard.writeText(displayIp);
+      await navigator.clipboard.writeText(rawHeroIp);
       setCopiedIp(true);
+      showToast(effectiveMaskIp ? 'Full IP copied' : 'IP address copied');
       window.setTimeout(() => setCopiedIp(false), 1800);
     } catch {
-      // Clipboard blocked
+      showToast('Copy failed — check browser clipboard permission or use HTTPS', 'warn');
     }
-  }, [displayIp]);
+  }, [rawHeroIp, effectiveMaskIp, showToast]);
 
   const handleCopyMarkdown = useCallback(async () => {
     if (!report) return;
@@ -978,6 +996,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
     try {
       await navigator.clipboard.writeText(md);
       setCopiedMd(true);
+      showToast('Masked Markdown report copied to clipboard');
       trackEvent('share_export', {
         page: 'en_claude',
         lang: 'en',
@@ -986,9 +1005,9 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       });
       window.setTimeout(() => setCopiedMd(false), 2000);
     } catch {
-      // Clipboard blocked
+      showToast('Copy failed — check browser clipboard permission or use HTTPS', 'warn');
     }
-  }, [report, view, completedAtIso]);
+  }, [report, view, completedAtIso, showToast]);
 
   const handleGotoPath = useCallback(
     (target: 'term' | 'phone') => {
@@ -1008,8 +1027,8 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
   const handleClearHistory = useCallback(() => {
     clearPlatformHistory('claude');
     setPrevHistoryRecord(null);
-    setPlatformStability(readPlatformStability('claude', maskIp));
-  }, [maskIp]);
+    setPlatformStability(readPlatformStability('claude', effectiveMaskIp));
+  }, [effectiveMaskIp]);
 
   const coverageMeta = checkupModel
     ? {
@@ -1078,7 +1097,26 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
                   }`}
                   aria-hidden="true"
                 />
-                {isScanning ? 'Running live telemetry' : 'Instrument live · browser-verified'}
+                {isScanning
+                  ? 'Running live telemetry'
+                  : heroPhase === 'error'
+                    ? 'Unable to detect public exit IP'
+                    : state.error && report
+                      ? 'Offline fallback · previous telemetry'
+                      : phase === 'complete' && completedAtMs !== null
+                        ? (() => {
+                            const ageText = formatCompletedAgeEn(
+                              completedAtMs,
+                              nowMs,
+                              restoredFromCache,
+                            );
+                            if (report?.dataFreshness.degraded) return `${ageText} · Offline mode`;
+                            if (report?.anonymousNetwork?.overallState === 'partial_unavailable') {
+                              return `${ageText} · Partial sources`;
+                            }
+                            return ageText;
+                          })()
+                        : 'Instrument live · browser-verified'}
               </span>
               <span className="text-[var(--ink-muted)]">&middot;</span>
               <button
@@ -1109,11 +1147,12 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            aria-pressed={effectiveMaskIp}
             onClick={handleToggleMaskIp}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
-            {maskIp ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            {maskIp ? 'Unmask IP' : 'Mask IP'}
+            {effectiveMaskIp ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            {effectiveMaskIp ? 'Unmask IP' : 'Mask IP'}
           </button>
           <button
             type="button"
@@ -1128,6 +1167,11 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
             type="button"
             onClick={handleRetryScan}
             disabled={!mounted || isScanning}
+            title={
+              mounted && restoredFromCache
+                ? 'Switched network or proxy? Re-check current exit'
+                : undefined
+            }
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
@@ -1245,7 +1289,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
         runKey={mounted ? String(scanRunKey) : null}
         displayIp={displayIp}
         locLine={locLine}
-        maskIp={maskIp}
+        maskIp={effectiveMaskIp}
         copied={copiedIp}
         checked={
           checkupModel
@@ -1334,7 +1378,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
             model={checkupModel}
             manualChecks={manualChecks}
             onToggleManualCheck={handleToggleManualCheck}
-            maskIp={maskIp}
+            maskIp={effectiveMaskIp}
             siteOrigin={siteOrigin}
             phase={heroPhase}
             isScanning={isScanning}
@@ -1660,7 +1704,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
                           })}
                         </span>
                         <span className="font-mono text-[var(--ink-primary)]">
-                          {formatDisplayIp(rec.ip, maskIp)}
+                          {formatDisplayIp(rec.ip, effectiveMaskIp)}
                         </span>
                         <span className="text-[var(--ink-secondary)]">
                           {cc ? `${countryCodeToFlag(cc)} ${countryCodeToEnName(cc)}` : 'Unknown'}
@@ -1726,6 +1770,11 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
             type="button"
             onClick={handleRetryScan}
             disabled={!mounted || isScanning}
+            title={
+              mounted && restoredFromCache
+                ? 'Switched network or proxy? Re-check current exit'
+                : undefined
+            }
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />

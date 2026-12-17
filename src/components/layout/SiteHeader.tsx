@@ -171,7 +171,7 @@ export function SiteHeader() {
         WebkitBackdropFilter: 'saturate(180%) blur(14px)',
       }}
     >
-      <div className="ipqc-container flex h-[50px] items-center gap-1 max-[380px]:px-3 sm:gap-2 md:h-[56px] md:gap-2 lg:gap-5">
+      <div className="ipqc-container flex h-[50px] items-center gap-1 max-[380px]:px-2.5 sm:gap-2 md:h-[56px] md:gap-2 lg:gap-5">
         {/* Brand */}
         <Link
           href="/"
@@ -204,8 +204,8 @@ export function SiteHeader() {
               style={{ stroke: 'var(--vivid-tier1)' }}
             />
           </svg>
-          <span className="font-mono-qc max-[370px]:hidden text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
-            ipqc<span className="max-[420px]:hidden" style={{ color: 'var(--ink-muted)' }}>.cc</span>
+          <span className="font-mono-qc max-[410px]:hidden text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
+            ipqc<span className="max-[430px]:hidden" style={{ color: 'var(--ink-muted)' }}>.cc</span>
           </span>
         </Link>
 
@@ -267,7 +267,7 @@ export function SiteHeader() {
             onClick={openBookmark}
             title="收藏本站或添加到桌面（切换网络出口后随时复测）"
             aria-label="收藏本站"
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] sm:h-8 sm:w-8 md:w-auto md:gap-1.5 md:px-2.5"
+            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] md:w-auto md:gap-1.5 md:px-2.5"
             style={
               isBookmarked
                 ? { background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }
@@ -283,7 +283,7 @@ export function SiteHeader() {
             onClick={openHistory}
             title={historyCount >= 2 ? '和上次检测对比' : '本地检测历史'}
             aria-label="本地检测历史"
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-1.5 text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] sm:h-8 sm:gap-1.5 sm:px-2.5"
+            className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full px-2 text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] sm:gap-1.5 sm:px-2.5"
             style={{ color: 'var(--ink-secondary)' }}
           >
             <History className="h-3.5 w-3.5 shrink-0" />
@@ -318,7 +318,7 @@ export function SiteHeader() {
                 to_lang: 'en',
               })
             }
-            className="font-mono-qc inline-flex h-7 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tracking-tight transition-colors duration-150 hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:h-8 sm:px-2 sm:text-[11.5px]"
+            className="font-mono-qc inline-flex h-9 min-w-9 shrink-0 items-center justify-center rounded-full px-2 text-[11px] font-semibold tracking-tight transition-colors duration-150 hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:text-[11.5px]"
             style={{ color: 'var(--ink-secondary)' }}
           >
             EN
@@ -329,7 +329,7 @@ export function SiteHeader() {
             onClick={(e) => toggleTheme(e)}
             aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
             title="切换浅色 / 深色"
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.94] sm:h-8 sm:w-8"
+            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.94]"
             style={{ color: 'var(--ink-primary)' }}
           >
             <span

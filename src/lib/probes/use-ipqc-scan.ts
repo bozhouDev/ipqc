@@ -138,7 +138,9 @@ function createCachedEntry(
       const previousState = entry.state;
       entry.state = nextState;
       if (nextState.phase === 'complete' && nextState.ipReport) {
-        entry.cachedAt = Date.now();
+        if (previousState.phase !== 'complete' || entry.cachedAt <= 0) {
+          entry.cachedAt = Date.now();
+        }
         if (isBrowserEnv()) {
           sessionScanCache.set(entry.key, entry);
           if (entry.key.startsWith('lookup:')) {
@@ -224,9 +226,28 @@ export interface UseIpqcScanOptions {
   onLiveScanEvent?: (event: LiveScanEvent, state: FullScanState) => void;
 }
 
+export function resolveScanCompletedAtMs(
+  state: FullScanState,
+  cachedAt?: number,
+): number | null {
+  if (state.phase !== 'complete') return null;
+  if (state.completedAt) {
+    const parsed = Date.parse(state.completedAt);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  if (typeof cachedAt === 'number' && Number.isFinite(cachedAt) && cachedAt > 0) {
+    return cachedAt;
+  }
+  return null;
+}
+
 export interface UseIpqcScanResult {
   state: FullScanState;
   history: HistoryEntry[];
+  restoredFromCache: boolean;
+  completedAtMs: number | null;
   startSelfScan: (opts?: ScanRunOptions) => Promise<FullScanState>;
   lookupIp: (ip: string, opts?: { refresh?: boolean }) => Promise<FullScanState>;
   rescan: (opts?: ScanRunOptions) => Promise<FullScanState>;
@@ -244,15 +265,35 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
   const initialMode = initialLookupIp ? 'lookup' : 'self';
   const targetCacheKey = resolveCacheKey(initialLookupIp, options.scanOptions);
 
-  const [state, setState] = useState<FullScanState>(() => {
+  const [initialSnapshot] = useState<{
+    state: FullScanState;
+    restoredFromCache: boolean;
+    completedAtMs: number | null;
+  }>(() => {
     if (isBrowserEnv()) {
       const cached = sessionScanCache.get(targetCacheKey);
       if (cached && isReusableCompleteEntry(cached)) {
-        return cached.state;
+        return {
+          state: cached.state,
+          restoredFromCache: true,
+          completedAtMs: resolveScanCompletedAtMs(cached.state, cached.cachedAt),
+        };
       }
     }
-    return createInitialScanState(initialMode, initialLookupIp);
+    return {
+      state: createInitialScanState(initialMode, initialLookupIp),
+      restoredFromCache: false,
+      completedAtMs: null,
+    };
   });
+
+  const [state, setState] = useState<FullScanState>(initialSnapshot.state);
+  const [restoredFromCache, setRestoredFromCache] = useState<boolean>(
+    initialSnapshot.restoredFromCache,
+  );
+  const [completedAtMs, setCompletedAtMs] = useState<number | null>(
+    initialSnapshot.completedAtMs,
+  );
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
   const activeEntryRef = useRef<CachedScanEntry | null>(null);
@@ -268,6 +309,10 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
   const [stableListener] = useState<ScanListener>(() => ({
     onUpdate(nextState) {
       setState(nextState);
+      if (nextState.phase === 'initializing' || nextState.phase === 'probing') {
+        setRestoredFromCache(false);
+      }
+      setCompletedAtMs(resolveScanCompletedAtMs(nextState, activeEntryRef.current?.cachedAt));
       if (nextState.phase === 'complete') refreshHistoryFromStorage();
     },
     onLiveEvent(event, nextState) {
@@ -279,7 +324,7 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
   }));
 
   const attachEntry = useCallback(
-    (entry: CachedScanEntry) => {
+    (entry: CachedScanEntry, fromCache: boolean) => {
       const prev = activeEntryRef.current;
       if (prev && prev !== entry) {
         prev.listeners.delete(stableListener);
@@ -293,6 +338,8 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
       entry.listeners.add(stableListener);
       activeEntryRef.current = entry;
       setState(entry.state);
+      setRestoredFromCache(fromCache);
+      setCompletedAtMs(resolveScanCompletedAtMs(entry.state, entry.cachedAt));
     },
     [stableListener],
   );
@@ -302,11 +349,10 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
 
     const mode = initialLookupIp ? 'lookup' : 'self';
     const entry = getOrCreateEntry(targetCacheKey, mode, initialLookupIp);
-    attachEntry(entry);
-
     const alreadyComplete = isReusableCompleteEntry(entry);
     const alreadyInFlight =
       entry.state.phase === 'initializing' || entry.state.phase === 'probing';
+    attachEntry(entry, alreadyComplete);
 
     if (autoStart && !alreadyComplete && !alreadyInFlight) {
       if (initialLookupIp) {
@@ -347,14 +393,14 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
       } else if (isBrowserEnv()) {
         const cached = sessionScanCache.get(selfKey);
         if (cached && isReusableCompleteEntry(cached)) {
-          attachEntry(cached);
+          attachEntry(cached, true);
           refreshHistoryFromStorage();
           return cached.state;
         }
       }
 
       const entry = getOrCreateEntry(selfKey, 'self', null);
-      attachEntry(entry);
+      attachEntry(entry, false);
       const result = await entry.orchestrator.startSelfScan(mergedOpts);
       refreshHistoryFromStorage();
       return result;
@@ -373,13 +419,13 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
       } else if (isBrowserEnv()) {
         const cached = sessionScanCache.get(lookupKey);
         if (cached && isReusableCompleteEntry(cached)) {
-          attachEntry(cached);
+          attachEntry(cached, true);
           return cached.state;
         }
       }
 
       const entry = getOrCreateEntry(lookupKey, 'lookup', ip.trim());
-      attachEntry(entry);
+      attachEntry(entry, false);
       return entry.orchestrator.lookupIp(ip, opts);
     },
     [attachEntry],
@@ -397,7 +443,7 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
         }
         const entry =
           current ?? getOrCreateEntry(lookupKey, 'lookup', currentState.targetIp);
-        attachEntry(entry);
+        attachEntry(entry, false);
         return entry.orchestrator.lookupIp(currentState.targetIp, {
           refresh: opts?.refresh ?? true,
         });
@@ -412,7 +458,7 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
       invalidateSelfScanCache();
       const selfKey = resolveSelfCacheKey(mergedOpts);
       const entry = getOrCreateEntry(selfKey, 'self', null);
-      attachEntry(entry);
+      attachEntry(entry, false);
       const result = await entry.orchestrator.startSelfScan(mergedOpts);
       refreshHistoryFromStorage();
       return result;
@@ -450,6 +496,8 @@ export function useIpqcScan(options: UseIpqcScanOptions = {}): UseIpqcScanResult
   return {
     state,
     history,
+    restoredFromCache,
+    completedAtMs,
     startSelfScan,
     lookupIp,
     rescan,

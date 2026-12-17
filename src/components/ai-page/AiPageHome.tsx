@@ -11,6 +11,7 @@
  */
 import Link from 'next/link';
 import { ClaudeTasks } from './ClaudeTasks';
+import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { trackEvent } from '@/lib/analytics/client';
 import {
   useCallback,
@@ -127,6 +128,7 @@ export function AiPageHome(props: AiPageHomeProps) {
     report,
     maskIp,
   } = props;
+  const ui = useOptionalUi();
 
   // 方向 B 工作台状态（仅 /claude 挂载后使用；SSR 保持空初始值避免水合不一致）
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('check');
@@ -488,12 +490,14 @@ export function AiPageHome(props: AiPageHomeProps) {
     try {
       await navigator.clipboard.writeText(report.ip);
       setCopied(true);
+      ui?.showToast(maskIp ? '已复制完整 IP' : '已复制 IP');
       if (copyTimer.current) window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopied(false), 1400);
     } catch {
       setCopied(false);
+      ui?.showToast('复制失败，请检查浏览器权限或使用 HTTPS', 'warn');
     }
-  }, [report?.ip]);
+  }, [report?.ip, ui, maskIp]);
   useEffect(
     () => () => {
       if (copyTimer.current) window.clearTimeout(copyTimer.current);

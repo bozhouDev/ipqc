@@ -1683,7 +1683,7 @@ export function DetailsSection({
                 >
                   <span>发现地区或类型判错？</span>
                   <Link
-                    href={`/corrections?ip=${encodeURIComponent(report.ip)}`}
+                    href={maskIp ? '/corrections' : `/corrections?ip=${encodeURIComponent(report.ip)}`}
                     className="font-semibold underline underline-offset-3 hover:text-[var(--ink-primary)]"
                     style={{ color: 'var(--ink-secondary)' }}
                   >
