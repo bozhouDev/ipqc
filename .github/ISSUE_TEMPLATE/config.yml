@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Scoring Methodology & Data Sources
+    url: https://ipqc.cc/methodology
+    about: Inspect live deduction rules, hard caps, and compliant data source documentation before opening an issue.
+  - name: Online IP Data Correction Form
+    url: https://ipqc.cc/corrections
+    about: Submit geolocation, network type, or score correction requests directly on ipqc.cc.
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/bozhouDev/ipqc/security/advisories/new
+    about: Report security vulnerabilities privately instead of opening a public issue.

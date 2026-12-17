@@ -1,0 +1,42 @@
+name: IP Data Correction
+description: Report an IP geolocation, network type (residential/datacenter/VPN), ASN, or score misclassification.
+title: "[Correction]: "
+labels: ["data-correction"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for misclassified IP ranges or ASNs. Prefer [https://ipqc.cc/corrections](https://ipqc.cc/corrections) or **avoid posting personal home IP addresses** if you do not want them visible in a public GitHub issue.
+  - type: input
+    id: target
+    attributes:
+      label: Target IP, CIDR, or ASN
+      description: Example `AS7922`, `203.0.113.0/24`, or sample IP.
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Correction category
+      options:
+        - Network type (Residential / ISP / Datacenter / Mobile / Backbone)
+        - Geolocation (Country / City mismatch)
+        - RIR Native vs. Broadcast status
+        - VPN / Proxy / Blocklist false positive
+        - PTR ownership rule suggestion
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: observed_expected
+    attributes:
+      label: Observed vs. expected classification
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Public evidence
+      description: Provide verifiable public evidence (e.g., ARIN/RIPE/APNIC RDAP output, PeeringDB record, PTR hostname, ISP domain).
+    validations:
+      required: true

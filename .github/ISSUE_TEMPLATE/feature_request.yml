@@ -1,0 +1,28 @@
+name: Feature Request
+description: Propose a new diagnostic, UX improvement, or compliant dataset integration.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the network diagnostic gap or workflow problem you want to solve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the desired behavior, UI/CLI output, or architecture change.
+    validations:
+      required: true
+  - type: textarea
+    id: compliance
+    attributes:
+      label: Data compliance & privacy notes (if introducing a new data source or probe)
+      description: IPQC only integrates open-source or commercial-compliant feeds and avoids non-promissory AI claims or user IP tracking.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
