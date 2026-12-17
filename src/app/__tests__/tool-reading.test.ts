@@ -11,6 +11,7 @@ const FORBIDDEN_VERSION_RE = /\bv1\.\d+\b|\bai-v\d+\b/i;
 const FORBIDDEN_CLIENT_RE =
   /\b(clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo)\b/i;
 const FORBIDDEN_PROMISE_RE = /保证不封|保活|能用/;
+const FORBIDDEN_AD_RE = /\b(?:ad-free|no-ads|no ads)\b/i;
 const CJK_RE = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
 
 function extractMainVisibleText(html: string): string {
@@ -31,12 +32,14 @@ function countEnWords(text: string): number {
 }
 
 describe('tool pages before JavaScript runs', () => {
-  it('keeps dns-leak-test and en/ipv6-test active and includes en/benchmarks in toolPages', () => {
+  it('keeps dns-leak-test, en/ipv6-test, and en/ip-blacklist-check active and includes en/benchmarks in toolPages', () => {
     expect(toolPages).toContain('dns-leak-test');
     expect(toolPages).toContain('en/ipv6-test');
+    expect(toolPages).toContain('en/ip-blacklist-check');
     expect(toolPages).toContain('en/benchmarks');
     expect('dns-leak-test' in tools).toBe(true);
     expect('en/ipv6-test' in tools).toBe(true);
+    expect('en/ip-blacklist-check' in tools).toBe(true);
   });
 
   it.each(toolPages)('renders a canonical breadcrumb and useful static content for /%s', (id) => {
@@ -93,6 +96,7 @@ describe('tool pages before JavaScript runs', () => {
       expect(serialized).not.toMatch(FORBIDDEN_VERSION_RE);
       expect(serialized).not.toMatch(FORBIDDEN_CLIENT_RE);
       expect(serialized).not.toMatch(FORBIDDEN_PROMISE_RE);
+      expect(serialized).not.toMatch(FORBIDDEN_AD_RE);
       if (id.startsWith('en/')) {
         expect(serialized).not.toMatch(CJK_RE);
       }
@@ -118,6 +122,7 @@ describe('tool pages before JavaScript runs', () => {
       expect(serialized).not.toMatch(FORBIDDEN_VERSION_RE);
       expect(serialized).not.toMatch(FORBIDDEN_CLIENT_RE);
       expect(serialized).not.toMatch(FORBIDDEN_PROMISE_RE);
+      expect(serialized).not.toMatch(FORBIDDEN_AD_RE);
       if (id.startsWith('en/')) {
         expect(serialized).not.toMatch(CJK_RE);
       }
@@ -183,7 +188,7 @@ describe('tool pages before JavaScript runs', () => {
     expect(enBenchmarkWords).toBeLessThanOrEqual(1000);
   });
 
-  it('meets SSR character and word count targets across all 11 tool pages', () => {
+  it('meets SSR character and word count targets across all 12 tool pages', () => {
     const priorityZh = new Set([
       'residential-ip-check',
       'native-ip-check',

@@ -265,6 +265,9 @@ export default async function EnHomePage({
             <Link href="/en/residential-ip-check" className="underline-offset-4 hover:underline">
               Residential or datacenter?
             </Link>
+            <Link href="/en/ip-blacklist-check" className="underline-offset-4 hover:underline">
+              IP blacklist check
+            </Link>
             <Link href="/en/ip-leak-test" className="underline-offset-4 hover:underline">
               WebRTC, DNS &amp; IPv6 leak test
             </Link>

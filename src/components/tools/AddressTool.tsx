@@ -13,6 +13,7 @@ import {
 import { trackEvent } from '@/lib/analytics/client';
 import { tools, type ToolId } from '@/lib/tools/catalog';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
+import { formatDnsblMeaningEn } from '@/lib/en/purity-en-view';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
 import type { IpReport, RegistryLookupResult } from '@/types/ipqc';
 import { Fact, Finding, PrivateSummary, Retry } from './Controls';
@@ -130,7 +131,8 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
                 : '当前出口'}
           {report && (
             <>
-              　<strong>{formatDisplayIp(report.ip, hidden)}</strong>{' '}
+              {en ? ' ' : '　'}
+              <strong>{formatDisplayIp(report.ip, hidden)}</strong>{' '}
               <button type="button" className={s.link} onClick={() => setHidden(!hidden)}>
                 {en ? (hidden ? 'Show' : 'Hide') : hidden ? '显示' : '打码'}
               </button>
@@ -175,10 +177,10 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
           ) : id === 'native-ip-check' ? (
             <Native report={report} />
           ) : (
-            <Reputation report={report} vps={id === 'vps-ip-check'} />
+            <Reputation report={report} vps={id === 'vps-ip-check'} en={en} />
           )}
           <div className={s.time}>
-            {en ? 'Report time' : '报告时间'}　
+            {en ? 'Report time ' : '报告时间　'}
             {new Date(report.queriedAt).toLocaleString(en ? 'en-US' : 'zh-CN')} ·{' '}
             {report.cacheStatus === 'hit'
               ? en
@@ -278,7 +280,9 @@ function Residential({ report, en }: { report: IpReport; en: boolean }) {
     <>
       <Finding title={title} tone={conflict ? 'warn' : unknown ? 'muted' : 'good'}>
         {report.asn.asn && 'AS' + report.asn.asn + ' · '}
-        {report.asn.org || '—'}　{en ? 'Reputation' : '纯净度'} {report.score.value ?? '—'} / 100
+        {report.asn.org || '—'}
+        {en ? ' · Reputation ' : '　纯净度 '}
+        {report.score.value ?? '—'} / 100
       </Finding>
       <dl>
         {gates.map((g, i) => (
@@ -355,15 +359,21 @@ function Native({ report }: { report: IpReport }) {
   );
 }
 
-function Reputation({ report, vps }: { report: IpReport; vps: boolean }) {
-  const { zones, listed, answered, failed, offline, offlineHits, text } = summarizeLists(report);
+function Reputation({ report, vps, en = false }: { report: IpReport; vps: boolean; en?: boolean }) {
+  const { zones, listed, answered, failed, offline, offlineHits, text } = summarizeLists(report, en);
   const [hitsOnly, setHitsOnly] = useState(false);
   const matches = listed + offlineHits;
-  const title = matches
-    ? `有 ${matches} 项名单记录需要核对`
-    : !answered
-      ? '实时名单未取得有效回复'
-      : '已响应的名单中未见命中';
+  const title = en
+    ? matches
+      ? `${matches} ${matches === 1 ? 'listing requires' : 'listings require'} review`
+      : !answered
+        ? 'No valid live DNSBL responses received'
+        : 'No listings found in responding lists'
+    : matches
+      ? `有 ${matches} 项名单记录需要核对`
+      : !answered
+        ? '实时名单未取得有效回复'
+        : '已响应的名单中未见命中';
   const n = report.neighbor;
   const neighbor =
     report.version === 4 && n.level !== 'unknown' && n.cidr24
@@ -373,7 +383,10 @@ function Reputation({ report, vps }: { report: IpReport; vps: boolean }) {
     <>
       <Finding title={title} tone={matches ? 'warn' : answered && !failed ? 'good' : 'muted'}>
         {text}
-        {failed > 0 && `另有 ${failed} 项查询失败或被拒绝。`}
+        {failed > 0 &&
+          (en
+            ? ` ${failed} ${failed === 1 ? 'lookup' : 'lookups'} failed or refused.`
+            : `另有 ${failed} 项查询失败或被拒绝。`)}
       </Finding>
       {vps && (
         <dl>
@@ -394,14 +407,14 @@ function Reputation({ report, vps }: { report: IpReport; vps: boolean }) {
         </dl>
       )}
       <div className={s.toolbar}>
-        <strong>黑名单明细</strong>
+        <strong>{en ? 'Blacklist breakdown' : '黑名单明细'}</strong>
         <label>
           <input
             type="checkbox"
             checked={hitsOnly}
             onChange={(e) => setHitsOnly(e.target.checked)}
           />{' '}
-          只看命中
+          {en ? 'Listed only' : '只看命中'}
         </label>
       </div>
       <dl>
@@ -413,21 +426,35 @@ function Reputation({ report, vps }: { report: IpReport; vps: boolean }) {
               label={z.name}
               tone={z.status === 'listed' ? 'warn' : z.status === 'clean' ? 'good' : 'muted'}
               detail={
-                z.status === 'listed'
-                  ? z.category === 'mail_policy'
-                    ? '邮件策略记录，单独核对用途'
-                    : z.meaning
-                  : null
+                en
+                  ? z.status === 'listed'
+                    ? formatDnsblMeaningEn(z)
+                    : z.status === 'refused' || z.status === 'error'
+                      ? 'Lookup failed; not counted as clean'
+                      : null
+                  : z.status === 'listed'
+                    ? z.category === 'mail_policy'
+                      ? '邮件策略记录，单独核对用途'
+                      : z.meaning
+                    : null
               }
             >
               {
-                {
-                  listed: '命中',
-                  clean: '未命中',
-                  refused: '拒绝查询',
-                  error: '无有效回复',
-                  unsupported: '不适用',
-                }[z.status]
+                (en
+                  ? {
+                      listed: 'Listed',
+                      clean: 'Not listed',
+                      refused: 'Refused',
+                      error: 'No valid reply',
+                      unsupported: 'Not applicable',
+                    }
+                  : {
+                      listed: '命中',
+                      clean: '未命中',
+                      refused: '拒绝查询',
+                      error: '无有效回复',
+                      unsupported: '不适用',
+                    })[z.status]
               }
             </Fact>
           ))}
@@ -435,20 +462,49 @@ function Reputation({ report, vps }: { report: IpReport; vps: boolean }) {
           .filter(([, hit]) => !hitsOnly || hit)
           .map(([name, hit]) => (
             <Fact key={name} label={name} tone={hit ? 'warn' : 'muted'}>
-              {hit == null ? '暂无数据' : hit ? '命中' : '未命中'} · 离线
+              {en
+                ? hit == null
+                  ? 'Unavailable'
+                  : hit
+                    ? 'Listed'
+                    : 'Not listed'
+                : hit == null
+                  ? '暂无数据'
+                  : hit
+                    ? '命中'
+                    : '未命中'}{' '}
+              · {en ? 'Offline' : '离线'}
             </Fact>
           ))}
       </dl>
-      {hitsOnly && !matches && <p className={s.advice}>没有命中项。未响应的名单仍需单独确认。</p>}
+      {hitsOnly && !matches && (
+        <p className={s.advice}>
+          {en
+            ? 'No listed items. Unanswered or failed lists still require separate confirmation.'
+            : '没有命中项。未响应的名单仍需单独确认。'}
+        </p>
+      )}
       <PrivateSummary
         tool={vps ? 'vps' : 'blacklist'}
-        text={[
-          vps ? 'IPQC · VPS 验收单' : 'IPQC · 黑名单摘要',
-          title,
-          text,
-          ...(vps ? [countryResult(report), neighbor] : []),
-          'https://ipqc.cc/' + (vps ? 'vps-ip-check' : 'ip-blacklist-check'),
-        ].join('\n')}
+        en={en}
+        text={(en
+          ? [
+              'IPQC · Blacklist summary',
+              title,
+              text,
+              ...(failed > 0
+                ? [`${failed} ${failed === 1 ? 'lookup' : 'lookups'} failed or refused.`]
+                : []),
+              'https://ipqc.cc/en/ip-blacklist-check',
+            ]
+          : [
+              vps ? 'IPQC · VPS 验收单' : 'IPQC · 黑名单摘要',
+              title,
+              text,
+              ...(vps ? [countryResult(report), neighbor] : []),
+              'https://ipqc.cc/' + (vps ? 'vps-ip-check' : 'ip-blacklist-check'),
+            ]
+        ).join('\n')}
       />
     </>
   );

@@ -237,7 +237,7 @@ function translateIpv6ProviderHintEn(provider: string | null): string | null {
   return map[provider] ?? provider;
 }
 
-function formatDnsblMeaningEn(zone: DnsblZoneResult): string | null {
+export function formatDnsblMeaningEn(zone: DnsblZoneResult): string | null {
   const codes = zone.codes && zone.codes.length > 0 ? zone.codes : zone.code ? [zone.code] : [];
   const codeText = codes.join(', ');
 

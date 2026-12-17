@@ -29,6 +29,7 @@ import {
   MAX_ERROR_BODY_BYTES,
   MAX_SAFE_STACK_LINES,
   resolveControlledErrorPath,
+  resolveErrorPageFromControlledPath,
   sanitizeErrorTags,
   sanitizeErrorUrl,
   sanitizeSafeErrorStack,
@@ -128,6 +129,15 @@ describe('Phase 2 JS error closed-set whitelist sanitization, dedupe, rate limit
     expect(resolveControlledErrorPath('/residential-ip-check?foo=bar')).toBe(
       '/residential-ip-check',
     );
+    expect(resolveControlledErrorPath(`/en/ip-blacklist-check?ip=${MOCK_IPV4}`)).toBe(
+      '/en/ip-blacklist-check',
+    );
+    expect(resolveErrorPageFromControlledPath('/en/ip-blacklist-check')).toBe(
+      'en_ip_blacklist_check',
+    );
+    expect(sanitizeErrorTags({ page: 'en_ip_blacklist_check' })).toEqual({
+      page: 'en_ip_blacklist_check',
+    });
     expect(resolveControlledErrorPath('/guides/claude-kyc-verification?ip=203.0.113.42')).toBe(
       '/guides/[slug]',
     );
@@ -2284,6 +2294,12 @@ describe('DOM data-replay-block coverage on core workbenches & dynamic diagnosti
       React.createElement(AddressTool, { id: 'residential-ip-check', initial: null }),
     );
     expect(addrHtml).toContain('data-nosnippet="true" data-replay-block=""');
+
+    const enBlacklistAddrHtml = renderToStaticMarkup(
+      React.createElement(AddressTool, { id: 'en/ip-blacklist-check', initial: null }),
+    );
+    expect(enBlacklistAddrHtml).toContain('data-nosnippet="true" data-replay-block=""');
+    expect(enBlacklistAddrHtml).not.toMatch(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/);
 
     const netHtml = renderToStaticMarkup(
       React.createElement(NetworkTool, { id: 'webrtc-leak-test' }),

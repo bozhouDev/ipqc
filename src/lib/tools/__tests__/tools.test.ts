@@ -50,6 +50,15 @@ describe('address checks', () => {
       failed: 2,
       offlineHits: 0,
     });
+    const enSummary = summarizeLists(report, true);
+    expect(enSummary).toMatchObject({
+      answered: 2,
+      listed: 1,
+      failed: 2,
+      offlineHits: 0,
+      text: 'Live DNSBL replies: 2 (1 listed). Offline threat lists: 0 listed.',
+    });
+    expect(enSummary.text).not.toMatch(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/);
     expect(summarizeLists(makeReport()).answered).toBe(0);
   });
   it('keeps all benchmark cases accounted for without listing IPs', () => {

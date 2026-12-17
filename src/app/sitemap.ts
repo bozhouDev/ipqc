@@ -174,6 +174,16 @@ export default function sitemap(): MetadataRoute.Sitemap {
               },
             },
           }
+        : slug === 'ip-blacklist-check' || slug === 'en/ip-blacklist-check'
+          ? {
+              alternates: {
+                languages: {
+                  'zh-CN': 'https://ipqc.cc/ip-blacklist-check',
+                  en: 'https://ipqc.cc/en/ip-blacklist-check',
+                  'x-default': 'https://ipqc.cc/ip-blacklist-check',
+                },
+              },
+            }
         : slug === 'ipv6-test' || slug === 'en/ipv6-test'
           ? {
               alternates: {

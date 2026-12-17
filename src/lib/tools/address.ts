@@ -77,7 +77,7 @@ export function checkResidential(report: IpReport, registry?: RegistryLookupResu
   });
 }
 
-export function summarizeLists(report: IpReport) {
+export function summarizeLists(report: IpReport, en = false) {
   const zones = report.dnsblResults ?? [];
   const listed = zones.filter((z) => z.status === 'listed').length;
   const answered = zones.filter((z) => z.status === 'listed' || z.status === 'clean').length;
@@ -90,7 +90,9 @@ export function summarizeLists(report: IpReport) {
     ['Spamhaus ASN-DROP', f.inAsnDrop],
   ] as const;
   const offlineHits = offline.filter(([, v]) => v).length;
-  const text = `实时 DNSBL 有效回复 ${answered} 项，命中 ${listed} 项。离线名单命中 ${offlineHits} 项。`;
+  const text = en
+    ? `Live DNSBL replies: ${answered} (${listed} listed). Offline threat lists: ${offlineHits} listed.`
+    : `实时 DNSBL 有效回复 ${answered} 项，命中 ${listed} 项。离线名单命中 ${offlineHits} 项。`;
   return { zones, listed, answered, failed, offline, offlineHits, text };
 }
 

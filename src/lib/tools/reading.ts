@@ -839,6 +839,82 @@ export const readings: Record<ReadingId, Reading> = {
       'https://www.rfc-editor.org/rfc/rfc8305.html',
     ],
   },
+  'en/ip-blacklist-check': {
+    heading: 'How to read live DNSBL results, offline threat lists, and lookup failures',
+    steps: [
+      'Confirm you are checking the actual outbound IPv4 or IPv6 address of your server, VPS, or browser exit. This tool focuses on general public, VPS, and residential IP reputation using 9 core live DoH DNSBLs (SpamCop, Barracuda, Blocklist.de, UCEPROTECT L1, S5H, DroneBL, 0spam, dan.me.uk Tor Exit, and JustSpam), plus Spamhaus ZEN and SpamRATS Auth when the Unbound recursive resolver is active, alongside 4 offline open-source feeds (IPsum, Bitwire, Spamhaus DROP, and Spamhaus ASN-DROP) rather than acting as a 60-200+ SMTP-only mail-server RBL aggregator.',
+      'Check data freshness and response counts before drawing conclusions. Live DNSBL zones are queried on demand for IPv4, whereas offline datasets are rebuilt daily at 02:00 UTC with public build timestamps and record counts exposed at /api/version. Any zone returning Refused or No valid reply is explicitly flagged as failed and never counted as clean.',
+      'Toggle Listed only to separate mail policy signals from real abuse. Dynamic residential ranges listed on Spamhaus PBL (127.0.0.10-11) reflect ISP direct-mail policy rather than web blocks or host infection. For active spam, brute-force, botnet, or DROP hits, verify PTR/rDNS, inspect server logs for unauthorized outbound traffic, resolve the root cause, and check official delisting instructions on the operator portal (such as check.spamhaus.org).',
+    ],
+    matrix: {
+      title: 'Blacklist Category, Data Source & Action Matrix',
+      headers: [
+        'List Category & Sources',
+        'What a Listing Means',
+        'Recommended Verification Step',
+      ],
+      rows: [
+        [
+          'Mail Policy (Spamhaus PBL 127.0.0.10-11)',
+          'ISP policy against direct unauthenticated SMTP from dynamic or residential pools; zero score penalty here',
+          'No action needed for normal browsing; use your ISP or provider SMTP relay if sending email',
+        ],
+        [
+          'Mail Spam Lists (SpamCop, Barracuda, UCEPROTECT L1, S5H, 0spam, JustSpam)',
+          'Recent spam reports or bulk-mail policy triggers observed on the IPv4 address',
+          'Audit mail server queues, SPF/DKIM/PTR records, and outbound scripts before requesting delisting',
+        ],
+        [
+          'Attack, Proxy & Tor (Blocklist.de, DroneBL, Spamhaus XBL/SBL, SpamRATS Auth, dan.me.uk)',
+          'Observed brute-force logins, web attacks, open proxies, compromised hosts, or Tor exit traffic',
+          'Check host security, close open relays or proxies, and inspect exact return codes at the list operator',
+        ],
+        [
+          'Daily Offline Feeds (IPsum, Bitwire, Spamhaus DROP / DROPv6, ASN-DROP)',
+          'Aggregated open-source threat lists and hijacked prefixes synced daily at 02:00 UTC (/api/version)',
+          'Review multi-source hits or hijacked range status; contact your host if a newly allocated IP is affected',
+        ],
+        [
+          'Failed or Refused Lookup (Refused / No valid reply)',
+          'Rate limit, timeout, or upstream DNS error; never treated as clean or not listed',
+          'Retry later or verify the IP directly on the specific blocklist operator lookup page',
+        ],
+      ],
+    },
+    example: {
+      title: 'Zero listings found, yet 3 of 9 applicable live DNSBLs did not answer',
+      observation:
+        'In a December 13, 2026 lookup of public DNS address 1.1.1.1, 6 of 9 applicable live DNSBL zones returned an explicit Not listed response, 0 offline threat lists matched, and 3 live zones returned no valid reply due to upstream timeout or refusal.',
+      interpretation:
+        'The accurate reading is that 6 responding live lists and all offline feeds showed no hit, while 3 zones remain unverified. A clean result on responding lists never vouches for unanswered zones or guarantees third-party service eligibility.',
+    },
+    questions: [
+      [
+        'Why does IPQC check 9-11 core live DNSBLs instead of 100+ email RBLs?',
+        'Traditional 60-200+ RBL checkers target SMTP mail delivery servers and include many niche or redundant mail zones. IPQC focuses on core IPv4 live DNSBLs plus daily offline threat feeds (IPsum, Bitwire, Spamhaus DROP, and ASN-DROP) to evaluate general public, VPS, and residential IP reputation with open scoring, no CAPTCHA, and no commercial score manipulation.',
+      ],
+      [
+        'How fresh are live DNSBL results compared to offline blacklist feeds?',
+        'Live DNSBL lookups query upstream zones on demand for IPv4 addresses, while offline open-source blocklists are rebuilt daily at 02:00 UTC via automated jobs. You can inspect the exact dataset build timestamp and source counts anytime at /api/version.',
+      ],
+      [
+        'Why is a failed or refused DNSBL lookup never shown as clean?',
+        'Public DNSBL responders occasionally throttle or time out. Counting an unanswered query as Not listed creates false-clean results, so IPQC separates Refused and No valid reply statuses from verified clean responses.',
+      ],
+      [
+        'Why do most live DNSBL rows show Not applicable for an IPv6 address?',
+        'Most public DNSBL zones only publish IPv4 reverse-lookup records. When you check a public IPv6 address, live IPv4-only zones show Not applicable while offline IPv6-capable feeds such as Spamhaus DROPv6 and ASN-DROP are still evaluated.',
+      ],
+      [
+        'How should I handle a confirmed abuse listing and request delisting?',
+        'First confirm PTR/rDNS ownership and audit your server or network for open relays, weak credentials, or unexpected outbound traffic. After fixing the root cause, look up the IP on the specific operator portal (for example, check.spamhaus.org for Spamhaus) to review return codes and follow official delisting steps.',
+      ],
+    ],
+    reference: [
+      'Check Spamhaus IP reputation and official delisting lookup',
+      'https://check.spamhaus.org/',
+    ],
+  },
   compare: {
     heading: '怎样固定正常状态，并在换网或异常后准确对比差异？',
     steps: [

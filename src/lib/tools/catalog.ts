@@ -187,7 +187,7 @@ export const tools = {
     question: 'Does a high reputation score prove this is a residential connection?',
     answer:
       'No. A provider can run home broadband, enterprise links and backbone networks. These checks compare independent clues. They cannot establish physical installation, exclusive use or account eligibility.',
-    related: ['en/ip-leak-test'],
+    related: ['en/ip-blacklist-check', 'en/ip-leak-test'],
   },
   'en/ip-leak-test': {
     name: 'IP leak test',
@@ -209,7 +209,7 @@ export const tools = {
     question: 'Does every different address indicate a leak?',
     answer:
       'Split routing can be intentional. Compare public addresses within the same family. A DNS resolver is a separate server. Silence from a probe is inconclusive, and a browser test cannot establish how other apps connect.',
-    related: ['en/ipv6-test', 'en/residential-ip-check'],
+    related: ['en/ipv6-test', 'en/residential-ip-check', 'en/ip-blacklist-check'],
   },
   'en/ipv6-test': {
     name: 'IPv6 test',
@@ -231,7 +231,29 @@ export const tools = {
     question: 'Does seeing no IPv6 here prove my device does not support IPv6?',
     answer:
       'No. A missing reply only shows that this browser session did not receive a public IPv6 response from the tested endpoints. Router settings, ISP prefix delegation, firewall filters, and browser preferences can all produce an IPv4-only result.',
-    related: ['en/ip-leak-test', 'en/residential-ip-check'],
+    related: ['en/ip-leak-test', 'en/residential-ip-check', 'en/ip-blacklist-check'],
+  },
+  'en/ip-blacklist-check': {
+    name: 'IP blacklist check',
+    title: 'IP blacklist check & live DNSBL lookup',
+    seoTitle: 'IP Blacklist Check – Live DNSBL, Spamhaus & Abuse Lookup',
+    seoDescription:
+      'Check any public IPv4 or IPv6 against core live DNSBLs and daily offline threat lists with open scoring and no CAPTCHA. Separate mail policy notices from abuse and lookup errors.',
+    keywords: [
+      'IP blacklist check',
+      'DNSBL lookup',
+      'IP reputation check',
+      'Spamhaus PBL check',
+      'IP abuse blocklist',
+      'IPQC',
+    ] as const,
+    group: 'address',
+    intro:
+      'Check a public IPv4 or IPv6 address against core live DNSBLs and daily open-source offline blocklists. Separate mail policy notices from abuse listings and see unanswered lookups clearly.',
+    question: 'Does a Spamhaus PBL listing mean my IP is infected or blocked from normal websites?',
+    answer:
+      'No. Spamhaus PBL flags dynamic or residential ISP ranges that should not send unauthenticated SMTP mail directly. It is a mail policy notice, not proof of malware, web browsing blocks, or abuse, and IPQC applies zero score penalty for it.',
+    related: ['en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test'],
   },
 } as const;
 
@@ -240,6 +262,8 @@ export const toolIds = Object.keys(tools) as ToolId[];
 export const localizedTools: Partial<Record<ToolId, ToolId>> = {
   'residential-ip-check': 'en/residential-ip-check',
   'en/residential-ip-check': 'residential-ip-check',
+  'ip-blacklist-check': 'en/ip-blacklist-check',
+  'en/ip-blacklist-check': 'ip-blacklist-check',
   'ipv6-test': 'en/ipv6-test',
   'en/ipv6-test': 'ipv6-test',
 };

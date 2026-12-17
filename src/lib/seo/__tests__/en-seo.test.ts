@@ -21,7 +21,11 @@ import EnClaudeTwitterImage from '@/app/en/claude/twitter-image';
 import EnHomeOgImage from '@/app/en/opengraph-image';
 import { generateMetadata as generateEnHomeMetadata } from '@/app/en/page';
 import EnHomeTwitterImage from '@/app/en/twitter-image';
+import EnIpBlacklistCheckPage, {
+  generateMetadata as generateEnIpBlacklistCheckMetadata,
+} from '@/app/en/ip-blacklist-check/page';
 import EnIpv6TestPage, { metadata as enIpv6TestMetadata } from '@/app/en/ipv6-test/page';
+import { generateMetadata as generateZhIpBlacklistCheckMetadata } from '@/app/ip-blacklist-check/page';
 import { metadata as zhIpv6TestMetadata } from '@/app/ipv6-test/page';
 import sitemap from '@/app/sitemap';
 import { EnPageShell } from '@/components/en/EnPageShell';
@@ -320,6 +324,16 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
       en: 'https://ipqc.cc/en/residential-ip-check',
       'x-default': 'https://ipqc.cc/residential-ip-check',
     });
+    expect(byUrl.get('https://ipqc.cc/ip-blacklist-check')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/ip-blacklist-check',
+      en: 'https://ipqc.cc/en/ip-blacklist-check',
+      'x-default': 'https://ipqc.cc/ip-blacklist-check',
+    });
+    expect(byUrl.get('https://ipqc.cc/en/ip-blacklist-check')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/ip-blacklist-check',
+      en: 'https://ipqc.cc/en/ip-blacklist-check',
+      'x-default': 'https://ipqc.cc/ip-blacklist-check',
+    });
     expect(byUrl.get('https://ipqc.cc/ipv6-test')?.alternates?.languages).toEqual({
       'zh-CN': 'https://ipqc.cc/ipv6-test',
       en: 'https://ipqc.cc/en/ipv6-test',
@@ -347,6 +361,7 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     );
     expect(headerSrc).toContain("pathname.startsWith('/claude') ? '/en/claude' : '/en'");
     expect(headerSrc).toContain("pathname === '/residential-ip-check' ? '/en/residential-ip-check'");
+    expect(headerSrc).toContain("pathname === '/ip-blacklist-check' ? '/en/ip-blacklist-check'");
     expect(headerSrc).toContain("pathname === '/ipv6-test' ? '/en/ipv6-test'");
     expect(headerSrc).toContain("pathname === '/benchmarks' ? '/en/benchmarks'");
     expect(headerSrc).toContain("'/en/ip-leak-test'");
@@ -361,6 +376,7 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
       }),
     );
     expect(shellHtml).toContain('href="/en/benchmarks"');
+    expect(shellHtml).toContain('href="/en/ip-blacklist-check"');
     expect(shellHtml).toContain('href="/en/ipv6-test"');
     expect(shellHtml).toContain('Benchmarks');
     expect(shellHtml).toContain('mailto:contact@ipqc.cc');
@@ -939,6 +955,67 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     const htmlWithoutLangToggle = html.replace(/>中文</g, '><');
     expect(htmlWithoutLangToggle).not.toMatch(/[\u4e00-\u9fff]/);
     expect(htmlWithoutLangToggle).not.toMatch(/\b(?:ad-free|no ads|kyc)\b/i);
+    expect(htmlWithoutLangToggle).not.toMatch(
+      /\b(?:clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo)\b/i,
+    );
+  });
+
+  it('/en/ip-blacklist-check emits bidirectional hreflang, canonical, ?ip= noindex, JSON-LD, replay block, internal EN links, and complies with redlines', async () => {
+    const enMeta = await generateEnIpBlacklistCheckMetadata({
+      searchParams: Promise.resolve({}),
+    });
+    expect(enMeta.robots).toBeUndefined();
+    expect(enMeta.alternates?.canonical).toBe('/en/ip-blacklist-check');
+    expect(enMeta.alternates?.languages).toEqual({
+      'zh-CN': '/ip-blacklist-check',
+      en: '/en/ip-blacklist-check',
+      'x-default': '/ip-blacklist-check',
+    });
+    expect(enMeta.openGraph?.locale).toBe('en_US');
+    expect(enMeta.openGraph?.url).toBe('https://ipqc.cc/en/ip-blacklist-check');
+
+    const enWithIpMeta = await generateEnIpBlacklistCheckMetadata({
+      searchParams: Promise.resolve({ ip: '1.1.1.1' }),
+    });
+    expect(enWithIpMeta.robots).toEqual({ index: false, follow: true });
+    expect(enWithIpMeta.alternates?.canonical).toBe('/en/ip-blacklist-check');
+
+    const zhMeta = await generateZhIpBlacklistCheckMetadata({
+      searchParams: Promise.resolve({}),
+    });
+    expect(zhMeta.alternates?.canonical).toBe('/ip-blacklist-check');
+    expect(zhMeta.alternates?.languages).toEqual({
+      'zh-CN': '/ip-blacklist-check',
+      en: '/en/ip-blacklist-check',
+      'x-default': '/ip-blacklist-check',
+    });
+
+    const el = await EnIpBlacklistCheckPage({ searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(el);
+    expect(html).toContain('href="/ip-blacklist-check"');
+    expect(html).toContain('href="/en"');
+    expect(html).toContain('href="/en/residential-ip-check"');
+    expect(html).toContain('href="/en/ip-leak-test"');
+    expect(html).toContain('href="/en/ipv6-test"');
+    expect(html).toContain('data-nosnippet="true" data-replay-block=""');
+    expect(html).toContain('https://check.spamhaus.org/');
+    expect(html).toContain('/api/version');
+    expect(html).toContain('Spamhaus PBL');
+
+    const schemas = [
+      ...html.matchAll(/<script type="application\/ld\+json">([^<]+)<\/script>/g),
+    ].map((match) => JSON.parse(match[1]));
+    expect(schemas.some((s) => s['@type'] === 'BreadcrumbList')).toBe(true);
+    expect(
+      schemas.some(
+        (s) => s['@type'] === 'WebApplication' && s.url === 'https://ipqc.cc/en/ip-blacklist-check',
+      ),
+    ).toBe(true);
+    expect(schemas.some((s) => s['@type'] === 'FAQPage')).toBe(true);
+
+    const htmlWithoutLangToggle = html.replace(/>中文</g, '><');
+    expect(htmlWithoutLangToggle).not.toMatch(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/);
+    expect(htmlWithoutLangToggle).not.toMatch(/\b(?:ad-free|no-ads|no ads|kyc)\b/i);
     expect(htmlWithoutLangToggle).not.toMatch(
       /\b(?:clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo)\b/i,
     );
