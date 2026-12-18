@@ -249,35 +249,6 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
     <PageShell>
       <JsonLd data={CLAUDE_JSON_LD} />
 
-      <nav
-        aria-label="面包屑"
-        className="flex items-center gap-1.5 pt-3 -mb-1 text-[12px] sm:pt-4 sm:-mb-3"
-        style={{ color: 'var(--ink-muted)' }}
-      >
-        <Link href="/" className="transition-colors hover:text-[var(--ink-primary)]">
-          首页
-        </Link>
-        <span aria-hidden="true">/</span>
-        <span style={{ color: 'var(--ink-secondary)' }}>Claude IP 检测</span>
-      </nav>
-
-      {/* 第三方声明 + 地区名单依据（日期取名单实际同步日 AI_REGION_SNAPSHOT_DATE） */}
-      <p
-        className="m-0 mt-3 text-[12px] leading-[1.6]"
-        style={{ color: 'var(--ink-muted)' }}
-      >
-        本页为第三方网络诊断工具，与 Anthropic 无关联。受限地区名单依据{' '}
-        <a
-          href="https://www.anthropic.com/legal/supported-regions"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline underline-offset-2"
-        >
-          Anthropic Supported Regions Policy
-        </a>{' '}
-        · 同步于 {AI_REGION_SNAPSHOT_DATE}
-      </p>
-
       <ClaudeWorkbench rejectedLookupIp={rejectedLookupIp} />
 
       {/* Differentiated SSR Diagnostic Guide for Claude */}
@@ -287,6 +258,22 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
         id="guide"
         aria-label="Claude IP 检测与风控排查说明"
       >
+        <p
+          className="m-0 mb-3 text-[12px] leading-[1.6]"
+          style={{ color: 'var(--ink-muted)' }}
+        >
+          本页为第三方网络诊断工具，与 Anthropic 无关联。受限地区名单依据{' '}
+          <a
+            href="https://www.anthropic.com/legal/supported-regions"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline underline-offset-2"
+          >
+            Anthropic Supported Regions Policy
+          </a>{' '}
+          · 同步于 {AI_REGION_SNAPSHOT_DATE}
+        </p>
+
         <h2 className="font-serif-qc m-0 text-[18px] font-bold sm:text-[20px]">
           Claude IP 检测怎么看？9 维风控、5 档分级与家宽/机房区别
         </h2>

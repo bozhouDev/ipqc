@@ -10,9 +10,14 @@
  * 文案规则沿用站内红线：只说测到了什么，不出现"能用"，不写规避建议；
  * 所有可能含地址的文字都过一遍打码。
  */
-import { countryCodeToZhName, formatDisplayIp, maskIpsInText } from '@/components/ui/theme-tokens';
+import {
+  countryCodeToFlag,
+  countryCodeToZhName,
+  formatDisplayIp,
+  maskIpsInText,
+} from '@/components/ui/theme-tokens';
 import { createGaugeScale, type GaugeScale } from '@/lib/purity/gauge';
-import { compactIpv6 } from '@/lib/purity/view-model';
+import { compactIpv6, shortOrg } from '@/lib/purity/view-model';
 import { AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
 import type {
   AiEnvCheckItem,
@@ -141,6 +146,10 @@ export interface AiExitRow {
   display: string | null;
   note: string;
   tone: 'normal' | 'bad' | 'pending' | 'ok' | 'warn' | 'muted';
+  /** 国旗（如 🇨🇳 / 🇺🇸） */
+  flag?: string | null;
+  /** 城市、运营商或边缘节点简述（绝不含未脱敏 IP） */
+  meta?: string | null;
   terminal?: { state: TerminalState };
 }
 
@@ -181,6 +190,13 @@ export interface AiEndpointRow {
   tone: AiTone;
   /** 延迟条宽度（0–100） */
   width: number;
+  /** 简短状态标签（可达 / 偏慢 / 地区不可用 / 拦截响应 / 未连通） */
+  statusLabel?: string;
+  /** 详细状态证据（如 "HTTP 401 · 认证层放行"） */
+  detail?: string | null;
+  countryCode?: string | null;
+  colo?: string | null;
+  latencyMs?: number | null;
 }
 
 export interface AiPageView {
@@ -208,6 +224,8 @@ export interface AiPageInput {
   verdict: PlatformVerdict | null;
   /** 平台出口对应的 IP 报告（分流时是平台出口那条） */
   report: IpReport | null;
+  /** 本站主出口对应的 IP 报告（可选，分流时用于补齐本站出口城市与运营商） */
+  siteReport?: IpReport | null;
   egress: EgressReport | null;
   webrtc: WebRtcReport | null;
   maskIp: boolean;
@@ -528,32 +546,68 @@ function describeNetwork(
   }
 }
 
-/** 域名实测行 */
-function buildEndpoints(verdict: PlatformVerdict | null): AiEndpointRow[] {
-  const eps: PlatformEndpointProbe[] = verdict?.endpoints ?? [];
+/** 域名实测行（导出以便局部刷新域名连通性时复用同一映射规则） */
+export function buildEndpointRows(eps: readonly PlatformEndpointProbe[]): AiEndpointRow[] {
   return eps.map((ep) => {
     const ms = typeof ep.latencyMs === 'number' ? Math.round(ep.latencyMs) : null;
     // 延迟条：800ms 以上画满
     const width = ms !== null ? Math.max(4, Math.min(100, (ms / 800) * 100)) : 100;
+    const base = {
+      id: ep.id,
+      host: ep.host,
+      role: ep.role,
+      detail: ep.detail || null,
+      countryCode: ep.country ?? null,
+      colo: ep.colo ?? null,
+      latencyMs: ms,
+    };
     switch (ep.status) {
       case 'ok':
-        return { id: ep.id, host: ep.host, role: ep.role, text: ms !== null ? `${ms}ms` : '已连通', tone: 'ok', width };
+        return {
+          ...base,
+          text: ms !== null ? `${ms}ms` : '已连通',
+          statusLabel: ep.host === 'api.anthropic.com' && ep.httpStatus === 401 ? '认证放行' : '可达',
+          tone: 'ok',
+          width,
+        };
       case 'slow':
-        return { id: ep.id, host: ep.host, role: ep.role, text: ms !== null ? `${ms}ms · 较慢` : '较慢', tone: 'warn', width };
+        return {
+          ...base,
+          text: ms !== null ? `${ms}ms · 较慢` : '较慢',
+          statusLabel: '偏慢',
+          tone: 'warn',
+          width,
+        };
       case 'restricted':
         return {
-          id: ep.id, host: ep.host, role: ep.role,
-          text: `${ep.httpStatus ? `${ep.httpStatus} · ` : ''}地区不可用`, tone: 'bad', width: 100,
+          ...base,
+          text: `${ep.httpStatus ? `${ep.httpStatus} · ` : ''}地区不可用`,
+          statusLabel: '地区受限',
+          tone: 'bad',
+          width: 100,
         };
       case 'blocked':
         return {
-          id: ep.id, host: ep.host, role: ep.role,
-          text: `${ep.httpStatus ? `${ep.httpStatus} · ` : ''}拦截响应`, tone: 'bad', width: 100,
+          ...base,
+          text: `${ep.httpStatus ? `${ep.httpStatus} · ` : ''}拦截响应`,
+          statusLabel: '拦截响应',
+          tone: 'bad',
+          width: 100,
         };
       default:
-        return { id: ep.id, host: ep.host, role: ep.role, text: '未连通', tone: 'neutral', width: 0 };
+        return {
+          ...base,
+          text: '未连通',
+          statusLabel: '未连通',
+          tone: 'neutral',
+          width: 0,
+        };
     }
   });
+}
+
+function buildEndpoints(verdict: PlatformVerdict | null): AiEndpointRow[] {
+  return buildEndpointRows(verdict?.endpoints ?? []);
 }
 
 /** 接口连通事实 */
@@ -785,22 +839,75 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
   const chinaEp = egress?.endpoints.find((e) => e.category === 'china') ?? null;
   const chinaIp = egress?.chinaIp ?? chinaEp?.ip ?? null;
   const selfEp = egress?.endpoints.find((e) => e.category === 'self') ?? null;
+  const cfEp = egress?.endpoints.find((e) => e.id === 'cloudflare' && e.reachable && e.ip) ?? null;
   const siteIp = selfEp?.ip ?? egress?.ipv4 ?? (verdict?.usesDifferentEgress ? null : (report?.ip ?? null));
   const siteCc = selfEp?.country ?? (verdict?.usesDifferentEgress ? null : (report?.geo.primary.countryCode ?? null));
   const platformIp = verdict?.seenIp ?? verdict?.targetIp ?? null;
+  const effectiveSiteReport =
+    input.siteReport ?? (!verdict?.usesDifferentEgress ? report : null);
+
+  const reportMeta = (rep: IpReport | null | undefined, colo?: string | null): string | null => {
+    const rawCity = rep?.geo.primary.city || rep?.geo.primary.region || '';
+    const city = rawCity.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    const org = shortOrg(rep?.flags.cloudProvider || rep?.asn.org);
+    const parts = [city, org, colo ? `CF ${colo}` : ''].filter(Boolean);
+    return parts.length > 0 ? parts.join(' · ') : null;
+  };
+
   if (chinaIp) {
+    const cnNoteSafe = chinaEp?.note ? maskIpsInText(chinaEp.note, maskIp).trim() : '';
+    let cnMeta: string | null = null;
+    if (cnNoteSafe) {
+      if (cnNoteSafe.startsWith('中国')) {
+        const cnTokens = cnNoteSafe.split(/\s+/).filter(Boolean);
+        const cnMetaParts: string[] = [];
+        for (const tok of cnTokens) {
+          if (tok === '中国') continue;
+          if (cnMetaParts[cnMetaParts.length - 1] !== tok) cnMetaParts.push(tok);
+        }
+        cnMeta = cnMetaParts.length > 0 ? cnMetaParts.join(' · ') : null;
+      } else {
+        cnMeta = cnNoteSafe;
+      }
+    }
     exits.push({
-      key: 'domestic', label: '国内出口', ip: chinaIp, display: showIp(chinaIp, maskIp),
-      note: `${countryName(chinaEp?.country ?? 'CN')} · 直连`, tone: 'normal',
+      key: 'domestic',
+      label: '国内出口',
+      ip: chinaIp,
+      display: showIp(chinaIp, maskIp),
+      note: `${countryName(chinaEp?.country ?? 'CN')} · 直连`,
+      tone: 'normal',
+      flag: countryCodeToFlag(chinaEp?.country ?? 'CN'),
+      meta: cnMeta,
     });
   }
+
+  const cfDiffHint =
+    cfEp?.ip && siteIp && cfEp.ip !== siteIp ? 'CF 出口不同' : null;
+  const siteMetaText = [reportMeta(effectiveSiteReport), cfDiffHint].filter(Boolean).join(' · ') || null;
   exits.push({
-    key: 'site', label: '本站出口', ip: siteIp, display: showIp(siteIp, maskIp),
-    note: countryName(siteCc), tone: siteIp ? 'normal' : 'pending',
+    key: 'site',
+    label: '本站出口',
+    ip: siteIp,
+    display: showIp(siteIp, maskIp),
+    note: countryName(siteCc),
+    tone: siteIp ? 'normal' : 'pending',
+    flag: siteCc ? countryCodeToFlag(siteCc) : null,
+    meta: siteMetaText,
   });
+
+  const primaryColo =
+    verdict?.endpoints?.find((e) => e.colo)?.colo ?? null;
+  const platformCc = verdict?.seenCountry ?? report?.geo.primary.countryCode ?? null;
   exits.push({
-    key: 'platform', label: `${platformName} 出口`, ip: platformIp, display: showIp(platformIp, maskIp),
-    note: countryName(verdict?.seenCountry ?? null), tone: platformIp ? 'normal' : 'pending',
+    key: 'platform',
+    label: `${platformName} 出口`,
+    ip: platformIp,
+    display: showIp(platformIp, maskIp),
+    note: countryName(verdict?.seenCountry ?? null),
+    tone: platformIp ? 'normal' : 'pending',
+    flag: platformCc ? countryCodeToFlag(platformCc) : null,
+    meta: reportMeta(report, primaryColo),
   });
   // 跨界行：只在评估里有对应扣分时出现，地址取探测原始数据
   if (leakFactors.some((f) => f.id === 'webrtc_global_leak')) {

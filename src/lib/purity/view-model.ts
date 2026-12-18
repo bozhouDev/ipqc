@@ -12,7 +12,12 @@
  */
 import { assessSplitRouting, type SplitRoutingAssessment } from '@/lib/probes/split-routing';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
-import { countryCodeToZhName, formatDisplayIp, maskIpsInText } from '@/components/ui/theme-tokens';
+import {
+  countryCodeToFlag,
+  countryCodeToZhName,
+  formatDisplayIp,
+  maskIpsInText,
+} from '@/components/ui/theme-tokens';
 import type { ExtendedFullScanState } from '@/lib/probes/orchestrator';
 import type { FullScanState, IpReport, ScoreBreakdownItem } from '@/types/ipqc';
 
@@ -37,6 +42,10 @@ export interface PurityExit {
   display: string | null;
   note: string;
   tone: 'normal' | 'bad' | 'pending';
+  /** 国旗（如 🇺🇸 / 🇨🇳），识别到国家时附在 IP 旁 */
+  flag?: string | null;
+  /** 地区与运营商简述（如 "美国 · 洛杉矶 · IT7 Networks"），已过滤任何 IP */
+  meta?: string | null;
 }
 
 export interface PurityEnvCell {
@@ -408,6 +417,44 @@ function showIp(ip: string, maskIp: boolean): string {
   return maskIp ? formatDisplayIp(ip, true) : compactIpv6(ip);
 }
 
+/** 清洗国内出口附注（如 ipip.net 的 "中国 北京 北京 联通" → "北京 · 联通"；短语如 "网易 CDN 回显" 原样保留） */
+function formatDomesticMeta(rawNote: string | null | undefined, maskIp: boolean): string {
+  if (!rawNote) return '中国大陆';
+  const safe = maskIpsInText(rawNote, maskIp).trim();
+  if (!safe) return '中国大陆';
+  if (!safe.startsWith('中国')) return safe;
+  const tokens = safe.split(/\s+/).filter(Boolean);
+  const deduped: string[] = [];
+  for (const tok of tokens) {
+    if (tok === '中国') continue;
+    if (deduped[deduped.length - 1] !== tok) deduped.push(tok);
+  }
+  return deduped.length > 0 ? deduped.join(' · ') : '中国大陆';
+}
+
+/** 压缩过长的城市括号副名（如 "Los Angeles (Downtown Los Angeles)" → "Los Angeles"） */
+function shortCity(city: string | null | undefined): string {
+  if (!city) return '';
+  return city.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+/** 拼主出口地区与运营商简述 */
+function formatReportExitMeta(report: IpReport | null | undefined): {
+  flag: string | null;
+  meta: string | null;
+} {
+  if (!report) return { flag: null, meta: null };
+  const cc = report.geo.primary.countryCode;
+  const flag = cc ? countryCodeToFlag(cc) : null;
+  const country = report.geo.primary.countryName || countryZh(cc);
+  const place = [country, shortCity(report.geo.primary.city || report.geo.primary.region)]
+    .filter(Boolean)
+    .join(' · ');
+  const org = orgHint(report);
+  const meta = [place, org].filter(Boolean).join(' · ') || null;
+  return { flag, meta };
+}
+
 /**
  * 出口一览：按"谁看得到"分组
  * 只用已通过私网拦截的 report.ip 作主出口，不回退 whoami，避免本地开发时露出 127.0.0.1
@@ -422,19 +469,29 @@ function buildExits(
   const egress = state.egress?.data ?? null;
   const egressDone = Boolean(state.egress && state.egress.status !== 'running' && state.egress.status !== 'idle');
   if (!mainIp) return [];
-  const row = (key: PurityExit['key'], label: string, ip: string, note: string, tone: PurityExit['tone'] = 'normal'): PurityExit => ({
+  const mainMeta = formatReportExitMeta(report);
+  const row = (
+    key: PurityExit['key'],
+    label: string,
+    ip: string,
+    note: string,
+    tone: PurityExit['tone'] = 'normal',
+    extra?: { flag?: string | null; meta?: string | null },
+  ): PurityExit => ({
     key,
     label,
     ip,
     display: showIp(ip, maskIp),
     note,
     tone,
+    ...(extra?.flag ? { flag: extra.flag } : {}),
+    ...(extra?.meta ? { meta: extra.meta } : {}),
   });
 
   // 多站分流还在跑：主出口先亮，另外两行显示探测中
   if (!egressDone || !split) {
     return [
-      row('main', '国外网站', mainIp, '本页评分'),
+      row('main', '国外网站', mainIp, '本页评分', 'normal', mainMeta),
       { key: 'domestic', label: '国内网站', ip: null, display: null, note: '', tone: 'pending' },
       { key: 'ipv6', label: 'IPv6', ip: null, display: null, note: '', tone: 'pending' },
     ];
@@ -442,26 +499,51 @@ function buildExits(
 
   const rows: PurityExit[] = [];
   const hasSplit = Boolean(split.domesticIpv4);
-  rows.push(hasSplit ? row('main', '国外网站', mainIp, '本页评分') : row('all', '所有网站', mainIp, '未分流'));
-  if (split.domesticIpv4) rows.push(row('domestic', '国内网站', split.domesticIpv4, '国内直连'));
+  rows.push(
+    hasSplit
+      ? row('main', '国外网站', mainIp, '本页评分', 'normal', mainMeta)
+      : row('all', '所有网站', mainIp, '未分流', 'normal', mainMeta),
+  );
+  if (split.domesticIpv4) {
+    const cnEp = egress?.endpoints.find((e) => e.id === 'china' || e.category === 'china');
+    const cnCode = cnEp?.country || 'CN';
+    rows.push(
+      row('domestic', '国内网站', split.domesticIpv4, '国内直连', 'normal', {
+        flag: countryCodeToFlag(cnCode),
+        meta: formatDomesticMeta(cnEp?.note, maskIp),
+      }),
+    );
+  }
 
   // IPv6：跨界标红；主出口本身就是这个 IPv6 时不重复列
   const v6 = egress ? getObservedIpv6Detail(egress, report?.geo.primary.countryCode ?? null) : null;
   if (v6?.ip && v6.ip !== mainIp) {
-    if (split.ipv6 === 'cross_border') rows.push(row('ipv6', '国外 IPv6', v6.ip, '跨界', 'bad'));
-    else if (v6.scope === 'domestic_only') rows.push(row('ipv6', 'IPv6', v6.ip, '仅国内站'));
-    else rows.push(row('ipv6', 'IPv6', v6.ip, '双栈'));
+    const v6Extra = {
+      flag: v6.countryCode ? countryCodeToFlag(v6.countryCode) : null,
+      meta:
+        [countryZh(v6.countryCode), v6.providerHint].filter(Boolean).join(' · ') || null,
+    };
+    if (split.ipv6 === 'cross_border') {
+      rows.push(row('ipv6', '国外 IPv6', v6.ip, '跨界', 'bad', v6Extra));
+    } else if (v6.scope === 'domestic_only') {
+      rows.push(row('ipv6', 'IPv6', v6.ip, '仅国内站', 'normal', v6Extra));
+    } else {
+      rows.push(row('ipv6', 'IPv6', v6.ip, '双栈', 'normal', v6Extra));
+    }
   }
 
   // 另一协议栈出口（主出口是 IPv6 时常见 IPv4 在这里）：前面没列过才补上
   const sec = (state as ExtendedFullScanState).secondaryStack ?? null;
   if (sec?.ip && !rows.some((r) => r.ip === sec.ip)) {
+    const secMeta = formatReportExitMeta(sec.report);
     rows.push(
       row(
         'secondary',
         `IPv${sec.version}`,
         sec.ip,
         sec.scope === 'domestic_only' ? '仅国内站' : '另一协议栈',
+        'normal',
+        secMeta,
       ),
     );
   }

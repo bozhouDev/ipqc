@@ -1,14 +1,16 @@
 'use client';
 
-import { CircleHelp, MessagesSquare, Terminal, Wrench } from 'lucide-react';
+/**
+ * Claude 主卡精简快捷操作（最多 3 个克制动作，仅第 1 个轻高亮；求助单已迁入下方「报错排查」Tab）
+ */
+import { ListChecks, Terminal, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ERROR_PRESETS, type ErrorPresetChip } from '@/lib/ai-page/checkup-model';
 import { trackEvent } from '@/lib/analytics/client';
 import type { PlatformVerdict } from '@/types/ipqc';
-import { PrivateSummary } from '@/components/tools/Controls';
 import s from '@/components/purity/tasks.module.css';
 
-type Task = 'why' | 'error' | 'help' | 'desktop';
+type Task = 'error' | 'desktop';
 
 interface Props {
   purity: number | null;
@@ -17,6 +19,8 @@ interface Props {
   differentExit: boolean;
   verdict: PlatformVerdict | null;
   terminalChecked: boolean;
+  /** 当前扣分/需关注项数，用于展示首按钮清晰指向 */
+  issueCount?: number;
   onError: (preset: ErrorPresetChip) => void;
   onWhy: () => void;
   onTerminal: () => void;
@@ -46,9 +50,11 @@ export function ClaudeTasks(props: Props) {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
   const container = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (open) container.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   }, [open]);
+
   const desktopPath = '/claude#terminal';
   function toggle(next: Task) {
     if (open !== next) trackEvent('claude_task_open', { task: next });
@@ -65,12 +71,15 @@ export function ClaudeTasks(props: Props) {
       setFailed(true);
     }
   }
+
+  const issueCount = props.issueCount ?? 0;
+
   return (
     <div ref={container} className={s.wrap}>
       <div className={s.actions} role="group" aria-label="Claude 快速排查">
-        <button type="button" aria-expanded={open === 'error'} onClick={() => toggle('error')}>
-          <Wrench />
-          遇到报错
+        <button type="button" onClick={props.onWhy}>
+          <ListChecks />
+          {issueCount > 0 ? `查看 ${issueCount} 项扣分` : '查看环境体检'}
         </button>
         <button
           type="button"
@@ -80,20 +89,17 @@ export function ClaudeTasks(props: Props) {
           }}
         >
           <Terminal />
-          核对终端
+          {props.terminalChecked ? '终端核对结果' : '核对终端'}
         </button>
-        <button type="button" aria-expanded={open === 'why'} onClick={() => toggle('why')}>
-          <CircleHelp />
-          两种分数怎么看
-        </button>
-        <button type="button" aria-expanded={open === 'help'} onClick={() => toggle('help')}>
-          <MessagesSquare />
-          生成求助单
+        <button type="button" aria-expanded={open === 'error'} onClick={() => toggle('error')}>
+          <Wrench />
+          报错排查
         </button>
       </div>
+
       {open === 'error' && (
         <div className={s.explain}>
-          <p>选择接近的现象，用示例对照本次实测。报错原文只在本机匹配。</p>
+          <p>选择接近的现象，用本地实测对照原因（报错原文不上传）：</p>
           <div className={s.actions}>
             {ERROR_PRESETS.map((p) => (
               <button type="button" key={p.id} onClick={() => props.onError(p)}>
@@ -103,6 +109,7 @@ export function ClaudeTasks(props: Props) {
           </div>
         </div>
       )}
+
       {open === 'desktop' && (
         <div className={s.handoff}>
           <b>在运行 Claude Code 的电脑上继续</b>
@@ -122,36 +129,6 @@ export function ClaudeTasks(props: Props) {
               在这台设备核对
             </button>
           </div>
-        </div>
-      )}
-      {open === 'why' && (
-        <div className={s.explain}>
-          <p>
-            <b>IP 纯净度 {props.purity ?? '待确认'}</b>　看这条出口的网络属性、名单和网段记录。
-          </p>
-          <p>
-            <b>Claude 环境分 {props.scanning ? '检测中' : (props.environment ?? '待确认')}</b>
-            　结合目标服务的路径、连通性和本机环境，按另一套规则计算。
-          </p>
-          <p>
-            {props.differentExit && 'Claude 与访问本站时的出口不同，请先核对分流。'}
-            两项分数不能相减，也无法推算封号概率。
-          </p>
-          <button type="button" onClick={props.onWhy}>
-            查看环境分扣分依据 ↓
-          </button>
-        </div>
-      )}
-      {open === 'help' && (
-        <div className={s.explain}>
-          {props.scanning ? (
-            '等本次检测结束后再生成求助单。'
-          ) : (
-            <>
-              <p>仅包含连通数量、出口是否一致、终端是否核对。发给他人前请确认内容。</p>
-              <PrivateSummary tool="claude" text={helpText(props.verdict, props.terminalChecked)} />
-            </>
-          )}
         </div>
       )}
     </div>

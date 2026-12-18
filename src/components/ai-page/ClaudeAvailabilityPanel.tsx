@@ -1,0 +1,364 @@
+'use client';
+
+/**
+ * /claude 专页前置「可用性与 4 域名实测」轻量面板：
+ * - 去卡中卡与误导性绿色进度条，采用 2×2 细分割线仪器行呈现 4 个核心域名、毫秒延迟与连通状态
+ * - 顶栏右侧聚合「官方服务状态」呼吸指示 + 独立「刷新」按钮（只重测 4 域名与官方状态，不重跑整页打分）
+ * - 边缘节点（CF colo）、HTTP 回显详情与官方组件明细默认收进底栏抽屉；官方发生故障时自动展开
+ * - 严守站内红线：不出现「能用」，SSR 阶段不渲染客户端动态官方状态
+ */
+
+import { ChevronDown, ExternalLink, RefreshCw } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import type { DerivedClaudeStatusView } from '@/components/inspector/ClaudeStatusCard';
+import { countryCodeToFlag } from '@/components/ui/theme-tokens';
+import { trackEvent } from '@/lib/analytics/client';
+import { buildEndpointRows, type AiEndpointRow } from '@/lib/ai-page/view-model';
+import { evaluateClaudeVerdict, probeClaudeRaw } from '@/lib/probes/ai-platforms';
+import type { PlatformId } from '@/types/ipqc';
+
+export interface ClaudeAvailabilityPanelProps {
+  platform: PlatformId;
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  mounted: boolean;
+  isScanning: boolean;
+  endpoints: AiEndpointRow[];
+  /** 主扫描标识变化时清空局部刷新覆盖，与全页重测保持同步 */
+  runKey: string | null;
+  statusView?: DerivedClaudeStatusView | null;
+  statusLoading?: boolean;
+  onRefreshStatus?: () => void;
+}
+
+const CLAUDE_SKELETON_HOSTS = [
+  { id: 'claude-web', role: '网页端', host: 'claude.ai' },
+  { id: 'claude-api', role: 'API 接口', host: 'api.anthropic.com' },
+  { id: 'claude-platform', role: '开发者控制台', host: 'platform.claude.com' },
+  { id: 'claude-console', role: 'Console 控制台', host: 'console.anthropic.com' },
+];
+
+export function ClaudeAvailabilityPanel({
+  platform,
+  platformName,
+  mounted,
+  isScanning,
+  endpoints,
+  runKey,
+  statusView,
+  statusLoading = false,
+  onRefreshStatus,
+}: ClaudeAvailabilityPanelProps) {
+  const [liveRows, setLiveRows] = useState<AiEndpointRow[] | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // 主扫描重跑时自动复位局部刷新覆盖
+  useEffect(() => {
+    setLiveRows(null);
+  }, [runKey]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const rows = liveRows ?? endpoints;
+
+  const handleRefresh = useCallback(async () => {
+    if (platform !== 'claude') return;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setRefreshing(true);
+    onRefreshStatus?.();
+    trackEvent('claude_availability_refresh', { page: 'claude' });
+    try {
+      const raw = await probeClaudeRaw({ timeoutMs: 4500, signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
+      const verdict = evaluateClaudeVerdict(raw);
+      if (verdict.endpoints && verdict.endpoints.length > 0) {
+        setLiveRows(buildEndpointRows(verdict.endpoints));
+      }
+    } catch {
+      // 忽略单次手动刷新异常，保留上次展示
+    } finally {
+      if (abortRef.current === ctrl) {
+        setRefreshing(false);
+      }
+    }
+  }, [platform, onRefreshStatus]);
+
+  const summary = useMemo(() => {
+    if (rows.length === 0) return null;
+    const okCount = rows.filter((r) => r.tone === 'ok' || r.tone === 'warn').length;
+    const badCount = rows.filter((r) => r.tone === 'bad').length;
+    const msList = rows
+      .map((r) => r.latencyMs)
+      .filter((n): n is number => typeof n === 'number' && n >= 0);
+    let medianMs: number | null = null;
+    if (msList.length > 0) {
+      msList.sort((a, b) => a - b);
+      const mid = Math.floor(msList.length / 2);
+      medianMs =
+        msList.length % 2 === 1
+          ? msList[mid]
+          : Math.round((msList[mid - 1] + msList[mid]) / 2);
+    }
+    return { okCount, badCount, total: rows.length, medianMs };
+  }, [rows]);
+
+  const statusTone =
+    statusView?.tone === 'ok'
+      ? 'ok'
+      : statusView?.tone === 'bad'
+        ? 'bad'
+        : statusView?.tone === 'warn' || statusView?.tone === 'info'
+          ? 'warn'
+          : 'neutral';
+
+  const statusShortLabel =
+    statusLoading && !statusView
+      ? '官方状态获取中…'
+      : statusView?.tone === 'ok'
+        ? '官方服务正常'
+        : statusView?.badgeLabel
+          ? `官方${statusView.badgeLabel}`
+          : '官方状态暂缺';
+
+  const hasNodeDetails = rows.some((r) => r.colo || r.detail);
+  const statusHasComponents = Boolean(
+    statusView &&
+      (statusView.displayComponents.length > 0 ||
+        statusView.incidents.length > 0 ||
+        statusView.maintenances.length > 0),
+  );
+  const autoExpand = Boolean(statusView?.autoExpand);
+  const isExpanded = detailsOpen || autoExpand;
+  const showOfficialInHeader = mounted && platform === 'claude' && Boolean(statusView || statusLoading);
+
+  return (
+    <section
+      id={`qc-eps-${platform}`}
+      className="qc-panel qc-rise qc-jump qc-avail"
+      style={{ '--dl': '210ms' } as CSSProperties}
+      aria-label={`${platformName} 可用性与域名实测`}
+    >
+      <div className="qc-panel-h qc-avail-h">
+        <div className="qc-avail-hl">
+          <h2>{platformName} 服务可用性</h2>
+          <span className="qc-avail-cnt">
+            {rows.length > 0 ? `${rows.length} 个域名实测` : '4 个核心域名实测'}
+          </span>
+          {mounted && summary ? (
+            <span className="qc-avail-sum qc-mono" data-nosnippet>
+              <i
+                className={`qc-conn-sdot${
+                  summary.badCount > 0
+                    ? ' is-bad'
+                    : summary.okCount === summary.total
+                      ? ' is-ok'
+                      : ' is-warn'
+                }`}
+                aria-hidden="true"
+              />
+              {summary.okCount}/{summary.total} 可达
+              {summary.medianMs !== null ? ` · 中位 ${summary.medianMs}ms` : ''}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="qc-avail-hr">
+          {showOfficialInHeader ? (
+            <button
+              type="button"
+              id="qc-status-anchor"
+              className={`qc-avail-st-pill qc-jump is-${statusTone}`}
+              aria-expanded={isExpanded}
+              onClick={() => setDetailsOpen((prev) => !prev)}
+              title="查看 Claude 官方服务组件与各域名连接详情"
+              data-nosnippet
+              data-replay-block=""
+            >
+              <span className={`qc-dot-live is-${statusTone}`} aria-hidden="true" />
+              <span>{statusShortLabel}</span>
+            </button>
+          ) : null}
+
+          {mounted && platform === 'claude' ? (
+            <button
+              type="button"
+              className="qc-mini qc-conn-act"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing || isScanning}
+              aria-label="刷新 Claude 域名连通性与官方状态"
+              data-nosnippet
+            >
+              <RefreshCw
+                className={`h-3 w-3${refreshing || isScanning ? ' animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{refreshing ? '刷新中' : '刷新'}</span>
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 2×2 细分割线仪器行（保留 .qc-eps + data-replay-block 隐私回放遮罩边界） */}
+      <div className="qc-eps" data-nosnippet data-replay-block="">
+        <div className="qc-avail-rows">
+          {rows.length > 0
+            ? rows.map((ep) => {
+                const statusText =
+                  ep.statusLabel ??
+                  (ep.tone === 'ok'
+                    ? '可达'
+                    : ep.tone === 'warn'
+                      ? '偏慢'
+                      : ep.tone === 'bad'
+                        ? '受限'
+                        : '未连通');
+                return (
+                  <div key={ep.id} className={`qc-avail-row is-${ep.tone}`}>
+                    <div className="qc-avail-id">
+                      <span className="qc-avail-host qc-mono" title={ep.host}>
+                        {ep.host}
+                      </span>
+                      <span className="qc-avail-role">{ep.role}</span>
+                    </div>
+                    <div className="qc-avail-right">
+                      <span className="qc-avail-ms qc-mono">{ep.text}</span>
+                      <span className={`qc-avail-st is-${ep.tone}`}>
+                        <i aria-hidden="true" />
+                        {statusText}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            : CLAUDE_SKELETON_HOSTS.map((ph) => (
+                <div key={ph.id} className="qc-avail-row is-neutral">
+                  <div className="qc-avail-id">
+                    <span className="qc-avail-host qc-mono">{ph.host}</span>
+                    <span className="qc-avail-role">{ph.role}</span>
+                  </div>
+                  <div className="qc-avail-right">
+                    <span className="qc-sk" style={{ width: 44, height: 12 }} aria-hidden="true" />
+                  </div>
+                </div>
+              ))}
+        </div>
+      </div>
+
+      {/* 底部轻量抽屉入口：边缘节点、HTTP 回显与官方组件明细 */}
+      {mounted && (hasNodeDetails || statusHasComponents || platform === 'claude') ? (
+        <div className="qc-avail-foot" data-nosnippet data-replay-block="">
+          <button
+            type="button"
+            className="qc-avail-toggle"
+            aria-expanded={isExpanded}
+            onClick={() => setDetailsOpen((prev) => !prev)}
+          >
+            <span>
+              {isExpanded
+                ? '收起连接详情与官方组件'
+                : statusView && statusView.tone !== 'ok' && !statusView.isUnavailable
+                  ? `官方状态异常：${statusView.headline}`
+                  : '查看边缘节点与官方组件明细'}
+            </span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform duration-150${
+                isExpanded ? ' rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+
+          {platform === 'claude' ? (
+            <a
+              href={statusView?.sourceUrl || 'https://status.claude.com'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="qc-avail-ext"
+            >
+              <span>status.claude.com</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          ) : null}
+        </div>
+      ) : null}
+
+      {mounted && isExpanded ? (
+        <div className="qc-avail-drawer" data-nosnippet data-replay-block="">
+          {rows.length > 0 ? (
+            <div className="qc-avail-meta-list">
+              {rows.map((ep) => {
+                const flag = ep.countryCode ? countryCodeToFlag(ep.countryCode) : '';
+                const cleanDetail =
+                  ep.detail && ep.colo
+                    ? ep.detail.replace(new RegExp(`\\s*·\\s*CF\\s+${ep.colo}$`), '').trim()
+                    : ep.detail;
+                return (
+                  <div key={ep.id} className="qc-avail-meta-row">
+                    <span className="qc-avail-meta-h qc-mono">{ep.host}</span>
+                    <span className="qc-avail-meta-v">
+                      {flag || ep.colo ? (
+                        <span className="qc-avail-node qc-mono">
+                          {flag}
+                          {ep.colo ? ` CF ${ep.colo}` : ''}
+                        </span>
+                      ) : null}
+                      <span>{cleanDetail || (ep.tone === 'ok' ? '直连响应正常' : '未读到详细回显')}</span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {platform === 'claude' && statusView && statusView.displayComponents.length > 0 ? (
+            <div className="qc-avail-comp-wrap">
+              <div className="qc-avail-comp-h">
+                <span>Claude 官方组件状态</span>
+                {statusView.tone !== 'ok' && !statusView.isUnavailable ? (
+                  <span className={`qc-avail-st is-${statusTone}`}>{statusView.headline}</span>
+                ) : null}
+              </div>
+              <div className="qc-avail-comps">
+                {statusView.displayComponents.map((comp) => {
+                  const cTone =
+                    comp.tone === 'ok'
+                      ? 'ok'
+                      : comp.tone === 'bad'
+                        ? 'bad'
+                        : comp.tone === 'warn' || comp.tone === 'info'
+                          ? 'warn'
+                          : 'neutral';
+                  return (
+                    <div key={comp.id} className="qc-avail-comp">
+                      <span className="qc-avail-comp-n" title={comp.name}>
+                        {comp.name}
+                      </span>
+                      <span className={`qc-avail-st is-${cTone}`}>
+                        <i aria-hidden="true" />
+                        {comp.statusLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}

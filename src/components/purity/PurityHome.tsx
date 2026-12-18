@@ -12,6 +12,7 @@ import { useMemo, type CSSProperties, type ReactNode } from 'react';
 import { countryCodeToFlag, maskIpsInText } from '@/components/ui/theme-tokens';
 import { buildPurityView, type PurityEnvCell, type PurityExit } from '@/lib/purity/view-model';
 import type { FixSuggestion, FullScanState, IpReport } from '@/types/ipqc';
+import { ConnectivityPanel } from './ConnectivityPanel';
 import { IdentityCard, TONE_CLASS, type IdentityPhase } from './IdentityCard';
 import { ScrambleText } from './motion';
 
@@ -163,6 +164,20 @@ export function PurityHome(props: PurityHomeProps) {
       {/* ---- 出口一览（自查才有） ---- */}
       {showSelfPanels ? (
         <ExitStrip exits={view.exits} loading={phase === 'loading'} onLookupIp={props.onLookupIp} />
+      ) : null}
+
+      {/* ---- 网络连通性（自查才有，放在出口一览与本机环境之间） ---- */}
+      {showSelfPanels ? (
+        <ConnectivityPanel
+          mounted={mounted}
+          mainExitIp={report?.ip ?? null}
+          egress={state.egress?.data ?? null}
+          egressSettled={Boolean(
+            state.egress && state.egress.status !== 'running' && state.egress.status !== 'idle',
+          )}
+          scanRunKey={runKey}
+          maskIp={maskIp}
+        />
       ) : null}
 
       {/* ---- 本机环境 / 查指定 IP 说明 ---- */}
@@ -327,9 +342,21 @@ function ExitStrip({
       {rows.map((e) => (
         <div key={e.key} className={`qc-exit${e.tone === 'bad' ? ' is-bad' : e.tone === 'pending' ? ' is-pending' : ''}`}>
           <span className="k">{e.label}</span>
-          <b title={e.display ?? undefined}>
-            {e.display ? <ScrambleText text={e.display} /> : loading && e.key === 'main' ? '识别中…' : '探测中…'}
-          </b>
+          <div className="qc-exit-v">
+            <b title={e.display ?? undefined}>
+              {e.flag ? (
+                <span className="qc-exit-flag" aria-hidden="true">
+                  {e.flag}
+                </span>
+              ) : null}
+              {e.display ? <ScrambleText text={e.display} /> : loading && e.key === 'main' ? '识别中…' : '探测中…'}
+            </b>
+            {e.meta ? (
+              <span className="qc-exit-meta" title={e.meta}>
+                {e.meta}
+              </span>
+            ) : null}
+          </div>
           <span className="n">
             {e.note ? <i>{e.note}</i> : null}
             {e.ip && e.key !== 'main' && e.key !== 'all' ? (

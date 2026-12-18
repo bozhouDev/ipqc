@@ -1778,6 +1778,7 @@ function AiPlatformDedicatedBody({
         onOpenTerminal={handleOpenTerminal}
         statusView={claudeStatusView}
         statusLoading={claudeStatus.isLoading}
+        onRefreshStatus={claudeStatus.onRefresh}
         onTriageOpen={handleTriageOpen}
       />
     );
@@ -2209,7 +2210,7 @@ export function ClaudeWorkbench({
       <AiLookupRejectedBanner platformName="Claude" rejectedLookupIp={rejectedIp} />
       <InspectionWorkbench
         heading="Claude IP 检测"
-        subheading="Claude IP 检测与多端环境体检：查清出口纯净度、家宽/机房、4 域名分流、浏览器指纹与 Claude Code / 手机端出口一致性"
+        subheading="检测出口纯净度、4 域名可达性、本机泄露与终端出口一致性"
         initialLookupIp={null}
         focusPlatform="claude"
         showSearchBar={false}

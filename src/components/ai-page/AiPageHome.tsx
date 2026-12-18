@@ -1,18 +1,25 @@
 'use client';
 
 /**
- * AI 专页（目前只有 /claude）的「环境身份页 + 方向 B 仪器工作台」整块：
- * 工具条 → 官方状态 → 身份页主卡（五档环境分 + 覆盖度条 + 同分不同命四连证 + 六条事实 + 三端路径直览）
- * → 出口线路 → 四标签工具工作台（体检清单 / 三端核对 / 报错对照器 / 出口值守）
- * → 扣分在哪 → 环境体检 9 项明细 → 域名实测（含进阶工具、分享导出）。
+ * AI 专页（目前只有 /claude）的四区块精简仪器布局：
+ * 顶栏状态条 → ① 环境身份主卡（回归首页黄金比例）→ ② 出口线路对照（含终端与多端入口）
+ * → ③ 服务可用性（2×2 细分割线域名实测 + 顶栏官方状态 + 节点抽屉）
+ * → ④ 统一诊断与排查工作台（轻量下划线 4 标签：环境体检 / 多端核对 / 报错排查 / 出口值守 + 底部进阶与导出）。
  *
  * 只负责排版和展示；评估、实测、导出、终端联动等都由 AiPlatformDedicatedBody 算好后
  * 以数据或 slot 传进来，ChatGPT / Gemini 仍走旧布局，不受影响。
  */
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Globe,
+  Radio,
+  Smartphone,
+  Sparkles,
+  Terminal,
+} from 'lucide-react';
 import Link from 'next/link';
-import { ClaudeTasks } from './ClaudeTasks';
-import { useOptionalUi } from '@/components/layout/ToastProvider';
-import { trackEvent } from '@/lib/analytics/client';
 import {
   useCallback,
   useEffect,
@@ -23,6 +30,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { DerivedClaudeStatusView } from '@/components/inspector/ClaudeStatusCard';
+import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { TONE_CLASS } from '@/components/purity/IdentityCard';
 import { ScrambleText } from '@/components/purity/motion';
 import { countryCodeToFlag, formatDisplayIp } from '@/components/ui/theme-tokens';
@@ -36,6 +44,7 @@ import {
   type ErrorPresetChip,
   type ManualCheckId,
   type ManualCheckState,
+  type ThreePathSummary,
 } from '@/lib/ai-page/checkup-model';
 import { jumpTo } from '@/lib/ai-page/jump';
 import {
@@ -49,6 +58,7 @@ import {
   type AiExitDrift,
   type AiExitRow,
 } from '@/lib/ai-page/view-model';
+import { trackEvent } from '@/lib/analytics/client';
 import { AI_RISK_DISCLAIMER } from '@/lib/scoring/ai-risk-rules';
 import type {
   AiEnvironmentAssessment,
@@ -60,6 +70,8 @@ import type {
   PlatformVerdict,
 } from '@/types/ipqc';
 import { AiIdentityCard, type AiIdentityPhase } from './AiIdentityCard';
+import { ClaudeAvailabilityPanel } from './ClaudeAvailabilityPanel';
+import { ClaudeTasks } from './ClaudeTasks';
 import { ClaudeToolWorkbench, type WorkbenchTabId } from './ClaudeToolWorkbench';
 
 export type TerminalEntrySource = 'exit_column' | 'triage_cli' | 'recheck';
@@ -83,7 +95,7 @@ export interface AiPageHomeProps {
   statusLine?: { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' };
   onToggleMask: () => void;
   onRetest: () => void;
-  /** 官方服务状态卡（只有 Claude 有） */
+  /** 官方服务状态卡（保留兼容；/claude 默认已并入可用性面板） */
   statusSlot?: ReactNode;
   /** 环境体检 9 项 + 本机信号 */
   envSlot: ReactNode;
@@ -93,7 +105,7 @@ export interface AiPageHomeProps {
   advancedSlot: ReactNode;
   advancedOpen: boolean;
   onToggleAdvanced: () => void;
-  /** 归属地行尾「与上次对比」徽章（仅 /claude 传入） */
+  /** 归属地行尾「与上次对比」轻提示（仅 /claude 传入） */
   drift?: AiExitDrift | 'pending' | null;
   onDriftClick?: () => void;
   /** 最近一次终端联动回传结果 */
@@ -104,9 +116,11 @@ export interface AiPageHomeProps {
   onTrackTerminalClick?: (source: TerminalEntrySource) => void;
   /** 用户主动点击终端入口（兼容非 /claude 或旧调用方） */
   onOpenTerminal?: (source: TerminalEntrySource) => void;
-  /** 提升后的 Claude 官方服务状态视图（与官方状态卡共享同一份数据） */
+  /** 提升后的 Claude 官方服务状态视图（与可用性面板共享同一份数据） */
   statusView?: DerivedClaudeStatusView | null;
   statusLoading?: boolean;
+  /** 手动刷新 Claude 官方状态（供前置可用性面板的刷新按钮联动） */
+  onRefreshStatus?: () => void;
   /** 展开分诊症状时触发埋点回调 */
   onTriageOpen?: (
     symptom: TriageSymptomId,
@@ -130,7 +144,7 @@ export function AiPageHome(props: AiPageHomeProps) {
   } = props;
   const ui = useOptionalUi();
 
-  // 方向 B 工作台状态（仅 /claude 挂载后使用；SSR 保持空初始值避免水合不一致）
+  // 统一工作台状态（仅 /claude 挂载后使用；SSR 保持空初始值避免水合不一致）
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('check');
   const [manualChecks, setManualChecks] = useState<ManualCheckState>(() => ({
     ...EMPTY_MANUAL_CHECKS,
@@ -215,6 +229,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         assessment: mounted ? assessment : null,
         verdict: mounted ? verdict : null,
         report: mounted ? report : null,
+        siteReport: mounted ? (state.ipReport ?? null) : null,
         egress: mounted ? (state.egress?.data ?? null) : null,
         webrtc: mounted ? (state.webrtc?.data ?? null) : null,
         maskIp,
@@ -229,6 +244,7 @@ export function AiPageHome(props: AiPageHomeProps) {
       assessment,
       verdict,
       report,
+      state.ipReport,
       state.egress,
       state.webrtc,
       maskIp,
@@ -242,12 +258,16 @@ export function AiPageHome(props: AiPageHomeProps) {
     !mounted || (!report && !isErrorNoReport) ? 'loading' : report ? 'ready' : 'error';
   const runKey = mounted && report ? `${platform}|${state.startedAt ?? 'run'}|${report.ip}` : null;
 
-  // 主地址（平台出口）与归属地一行
+  // 主地址（平台出口）与归属地一行（去掉冗长的括号子城名，避免挤占漂移轻提示）
   const displayIp = mounted && report ? formatDisplayIp(report.ip, maskIp) : null;
   const locLine = useMemo(() => {
     if (!mounted || !report) return null;
     const g = report.geo.primary;
-    const place = [g.countryName, g.city || g.region].filter(Boolean).join(' · ');
+    const rawCity = g.city || g.region;
+    const cleanCity = rawCity
+      ? rawCity.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim()
+      : '';
+    const place = [g.countryName, cleanCity].filter(Boolean).join(' · ');
     const asn = [report.asn.asn ? `AS${report.asn.asn}` : null, report.asn.org]
       .filter(Boolean)
       .join(' ');
@@ -264,7 +284,7 @@ export function AiPageHome(props: AiPageHomeProps) {
     };
   }, [mounted, assessment]);
 
-  // 方向 B：四连证 + 21 项覆盖度模型（仅 /claude 挂载后）
+  // 深层四连证 + 21 项覆盖度模型（仅 /claude 挂载后，已收敛至下方统一诊断区）
   const evidenceCards = useMemo(() => {
     if (!mounted || platform !== 'claude') return undefined;
     return buildEvidenceCards({
@@ -447,7 +467,9 @@ export function AiPageHome(props: AiPageHomeProps) {
           if (lastReportedCliKeyRef.current !== sig) {
             lastReportedCliKeyRef.current = sig;
             trackEvent('cli_linkage_result', {
-              page: 'claude', source: 'workbench', kind: data.cliDeep ? 'deep' : 'simple',
+              page: 'claude',
+              source: 'workbench',
+              kind: data.cliDeep ? 'deep' : 'simple',
               ...(typeof data.isSameEgress === 'boolean' ? { same_egress: data.isSameEgress } : {}),
             });
             onCliLinkageUpdateRef.current?.({
@@ -505,11 +527,14 @@ export function AiPageHome(props: AiPageHomeProps) {
     [],
   );
 
-  // "为什么是 N 分"：滚到扣分表
+  // "为什么是 N 分" / "查看扣分"：切到 Tab 1 并滚到扣分表
   const whyId = `qc-why-${platform}`;
   const handleWhy = useCallback(() => {
-    jumpTo(whyId, { block: 'start', flash: false });
-  }, [whyId]);
+    if (platform === 'claude') {
+      handleTabChange('check', 'jump');
+    }
+    jumpTo(whyId, { waitMs: 60, block: 'start', flash: false });
+  }, [handleTabChange, platform, whyId]);
 
   const handleGotoPath = useCallback(
     (target: 'term' | 'phone', source: TerminalEntrySource = 'exit_column') => {
@@ -640,6 +665,147 @@ export function AiPageHome(props: AiPageHomeProps) {
   }, [mounted, platform]);
 
   const status = props.statusLine;
+  const actionableDeductionCount = view.deductions.filter((d) => d.tone !== 'neutral').length;
+
+  // 扣分表内容块（在 /claude 挂载后收进统一诊断工作台 Tab 1，保留原 ID 与隐私回放遮罩属性）
+  const deductionsBlock = (
+    <div id={whyId} className="qc-jump" style={{ scrollMarginTop: 80 }}>
+      <div className="qc-panel-h" style={{ marginBottom: 4 }} data-replay-block="">
+        <h2>
+          {view.score !== null
+            ? `${view.score} 分扣在哪${
+                view.deductions.length > 0
+                  ? `（${view.deductions.length} 项${
+                      actionableDeductionCount > 0 ? `，${actionableDeductionCount} 项值得处理` : ''
+                    }）`
+                  : ''
+              }`
+            : '分数扣在哪'}
+        </h2>
+        <span>{view.score !== null ? '每一项都能展开' : isScanning ? '等全部探测完成后汇总' : ''}</span>
+      </div>
+      {view.score === null ? (
+        <div aria-hidden="true">
+          <span className="qc-sk" style={{ width: '70%', margin: '10px 0' }} />
+          <span className="qc-sk" style={{ width: '85%', margin: '10px 0' }} />
+          <span className="qc-sk" style={{ width: '55%', margin: '10px 0 4px' }} />
+        </div>
+      ) : (
+        <div data-nosnippet data-replay-block="">
+          {view.deductions.length === 0 ? (
+            <p className="qc-sum qc-ok" style={{ margin: '8px 0 4px' }}>
+              已测网络与环境信号里没有扣分项。
+            </p>
+          ) : (
+            view.deductions.map((d, i) => (
+              <details
+                key={d.id}
+                id={`qc-ded-${d.id}`}
+                className={`qc-ded qc-jump is-${d.tone}`}
+                open={i === 0 && d.tone !== 'neutral'}
+              >
+                <summary>
+                  <span className="qc-ded-d">{d.delta !== null ? d.delta : '—'}</span>
+                  <span className="qc-ded-tt">
+                    {d.title}
+                    <span className={`qc-tag is-${d.tone}`}>{d.tag}</span>
+                  </span>
+                  <span className="qc-ded-chev" aria-hidden="true">
+                    ›
+                  </span>
+                </summary>
+                <div className="qc-ded-bx">
+                  {d.action ? <p className="is-act">{d.action}</p> : null}
+                  {d.observed ? (
+                    <p>
+                      <em>测到了什么</em>
+                      {d.observed}
+                    </p>
+                  ) : null}
+                  {d.whenToCare ? (
+                    <p>
+                      <em>什么时候要管</em>
+                      {d.whenToCare}
+                    </p>
+                  ) : null}
+                  {d.howToVerify ? (
+                    <p>
+                      <em>怎么复测</em>
+                      {d.howToVerify}
+                    </p>
+                  ) : null}
+                </div>
+              </details>
+            ))
+          )}
+          {view.sum ? (
+            <div className="qc-sumline">
+              <span>起始 100 分，按公开扣分常数计算</span>
+              <b>{view.sum}</b>
+            </div>
+          ) : null}
+          <p className="qc-fine">
+            {AI_RISK_DISCLAIMER}
+            <Link href="/methodology" className="qc-lookup" style={{ marginLeft: 6 }}>
+              看评分方法
+            </Link>
+            {platform === 'claude' ? (
+              <Link
+                href={`${STABILITY_GUIDE_PATH}#layers`}
+                className="qc-lookup"
+                style={{ marginLeft: 8 }}
+              >
+                · 分数之外的问题怎么分层排查 →
+              </Link>
+            ) : null}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+
+  // 底部「排障明细与进阶工具 + 分享导出」收口块
+  const advancedFooter = (
+    <div className="qc-adv-foot" aria-label="排障明细与进阶工具">
+      <button
+        type="button"
+        className="qc-acc-btn"
+        style={{ marginTop: 0, paddingTop: 12, borderTop: 0 }}
+        aria-expanded={props.advancedOpen}
+        aria-controls={`qc-adv-${platform}`}
+        onClick={props.onToggleAdvanced}
+      >
+        <span>
+          <b>排障明细与进阶工具</b>
+          <span style={{ color: 'var(--ink-muted)', marginLeft: 8, fontSize: 12.5 }}>
+            {platform === 'claude'
+              ? '各域名出口与节点 · 7 日出口记录'
+              : '各域名出口与节点 · 网页 vs 终端 · 7 日出口记录'}
+          </span>
+        </span>
+        <span>
+          {props.advancedOpen ? '收起' : '展开'} <span className="qc-chev">›</span>
+        </span>
+      </button>
+      <div
+        id={`qc-adv-${platform}`}
+        className="accordion-grid"
+        data-open={props.advancedOpen ? 'true' : 'false'}
+        inert={!props.advancedOpen}
+      >
+        <div className="accordion-inner">
+          {props.advancedOpen ? (
+            <div style={{ display: 'grid', gap: 16, paddingTop: 12 }} data-replay-block="">
+              {props.advancedSlot}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {phase !== 'error' ? <div className="qc-foot">{props.exportSlot}</div> : null}
+    </div>
+  );
+
+  const showUnifiedWorkbench = Boolean(mounted && platform === 'claude' && checkupModel);
 
   return (
     <div className="qc-home" data-seo-protect="ai-platform-workbench">
@@ -668,6 +834,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         </div>
       ) : null}
 
+      {/* ---- ① 环境身份主卡（与首页黄金比例完全一致） ---- */}
       <AiIdentityCard
         phase={phase}
         platformName={platformName}
@@ -684,45 +851,63 @@ export function AiPageHome(props: AiPageHomeProps) {
         onRetry={props.onRetest}
         drift={props.drift}
         onDriftClick={props.onDriftClick}
-        quickTasks={platform === 'claude' && mounted && phase === 'ready' ? (
-          <ClaudeTasks
-            purity={report?.score.value ?? null}
-            environment={view.score}
-            scanning={isScanning}
-            differentExit={!!verdict?.usesDifferentEgress}
-            verdict={verdict ?? null}
-            terminalChecked={Boolean(checkupModel?.paths.terminal.checked)}
-            onError={handlePresetErrorClick}
-            onWhy={handleWhy}
-            onTerminal={() => handleGotoPath('term')}
-          />
-        ) : null}
+        quickTasks={
+          platform === 'claude' && mounted && phase === 'ready' ? (
+            <ClaudeTasks
+              purity={report?.score.value ?? null}
+              environment={view.score}
+              scanning={isScanning}
+              differentExit={!!verdict?.usesDifferentEgress}
+              verdict={verdict ?? null}
+              terminalChecked={Boolean(checkupModel?.paths.terminal.checked)}
+              issueCount={actionableDeductionCount || view.deductions.length}
+              onError={handlePresetErrorClick}
+              onWhy={handleWhy}
+              onTerminal={() => handleGotoPath('term')}
+            />
+          ) : null
+        }
         coverage={coverageMeta}
         onCoverageClick={handleCoverageClick}
-        evidenceCards={evidenceCards}
-        paths={checkupModel?.paths ?? null}
-        onGotoPath={platform === 'claude' ? handleGotoPath : undefined}
         isScanning={isScanning}
       />
 
-      {/* ---- 出口线路（国内 / 本站 / 平台出口 / 终端出口） ---- */}
+      {/* ---- ② 出口线路对照（独立微浮卡片组：国内 / 本站 / 平台出口 / 终端 / 其他设备） ---- */}
       {phase !== 'error' ? (
         <ExitRoute
           exits={view.exits}
           route={view.route}
           loading={phase === 'loading'}
+          maskIp={maskIp}
           platformName={platformName}
           includeTerminal={platform === 'claude'}
+          mobilePath={checkupModel?.paths.mobile ?? null}
           onOpenTerminal={
             platform === 'claude'
               ? (source) => handleGotoPath('term', source)
               : props.onOpenTerminal
           }
+          onOpenMobile={platform === 'claude' ? () => handleGotoPath('phone') : undefined}
         />
       ) : null}
 
-      {/* ---- 方向 B 四标签仪器工作台（仅 /claude 挂载后渲染，包裹 data-nosnippet） ---- */}
-      {mounted && platform === 'claude' && checkupModel ? (
+      {/* ---- ③ Claude 服务可用性（2×2 细分割线实测 + 顶栏官方状态 + 节点抽屉） ---- */}
+      {phase !== 'error' ? (
+        <ClaudeAvailabilityPanel
+          platform={platform}
+          platformName={platformName}
+          mounted={mounted}
+          isScanning={isScanning}
+          endpoints={view.endpoints}
+          runKey={runKey}
+          statusView={props.statusSlot ? null : props.statusView}
+          statusLoading={props.statusSlot ? false : Boolean(props.statusLoading)}
+          onRefreshStatus={props.onRefreshStatus}
+        />
+      ) : null}
+
+      {/* ---- ④ 统一诊断与排查工作台（挂载后合并扣分、21项自检、深层证据、9维体检与进阶工具） ---- */}
+      {showUnifiedWorkbench && checkupModel ? (
         <ClaudeToolWorkbench
           phase={phase}
           isScanning={isScanning}
@@ -749,180 +934,34 @@ export function AiPageHome(props: AiPageHomeProps) {
           onErrorTextChange={setErrorText}
           onPresetClick={handlePresetErrorClick}
           onGotoPath={handleGotoPath}
+          deductionsContent={deductionsBlock}
+          evidenceCards={evidenceCards}
+          envSlot={props.envSlot}
+          advancedFooter={advancedFooter}
         />
-      ) : null}
-
-      {/* ---- 扣分在哪 ---- */}
-      <section
-        id={whyId}
-        className="qc-panel qc-rise"
-        style={{ '--dl': '260ms', scrollMarginTop: 80 } as CSSProperties}
-        aria-label="分数扣在哪"
-      >
-        <div className="qc-panel-h" style={{ marginBottom: 4 }} data-replay-block="">
-          <h2>
-            {view.score !== null
-              ? `${view.score} 分扣在哪${
-                  view.deductions.length > 0
-                    ? `（${view.deductions.length} 项${
-                        view.deductions.filter((d) => d.tone !== 'neutral').length > 0
-                          ? `，${view.deductions.filter((d) => d.tone !== 'neutral').length} 项值得处理`
-                          : ''
-                      }）`
-                    : ''
-                }`
-              : '分数扣在哪'}
-          </h2>
-          <span>{view.score !== null ? '每一项都能展开' : isScanning ? '等全部探测完成后汇总' : ''}</span>
-        </div>
-        {view.score === null ? (
-          <div aria-hidden="true">
-            <span className="qc-sk" style={{ width: '70%', margin: '10px 0' }} />
-            <span className="qc-sk" style={{ width: '85%', margin: '10px 0' }} />
-            <span className="qc-sk" style={{ width: '55%', margin: '10px 0 4px' }} />
-          </div>
-        ) : (
-          <div data-nosnippet data-replay-block="">
-            {view.deductions.length === 0 ? (
-              <p className="qc-sum qc-ok" style={{ margin: '8px 0 4px' }}>
-                已测网络与环境信号里没有扣分项。
-              </p>
-            ) : (
-              view.deductions.map((d, i) => (
-                <details
-                  key={d.id}
-                  id={`qc-ded-${d.id}`}
-                  className={`qc-ded qc-jump is-${d.tone}`}
-                  open={i === 0 && d.tone !== 'neutral'}
-                >
-                  <summary>
-                    <span className="qc-ded-d">{d.delta !== null ? d.delta : '—'}</span>
-                    <span className="qc-ded-tt">
-                      {d.title}
-                      <span className={`qc-tag is-${d.tone}`}>{d.tag}</span>
-                    </span>
-                    <span className="qc-ded-chev" aria-hidden="true">
-                      ›
-                    </span>
-                  </summary>
-                  <div className="qc-ded-bx">
-                    {d.action ? <p className="is-act">{d.action}</p> : null}
-                    {d.observed ? (
-                      <p>
-                        <em>测到了什么</em>
-                        {d.observed}
-                      </p>
-                    ) : null}
-                    {d.whenToCare ? (
-                      <p>
-                        <em>什么时候要管</em>
-                        {d.whenToCare}
-                      </p>
-                    ) : null}
-                    {d.howToVerify ? (
-                      <p>
-                        <em>怎么复测</em>
-                        {d.howToVerify}
-                      </p>
-                    ) : null}
-                  </div>
-                </details>
-              ))
-            )}
-            {view.sum ? (
-              <div className="qc-sumline">
-                <span>起始 100 分，按公开扣分常数计算</span>
-                <b>{view.sum}</b>
-              </div>
-            ) : null}
-            <p className="qc-fine">
-              {AI_RISK_DISCLAIMER}
-              <Link href="/methodology" className="qc-lookup" style={{ marginLeft: 6 }}>
-                看评分方法
-              </Link>
-              {platform === 'claude' ? (
-                <Link
-                  href={`${STABILITY_GUIDE_PATH}#layers`}
-                  className="qc-lookup"
-                  style={{ marginLeft: 8 }}
-                >
-                  · 分数之外的问题怎么分层排查 →
-                </Link>
-              ) : null}
-            </p>
-          </div>
-        )}
-      </section>
-
-      {/* ---- 环境体检 9 项 + 网页能读到的本机信号 ---- */}
-      <div className="qc-rise" style={{ '--dl': '340ms' } as CSSProperties} data-replay-block="">
-        {props.envSlot}
-      </div>
-
-      {/* ---- 域名实测 + 进阶工具 + 分享 ---- */}
-      <section
-        id={`qc-eps-${platform}`}
-        className="qc-panel qc-rise qc-jump"
-        style={{ '--dl': '420ms' } as CSSProperties}
-        aria-label="域名实测"
-      >
-        <div className="qc-panel-h">
-          <h2>{view.endpoints.length > 0 ? `${view.endpoints.length} 个域名实测` : '域名实测'}</h2>
-          <span>浏览器直连，各发一次请求</span>
-        </div>
-        <div className="qc-eps" data-nosnippet data-replay-block="">
-          {view.endpoints.length > 0 ? (
-            view.endpoints.map((e, i) => (
-              <div key={e.id} className={`qc-ep is-${e.tone}`} style={{ '--i': i } as CSSProperties}>
-                <span className="qc-ep-host" title={`${e.role} · ${e.host}`}>
-                  {e.host}
-                </span>
-                <span className="qc-ep-bar" aria-hidden="true">
-                  <i style={{ width: `${e.width}%` }} />
-                </span>
-                <span className="qc-ep-ms">{e.text}</span>
-              </div>
-            ))
-          ) : (
-            <div aria-hidden="true">
-              <span className="qc-sk" style={{ width: '80%', margin: '9px 0' }} />
-              <span className="qc-sk" style={{ width: '65%', margin: '9px 0' }} />
-            </div>
-          )}
-        </div>
-        <button
-          type="button"
-          className="qc-acc-btn"
-          aria-expanded={props.advancedOpen}
-          aria-controls={`qc-adv-${platform}`}
-          onClick={props.onToggleAdvanced}
+      ) : (
+        /* SSR 阶段或非 Claude 专页的极简收口面板（绝不输出 qc-wb，保护 SSR/SEO 守卫） */
+        <section
+          className="qc-panel qc-rise"
+          style={{ '--dl': '260ms' } as CSSProperties}
+          aria-label="诊断与环境明细"
         >
-          <span>
-            <b>排障明细与进阶工具</b>
-            <span style={{ color: 'var(--ink-muted)', marginLeft: 8, fontSize: 12.5 }}>
-              {platform === 'claude'
-                ? '各域名出口与节点 · 7 日出口记录'
-                : '各域名出口与节点 · 网页 vs 终端 · 7 日出口记录'}
-            </span>
-          </span>
-          <span>
-            {props.advancedOpen ? '收起' : '展开'} <span className="qc-chev">›</span>
-          </span>
-        </button>
-        <div
-          id={`qc-adv-${platform}`}
-          className="accordion-grid"
-          data-open={props.advancedOpen ? 'true' : 'false'}
-          inert={!props.advancedOpen}
-        >
-          <div className="accordion-inner">
-            {props.advancedOpen ? (
-              <div style={{ display: 'grid', gap: 16, paddingTop: 12 }} data-replay-block="">{props.advancedSlot}</div>
-            ) : null}
-          </div>
-        </div>
-        {phase !== 'error' ? <div className="qc-foot">{props.exportSlot}</div> : null}
-      </section>
+          {deductionsBlock}
+          <details className="qc-fold" data-replay-block="">
+            <summary className="qc-fold-s">
+              <span className="qc-fold-t">9 维环境体检与本机信号</span>
+              <span className="qc-fold-r">
+                时区 · 语言 · DNS · WebRTC · 指纹
+                <span className="qc-fold-chev" aria-hidden="true">
+                  ›
+                </span>
+              </span>
+            </summary>
+            <div className="qc-fold-b qc-fold-env">{props.envSlot}</div>
+          </details>
+          {advancedFooter}
+        </section>
+      )}
     </div>
   );
 }
@@ -948,125 +987,389 @@ function pendingExits(platformName: string, includeTerminal: boolean): AiExitRow
   return rows;
 }
 
-/** 出口线路：国内 / 本站 / 平台出口，外加确有跨界扣分时的泄露行，以及（/claude）末列终端出口 */
+/** 出口线路卡片组：每条路径独立微浮卡，悬停抬升 + 顶栏流光 + 一键复制 IP / 整卡直达多端核对 */
 function ExitRoute({
   exits,
   route,
   loading,
+  maskIp,
   platformName,
   includeTerminal,
+  mobilePath,
   onOpenTerminal,
+  onOpenMobile,
 }: {
   exits: AiExitRow[];
   route: { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' } | null;
   loading: boolean;
+  maskIp: boolean;
   platformName: string;
   includeTerminal: boolean;
+  mobilePath?: ThreePathSummary['mobile'] | null;
   onOpenTerminal?: (source: TerminalEntrySource) => void;
+  onOpenMobile?: () => void;
 }) {
+  const ui = useOptionalUi();
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  const handleCopyExit = useCallback(
+    async (key: string, ip: string) => {
+      try {
+        await navigator.clipboard.writeText(ip);
+        setCopiedKey(key);
+        ui?.showToast(maskIp ? '已复制完整 IP' : '已复制 IP');
+        if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1400);
+      } catch {
+        ui?.showToast('复制失败，请检查浏览器权限', 'warn');
+      }
+    },
+    [maskIp, ui],
+  );
+
   const rows = exits.length > 0 && !loading ? exits : pendingExits(platformName, includeTerminal);
+  const totalCols = rows.length + (includeTerminal ? 1 : 0);
+
+  const renderExitIcon = (key: AiExitRow['key']) => {
+    switch (key) {
+      case 'domestic':
+        return <Radio className="qc-exit-ic" aria-hidden="true" />;
+      case 'site':
+        return <Globe className="qc-exit-ic" aria-hidden="true" />;
+      case 'platform':
+        return <Sparkles className="qc-exit-ic" aria-hidden="true" />;
+      case 'webrtc':
+        return <AlertTriangle className="qc-exit-ic" aria-hidden="true" />;
+      case 'terminal':
+        return <Terminal className="qc-exit-ic" aria-hidden="true" />;
+    }
+  };
+
   return (
     <section
       id={includeTerminal ? 'terminal' : undefined}
-      className="qc-exits is-ai qc-rise qc-jump"
-      style={{ '--dl': '180ms', '--n': rows.length } as CSSProperties}
+      className={`qc-exits is-ai qc-rise qc-jump${totalCols >= 5 ? ' is-wide' : ''}`}
+      style={{ '--dl': '180ms', '--n': totalCols } as CSSProperties}
       aria-label="出口线路"
       data-nosnippet
       data-replay-block=""
     >
-      <div className="qc-exits-h">
-        <span>出口线路</span>
-        <span className={`qc-route ${route ? TONE_CLASS[route.tone] : ''}`}>
-          {route ? route.text : loading ? '比对中…' : ''}
-        </span>
+      <div className="qc-exits-bar">
+        <div className="qc-exits-bar-l">
+          <span className="qc-exits-title">出口线路</span>
+          <span className={`qc-route-pill ${route ? `is-${route.tone}` : ''}`}>
+            <i aria-hidden="true" />
+            <span className={`qc-route ${route ? TONE_CLASS[route.tone] : ''}`}>
+              {route ? route.text : loading ? '比对中…' : ''}
+            </span>
+          </span>
+        </div>
+        <span className="qc-exits-hint">悬停复制 IP · 点击多端项核对一致性</span>
       </div>
-      {rows.map((e) => {
-        if (e.key === 'terminal') {
-          const termState = e.terminal?.state ?? 'unchecked';
-          const cls = [
+
+      <div className="qc-exits-grid">
+        {rows.map((e, idx) => {
+          if (e.key === 'terminal') {
+            const termState = e.terminal?.state ?? 'unchecked';
+            const isUncheckedCta = !loading && termState === 'unchecked' && Boolean(onOpenTerminal);
+            const cls = [
+              'qc-exit',
+              'qc-jump',
+              'is-term',
+              isUncheckedCta ? 'is-cta' : '',
+              e.tone === 'ok'
+                ? 'is-ok'
+                : e.tone === 'warn'
+                  ? 'is-warn'
+                  : e.tone === 'pending'
+                    ? 'is-pending'
+                    : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+
+            if (isUncheckedCta && onOpenTerminal) {
+              return (
+                <button
+                  key={e.key}
+                  id="qc-exit-terminal"
+                  type="button"
+                  className={cls}
+                  style={{ '--i': idx } as CSSProperties}
+                  onClick={() => onOpenTerminal('exit_column')}
+                >
+                  <span className="qc-exit-top">
+                    <span className="k">
+                      {renderExitIcon(e.key)}
+                      {e.label}
+                    </span>
+                    <span className="qc-exit-dot is-pend" aria-hidden="true" />
+                  </span>
+                  <div className="qc-exit-v">
+                    <b>未核对</b>
+                    <span className="qc-exit-meta">比对 Claude Code 出口</span>
+                  </div>
+                  <span className="n">
+                    <span className="qc-exit-go qc-exit-act is-desk">
+                      核对 <em aria-hidden="true">→</em>
+                    </span>
+                    <span className="qc-exit-act is-mob">电脑端可核对</span>
+                  </span>
+                </button>
+              );
+            }
+
+            return (
+              <div
+                key={e.key}
+                id="qc-exit-terminal"
+                className={cls}
+                style={{ '--i': idx } as CSSProperties}
+              >
+                <span className="qc-exit-top">
+                  <span className="k">
+                    {renderExitIcon(e.key)}
+                    {e.label}
+                  </span>
+                  {e.ip && !loading ? (
+                    <button
+                      type="button"
+                      className={`qc-exit-cp${copiedKey === e.key ? ' is-done' : ''}`}
+                      onClick={() => void handleCopyExit(e.key, e.ip as string)}
+                      title={maskIp ? '复制完整 IP' : '复制 IP'}
+                      aria-label={`复制 ${e.label} IP`}
+                    >
+                      {copiedKey === e.key ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  ) : (
+                    <span
+                      className={`qc-exit-dot${
+                        e.tone === 'ok' ? ' is-ok' : e.tone === 'warn' ? ' is-warn' : ' is-pend'
+                      }`}
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
+                {loading ? (
+                  <>
+                    <div className="qc-exit-v">
+                      <b>—</b>
+                    </div>
+                    <span className="n" />
+                  </>
+                ) : termState === 'unchecked' ? (
+                  <>
+                    <div className="qc-exit-v">
+                      <b>未核对</b>
+                    </div>
+                    <span className="n">
+                      <span className="qc-exit-act is-desk">未核对</span>
+                      <span className="qc-exit-act is-mob">电脑端可核对</span>
+                    </span>
+                  </>
+                ) : termState === 'unknown' ? (
+                  <>
+                    <div className="qc-exit-v">
+                      <b title={e.display ?? undefined}>{e.display ?? '已回传'}</b>
+                    </div>
+                    <span className="n">
+                      <i className="qc-exit-st">{e.note}</i>
+                      {onOpenTerminal ? (
+                        <button
+                          type="button"
+                          className="qc-lookup qc-exit-act is-desk"
+                          onClick={() => onOpenTerminal('recheck')}
+                        >
+                          重新核对 →
+                        </button>
+                      ) : null}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <div className="qc-exit-v">
+                      <b title={e.display ?? undefined}>
+                        {e.display ? <ScrambleText text={e.display} /> : '已回传'}
+                      </b>
+                    </div>
+                    <span className="n">
+                      {e.note ? <i className="qc-exit-st">{e.note}</i> : null}
+                    </span>
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          const isHero = e.key === 'platform';
+          const copied = copiedKey === e.key;
+          return (
+            <div
+              key={e.key}
+              className={[
+                'qc-exit',
+                isHero ? 'is-hero' : '',
+                e.tone === 'bad' ? 'is-bad' : e.tone === 'pending' ? 'is-pending' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              style={{ '--i': idx } as CSSProperties}
+            >
+              <span className="qc-exit-top">
+                <span className="k">
+                  {renderExitIcon(e.key)}
+                  {e.label}
+                </span>
+                {e.ip && !loading ? (
+                  <button
+                    type="button"
+                    className={`qc-exit-cp${copied ? ' is-done' : ''}`}
+                    onClick={() => void handleCopyExit(e.key, e.ip as string)}
+                    title={maskIp ? '复制完整 IP' : '复制 IP'}
+                    aria-label={`复制 ${e.label} IP`}
+                  >
+                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                  </button>
+                ) : (
+                  <span
+                    className={`qc-exit-dot${
+                      e.tone === 'bad' ? ' is-bad' : e.tone === 'pending' ? ' is-pend' : ' is-ok'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+
+              <div className="qc-exit-v">
+                <b title={e.display ?? undefined}>
+                  {e.flag ? (
+                    <span className="qc-exit-flag" aria-hidden="true">
+                      {e.flag}
+                    </span>
+                  ) : null}
+                  {e.display ? <ScrambleText text={e.display} /> : '探测中…'}
+                </b>
+                {e.meta ? (
+                  <span className="qc-exit-meta" title={e.meta}>
+                    {e.meta}
+                  </span>
+                ) : null}
+              </div>
+              <span className="n">{e.note ? <i>{e.note}</i> : null}</span>
+            </div>
+          );
+        })}
+
+        {/* 末列：其他设备（仅 /claude 展示，未核对时整卡可点直达扫码同步） */}
+        {includeTerminal ? (() => {
+          const isMobileCta = !loading && !mobilePath?.checked && Boolean(onOpenMobile);
+          const mCls = [
             'qc-exit',
             'qc-jump',
             'is-term',
-            e.tone === 'ok'
-              ? 'is-ok'
-              : e.tone === 'warn'
-                ? 'is-warn'
-                : e.tone === 'pending'
-                  ? 'is-pending'
-                  : '',
+            isMobileCta ? 'is-cta' : '',
+            mobilePath?.checked
+              ? mobilePath.tone === 'ok'
+                ? 'is-ok'
+                : mobilePath.tone === 'warn' || mobilePath.tone === 'bad'
+                  ? 'is-warn'
+                  : ''
+              : 'is-pending',
           ]
             .filter(Boolean)
             .join(' ');
 
+          if (isMobileCta && onOpenMobile) {
+            return (
+              <button
+                id="qc-exit-mobile"
+                type="button"
+                className={mCls}
+                style={{ '--i': rows.length } as CSSProperties}
+                onClick={onOpenMobile}
+              >
+                <span className="qc-exit-top">
+                  <span className="k">
+                    <Smartphone className="qc-exit-ic" aria-hidden="true" />
+                    其他设备
+                  </span>
+                  <span className="qc-exit-dot is-pend" aria-hidden="true" />
+                </span>
+                <div className="qc-exit-v">
+                  <b>未核对</b>
+                  <span className="qc-exit-meta">手机或平板浏览器同步</span>
+                </div>
+                <span className="n">
+                  <span className="qc-exit-go qc-exit-act is-always">
+                    扫码核对 <em aria-hidden="true">→</em>
+                  </span>
+                </span>
+              </button>
+            );
+          }
+
           return (
-            <div key={e.key} id="qc-exit-terminal" className={cls}>
-              <span className="k">{e.label}</span>
+            <div
+              id="qc-exit-mobile"
+              className={mCls}
+              style={{ '--i': rows.length } as CSSProperties}
+            >
+              <span className="qc-exit-top">
+                <span className="k">
+                  <Smartphone className="qc-exit-ic" aria-hidden="true" />
+                  其他设备
+                </span>
+                <span
+                  className={`qc-exit-dot${
+                    mobilePath?.checked
+                      ? mobilePath.tone === 'ok'
+                        ? ' is-ok'
+                        : mobilePath.tone === 'warn' || mobilePath.tone === 'bad'
+                          ? ' is-warn'
+                          : ' is-pend'
+                      : ' is-pend'
+                  }`}
+                  aria-hidden="true"
+                />
+              </span>
               {loading ? (
                 <>
-                  <b>—</b>
+                  <div className="qc-exit-v">
+                    <b>—</b>
+                  </div>
                   <span className="n" />
                 </>
-              ) : termState === 'unchecked' ? (
+              ) : mobilePath?.checked ? (
                 <>
-                  <b>未核对</b>
+                  <div className="qc-exit-v">
+                    <b title={mobilePath.headline}>{mobilePath.headline}</b>
+                  </div>
                   <span className="n">
-                    {onOpenTerminal ? (
-                      <button
-                        type="button"
-                        className="qc-lookup qc-exit-act is-desk"
-                        onClick={() => onOpenTerminal('exit_column')}
-                      >
-                        核对 →
-                      </button>
-                    ) : (
-                      <span className="qc-exit-act is-desk">未核对</span>
-                    )}
-                    <span className="qc-exit-act is-mob">电脑端可核对</span>
-                  </span>
-                </>
-              ) : termState === 'unknown' ? (
-                <>
-                  <b title={e.display ?? undefined}>{e.display ?? '已回传'}</b>
-                  <span className="n">
-                    <i className="qc-exit-st">{e.note}</i>
-                    {onOpenTerminal ? (
-                      <button
-                        type="button"
-                        className="qc-lookup qc-exit-act is-desk"
-                        onClick={() => onOpenTerminal('recheck')}
-                      >
-                        重新核对 →
-                      </button>
-                    ) : null}
+                    {mobilePath.detail ? <i className="qc-exit-st">{mobilePath.detail}</i> : null}
                   </span>
                 </>
               ) : (
                 <>
-                  <b title={e.display ?? undefined}>
-                    {e.display ? <ScrambleText text={e.display} /> : '已回传'}
-                  </b>
+                  <div className="qc-exit-v">
+                    <b>未核对</b>
+                  </div>
                   <span className="n">
-                    {e.note ? <i className="qc-exit-st">{e.note}</i> : null}
+                    <span className="qc-exit-act is-always">扫码核对</span>
                   </span>
                 </>
               )}
             </div>
           );
-        }
-
-        return (
-          <div
-            key={e.key}
-            className={`qc-exit${e.tone === 'bad' ? ' is-bad' : e.tone === 'pending' ? ' is-pending' : ''}`}
-          >
-            <span className="k">{e.label}</span>
-            <b title={e.display ?? undefined}>
-              {e.display ? <ScrambleText text={e.display} /> : '探测中…'}
-            </b>
-            <span className="n">{e.note ? <i>{e.note}</i> : null}</span>
-          </div>
-        );
-      })}
+        })() : null}
+      </div>
     </section>
   );
 }

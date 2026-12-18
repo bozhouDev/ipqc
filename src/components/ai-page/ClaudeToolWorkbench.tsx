@@ -1,22 +1,26 @@
 'use client';
 
 /**
- * 方向 B · Claude 四标签仪器工作台（仅客户端挂载后渲染，包裹 data-nosnippet，绝不污染 SSR/SEO）：
- * - 顶部一行快捷排障条（「遇到问题了？」点一下直达 Tab 3 报错对照器）
- * - Tab 1：体检清单 (X/21) — 14 项系统自动实测 + 3 项终端/手机 + 4 项人工自查（localStorage 持久化）
- * - Tab 2：三端核对（终端 & 手机）— 透明只读命令（macOS/Linux + PowerShell）+ 零外部依赖本地 SVG 二维码扫码同步
- * - Tab 3：报错对照器 — 100% 本地正则匹配，绝不上传原文，输出「官方状态 × 本页相关实测 × 归因层与官方去处」
- * - Tab 4：出口值守 — 主动开启的被动监测（只请求本站 /api/whoami，监听 visibilitychange / online / 心跳）
+ * /claude 统一诊断与排查工作台（Panel ④ · 仅客户端挂载后渲染，包裹 data-nosnippet，绝不污染 SSR/SEO）：
+ * - 顶栏轻量下划线 4 标签：环境体检 | 多端核对 | 报错排查 | 出口值守
+ * - Tab 1（环境体检）：顶部直接展示扣分明细，下方 3 条克制的折叠抽屉（21 项自检与 4 项溯源 / 9 维环境体检 / 4 项人工确认）
+ * - Tab 2（多端核对）：终端透明只读命令（macOS/Linux + PowerShell）+ 零外部依赖本地 SVG 二维码扫码同步
+ * - Tab 3（报错排查）：100% 本地正则匹配 + 脱敏网络求助单（绝不上传报错原文）
+ * - Tab 4（出口值守）：主动开启的被动监测（只请求本站 /api/whoami，监听 visibilitychange / online / 心跳）
+ * - 底部：轻量化单行快捷排障入口（「遇到问题了？」保留 #triage-* 锚点）+ 排障明细与分享导出收口
  */
 import Link from 'next/link';
-import { trackEvent } from '@/lib/analytics/client';
 import {
-  buildErrorMatcherPayload,
-  buildExitWatchPayload,
-  resolvePathsShell,
-} from '@/lib/analytics/workbench-events';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import type { DerivedClaudeStatusView } from '@/components/inspector/ClaudeStatusCard';
+import { PrivateSummary } from '@/components/tools/Controls';
 import { formatDisplayIp, isPrivateOrLoopbackIp } from '@/components/ui/theme-tokens';
 import {
   buildTerminalDeepCommands,
@@ -27,6 +31,7 @@ import {
   type ChecklistLayer,
   type ClaudeCheckupModel,
   type ErrorPresetChip,
+  type EvidenceCardItem,
   type ManualCheckId,
   type ManualCheckState,
   type TerminalOs,
@@ -35,6 +40,12 @@ import { jumpTo } from '@/lib/ai-page/jump';
 import { generateQrCode } from '@/lib/ai-page/qr-svg';
 import { STABILITY_GUIDE_PATH } from '@/lib/ai-page/triage';
 import type { AiPageView, AiTone } from '@/lib/ai-page/view-model';
+import { trackEvent } from '@/lib/analytics/client';
+import {
+  buildErrorMatcherPayload,
+  buildExitWatchPayload,
+  resolvePathsShell,
+} from '@/lib/analytics/workbench-events';
 import type {
   AiEnvironmentAssessment,
   CliSession,
@@ -43,6 +54,7 @@ import type {
   PlatformVerdict,
   WhoamiResponse,
 } from '@/types/ipqc';
+import { helpText } from './ClaudeTasks';
 
 export type WorkbenchTabId = 'check' | 'paths' | 'err' | 'watch';
 
@@ -85,6 +97,14 @@ interface ClaudeToolWorkbenchProps {
   onErrorTextChange: (val: string) => void;
   onPresetClick: (preset: ErrorPresetChip) => void;
   onGotoPath: (target: 'term' | 'phone') => void;
+  /** 扣分明细内容块（收进 Tab 1 顶部） */
+  deductionsContent: ReactNode;
+  /** 4 项深层证据（Radar / RDAP / /24 / Canvas·Audio，收进 Tab 1 抽屉） */
+  evidenceCards?: EvidenceCardItem[];
+  /** 9 维环境体检与本机信号（收进 Tab 1 抽屉） */
+  envSlot: ReactNode;
+  /** 底部排障明细与分享导出收口 */
+  advancedFooter: ReactNode;
 }
 
 const LAYERS: readonly ChecklistLayer[] = ['网络层', '浏览器层', '服务层'];
@@ -129,13 +149,19 @@ export function ClaudeToolWorkbench({
   onErrorTextChange,
   onPresetClick,
   onGotoPath,
+  deductionsContent,
+  evidenceCards,
+  envSlot,
+  advancedFooter,
 }: ClaudeToolWorkbenchProps) {
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [openEvidenceId, setOpenEvidenceId] = useState<string | null>(null);
   const [os, setOs] = useState<TerminalOs>('unix');
   const [cmdMode, setCmdMode] = useState<'deep' | 'simple'>('deep');
   const [copyFailed, setCopyFailed] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const envFoldRef = useRef<HTMLDetailsElement | null>(null);
 
   // Tab 4：被动出口值守（默认关闭，用户主动开启）
   const [watchOn, setWatchOn] = useState(false);
@@ -157,28 +183,35 @@ export function ClaudeToolWorkbench({
     [maskIp],
   );
 
-  const copyText = useCallback(async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyFailed(false);
-      setCopiedKey(key);
-      if (key === 'cmd' || key === 'cc') {
-        trackEvent('cli_cmd_copy', { page: 'claude', source: 'workbench', kind: key === 'cc' ? 'claude_code' : cmdMode });
+  const copyText = useCallback(
+    async (key: string, text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopyFailed(false);
+        setCopiedKey(key);
+        if (key === 'cmd' || key === 'cc') {
+          trackEvent('cli_cmd_copy', {
+            page: 'claude',
+            source: 'workbench',
+            kind: key === 'cc' ? 'claude_code' : cmdMode,
+          });
+        }
+        if (key === 'cmd') {
+          trackEvent('paths_cmd_copy', {
+            page: 'claude',
+            lang: 'zh',
+            shell: resolvePathsShell(cmdMode, os),
+          });
+        }
+        if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1800);
+      } catch {
+        setCopyFailed(true);
+        setCopiedKey(null);
       }
-      if (key === 'cmd') {
-        trackEvent('paths_cmd_copy', {
-          page: 'claude',
-          lang: 'zh',
-          shell: resolvePathsShell(cmdMode, os),
-        });
-      }
-      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      setCopyFailed(true);
-      setCopiedKey(null);
-    }
-  }, [cmdMode, os]);
+    },
+    [cmdMode, os],
+  );
 
   useEffect(
     () => () => {
@@ -303,7 +336,6 @@ export function ClaudeToolWorkbench({
     watchOnRef.current = next;
     setWatchOn(next);
     if (next) {
-      // 严格以本站 /api/whoami 实测建立值守基准，绝不拿分流的 Claude 出口混作基准避免误报跳变
       watchLastIpRef.current = null;
       setWatchBeats(0);
       watchSeqRef.current += 1;
@@ -432,7 +464,19 @@ export function ClaudeToolWorkbench({
         cliDeep: cliSession?.cliDeep ?? null,
         maskIp,
       }),
-    [errorText, phase, isScanning, view, assessment, verdict, report, statusView, statusLoading, cliSession?.cliDeep, maskIp],
+    [
+      errorText,
+      phase,
+      isScanning,
+      view,
+      assessment,
+      verdict,
+      report,
+      statusView,
+      statusLoading,
+      cliSession?.cliDeep,
+      maskIp,
+    ],
   );
 
   // 报错对照器零隐私埋点：仅上报命中的规则/预设枚举与 has_match，严禁上传任何粘贴原文
@@ -466,8 +510,8 @@ export function ClaudeToolWorkbench({
     return () => window.clearTimeout(timer);
   }, [errorText, matchedErrors]);
 
-  // Tab 角标计算
-  const leftChecks = Math.max(0, checkup.coverageTotal - checkup.coverageDone);
+  // Tab 轻量计数/状态
+  const dedCount = view.deductions.filter((d) => d.tone !== 'neutral').length;
   const pathsLeft = (checkup.paths.terminal.checked ? 0 : 1) + (checkup.paths.mobile.checked ? 0 : 1);
   const hasPathConflict =
     (checkup.paths.terminal.checked && checkup.paths.terminal.tone === 'bad') ||
@@ -475,90 +519,67 @@ export function ClaudeToolWorkbench({
 
   const tabs: Array<{
     id: WorkbenchTabId;
-    title: string;
-    sub: string;
-    badgeText: string;
-    badgeTone: 'ok' | 'warn' | 'bad' | 'mute';
+    label: string;
+    meta?: string;
+    tone?: 'ok' | 'warn' | 'bad' | 'mute';
   }> = [
     {
       id: 'check',
-      title: `体检清单 (${checkup.coverageDone}/${checkup.coverageTotal})`,
-      sub: '自动实测 + 人工确认',
-      badgeText: leftChecks === 0 ? '✓' : String(leftChecks),
-      badgeTone: leftChecks === 0 ? 'ok' : 'warn',
+      label: '环境体检',
+      meta: dedCount > 0 ? `${dedCount}` : `${checkup.coverageDone}/${checkup.coverageTotal}`,
+      tone: dedCount > 0 ? 'warn' : 'mute',
     },
     {
       id: 'paths',
-      title: '三端核对（终端 & 手机）',
-      sub: '只读命令 · 本地扫码',
-      badgeText: hasPathConflict ? '冲突' : pathsLeft === 0 ? '✓' : String(pathsLeft),
-      badgeTone: hasPathConflict ? 'bad' : pathsLeft === 0 ? 'ok' : 'warn',
+      label: '多端核对',
+      meta: hasPathConflict ? '冲突' : pathsLeft === 0 ? '✓' : undefined,
+      tone: hasPathConflict ? 'bad' : pathsLeft === 0 ? 'ok' : 'mute',
     },
     {
       id: 'err',
-      title: '报错对照器',
-      sub: '100% 本地匹配',
-      badgeText: '本地',
-      badgeTone: 'mute',
+      label: '报错排查',
     },
     {
       id: 'watch',
-      title: '出口值守',
-      sub: '被动 · 只打本站',
-      badgeText: watchOn ? '值守中' : '未开',
-      badgeTone: watchOn ? 'ok' : 'mute',
+      label: '出口值守',
+      meta: watchOn ? '值守中' : undefined,
+      tone: watchOn ? 'ok' : 'mute',
     },
   ];
 
   const handleRowJump = (jumpId?: string) => {
     if (!jumpId) return;
-    if (jumpId.startsWith('qc-chk-') && typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('ipqc:open-check', { detail: { key: jumpId.slice('qc-chk-'.length) } }),
-      );
+    if (jumpId.startsWith('qc-chk-')) {
+      if (activeTab !== 'check') {
+        onTabChange('check', 'jump');
+      }
+      if (envFoldRef.current) {
+        envFoldRef.current.open = true;
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('ipqc:open-check', { detail: { key: jumpId.slice('qc-chk-'.length) } }),
+        );
+      }
     }
-    jumpTo(jumpId, { block: 'center' });
+    jumpTo(jumpId, { waitMs: 60, block: 'center' });
   };
 
+  const openEvidence = evidenceCards?.find((e) => e.id === openEvidenceId) ?? null;
   const firstWatchIpEntry = watchLog.find((e) => e.ip);
   const lastWatchIpEntry = [...watchLog].reverse().find((e) => e.ip);
 
   return (
     <section
       id="qc-workbench"
-      className="qc-wb qc-rise qc-jump"
-      aria-label="Claude 工具工作台"
+      className="qc-panel qc-wb qc-rise qc-jump"
+      style={{ '--dl': '260ms' } as CSSProperties}
+      aria-label="Claude 诊断与排查工作台"
       data-nosnippet
       data-replay-block=""
     >
-      {/* ---- 顶部一行快捷症状入口：保留「遇到问题了？」和 #triage-* 锚点，点选直达报错对照器 ---- */}
-      <div className="qc-wb-quick">
-        <span className="qc-tri-h">遇到问题了？</span>
-        <div className="qc-tri-track">
-          {ERROR_PRESETS.slice(0, 4).map((preset) => (
-            <button
-              key={preset.id}
-              id={preset.domId}
-              type="button"
-              className="qc-chip"
-              aria-expanded={activeTab === 'err' && errorText === preset.sampleText}
-              onClick={() => onPresetClick(preset)}
-            >
-              {preset.label}
-            </button>
-          ))}
-          <button
-            type="button"
-            className="qc-lookup qc-tri-more"
-            onClick={() => onTabChange('err', 'jump')}
-          >
-            粘贴报错原文对照 →
-          </button>
-        </div>
-      </div>
-
-      {/* ---- 4 个文件夹式工作台页签 ---- */}
-      <div className="qc-wb-tabs" role="tablist" aria-label="体检工具页签">
+      {/* ---- 顶栏：轻量下划线 4 标签 ---- */}
+      <div className="qc-wb-bar" role="tablist" aria-label="诊断与排查页签">
         {tabs.map((t) => {
           const isOn = activeTab === t.id;
           return (
@@ -567,164 +588,242 @@ export function ClaudeToolWorkbench({
               type="button"
               role="tab"
               aria-selected={isOn}
-              className={`qc-wb-tab${isOn ? ' is-on' : ''}`}
+              className={`qc-wb-utab${isOn ? ' is-on' : ''}`}
               onClick={() => onTabChange(t.id, 'click')}
             >
-              <span className="qc-wb-tt">{t.title}</span>
-              <span className="qc-wb-ts">{t.sub}</span>
-              <span className={`qc-wb-bd is-${t.badgeTone}`}>{t.badgeText}</span>
+              <span>{t.label}</span>
+              {t.meta ? (
+                <span className={`qc-wb-cnt is-${t.tone ?? 'mute'}`}>{t.meta}</span>
+              ) : null}
             </button>
           );
         })}
       </div>
 
-      {/* ---- 页签面板 ---- */}
-      <div className="qc-wb-panel" role="tabpanel">
-        {/* ======================== Tab 1：体检清单 ======================== */}
+      {/* ---- 页签内容区 ---- */}
+      <div className="qc-wb-body" role="tabpanel">
+        {/* ======================== Tab 1：环境体检（扣分 + 3 条细分割线抽屉） ======================== */}
         {activeTab === 'check' ? (
           <div>
-            <div className="qc-p-head">
-              <div>
-                <h3>
-                  体检清单 · 已核对 {checkup.coverageDone}/{checkup.coverageTotal} 项
-                </h3>
-                <p>只出覆盖度，不出分。自动项已替你测完，剩下的交给你核对确认。</p>
-              </div>
-              <label className="qc-toggle">
-                <input
-                  type="checkbox"
-                  checked={onlyIssues}
-                  onChange={(e) => setOnlyIssues(e.target.checked)}
-                />
-                <span>仅看异常（{checkup.issueCount}）</span>
-              </label>
-            </div>
+            {deductionsContent}
 
-            <div className="qc-ck">
-              {/* 左栏：系统自动实测 14 项 + 终端/手机 3 项 */}
-              <div className="qc-ck-col">
-                <h4>
-                  <span>系统自动实测 · {checkup.autoRows.length} 项</span>
-                  <small>已测 {checkup.autoMeasuredCount} 项 · 点条目可跳明细</small>
-                </h4>
+            <div className="qc-folds">
+              {/* 抽屉 1：完整自检清单与 4 项深层溯源 */}
+              <details className="qc-fold">
+                <summary className="qc-fold-s">
+                  <span className="qc-fold-t">完整体检清单与深层证据</span>
+                  <span className="qc-fold-r">
+                    <span>
+                      已核对 {checkup.coverageDone}/{checkup.coverageTotal} 项
+                      {checkup.issueCount > 0 ? ` · ${checkup.issueCount} 项关注` : ''}
+                    </span>
+                    <span className="qc-fold-chev" aria-hidden="true">
+                      ›
+                    </span>
+                  </span>
+                </summary>
 
-                {(() => {
-                  const renderedGroups = LAYERS.map((layer) => {
-                    const rows = checkup.autoRows.filter(
-                      (r) =>
-                        r.layer === layer &&
-                        (!onlyIssues || r.tone === 'warn' || r.tone === 'bad'),
-                    );
-                    if (rows.length === 0) return null;
-                    return (
-                      <div key={layer} className="qc-ck-grp">
-                        <h5>{layer}</h5>
-                        {rows.map((r) => (
-                          <div key={r.id} className="qc-ck-row">
-                            <span className={`qc-ev-dot is-${r.tone} qc-ck-ic`} aria-hidden="true" />
-                            <div className="qc-ck-nm">
-                              {r.jumpId ? (
-                                <button
-                                  type="button"
-                                  className="qc-ck-link"
-                                  onClick={() => handleRowJump(r.jumpId)}
-                                >
-                                  {r.name}
-                                </button>
-                              ) : (
-                                <span>{r.name}</span>
-                              )}
-                              <span className={`qc-ck-vl is-${r.tone}`}>{r.value}</span>
-                            </div>
-                            {r.note ? <div className="qc-ck-note">{r.note}</div> : null}
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  }).filter(Boolean);
-
-                  return renderedGroups.length > 0 ? (
-                    renderedGroups
-                  ) : (
-                    <div className="qc-empty">自动实测里没有异常项</div>
-                  );
-                })()}
-
-                <div className="qc-ck-grp">
-                  <h5>终端 / 手机层 · 跑一次就自动填（3 项）</h5>
-                  {checkup.interactiveRows
-                    .filter((r) => !onlyIssues || !r.done || r.tone === 'warn' || r.tone === 'bad')
-                    .map((r) => (
-                      <div key={r.id} className={`qc-ck-row${r.done ? '' : ' is-pend'}`}>
-                        <span className={`qc-ev-dot is-${r.tone} qc-ck-ic`} aria-hidden="true" />
-                        <div className="qc-ck-nm">
-                          <span>{r.name}</span>
-                          {r.done ? (
-                            <span className={`qc-ck-vl is-${r.tone}`}>{r.value}</span>
-                          ) : (
+                <div className="qc-fold-b">
+                  {/* 4 项同分不同命深层证据（点击可看数据来源、时间窗与边界） */}
+                  {evidenceCards && evidenceCards.length > 0 ? (
+                    <div className="qc-ev-inline">
+                      <div className="qc-ev-strip">
+                        {evidenceCards.map((ev) => {
+                          const active = openEvidenceId === ev.id;
+                          return (
                             <button
+                              key={ev.id}
                               type="button"
-                              className="qc-mini"
-                              onClick={() => onGotoPath(r.actionTarget)}
+                              className={`qc-ev-b${active ? ' is-on' : ''}`}
+                              aria-expanded={active}
+                              onClick={() => setOpenEvidenceId(active ? null : ev.id)}
                             >
-                              {r.actionLabel} →
+                              <span className="qc-ev-k">
+                                <span className={`qc-ev-dot is-${ev.tone}`} aria-hidden="true" />
+                                <span>{ev.headline}</span>
+                              </span>
+                              <span className="qc-ev-s">{ev.subtitle}</span>
                             </button>
-                          )}
-                        </div>
+                          );
+                        })}
                       </div>
-                    ))}
-                </div>
-              </div>
+                      {openEvidence ? (
+                        <div className="qc-ev-pop" role="region" aria-label={openEvidence.headline}>
+                          <div>
+                            <b>数据来源</b>
+                            {openEvidence.source}
+                          </div>
+                          <div>
+                            <b>时间窗口</b>
+                            {openEvidence.windowLabel}
+                          </div>
+                          <div className="is-cant">
+                            <b>不能说明什么</b>
+                            {openEvidence.cannotTell}
+                          </div>
+                          {openEvidence.href ? (
+                            <div>
+                              <a href={openEvidence.href} className="qc-lookup">
+                                查看对应解释 ↓
+                              </a>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
 
-              {/* 右栏：需你人工确认 4 项 */}
-              <div className="qc-ck-col">
-                <h4>
-                  <span>需你人工确认 · {checkup.manualDoneCount}/4</span>
-                  <small>勾选实时计入覆盖度</small>
-                </h4>
-                {CLAUDE_MANUAL_CHECKS.map((item) => {
-                  const checked = manualChecks[item.id];
-                  return (
-                    <label key={item.id} className={`qc-mchk${checked ? ' is-done' : ''}`}>
+                  <div className="qc-fold-subh">
+                    <span>系统自动实测 {checkup.autoMeasuredCount}/{checkup.autoRows.length} 项 · 多端 3 项</span>
+                    <label className="qc-toggle">
                       <input
                         type="checkbox"
-                        checked={checked}
-                        onChange={() => onToggleManual(item.id)}
+                        checked={onlyIssues}
+                        onChange={(e) => setOnlyIssues(e.target.checked)}
                       />
-                      <span className="qc-mchk-nm">{item.title}</span>
-                      <span className="qc-mchk-how">
-                        {item.howLead}{' '}
-                        {item.howCode ? <code>{item.howCode}</code> : null}{' '}
-                        {item.howRest}
-                        {item.caution ? <span className="qc-mchk-warn"> {item.caution}</span> : null}
-                      </span>
+                      <span>仅看异常（{checkup.issueCount}）</span>
                     </label>
-                  );
-                })}
-                <p className="qc-ck-foot">
-                  勾选只保存在本机浏览器里，不上传服务器。账号、KYC、支付类问题不在网页检测范围内，可前往{' '}
-                  <a
-                    href="https://support.claude.com/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="qc-lookup"
-                  >
-                    Anthropic 帮助中心 ↗
-                  </a>
-                  。
-                </p>
-              </div>
+                  </div>
+
+                  {(() => {
+                    const renderedGroups = LAYERS.map((layer) => {
+                      const rows = checkup.autoRows.filter(
+                        (r) =>
+                          r.layer === layer &&
+                          (!onlyIssues || r.tone === 'warn' || r.tone === 'bad'),
+                      );
+                      if (rows.length === 0) return null;
+                      return (
+                        <div key={layer} className="qc-ck-grp">
+                          <h5>{layer}</h5>
+                          {rows.map((r) => (
+                            <div key={r.id} className="qc-ck-row">
+                              <span className={`qc-ev-dot is-${r.tone} qc-ck-ic`} aria-hidden="true" />
+                              <div className="qc-ck-nm">
+                                {r.jumpId ? (
+                                  <button
+                                    type="button"
+                                    className="qc-ck-link"
+                                    onClick={() => handleRowJump(r.jumpId)}
+                                  >
+                                    {r.name}
+                                  </button>
+                                ) : (
+                                  <span>{r.name}</span>
+                                )}
+                                <span className={`qc-ck-vl is-${r.tone}`}>{r.value}</span>
+                              </div>
+                              {r.note ? <div className="qc-ck-note">{r.note}</div> : null}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }).filter(Boolean);
+
+                    return renderedGroups.length > 0 ? (
+                      renderedGroups
+                    ) : (
+                      <div className="qc-empty">自动实测里没有异常项</div>
+                    );
+                  })()}
+
+                  <div className="qc-ck-grp">
+                    <h5>终端 / 其他设备（3 项）</h5>
+                    {checkup.interactiveRows
+                      .filter((r) => !onlyIssues || !r.done || r.tone === 'warn' || r.tone === 'bad')
+                      .map((r) => (
+                        <div key={r.id} className={`qc-ck-row${r.done ? '' : ' is-pend'}`}>
+                          <span className={`qc-ev-dot is-${r.tone} qc-ck-ic`} aria-hidden="true" />
+                          <div className="qc-ck-nm">
+                            <span>{r.name}</span>
+                            {r.done ? (
+                              <span className={`qc-ck-vl is-${r.tone}`}>{r.value}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="qc-mini"
+                                onClick={() => onGotoPath(r.actionTarget)}
+                              >
+                                {r.actionLabel} →
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              </details>
+
+              {/* 抽屉 2：9 维环境体检与本机信号（原生 <details> 保留 DOM 锚点，视觉折叠消除重复堆叠） */}
+              <details ref={envFoldRef} className="qc-fold">
+                <summary className="qc-fold-s">
+                  <span className="qc-fold-t">9 维环境体检与本机信号</span>
+                  <span className="qc-fold-r">
+                    <span>时区 · 语言 · DNS · WebRTC · 指纹</span>
+                    <span className="qc-fold-chev" aria-hidden="true">
+                      ›
+                    </span>
+                  </span>
+                </summary>
+                <div className="qc-fold-b qc-fold-env">{envSlot}</div>
+              </details>
+
+              {/* 抽屉 3：需你人工确认（4 项，localStorage 本机保存） */}
+              <details className="qc-fold">
+                <summary className="qc-fold-s">
+                  <span className="qc-fold-t">需你人工确认</span>
+                  <span className="qc-fold-r">
+                    <span>已勾选 {checkup.manualDoneCount} / 4（仅本机保存）</span>
+                    <span className="qc-fold-chev" aria-hidden="true">
+                      ›
+                    </span>
+                  </span>
+                </summary>
+                <div className="qc-fold-b">
+                  {CLAUDE_MANUAL_CHECKS.map((item) => {
+                    const checked = manualChecks[item.id];
+                    return (
+                      <label key={item.id} className={`qc-mchk${checked ? ' is-done' : ''}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => onToggleManual(item.id)}
+                        />
+                        <span className="qc-mchk-nm">{item.title}</span>
+                        <span className="qc-mchk-how">
+                          {item.howLead}{' '}
+                          {item.howCode ? <code>{item.howCode}</code> : null}{' '}
+                          {item.howRest}
+                          {item.caution ? <span className="qc-mchk-warn"> {item.caution}</span> : null}
+                        </span>
+                      </label>
+                    );
+                  })}
+                  <p className="qc-ck-foot">
+                    勾选只保存在本机浏览器里，不上传服务器。账号、KYC、支付类问题不在网页检测范围内，可前往{' '}
+                    <a
+                      href="https://support.claude.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="qc-lookup"
+                    >
+                      Anthropic 帮助中心 ↗
+                    </a>
+                    。
+                  </p>
+                </div>
+              </details>
             </div>
           </div>
         ) : null}
 
-        {/* ======================== Tab 2：三端核对 ======================== */}
+        {/* ======================== Tab 2：多端核对（终端 & 手机） ======================== */}
         {activeTab === 'paths' ? (
           <div>
             <div className="qc-p-head">
               <div>
-                <h3>三端核对 · 浏览器之外的两条路</h3>
-                <p>当前浏览器自动检测。要比对终端，请在运行 Claude Code 的设备上执行只读命令。要比对另一台设备，请在那台设备打开同步链接。</p>
+                <h3>多端出口核对 · 终端与手机</h3>
+                <p>当前浏览器已自动检测。核对 Claude Code 终端请执行只读命令；核对其他设备请扫描二维码打开同步页。</p>
               </div>
               <span className="qc-pill is-neutral">
                 会话令牌 {cliSession ? (secondsLeft > 0 ? `${formatCountdown(secondsLeft)} 后失效` : '已过期') : '准备中…'}
@@ -742,10 +841,10 @@ export function ClaudeToolWorkbench({
 
             {copyFailed && <p role="alert" className="qc-inline-warn">复制失败，请选中需要的命令或链接手动复制。</p>}
             <div className="qc-tm">
-              {/* 左卡：Claude Code 终端只读诊断 */}
+              {/* 左栏：Claude Code 终端只读诊断 */}
               <div id="qc-term-box" className="qc-tm-box qc-jump">
                 <div className="qc-tm-top">
-                  <h4>② Claude Code 终端 · 只读诊断</h4>
+                  <h4>Claude Code 终端 · 只读诊断</h4>
                   <div className="qc-seg">
                     <button
                       type="button"
@@ -926,10 +1025,10 @@ export function ClaudeToolWorkbench({
                 )}
               </div>
 
-              {/* 右卡：手机 App 扫码同步（纯本地 SVG 二维码） */}
+              {/* 右栏：手机 App 扫码同步（纯本地 SVG 二维码） */}
               <div id="qc-phone-box" className="qc-tm-box qc-jump">
                 <div className="qc-tm-top">
-                  <h4>③ 另一台设备 · 浏览器对比</h4>
+                  <h4>其他设备 · 扫码对比</h4>
                   <span className="qc-pill is-neutral">本地生成 · 零外链</span>
                 </div>
 
@@ -956,7 +1055,9 @@ export function ClaudeToolWorkbench({
                     </p>
                     {mobileSyncUrl ? (
                       <code className="qc-qr-url">
-                        {maskIp ? `${siteOrigin.replace(/^https?:\/\//, '')}/cli?m=****` : mobileSyncUrl.replace(/^https?:\/\//, '')}
+                        {maskIp
+                          ? `${siteOrigin.replace(/^https?:\/\//, '')}/cli?m=****`
+                          : mobileSyncUrl.replace(/^https?:\/\//, '')}
                       </code>
                     ) : null}
                     {mobileSyncUrl ? (
@@ -991,13 +1092,13 @@ export function ClaudeToolWorkbench({
                 {cliSession?.mobileSync ? (
                   <div className="qc-res">
                     <div className="qc-res-h">
-                      <span>手机回传结果</span>
+                      <span>其他设备回传结果</span>
                       <span className={`qc-pill is-${checkup.paths.mobile.tone}`}>
                         {checkup.paths.mobile.headline}
                       </span>
                     </div>
                     <div className="qc-res-r">
-                      <span>手机本站出口</span>
+                      <span>本站出口</span>
                       <span className="mono">
                         {showIp(cliSession.mobileSync.mobileIp)}
                         {cliSession.mobileSync.mobileCountry ? ` · ${cliSession.mobileSync.mobileCountry}` : ''}
@@ -1027,13 +1128,13 @@ export function ClaudeToolWorkbench({
           </div>
         ) : null}
 
-        {/* ======================== Tab 3：报错对照器 ======================== */}
+        {/* ======================== Tab 3：报错排查（本地匹配 + 脱敏求助单） ======================== */}
         {activeTab === 'err' ? (
           <div>
             <div className="qc-p-head">
               <div>
                 <h3>报错对照器</h3>
-                <p>报错原文里可能带组织 ID 或邮箱，所以只在你本机浏览器里用正则匹配，绝不上传任何文字。</p>
+                <p>报错原文里可能带组织 ID 或邮箱，只在你本机浏览器里用正则匹配，绝不上传任何文字。</p>
               </div>
               <span className="qc-pill is-ok">100% 本地匹配 · 不上传</span>
             </div>
@@ -1052,6 +1153,7 @@ export function ClaudeToolWorkbench({
                   {ERROR_PRESETS.map((p) => (
                     <button
                       key={p.id}
+                      id={p.domId}
                       type="button"
                       className={`qc-mini${errorText === p.sampleText ? ' is-on' : ''}`}
                       onClick={() => onPresetClick(p)}
@@ -1175,6 +1277,18 @@ export function ClaudeToolWorkbench({
                 )}
               </div>
             </div>
+
+            {/* 脱敏求助单（原在主卡，现收归排查 Tab） */}
+            <div className="qc-wb-help">
+              <div className="qc-wb-help-h">
+                <b>需要发给他人协助排查？</b>
+                <span>求助单只保留脱敏后的可达数与一致性，绝不含 IP、账号或报错原文。</span>
+              </div>
+              <PrivateSummary
+                tool="claude"
+                text={helpText(verdict, Boolean(checkup.paths.terminal.checked))}
+              />
+            </div>
           </div>
         ) : null}
 
@@ -1245,7 +1359,6 @@ export function ClaudeToolWorkbench({
                   </button>
                 </div>
 
-                {/* 嵌入 7 日历史简要统计 */}
                 {stability && stability.records.length > 0 ? (
                   <div className="qc-honest" style={{ marginTop: 10 }}>
                     <b>本机 7 日 Claude 出口摘要</b>
@@ -1305,6 +1418,37 @@ export function ClaudeToolWorkbench({
           </div>
         ) : null}
       </div>
+
+      {/* ---- 轻量化单行快捷排障条（非 Tab 3 时展示，保留 #triage-* 锚点） ---- */}
+      {activeTab !== 'err' ? (
+        <div className="qc-wb-quick">
+          <span className="qc-tri-h">遇到问题了？</span>
+          <div className="qc-tri-track">
+            {ERROR_PRESETS.slice(0, 4).map((preset) => (
+              <button
+                key={preset.id}
+                id={preset.domId}
+                type="button"
+                className="qc-chip"
+                aria-expanded={false}
+                onClick={() => onPresetClick(preset)}
+              >
+                {preset.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="qc-lookup qc-tri-more"
+              onClick={() => onTabChange('err', 'jump')}
+            >
+              粘贴报错原文对照 →
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ---- 底部统一收口：排障明细与进阶工具 + 分享导出 ---- */}
+      {advancedFooter}
     </section>
   );
 }
