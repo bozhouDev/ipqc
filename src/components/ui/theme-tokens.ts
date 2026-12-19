@@ -37,7 +37,7 @@ export const TIER_META: Record<ScoreGrade, TierVisualMeta> = {
     rangeLabel: '90–100',
     stampMain: '极度纯净',
     stampSub: 'IPQC CERTIFIED',
-    shortDesc: '未见黑名单与异常记录的高信誉接入网段',
+    shortDesc: '未见明显滥用记录，网络类型请另看家宽、移动或骨干网等标识',
   },
   clean: {
     tier: 5,

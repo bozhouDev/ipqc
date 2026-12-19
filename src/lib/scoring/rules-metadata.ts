@@ -12,7 +12,7 @@ import type {
   ScoreGradeLabel,
 } from '@/types/ipqc';
 
-export const SCORING_MODEL_VERSION = 'v1.7';
+export const SCORING_MODEL_VERSION = 'v1.8';
 
 export type DnsblZoneId =
   | 'spamcop'
@@ -885,7 +885,7 @@ export const SCORING_CONSTANTS = {
   },
 
   backboneTransit: {
-    delta: -15,
+    delta: -6,
   },
 
   neighbor24: {
@@ -941,7 +941,7 @@ export const SCORING_TIERS: readonly ScoringTierMeta[] = [
     riskRange: '0–10',
     riskLabel: '极低风险',
     verdict: '干净',
-    description: '未见黑名单与异常记录的高信誉接入网段。',
+    description: '未见明显滥用记录，网络类型请另看家宽、移动或骨干网等标识。',
   },
   {
     grade: 'clean',
@@ -1035,6 +1035,7 @@ export interface ScoringRuleMeta {
 }
 
 const C = SCORING_CONSTANTS;
+export const CLEAN_BACKBONE_SCORE = C.baseScore + C.backboneTransit.delta;
 
 export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
   // ── 强硬上限与高危黑名单 ──
@@ -1343,11 +1344,11 @@ export const SCORING_RULES_TABLE: readonly ScoringRuleMeta[] = [
     group: 'type_origin',
     signal: '纯骨干转接 / 批发传输 / IXP 网络',
     delta: `${C.backboneTransit.delta}`,
-    cap: '无硬上限（干净骨干约 85 分）',
+    cap: `无硬上限（仅扣骨干网属性时为 ${CLEAN_BACKBONE_SCORE} 分）`,
     numericDelta: C.backboneTransit.delta,
     numericCap: null,
     source: 'PeeringDB / CAIDA / IPQC 骨干 ASN 名单',
-    reason: '纯骨干转接或互联网交换中心不面向个人提供家庭宽带接入，直接替代常规商业宽带扣分；不标为机房也不叠扣仅针对机房的污染项。',
+    reason: '骨干网角色说明流量经由转接或交换网络，单凭这一点无法推定托管或滥用。属性扣分与移动网络相同，替代常规商业宽带扣分。黑名单和代理标记另计。',
   },
   {
     id: 'isp_unverified',

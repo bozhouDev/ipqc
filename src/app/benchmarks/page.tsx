@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { ToolShell, toolMetadata } from '@/components/tools/ToolPage';
+import { CLEAN_BACKBONE_SCORE, SCORING_CONSTANTS } from '@/lib/scoring/rules-metadata';
 import data from '@/lib/tools/benchmark.json';
 import s from '@/components/tools/tools.module.css';
 
@@ -60,8 +61,8 @@ const REPRESENTATIVE_SAMPLES = [
   {
     kind: 'NTT 骨干转接',
     sample: 'AS2914',
-    result: '骨干转接 · 85 分（纯净）',
-    note: '骨干转接 -15，严格区分于家庭宽带接入',
+    result: `骨干转接 · ${CLEAN_BACKBONE_SCORE} 分（极度纯净）`,
+    note: `骨干转接 ${SCORING_CONSTANTS.backboneTransit.delta}，无其他扣分，未判为家宽`,
   },
   {
     kind: '商业 VPN 出口',

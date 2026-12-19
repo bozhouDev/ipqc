@@ -1,8 +1,8 @@
 {
-  "runDate": "2026-12-13",
+  "runDate": "2026-12-19",
   "dataDate": "2026-12-10",
-  "rules": "v1.7",
-  "fixture": "1.4.0",
+  "rules": "v1.8",
+  "fixture": "1.5.0",
   "total": 68,
   "groups": {
     "residential": {

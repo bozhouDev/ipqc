@@ -6,7 +6,7 @@ import {
   AI_RISK_TIERS,
   type AiRiskColorToken,
 } from '@/lib/scoring/ai-risk-rules';
-import { SCORING_CONSTANTS, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
+import { CLEAN_BACKBONE_SCORE, SCORING_CONSTANTS, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 import type { ScoreGrade } from '@/types/ipqc';
 
 export const OG_IMAGE_SIZE = {
@@ -1689,8 +1689,8 @@ export async function renderCardOgImage(): Promise<ImageResponse> {
 
 export async function renderBackboneGuideOgImage(): Promise<ImageResponse> {
   const sampleRows = [
-    { ip: '129.250.35.250', asn: 'AS2914 NTT', label: '骨干网', score: '85', tone: '#B45309', bg: '#FFF8EB' },
-    { ip: '154.54.1.1', asn: 'AS174 Cogent', label: '骨干网', score: '85', tone: '#B45309', bg: '#FFF8EB' },
+    { ip: '129.250.35.250', asn: 'AS2914 NTT', label: '骨干网', score: String(CLEAN_BACKBONE_SCORE), tone: '#B45309', bg: '#FFF8EB' },
+    { ip: '154.54.1.1', asn: 'AS174 Cogent', label: '骨干网', score: String(CLEAN_BACKBONE_SCORE), tone: '#B45309', bg: '#FFF8EB' },
     { ip: '67.223.x.x', asn: 'AS11339 Haxtun', label: '未确认家宽', score: '96', tone: '#0369A1', bg: '#F0F9FF' },
     { ip: '86.140.x.x', asn: 'AS2856 BT', label: '住宅家宽 (FCrDNS)', score: '100', tone: '#047857', bg: '#ECFDF5' },
   ] as const;
@@ -1807,7 +1807,7 @@ export async function renderBackboneGuideOgImage(): Promise<ImageResponse> {
               color: '#6B7280',
             }}
           >
-            <span>Tier-1 骨干固定 -15 分 · 绝不标家宽</span>
+            <span>骨干网属性 {SCORING_CONSTANTS.backboneTransit.delta} 分 · 仍标为骨干网</span>
             <span style={{ fontWeight: 700, color: '#0B0C0E' }}>ipqc.cc</span>
           </div>
         </div>

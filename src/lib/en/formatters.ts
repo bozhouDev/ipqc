@@ -99,7 +99,7 @@ export function formatPurityGradeEn(grade: ScoreGrade): {
       return {
         label: 'Extremely Clean',
         riskLabel: 'Minimal Risk',
-        summary: 'High-reputation access subnet with zero blacklist hits or neighbor abuse records.',
+        summary: 'Little evidence of abuse. Check the network type separately for residential, mobile or backbone status.',
       };
     case 'clean':
       return {

@@ -73,7 +73,7 @@ const CHANGELOG_JSON_LD: Record<string, unknown> = {
       description: PAGE_DESCRIPTION,
       url: 'https://ipqc.cc/changelog',
       inLanguage: 'zh-CN',
-      dateModified: '2026-12-10',
+      dateModified: '2026-12-19',
       breadcrumb: {
         '@id': 'https://ipqc.cc/changelog#breadcrumb',
       },
@@ -88,6 +88,17 @@ const CHANGELOG_JSON_LD: Record<string, unknown> = {
 };
 
 const RELEASES = [
+  {
+    id: '2026-12-19-backbone-purity',
+    date: '2026-12-19',
+    tag: '骨干网纯净度评分调整',
+    summary:
+      '纯骨干转接、批发传输和互联网交换中心的网络属性扣分从 15 分减至 6 分。没有其他扣分时，纯净度从 85 分升至 94 分。',
+    changes: [
+      '骨干网承担网络间的流量转接。仅凭这一角色无法判断某个地址存在托管或滥用行为，因此降低网络类型的权重，保留「骨干网」标识。',
+      '黑名单、代理标记、地理分歧和 AI 平台风险规则保持不变。对比旧报告时，若只有这一项变化，增加的 9 分来自规则调整。',
+    ],
+  },
   {
     id: '2026-12-10-purity-egress-bgp-rdap',
     date: '2026-12-10',

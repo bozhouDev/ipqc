@@ -352,8 +352,8 @@ describe('benchmark-ips.json real-data redlines (integration)', () => {
         if (report.ipType === 'residential') {
           failures.push(`${item.ip} (${item.label}): backbone_transit redline misclassified as residential`);
         }
-        if (score > 89) {
-          failures.push(`${item.ip} (${item.label}): backbone_transit redline >89, got ${score}`);
+        if (score > 94) {
+          failures.push(`${item.ip} (${item.label}): backbone_transit redline >94, got ${score}`);
         }
       }
 

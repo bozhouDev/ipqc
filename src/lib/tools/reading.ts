@@ -1,3 +1,4 @@
+import { CLEAN_BACKBONE_SCORE } from '@/lib/scoring/rules-metadata';
 import type { ToolId } from './catalog';
 import benchmark from './benchmark.json';
 
@@ -57,16 +58,16 @@ export const readings: Record<ReadingId, Reading> = {
         [
           '同段背景与纯净度分',
           '90–100 分且同 /24 邻居干净，仅作为信誉背景辅助参考',
-          '高分但角色不符（如骨干网 85 分），高分本身不能证明家宽身份',
+          `骨干网也可得 ${CLEAN_BACKBONE_SCORE} 分，仍需单独核实家庭接入证据`,
         ],
       ],
     },
     example: {
-      title: '85 分且登记与定位同在美国，为什么四关仍不支持家宽？',
+      title: '登记与定位同在美国，为什么高分骨干网仍不能认定为家宽？',
       observation:
-        '在 2026-12-13 对 NTT America 公告的 AS2914 样例复测时，IP 纯净度得分为 85 分，注册国与多个地理库定位均为美国；但四关明细显示网络角色为骨干转接网，补查官方登记后仍缺乏家庭终端接入依据。',
+        '在 2026-12-13 对 NTT America 公告的 AS2914 样例复测时，按当时规则得 85 分，注册国与多个地理库定位均为美国；但四关明细显示网络角色为骨干转接网，补查官方登记后仍缺乏家庭终端接入依据。',
       interpretation:
-        '85 分只反映该地址未命中高危滥用名单、网络层信誉良好，并不代表家庭拨号接入。若订单按双 ISP 原生家宽交付此类骨干网或转接段，应请商家提供接入产品说明，切勿仅凭高分或同国记录完成验收。',
+        `按现行规则，只扣骨干网属性分时可得 ${CLEAN_BACKBONE_SCORE} 分。若订单写明双 ISP 原生家宽，请商家提供家庭宽带接入证明再验收。`,
     },
     questions: [
       [
@@ -645,16 +646,16 @@ export const readings: Record<ReadingId, Reading> = {
         [
           'Reputation Score (0-100)',
           '90-100 confirms clean blacklist history as helpful context',
-          'Clean backbone or cloud IPs can score 85 without being residential lines',
+          `A backbone IP can score ${CLEAN_BACKBONE_SCORE} without any evidence of residential access`,
         ],
       ],
     },
     example: {
-      title: 'Why a reputation score of 85 in the United States still fails a residential check',
+      title: 'Why a high-scoring US backbone IP can fail a residential check',
       observation:
-        'In a December 13, 2026 check, an address announced by NTT America on AS2914 scored 85 out of 100 with matching US registration and geolocation records. However, the network role gate identified backbone transit, and the direct registry response did not establish consumer last-mile broadband access.',
+        'In a December 13, 2026 check, an address announced by NTT America on AS2914 scored 85 under the rules in effect at the time, with matching US registration and geolocation records. However, the network role gate identified backbone transit, and the direct registry response did not establish consumer last-mile broadband access.',
       interpretation:
-        'A reputation score of 85 simply confirms the absence of recent blacklist abuse on that transit block. If a provider sold an AS2914 backbone or datacenter subnet as dual-ISP residential broadband, ask for written access-product documentation rather than relying on the high reputation score.',
+        `With only the backbone deduction, the current score is ${CLEAN_BACKBONE_SCORE}. If you ordered residential broadband, ask for documentation of the access service before accepting delivery.`,
     },
     questions: [
       [
@@ -996,9 +997,14 @@ export const readings: Record<ReadingId, Reading> = {
           '确保受限地区干净家宽不被地域限制拉低基础信誉分',
         ],
         [
-          '干净云机房 / 骨干转接网（15 条）',
-          '70–89 分（中性至纯净）',
-          '准确区分云机房与纯骨干网，严防骨干网误判为住宅宽带',
+          '干净云机房（9 条）',
+          '58–86 分（各样本区间不同）',
+          '保留机房属性扣分',
+        ],
+        [
+          '骨干转接网（6 条）',
+          '90–94 分，叠加广播和国家分歧时为 80–89 分',
+          '即使纯净度很高，仍须识别为骨干网',
         ],
         [
           '商业 VPN / 有滥用记录机房（14 条）',
@@ -1047,7 +1053,7 @@ export const readings: Record<ReadingId, Reading> = {
     steps: [
       'Check the test date, offline data date, and total sample count at the top of the table. Even with the same 68 reference addresses, updated threat feeds, VPN lists, or ASN role tables can shift cohort results.',
       'Read Classification Match and Score in Range as independent checks against each group denominator: type verification confirms allowed network roles, while score verification checks redline bounds.',
-      'Compare surprising live lookups with the masked representative examples and open methodology. This suite guards against rule regressions across edge cases rather than claiming global accuracy on unseen IPs.',
+      'Compare live results with the masked examples and published rules. This benchmark checks for regressions on fixed samples. It cannot measure global accuracy.',
     ],
     matrix: {
       title: 'Benchmark Tier Guardrails Across Core Sample Cohorts',
@@ -1059,9 +1065,14 @@ export const readings: Record<ReadingId, Reading> = {
           'Clean broadband scores high regardless of regional service blocks',
         ],
         [
-          'Clean Datacenter & Tier-1 Backbone (15 IPs)',
-          '70-89 (Neutral to Clean)',
-          'Backbone transit ASNs never mislabeled as consumer residential access',
+          'Clean Datacenter (9 IPs)',
+          '58–86 across samples',
+          'Datacenter deductions still apply',
+        ],
+        [
+          'Tier-1 Backbone (6 IPs)',
+          '90–94, or 80–89 with geographic discrepancies',
+          'Keep the backbone label',
         ],
         [
           'Commercial VPN & Abused Datacenter (14 IPs)',

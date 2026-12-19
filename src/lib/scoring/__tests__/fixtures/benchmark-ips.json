@@ -1,11 +1,11 @@
 {
-  "version": "1.4.0",
-  "generated_at": "2026-12-09",
+  "version": "1.5.0",
+  "generated_at": "2026-12-19",
   "description": "ipqc.cc 纯净度打分校准与红线基准集（68 个高代表性 IP：含住宅家宽、6 个中小运营商 small_isp 样本、移动蜂窝、干净/脏机房、VPN、Tor、高危黑名单、Anycast DNS、Apple 私密转发、受限区真家宽、运营商基础设施反例与 6 个 Tier-1 纯骨干转接网样本）。",
   "scoring_calibration_rules": {
     "tiers": {
-      "90-100": "极度纯净（未见黑名单与异常记录的高信誉接入网段，含受限地区干净家宽）",
-      "80-89": "纯净（干净企业云、Anycast 基础设施、骨干转接网或合规私密转发）",
+      "90-100": "极度纯净（未见黑名单与异常记录的高信誉网段，含干净骨干网和受限地区干净家宽）",
+      "80-89": "纯净（干净企业云、Anycast 基础设施或合规私密转发）",
       "65-79": "中性（公共 VPS 机房、跨区广播或零星邻居波动，未命中黑名单）",
       "50-64": "偏杂（高频代理承载网段、单源黑名单或同段轻度污染）",
       "30-49": "风险偏高（商业 VPN 出口、开放代理、多源黑名单或同段显著污染）",
@@ -18,7 +18,7 @@
       "所有商业 VPN 样本（vpn，命中 Joe12387 离线库）得分必须 <= 65，绝不可 >= 80",
       "所有干净家宽样本（residential & restricted_residential）得分必须 >= 90",
       "受限地区干净家宽（CN/HK/MO/RU）纯净度分仍须 >= 90，地区拦截仅反映在 Claude/ChatGPT/Gemini 平台标签（region_blocked）",
-      "所有纯骨干转接网样本（backbone_transit）禁止判为 residential 且得分必须 <= 89"
+      "所有纯骨干转接网样本（backbone_transit）禁止判为 residential 且得分必须 <= 94"
     ]
   },
   "ips": [
@@ -1647,8 +1647,8 @@
         "isDatacenter": false
       },
       "expected_score_range": [
-        70,
-        89
+        90,
+        94
       ],
       "expected_ai_claude_verdict": "ip_risk",
       "notes": "Tier-1 骨干网络 NTT America (AS2914)，禁止被 ipverse cat=isp 或 NTT 关键字误判为住宅家宽。"
@@ -1668,8 +1668,8 @@
         "isDatacenter": false
       },
       "expected_score_range": [
-        70,
-        89
+        90,
+        94
       ],
       "expected_ai_claude_verdict": "ip_risk",
       "notes": "Tier-1 骨干网络 Level 3 (AS3356)，必须识别为 backbone_transit 且非机房、非家宽。"
@@ -1689,8 +1689,8 @@
         "isDatacenter": false
       },
       "expected_score_range": [
-        70,
-        89
+        90,
+        94
       ],
       "expected_ai_claude_verdict": "ip_risk",
       "notes": "Tier-1 骨干网络 Cogent (AS174)，已核实 offline asn=174, cat=isp, role=tier1_transit, cloud=false。"
@@ -1710,8 +1710,8 @@
         "isDatacenter": false
       },
       "expected_score_range": [
-        70,
-        89
+        90,
+        94
       ],
       "expected_ai_claude_verdict": "ip_risk",
       "notes": "Tier-1 骨干网络 Zayo (AS6461)，必须识别为 backbone_transit。"
@@ -1731,11 +1731,11 @@
         "isDatacenter": false
       },
       "expected_score_range": [
-        70,
+        80,
         89
       ],
       "expected_ai_claude_verdict": "ip_risk",
-      "notes": "Tier-1 骨干网络 GTT (AS3257)，跨区宣告（US→IT）叠骨干扣分后落于 70–89 区间。"
+      "notes": "Tier-1 骨干网络 GTT (AS3257)，跨区宣告（US→IT）叠骨干扣分后落于 80–89 区间。"
     },
     {
       "ip": "213.155.130.1",
@@ -1752,11 +1752,11 @@
         "isDatacenter": false
       },
       "expected_score_range": [
-        70,
+        80,
         89
       ],
       "expected_ai_claude_verdict": "ip_risk",
-      "notes": "Tier-1 骨干网络 Arelion (AS1299)，跨区宣告（SE→PL）叠骨干扣分后落于 70–89 区间。"
+      "notes": "Tier-1 骨干网络 Arelion (AS1299)，跨区宣告（SE→PL）叠骨干扣分后落于 80–89 区间。"
     },
     {
       "ip": "1.11.92.10",

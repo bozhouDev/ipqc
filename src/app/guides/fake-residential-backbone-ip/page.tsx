@@ -12,6 +12,7 @@ import {
 } from '@/lib/datasets/ptr-ownership';
 import {
   ATTACK_DNSBL_NAMES,
+  CLEAN_BACKBONE_SCORE,
   MAIL_POLICY_DNSBL_NAMES,
   SCORING_CONSTANTS,
 } from '@/lib/scoring/rules-metadata';
@@ -48,7 +49,7 @@ export const metadata: Metadata = {
     title: `${PAGE_TITLE} | IPQC`,
     description: PAGE_DESCRIPTION,
     publishedTime: '2026-12-09',
-    modifiedTime: '2026-12-13',
+    modifiedTime: '2026-12-19',
   },
   twitter: {
     card: 'summary_large_image',
@@ -70,6 +71,8 @@ const BENCHMARK_COMPOSITION = [
   { group: '公共 DNS / CDN / 中继 / 移动', count: 10, note: '6 公共 DNS/CDN + 2 代理承载段 + 1 移动 + 1 Apple 私密转发' },
 ] as const;
 
+const { backboneTransit, broadcastIp, geoCountrySplit } = SCORING_CONSTANTS;
+const splitBackboneScore = CLEAN_BACKBONE_SCORE + broadcastIp.delta + geoCountrySplit.delta;
 const BACKBONE_EMPIRICAL_SAMPLES = [
   {
     ip: '129.250.35.250',
@@ -77,9 +80,9 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     org: 'NTT America Inc.',
     ptr: 'x.ns.gin.ntt.net',
     ptrTrait: '命中 ns 基础设施标识',
-    score: '85 分（纯净）',
+    score: CLEAN_BACKBONE_SCORE,
     verdict: '骨干网',
-    deduction: '骨干转接 -15',
+    deduction: `骨干转接 ${backboneTransit.delta}`,
   },
   {
     ip: '4.2.2.1',
@@ -87,9 +90,9 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     org: 'Level 3 Parent LLC',
     ptr: 'a.resolvers.level3.net',
     ptrTrait: '公共递归解析器命名 resolvers',
-    score: '85 分（纯净）',
+    score: CLEAN_BACKBONE_SCORE,
     verdict: '骨干网',
-    deduction: '骨干转接 -15',
+    deduction: `骨干转接 ${backboneTransit.delta}`,
   },
   {
     ip: '154.54.1.1',
@@ -97,9 +100,9 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     org: 'Cogent Communications LLC',
     ptr: 'be2086.ccr21.mia01.atlas.cogentco.com',
     ptrTrait: '核心路由器接口 ccr21',
-    score: '85 分（纯净）',
+    score: CLEAN_BACKBONE_SCORE,
     verdict: '骨干网',
-    deduction: '骨干转接 -15',
+    deduction: `骨干转接 ${backboneTransit.delta}`,
   },
   {
     ip: '64.125.29.1',
@@ -107,9 +110,9 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     org: 'Zayo Bandwidth',
     ptr: 'ae11.er1.sea4.us.zip.zayo.com',
     ptrTrait: '边缘路由器接口 er1',
-    score: '85 分（纯净）',
+    score: CLEAN_BACKBONE_SCORE,
     verdict: '骨干网',
-    deduction: '骨干转接 -15',
+    deduction: `骨干转接 ${backboneTransit.delta}`,
   },
   {
     ip: '89.149.180.1',
@@ -117,9 +120,9 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     org: 'GTT Communications Inc.',
     ptr: 'ae0-13.cr1-vce1.ip4.gtt.net',
     ptrTrait: '核心路由 cr1 · 跨区广播 US → IT',
-    score: '76 分（中性）',
+    score: splitBackboneScore,
     verdict: '骨干网',
-    deduction: '骨干 -15 / 广播 -5 / 分歧 -4',
+    deduction: `骨干 ${backboneTransit.delta} / 广播 ${broadcastIp.delta} / 分歧 ${geoCountrySplit.delta}`,
   },
   {
     ip: '213.155.130.1',
@@ -127,9 +130,9 @@ const BACKBONE_EMPIRICAL_SAMPLES = [
     org: 'Arelion Sweden AB',
     ptr: '无 PTR 记录（NXDOMAIN）',
     ptrTrait: '跨区广播 SE → PL',
-    score: '76 分（中性）',
+    score: splitBackboneScore,
     verdict: '骨干网',
-    deduction: '骨干 -15 / 广播 -5 / 分歧 -4',
+    deduction: `骨干 ${backboneTransit.delta} / 广播 ${broadcastIp.delta} / 分歧 ${geoCountrySplit.delta}`,
   },
 ] as const;
 
@@ -214,8 +217,8 @@ const GUIDE_FAQS: FaqEntry[] = [
     a: '大型跨国电信集团通常会把国际批发骨干网与本土个人宽带接入网拆成不同自治系统（ASN）独立运营。AS2914（NTT America GIN）是全球 Tier-1 纯骨干转接网络，主要服务数据中心互联、企业专线与跨洲流量转发，并不面向家庭用户办理宽带拨号；而 AS4713（NTT Communications OCN/Plala）承载大量日本本土家庭宽带用户，其终端地址常带 plala.or.jp 或 ocn.ne.jp 住宅接入命名并通过正向回验。只凭机构名里带 NTT 就一概判家宽，正是典型误判根源。',
   },
   {
-    q: '骨干网 IP 纯净度拿了 85 分，为什么不能算作住宅宽带？',
-    a: 'IPQC 把「历史信誉干不干净」与「网络来源是不是家庭宽带」拆成两件独立的事。没有黑名单记录的 Tier-1 骨干网或企业云机房，在公开情报层确实信誉良好，因此仅扣 15 分网络属性分，仍可获得 85 分（纯净 · 低风险）。但它本质上是商业传输或机房基础设施，并非个人住宅拨号网络，在按来源类型施加差异化校验的在线服务上表现仍与真家宽不同。',
+    q: `骨干网 IP 纯净度拿了 ${CLEAN_BACKBONE_SCORE} 分，为什么不能算作住宅宽带？`,
+    a: `纯净度衡量本次检测发现的风险。只扣骨干网属性分时，得分为 ${CLEAN_BACKBONE_SCORE} 分，属于极度纯净。住宅宽带还需要家庭接入证据。AS2914 等国际骨干网提供网络间转接服务，即使公开名单没有命中，网络类型仍标为骨干网。`,
   },
   {
     q: '显示「运营商网络 · 未确认家宽」扣 4 分，说明这个 IP 脏了吗？',
@@ -294,7 +297,7 @@ const GUIDE_JSON_LD: Record<string, unknown> = {
         height: 630,
       },
       datePublished: '2026-12-09',
-      dateModified: '2026-12-13',
+      dateModified: '2026-12-19',
       inLanguage: 'zh-CN',
       about: ['ASN', 'Residential IP', 'Backbone Transit', 'FCrDNS PTR'],
       author: { '@id': 'https://ipqc.cc/#organization' },
@@ -464,7 +467,7 @@ export default function FakeResidentialBackboneIpGuidePage() {
           <p className="m-0 mt-1.5 text-[13px] leading-[1.7]" style={{ color: 'var(--ink-secondary)' }}>
             以下 6 个样本全部为公开路由/基础设施基准地址，不涉及任何个人隐私。实测结果显示：6/6
             全部识别为「骨干网」，<strong style={{ color: 'var(--ink-primary)' }}>0/6 误判为住宅家宽</strong>
-            ；无跨区广播时固定扣 {Math.abs(SCORING_CONSTANTS.backboneTransit.delta)} 分得 85 分（纯净），存在跨区广播与国家分歧时实测 76 分（中性）。
+            。按当前规则复算，4 个样本只扣骨干网属性 {Math.abs(backboneTransit.delta)} 分，得 {CLEAN_BACKBONE_SCORE} 分。另 2 个样本还存在跨区广播与国家分歧，得 {splitBackboneScore} 分。
           </p>
         </div>
 
@@ -478,7 +481,7 @@ export default function FakeResidentialBackboneIpGuidePage() {
                 <th className="px-4 py-2.5 font-semibold whitespace-nowrap">公开基准样本 IP</th>
                 <th className="px-4 py-2.5 font-semibold">ASN 与机构</th>
                 <th className="px-4 py-2.5 font-semibold">实测 PTR 路由命名特征</th>
-                <th className="px-4 py-2.5 font-semibold whitespace-nowrap">实测分值</th>
+                <th className="px-4 py-2.5 font-semibold whitespace-nowrap">复算分值</th>
                 <th className="px-4 py-2.5 font-semibold whitespace-nowrap">判定结论与扣分</th>
               </tr>
             </thead>
@@ -510,9 +513,9 @@ export default function FakeResidentialBackboneIpGuidePage() {
                   </td>
                   <td
                     className="font-mono-qc px-4 py-2.5 align-top font-bold whitespace-nowrap"
-                    style={{ color: 'var(--tone-tier5)' }}
+                    style={{ color: row.score >= 90 ? 'var(--tone-tier6)' : 'var(--tone-tier5)' }}
                   >
-                    {row.score}
+                    {row.score} 分（{row.score >= 90 ? '极度纯净' : '纯净'}）
                   </td>
                   <td className="px-4 py-2.5 align-top">
                     <span
@@ -773,7 +776,7 @@ export default function FakeResidentialBackboneIpGuidePage() {
             <strong style={{ color: 'var(--ink-primary)' }}>
               最后核对 PTR 命名与正向回验，并区分「干净」与「家宽」
             </strong>
-            ：查看反向域名是否通过正向 A/AAAA 回验、是否归属对应运营商授权后缀且不含路由/服务器关键词；同时牢记「IP 历史信誉干净（如骨干网或云机房 85 分）」与「属性属于住宅宽带」是两件相互独立的事。
+            ：查看反向域名是否通过正向 A/AAAA 回验、是否归属对应运营商授权后缀且不含路由/服务器关键词。即使纯净度达到 {CLEAN_BACKBONE_SCORE} 分，仍需单独核实家庭接入证据。
           </li>
         </ol>
 

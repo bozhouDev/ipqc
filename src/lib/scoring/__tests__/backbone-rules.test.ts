@@ -100,7 +100,7 @@ const ALL_16_BACKBONE_ASNS = [
 
 describe('backbone transit ASN rules (deterministic)', () => {
   it.each(MAJOR_BACKBONE_SAMPLES)(
-    'classifies major backbone AS$asn ($org) as backbone_transit business with clean score 85 and no datacenter penalties',
+    'classifies major backbone AS$asn ($org) as backbone_transit business with clean score 94 and no datacenter penalties',
     ({ asn, ip, org, country }) => {
       const report = evaluateIpReport({
         parsed: parseIp(ip)!,
@@ -133,9 +133,11 @@ describe('backbone transit ASN rules (deterministic)', () => {
       expect(report.ipTypeReasonCode).toBe('backbone_transit');
       expect(report.ipTypeLabel).toBe('骨干网');
       expect(report.flags.isDatacenter).toBe(false);
-      // -15 骨干转接扣分直接替代 -3 常规商业宽带扣分（不可叠加成 -18）
-      expect(report.score.value).toBe(85);
-      expect(report.score.breakdown.some((b) => b.id === 'backbone_transit' && b.delta === -15)).toBe(true);
+      // 骨干网可进入极度纯净档，网络类型仍独立判定。
+      expect(report.score.grade).toBe('extremely_clean');
+      expect(report.score.appliedCap).toBeNull();
+      expect(report.score.value).toBe(94);
+      expect(report.score.breakdown.some((b) => b.id === 'backbone_transit' && b.delta === -6)).toBe(true);
       expect(report.score.breakdown.some((b) => b.id === 'org_network')).toBe(false);
       // 不触发仅面向机房的 neighbor_minor_dc 与 asn_pollution
       expect(report.score.breakdown.some((b) => b.id === 'neighbor_minor_dc')).toBe(false);
@@ -180,7 +182,7 @@ describe('backbone transit ASN rules (deterministic)', () => {
       expect(report.ipTypeReasonCode).toBe('backbone_transit');
       expect(report.ipTypeLabel).toBe('骨干网');
       expect(report.flags.isDatacenter).toBe(false);
-      expect(report.score.value).toBe(85);
+      expect(report.score.value).toBe(94);
     },
   );
 
@@ -542,6 +544,12 @@ describe('DNSBL exemption matrix by list nature and network type', () => {
   const accessKinds: NetKind[] = ['residential', 'mobile', 'isp_unverified'];
   const nonAccessKinds: NetKind[] = ['backbone_transit', 'datacenter'];
 
+  it('keeps clean transit above cloud hosting and below verified home access', () => {
+    const score = (kind: NetKind) => evalDnsblCase(kind, []).score.value;
+    expect([score('datacenter'), score('backbone_transit'), score('mobile'), score('residential')])
+      .toEqual([85, 94, 94, 100]);
+  });
+
   for (const netKind of accessKinds) {
     for (const list of mailPolicyLists) {
       it(`exempts single mail_policy DNSBL (${list}) on ${netKind}`, () => {
@@ -798,7 +806,7 @@ describe('Evidence-gated residential scoring, isp_unverified (-4), and PTR FCrDN
     expect(report.ipTypeReasonCode).toBe('backbone_transit');
     expect(report.ipTypeLabel).toBe('骨干网');
     expect(report.ptr?.ownershipVerified).toBe(false);
-    expect(report.score.value).toBe(85);
+    expect(report.score.value).toBe(94);
     expect(report.ipTypeEvidence).toContain('AS2914');
     expect(report.ipTypeEvidence).toContain('骨干转接网络');
     expect(report.ipTypeEvidence).not.toContain('129.250.35.250');

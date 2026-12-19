@@ -6,7 +6,7 @@ import { JsonLd } from '@/components/seo/JsonLd';
 import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
 import { extractIpFromUserInput, getTierMeta, isValidIpInput } from '@/components/ui/theme-tokens';
-import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
+import { CLEAN_BACKBONE_SCORE, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 
 interface HomePageProps {
   searchParams: Promise<{ ip?: string | string[] }>;
@@ -382,17 +382,15 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           {/* Card 2: Practical Reading Guide */}
           <article className="panel-surface p-5">
             <h3 className="font-serif-qc m-0 mb-2 text-[15.5px] font-bold">
-              为什么干净云机房能拿 85 分，却不是住宅家宽 IP？
+              纯净度高，能证明是住宅家宽吗？
             </h3>
             <p
               className="m-0 mb-2.5 text-[12.5px] leading-[1.7]"
               style={{ color: 'var(--ink-secondary)' }}
             >
-              一台刚开通且没有扫描滥用记录的云厂商 VPS（数据中心 Datacenter）或纯骨干转接网（Backbone Transit）IP，在没有任何黑名单命中时，公开规则仅对其网络属性扣 15 分，因此{' '}
-              <strong style={{ color: 'var(--ink-primary)' }}>IP 纯净度</strong> 仍可达到{' '}
-              <strong style={{ color: 'var(--ink-primary)' }}>85 分（纯净 · 低风险）</strong>
-              。这说明该 IP 自身历史信誉良好，但因为它的 ASN
-              明确归属数据中心机房或骨干转接网络，而非能确认家庭接入的住宅宽带（并非所有运营商 ISP 段都默认判家宽），在严格识别访客来源的在线服务上依然比已确认住宅宽带更容易触发人机验证。
+              不能。只扣网络类型分时，国际骨干网可得{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>{CLEAN_BACKBONE_SCORE} 分（极度纯净）</strong>
+              ，普通云机房可得 85 分（纯净）。高分说明本次检测发现的风险较少。要确认家庭宽带接入，请查看「网络类型」和「验家宽」中的接入证据。
             </p>
             <p
               className="m-0 mb-2.5 text-[12.5px] leading-[1.7]"

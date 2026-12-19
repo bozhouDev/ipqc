@@ -542,8 +542,8 @@ describe('scoring engine unit rules', () => {
   });
 
   it('keeps SCORING_RULES_TABLE / SCORING_CONSTANTS strictly aligned with live engine.ts deductions', () => {
-    expect(SCORING_MODEL_VERSION).toBe('v1.7');
-    expect(SCORING_TIERS[0].description).toBe('未见黑名单与异常记录的高信誉接入网段。');
+    expect(SCORING_MODEL_VERSION).toBe('v1.8');
+    expect(SCORING_TIERS[0].description).toBe('未见明显滥用记录，网络类型请另看家宽、移动或骨干网等标识。');
     expect(SCORING_TIERS[0].description).not.toContain('干净住宅家宽');
     expect(SCORING_TIERS.length).toBe(6);
     expect(SCORING_DATA_SOURCES.length).toBeGreaterThanOrEqual(12);
@@ -573,6 +573,7 @@ describe('scoring engine unit rules', () => {
     expect(byId.get('vpn_confirmed')?.numericCap).toBe(SCORING_CONSTANTS.vpnConfirmed.cap);
     expect(byId.get('spamhaus_drop')?.numericDelta).toBe(SCORING_CONSTANTS.spamhausDrop.delta);
     expect(byId.get('datacenter_type')?.numericDelta).toBe(SCORING_CONSTANTS.datacenter.delta);
+    expect(byId.get('backbone_transit')?.numericDelta).toBe(SCORING_CONSTANTS.backboneTransit.delta);
     expect(byId.get('isp_unverified')?.numericDelta).toBe(SCORING_CONSTANTS.ispUnverified.delta);
     expect(SCORING_CONSTANTS.ispUnverified.delta).toBe(-4);
     expect(JSON.stringify(SCORING_RULES_TABLE)).not.toMatch(/v\d+\.\d+/i);

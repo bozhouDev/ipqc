@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { ToolShell, toolMetadata } from '@/components/tools/ToolPage';
+import { CLEAN_BACKBONE_SCORE, SCORING_CONSTANTS } from '@/lib/scoring/rules-metadata';
 import data from '@/lib/tools/benchmark.json';
 import s from '@/components/tools/tools.module.css';
 
@@ -59,8 +60,8 @@ const REPRESENTATIVE_SAMPLES = [
   {
     kind: 'NTT backbone transit',
     sample: 'AS2914',
-    result: 'Backbone · 85 / 100',
-    note: 'Tier-1 transit (-15), never labeled as residential broadband',
+    result: `Backbone · ${CLEAN_BACKBONE_SCORE} / 100`,
+    note: `Only deduction: backbone transit (${SCORING_CONSTANTS.backboneTransit.delta})`,
   },
   {
     kind: 'Commercial VPN exit',
