@@ -1813,7 +1813,7 @@ function translateFactorEn(
       return makeRow(
         'Network Heuristic',
         'DNS resolver located in an unsupported region',
-        'Browser DNS lookups traversed an ISP resolver in a restricted region while HTTP traffic exited abroad.',
+        'A test domain used a resolver in a restricted region. This does not establish how Claude domains resolved or whether Claude saw your local public IP.',
         'Review your browser Privacy & Security settings for Secure DNS (DoH).',
         'When HTTP exits in a supported region yet DNS resolution leaks through a restricted-region resolver.',
         'Check browser Secure DNS (DoH) settings, refresh this page, and verify DNS Resolver Location passes.',

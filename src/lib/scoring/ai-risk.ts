@@ -1315,10 +1315,10 @@ export function evaluateAiEnvironmentRisk(
             category: 'leak',
             label: `DNS 解析落入受限地区（${areaText}）`,
             severity: 'critical',
-            detail: `探测到浏览器 DNS 解析经过 ${areaText} 运营商服务器，与海外出口地区严重背离。`,
+            detail: `测试域名的递归解析器中有归属${areaText}的服务器。此结果无法证明 ${platformName} 域名走了同一条解析路径。`,
           },
           w.dnsLeakUnsupported,
-          `DNS 泄露至受限地区，上限 ≤ ${w.dnsLeakUnsupported.cap}`,
+          `测试域名使用受限地区 DNS，上限 ≤ ${w.dnsLeakUnsupported.cap}`,
         );
         checks.push({
           key: 'dns_leak',
@@ -1332,10 +1332,10 @@ export function evaluateAiEnvironmentRisk(
           id: 'ai_dns_leak',
           severity: 'critical',
           category: 'environment',
-          title: '检测到 DNS 解析经过受限地区服务器',
+          title: '测试域名出现受限地区 DNS 解析器',
           action: '这是网络隐私与解析一致性问题，可在浏览器隐私与安全设置中核对「使用安全 DNS（DoH）」配置。',
-          detail: '本地运营商 DNS 解析会暴露与出口 IP 明显不符的地理归属。',
-          observed: dnsData.conclusion,
+          detail: '不同域名可能使用不同的解析器，探测结果只覆盖本次测试域名。',
+          observed: `${dnsData.conclusion}。测试记录的是递归解析器，无法据此确认 ${platformName} 获取了本机公网 IP。`,
           whenToCare: '出口位于海外但域名解析仍经过受限地区运营商 DNS 时，可能暴露与主出口不符的解析归属。',
           howToVerify: '在浏览器隐私设置里核对安全 DNS（DoH）状态后刷新本页，查看 DNS 解析服务商归属是否更新。',
         });

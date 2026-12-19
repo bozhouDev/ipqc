@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { makeReport, V6 } from '@/lib/purity/__tests__/fixtures';
+import { evaluateDnsResolvers } from '@/lib/probes/dns';
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
 import {
   AI_GAUGE_TIERS,
@@ -159,6 +160,29 @@ describe('身份页与出口线路', () => {
     expect(pending.exits.find((r) => r.key === 'site')).toMatchObject({ ip: null, tone: 'pending' });
     const changed = buildAiPageView(input({ siteReport, egress: EGRESS, verdict }));
     expect(changed.exits.find((r) => r.key === 'site')?.meta).toBeNull();
+  });
+
+  it('仅检测域名出现受限地区 DNS 时解释解析路径，保留独立的 42 分上限', () => {
+    const report = makeReport({
+      ipType: 'business', ipTypeReasonCode: 'backbone_transit', ipTypeLabel: '骨干网',
+      asn: { asn: 2914, org: 'NTT America Inc.', source: 'test' },
+      flags: { ...makeReport().flags, isDatacenter: false, cloudProvider: null },
+      nativeCheck: { ...makeReport().nativeCheck, status: 'native', registeredCountry: 'US' },
+      score: { ...makeReport().score, value: 94, breakdown: [] },
+    });
+    const assessment = evaluateAiEnvironmentRisk({
+      platform: 'claude', mode: 'self', ipReport: report, verdict: makeVerdict(),
+      dns: evaluateDnsResolvers([
+        { ip: '192.0.2.1', country: 'US', isp: 'Google', source: 'IPQC DNS' },
+        { ip: '192.0.2.2', country: 'CN', isp: 'China Unicom', source: 'browserleaks.net (v4)' },
+      ], { exitCountry: 'US' }),
+    });
+    const view = buildAiPageView(input({ report, assessment }));
+    expect(view.score).toBe(42);
+    expect(view.sum).toContain('100 − 30 = 70');
+    expect(view.facts.find((f) => f.key === 'leak')?.label).toBe('DNS 解析');
+    expect(view.verdict).toContain('无法据此确认本机公网 IP 已暴露');
+    expect(view.deductions.find((d) => d.id === 'dns_leak_unsupported')?.observed).toContain('中国联通');
   });
 
   it('跨界行只跟评估里的扣分项走', () => {

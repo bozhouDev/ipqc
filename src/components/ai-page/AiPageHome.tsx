@@ -665,7 +665,8 @@ export function AiPageHome(props: AiPageHomeProps) {
   }, [mounted, platform]);
 
   const status = props.statusLine;
-  const actionableDeductionCount = view.deductions.filter((d) => d.tone !== 'neutral').length;
+  const deductions = view.deductions.filter((d) => d.delta !== null);
+  const actionableDeductionCount = deductions.filter((d) => d.tone !== 'neutral').length;
 
   // 扣分表内容块（在 /claude 挂载后收进统一诊断工作台 Tab 1，保留原 ID 与隐私回放遮罩属性）
   const deductionsBlock = (
@@ -674,8 +675,8 @@ export function AiPageHome(props: AiPageHomeProps) {
         <h2>
           {view.score !== null
             ? `${view.score} 分扣在哪${
-                view.deductions.length > 0
-                  ? `（${view.deductions.length} 项${
+                deductions.length > 0
+                  ? `（${deductions.length} 项${
                       actionableDeductionCount > 0 ? `，${actionableDeductionCount} 项值得处理` : ''
                     }）`
                   : ''
@@ -860,7 +861,7 @@ export function AiPageHome(props: AiPageHomeProps) {
               differentExit={!!verdict?.usesDifferentEgress}
               verdict={verdict ?? null}
               terminalChecked={Boolean(checkupModel?.paths.terminal.checked)}
-              issueCount={actionableDeductionCount || view.deductions.length}
+              issueCount={deductions.length}
               onError={handlePresetErrorClick}
               onWhy={handleWhy}
               onTerminal={() => handleGotoPath('term')}

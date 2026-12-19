@@ -733,6 +733,11 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
   const leakFactors = (assessment?.factors ?? []).filter((f) => f.impact < 0 && LEAK_FACTOR_NAMES[f.id]);
   const leakNames = [...new Set(leakFactors.map((f) => LEAK_FACTOR_NAMES[f.id]))];
 
+  const dnsOnly = leakNames.length === 1 && leakNames[0] === 'DNS';
+  const dnsLabel = leakFactors.some((f) => f.id === 'dns_leak_unsupported')
+    ? '测试域名出现受限地区解析器'
+    : '测试域名出现跨区解析器';
+
   const checks = new Map((assessment?.checks ?? []).map((c) => [c.key, c]));
 
   /* ---- 六条事实 ---- */
@@ -775,9 +780,10 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
     });
     facts.push({
       key: 'leak',
-      label: '本机泄露',
-      value:
-        leakNames.length > 0
+      label: dnsOnly ? 'DNS 解析' : '本机泄露',
+      value: dnsOnly
+        ? dnsLabel
+        : leakNames.length > 0
           ? `${leakFactors.length} 处跨界 · ${leakNames.join('、')}`
           : assessment.mode === 'lookup'
             ? '指定 IP 不测本机'
@@ -807,13 +813,15 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
                 : '地区支持';
       const top = (assessment.factors ?? []).filter((f) => f.impact < 0).sort((a, b) => a.impact - b.impact)[0];
       // 最大扣分项就是网络类型本身（机房、外租托管等）时，前半句已经说过类型，这里只点到为止
-      const tail = leakNames.length > 0
-        ? `；本机有 ${leakFactors.length} 处跨界泄露（${leakNames.join('、')}），是主要扣分`
-        : top && NETWORK_TYPE_FACTORS.has(top.id)
-          ? '；主要扣分来自网络类型'
-          : top
-            ? `；主要扣分来自「${maskIpsInText(top.label, maskIp)}」`
-            : '；未见明显扣分项';
+      const tail = dnsOnly
+        ? `；${dnsLabel}，无法据此确认本机公网 IP 已暴露`
+        : leakNames.length > 0
+          ? `；有 ${leakFactors.length} 项跨区信号（${leakNames.join('、')}）`
+          : top && NETWORK_TYPE_FACTORS.has(top.id)
+            ? '；主要扣分来自网络类型'
+            : top
+              ? `；主要扣分来自「${maskIpsInText(top.label, maskIp)}」`
+              : '；未见明显扣分项';
       verdictText = `${exitCountry}${network?.phrase ?? '出口'}，${reachPart}${tail}。`;
     }
   }
@@ -931,7 +939,7 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
   const route: AiPageView['route'] = !verdict
     ? null
     : leakNames.length > 0
-      ? { text: `${leakFactors.length} 处跨界`, tone: 'bad' }
+      ? { text: dnsOnly ? 'DNS 跨区' : `${leakFactors.length} 处跨界`, tone: 'bad' }
       : verdict.diagnostics?.routingConsistent === false
         ? { text: '线路不一致', tone: 'warn' }
         : verdict.diagnostics?.routingConsistent === true
