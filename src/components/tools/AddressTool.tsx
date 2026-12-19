@@ -13,6 +13,7 @@ import {
 import { trackEvent } from '@/lib/analytics/client';
 import { tools, type ToolId } from '@/lib/tools/catalog';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
+import { formatPurityGradeEn } from '@/lib/en/formatters';
 import { formatDnsblMeaningEn } from '@/lib/en/purity-en-view';
 import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
@@ -249,26 +250,26 @@ const residentialReasons: Record<string, { zh: string; en: string; detail: strin
   backbone_transit: {
     zh: '运营商骨干网',
     en: 'Carrier backbone',
-    detail: '该网络负责转接流量，可以承载家庭宽带业务。当前地址缺少家庭接入证据，未通过家宽核验。',
+    detail: '骨干网为家庭宽带和企业网络传输数据。仅凭骨干网归属，无法判断这个地址是否分配给家庭宽带用户。',
     detailEn: 'A backbone can carry residential traffic. Its network role does not establish home access for this address.',
   },
   rwhois_subdelegation_hint: {
-    zh: '下级分配待核实',
-    en: 'Downstream allocation unverified',
-    detail: '注册局提示还有下级分配记录。当前登记无法确认最终使用方。',
+    zh: '已查到上级网段',
+    en: 'Parent network identified',
+    detail: '注册局提供了下级查询入口。还需要更具体的分配记录，才能确认这个地址由谁使用。',
     detailEn: 'The registry refers to downstream records. The end user is unconfirmed.',
   },
   registry_no_keyword_match: {
-    zh: '未注明接入用途',
+    zh: '接入用途未明确',
     en: 'Access type unspecified',
-    detail: '网段名称和备注里没有识别到家宽接入或机房托管的标记。',
+    detail: '网段名称和备注中未识别到家宽或机房用途标记。',
     detailEn: 'No home access or hosting markers were found in the network name or remarks.',
   },
   ptr_missing: {
     zh: '未查到 PTR 记录',
     en: 'No PTR record found',
-    detail: '缺少反向域名，无法通过主机名核对接入类型。',
-    detailEn: 'There is no reverse hostname to check for access information.',
+    detail: '没有可供核对的反向域名。缺少这项记录本身不影响 IP 纯净度。',
+    detailEn: 'No reverse hostname was available. A missing PTR record alone does not lower the reputation score.',
   },
   ptr_error: {
     zh: '反向查询失败',
@@ -310,8 +311,14 @@ export function Residential({ report, en }: { report: IpReport; en: boolean }) {
   const unknown = !conflict && result.unknownGates.length > 0;
   const backboneOnly =
     result.gates.networkAttribution.reasonCode === 'backbone_transit' && result.failedGates.length === 1;
+  const { score } = report;
+  const gradeLabel = en ? formatPurityGradeEn(score.grade).label : score.label;
+  const reputation = [
+    en ? 'IP reputation' : 'IP 纯净度',
+    score.value === null ? gradeLabel : `${score.value} / 100 · ${gradeLabel}`,
+  ].join(' ');
   const title = backboneOnly
-    ? en ? 'Carrier backbone without verified home access' : '运营商骨干网，缺少家庭接入证据'
+    ? en ? 'Carrier backbone · Residential access unverified' : '运营商骨干网 · 住宅接入待核实'
     : conflict
       ? en ? 'Evidence conflicts with a residential claim' : '现有证据不支持家宽承诺'
       : unknown
@@ -319,8 +326,8 @@ export function Residential({ report, en }: { report: IpReport; en: boolean }) {
         : en ? 'All four checks support residential access' : '四项证据均支持住宅接入';
   const advice = backboneOnly
     ? en
-      ? 'The score reflects IP reputation. Ask for a downstream allocation record and proof of residential service for this address.'
-      : '纯净度反映 IP 信誉。要确认家宽，请核对这个地址对应的下级网段分配记录和家庭宽带接入凭证。'
+      ? 'The score measures IP reputation. To verify residential service, ask the provider for a record linking this address or subnet to a home broadband plan.'
+      : '纯净度反映 IP 信誉。如需确认住宅接入，可请运营商提供能把该 IP 或子网段对应到家庭宽带业务的分配记录。'
     : en
       ? 'Ask the provider for the access type and allocation evidence. An IP cannot prove exclusive use.'
       : '请商家核对接入类型和网段分配依据。仅凭这个 IP 无法证明独享或具体装机地点。';
@@ -348,24 +355,30 @@ export function Residential({ report, en }: { report: IpReport; en: boolean }) {
   const summary = [
     en ? 'IPQC · Residential check' : 'IPQC · 住宅验收单',
     title,
+    ...(backboneOnly ? [reputation] : []),
     ...rows.map((row) => row.label + ' · ' + row.value),
     advice,
     en ? 'https://ipqc.cc/en/residential-ip-check' : 'https://ipqc.cc/residential-ip-check',
   ].join('\n');
   return (
     <>
-      <Finding title={title} tone={conflict ? 'warn' : unknown ? 'muted' : 'good'}>
+      <Finding title={title} tone={backboneOnly || unknown ? 'muted' : conflict ? 'warn' : 'good'}>
+        {backboneOnly && (
+          <>
+            <strong className={s.reputation} data-grade={score.grade}>{reputation}</strong>
+            <br />
+          </>
+        )}
         {report.asn.asn && 'AS' + report.asn.asn + ' · '}
         {report.asn.org || '—'}
-        {en ? ' · Reputation ' : '　纯净度 '}
-        {report.score.value ?? '—'} / 100
+        {!backboneOnly && <>{en ? ' · Reputation ' : '　纯净度 '}{score.value ?? '—'} / 100</>}
       </Finding>
       <dl>
         {rows.map((g) => (
           <Fact
             key={g.gate}
             label={g.label}
-            tone={g.status === 'pass' ? 'good' : g.status === 'fail' ? 'warn' : 'muted'}
+            tone={g.status === 'pass' ? 'good' : g.status === 'fail' && !backboneOnly ? 'warn' : 'muted'}
             detail={g.detail}
           >
             {g.value}

@@ -197,6 +197,14 @@
   margin: 14px 0;
   background: var(--bg-subtle);
 }
+.reputation[data-grade='extremely_clean'],
+.reputation[data-grade='clean'] {
+  color: var(--tone-ok);
+}
+.reputation[data-grade='risky'],
+.reputation[data-grade='high_risk'] {
+  color: var(--tone-bad);
+}
 .finding[data-tone='good'] {
   color: var(--tone-ok);
   background: var(--tone-ok-bg);

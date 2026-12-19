@@ -16,7 +16,9 @@ function backbone() {
     },
     ptr: { status: 'nxdomain', hostname: null, forwardConfirmed: false, ownershipVerified: false },
   });
-  report.score.value = 94;
+  report.score = {
+    ...report.score, value: 94, grade: 'extremely_clean', label: '极度纯净', verdict: '干净',
+  };
   return report;
 }
 
@@ -25,16 +27,31 @@ describe('residential evidence and redacted summary', () => {
     const report = backbone();
     const html = renderToStaticMarkup(createElement(Residential, { report, en: false }));
     const summary = html.split('<pre>')[1].split('</pre>')[0];
-    expect(html).toContain('94 / 100');
-    for (const text of ['运营商骨干网，缺少家庭接入证据', '下级分配待核实', '未注明接入用途', '未查到 PTR 记录']) {
+    expect(html).toContain('role="status"');
+    expect(html).not.toContain('data-tone="warn"');
+    expect(html).toContain('data-grade="extremely_clean"');
+    for (const text of ['运营商骨干网 · 住宅接入待核实', 'IP 纯净度 94 / 100 · 极度纯净', '已查到上级网段', '接入用途未明确', '未查到 PTR 记录']) {
       expect(summary).toContain(text);
       expect(html.split(text).length).toBeGreaterThanOrEqual(3);
     }
     expect(summary).not.toContain(report.ip);
     expect(summary).not.toMatch(/NTT|SAMPLE-NET|四项证据均支持/);
     const en = renderToStaticMarkup(createElement(Residential, { report, en: true }));
-    expect(en).toContain('Carrier backbone without verified home access');
+    expect(en).toContain('Carrier backbone · Residential access unverified');
+    expect(en).toContain('IP reputation 94 / 100 · Extremely Clean');
     expect(en).toContain('No PTR record found');
+  });
+
+  it('uses the actual grade for risky and unscored backbone addresses', () => {
+    const report = backbone();
+    report.score = { ...report.score, value: 31, grade: 'risky', label: '风险偏高' };
+    const risky = renderToStaticMarkup(createElement(Residential, { report, en: false }));
+    expect(risky).toContain('IP 纯净度 31 / 100 · 风险偏高');
+    expect(risky).not.toContain('极度纯净');
+    report.score = { ...report.score, value: null, grade: 'insufficient', label: '证据不足' };
+    const missing = renderToStaticMarkup(createElement(Residential, { report, en: false }));
+    expect(missing).toContain('IP 纯净度 证据不足');
+    expect(missing).not.toContain('/ 100');
   });
 
   it('keeps conflicting hosting evidence visible and distinguishes failed lookups', () => {
@@ -43,6 +60,7 @@ describe('residential evidence and redacted summary', () => {
     report.ptr!.status = 'error';
     const html = renderToStaticMarkup(createElement(Residential, { report, en: false }));
     expect(html).toContain('现有证据不支持家宽承诺');
+    expect(html).toContain('data-tone="warn"');
     expect(html).toContain('反向查询失败');
     expect(html).not.toContain('未查到 PTR 记录');
   });
