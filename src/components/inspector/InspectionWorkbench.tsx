@@ -1154,62 +1154,6 @@ export function InspectionWorkbench({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* Desktop revisit diff pill (unlocked once scan completes) */}
-            {state.phase === 'complete' && state.historyDiff ? (
-              <button
-                type="button"
-                onClick={openHistory}
-                title="查看本地检测历史对比"
-                data-replay-block=""
-                className="lift-hover hidden h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] md:inline-flex"
-                style={{
-                  background: 'var(--bg-glass)',
-                  borderColor: 'var(--border-default)',
-                  color: 'var(--ink-secondary)',
-                  backdropFilter: 'blur(8px)',
-                }}
-              >
-                <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
-                <span>
-                  {state.historyDiff.baselineLabel &&
-                  !state.historyDiff.summary.startsWith(state.historyDiff.baselineLabel)
-                    ? `${state.historyDiff.baselineLabel}：`
-                    : ''}
-                  {state.historyDiff.summary}
-                </span>
-                {state.historyDiff.modelVersionChanged &&
-                !state.historyDiff.summary.includes('评分规则已更新') ? (
-                  <span
-                    className="rounded-full px-1.5 py-[1px] text-[10.5px]"
-                    style={{ background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }}
-                  >
-                    评分规则已更新
-                  </span>
-                ) : null}
-                {state.historyDiff.dimensionChanges &&
-                state.historyDiff.dimensionChanges.length > 0 ? (
-                  <span
-                    className="hidden rounded-full px-1.5 py-[1px] text-[10.5px] xl:inline"
-                    style={{ background: 'var(--bg-subtle)', color: 'var(--ink-muted)' }}
-                  >
-                    {state.historyDiff.dimensionChanges[0]}
-                  </span>
-                ) : null}
-                {typeof state.historyDiff.scoreDelta === 'number' &&
-                state.historyDiff.scoreDelta !== 0 ? (
-                  <span
-                    className="font-mono-qc font-semibold"
-                    style={{
-                      color:
-                        state.historyDiff.scoreDelta > 0 ? 'var(--tone-ok)' : 'var(--tone-bad)',
-                    }}
-                  >
-                    {state.historyDiff.scoreDelta > 0 ? '↑' : '↓'}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
-
             {/* Prominent Global One-Click Hide IP Switch (masks all IPs on the page for safe screenshots)；首页改用身份页里的「打码」 */}
             {!isHome && !isIdentityDedicated ? (
             <button
@@ -1272,37 +1216,25 @@ export function InspectionWorkbench({
           </div>
         </section>
 
-        {/* Mobile Revisit Diff Bar */}
+        {/* 历史摘要长度随检测结果变化，单独排版，避免挤压标题和操作按钮。 */}
         {state.phase === 'complete' && state.historyDiff ? (
           <button
             type="button"
             onClick={openHistory}
+            title="查看本地检测历史对比"
             data-replay-block=""
-            className="mb-2.5 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[12px] md:hidden"
+            className="lift-hover mb-2.5 flex w-full cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-left text-[12px] leading-relaxed"
             style={{
-              background: 'var(--bg-paper)',
+              background: 'var(--bg-glass)',
               borderColor: 'var(--border-default)',
               color: 'var(--ink-secondary)',
             }}
           >
-            <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-              <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
-              <span className="truncate">
-                {state.historyDiff.baselineLabel &&
-                !state.historyDiff.summary.startsWith(state.historyDiff.baselineLabel)
-                  ? `${state.historyDiff.baselineLabel}：`
-                  : ''}
-                {state.historyDiff.summary}
-                {state.historyDiff.modelVersionChanged &&
-                !state.historyDiff.summary.includes('评分规则已更新')
-                  ? ' · 评分规则已更新'
-                  : ''}
-                {state.historyDiff.dimensionChanges?.[0]
-                  ? ` · ${state.historyDiff.dimensionChanges[0]}`
-                  : ''}
-              </span>
+            <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
+            <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+              {state.historyDiff.summary}
             </span>
-            <span className="shrink-0 text-[11px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+            <span className="shrink-0 font-semibold" style={{ color: 'var(--ink-primary)' }}>
               对比 →
             </span>
           </button>

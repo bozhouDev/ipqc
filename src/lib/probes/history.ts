@@ -273,31 +273,21 @@ export function computeHistoryDiff(
   const currVersion = current.modelVersion?.trim() || SCORING_MODEL_VERSION;
   const modelVersionChanged = prevVersion !== currVersion;
 
-  let summary: string;
-  if (scoreDelta !== null && previous.score !== null && current.score !== null) {
-    const sign = scoreDelta > 0 ? `+${scoreDelta}` : `${scoreDelta}`;
-    if (ipChanged) {
-      const scorePart =
-        scoreDelta === 0
-          ? `纯净度持平（${current.score} 分）`
-          : `纯净度 ${previous.score} → ${current.score} 分 (${sign})`;
-      summary = `${baselineLabel}：${scorePart}${topChanges.length ? ` · ${topChanges.join(' · ')}` : ''}`;
-    } else if (scoreDelta === 0) {
-      summary = `${baselineLabel}：IP 未变化，纯净度持平（${current.score} 分）`;
-    } else {
-      summary = `${baselineLabel}：${previous.score} 分 → ${current.score} 分 (${sign})`;
-    }
+  const parts: string[] = [];
+  if (scoreDelta !== null) {
+    const sign = scoreDelta > 0 ? `+${scoreDelta}` : String(scoreDelta);
+    parts.push(
+      scoreDelta === 0
+        ? `${ipChanged ? '' : 'IP 未变化，'}纯净度持平（${current.score} 分）`
+        : `纯净度 ${previous.score} → ${current.score} 分 (${sign})`,
+    );
   } else if (ipChanged) {
-    summary = `${baselineLabel}：出口已切换${topChanges.length ? `（${topChanges.join(' · ')}）` : ''}`;
-  } else if (topChanges.length > 0) {
-    summary = `${baselineLabel}：${topChanges.join(' · ')}`;
-  } else {
-    summary = `${baselineLabel}：暂无明显变化`;
+    parts.push('出口已切换');
   }
-
-  if (modelVersionChanged) {
-    summary = `${summary} · 评分规则已更新，分差可能来自规则调整`;
-  }
+  parts.push(...topChanges);
+  if (!parts.length) parts.push('暂无明显变化');
+  if (modelVersionChanged) parts.push('评分规则已更新，分差可能来自规则调整');
+  const summary = `${baselineLabel}：${parts.join(' · ')}`;
 
   return {
     previous,
