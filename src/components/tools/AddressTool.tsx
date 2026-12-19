@@ -244,7 +244,41 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
   );
 }
 
-function Residential({ report, en }: { report: IpReport; en: boolean }) {
+// 脱敏验收单与页面共用固定短句，不把登记原文、主机名或地址写进复制内容。
+const residentialReasons: Record<string, { zh: string; en: string; detail: string; detailEn: string }> = {
+  backbone_transit: {
+    zh: '运营商骨干网',
+    en: 'Carrier backbone',
+    detail: '该网络负责转接流量，可以承载家庭宽带业务。当前地址缺少家庭接入证据，未通过家宽核验。',
+    detailEn: 'A backbone can carry residential traffic. Its network role does not establish home access for this address.',
+  },
+  rwhois_subdelegation_hint: {
+    zh: '下级分配待核实',
+    en: 'Downstream allocation unverified',
+    detail: '注册局提示还有下级分配记录。当前登记无法确认最终使用方。',
+    detailEn: 'The registry refers to downstream records. The end user is unconfirmed.',
+  },
+  registry_no_keyword_match: {
+    zh: '未注明接入用途',
+    en: 'Access type unspecified',
+    detail: '网段名称和备注里没有识别到家宽接入或机房托管的标记。',
+    detailEn: 'No home access or hosting markers were found in the network name or remarks.',
+  },
+  ptr_missing: {
+    zh: '未查到 PTR 记录',
+    en: 'No PTR record found',
+    detail: '缺少反向域名，无法通过主机名核对接入类型。',
+    detailEn: 'There is no reverse hostname to check for access information.',
+  },
+  ptr_error: {
+    zh: '反向查询失败',
+    en: 'Reverse lookup failed',
+    detail: '查询失败或超时，可稍后重试。',
+    detailEn: 'The lookup failed or timed out. Retry later.',
+  },
+};
+
+export function Residential({ report, en }: { report: IpReport; en: boolean }) {
   const [registry, setRegistry] = useState<RegistryLookupResult>();
   const [checking, setChecking] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -274,20 +308,22 @@ function Residential({ report, en }: { report: IpReport; en: boolean }) {
   const gates = Object.values(result.gates);
   const conflict = result.failedGates.length > 0;
   const unknown = !conflict && result.unknownGates.length > 0;
-  const title = en
-    ? conflict
-      ? 'Evidence conflicts with a residential claim'
-      : unknown
-        ? 'Residential status is unconfirmed'
-        : 'All four checks support residential access'
+  const backboneOnly =
+    result.gates.networkAttribution.reasonCode === 'backbone_transit' && result.failedGates.length === 1;
+  const title = backboneOnly
+    ? en ? 'Carrier backbone without verified home access' : '运营商骨干网，缺少家庭接入证据'
     : conflict
-      ? '现有证据不支持家宽承诺'
+      ? en ? 'Evidence conflicts with a residential claim' : '现有证据不支持家宽承诺'
       : unknown
-        ? '还不能确认是住宅宽带'
-        : '四项证据均支持住宅接入';
-  const advice = en
-    ? 'Ask the provider for the access type and allocation evidence. An IP cannot prove exclusive use.'
-    : '请商家核对接入类型和网段分配依据。仅凭这个 IP 无法证明独享或具体装机地点。';
+        ? en ? 'Residential status is unconfirmed' : '还不能确认是住宅宽带'
+        : en ? 'All four checks support residential access' : '四项证据均支持住宅接入';
+  const advice = backboneOnly
+    ? en
+      ? 'The score reflects IP reputation. Ask for a downstream allocation record and proof of residential service for this address.'
+      : '纯净度反映 IP 信誉。要确认家宽，请核对这个地址对应的下级网段分配记录和家庭宽带接入凭证。'
+    : en
+      ? 'Ask the provider for the access type and allocation evidence. An IP cannot prove exclusive use.'
+      : '请商家核对接入类型和网段分配依据。仅凭这个 IP 无法证明独享或具体装机地点。';
   const names = en
     ? ['Network role', 'Allocation', 'Registry record', 'Reverse DNS']
     : ['网络角色', '网段归属', '登记内容', '反向解析'];
@@ -295,17 +331,24 @@ function Residential({ report, en }: { report: IpReport; en: boolean }) {
     ? { pass: 'Supports', fail: 'Conflicts', unknown: 'Unknown' }
     : { pass: '支持', fail: '冲突', unknown: '未确认' };
   const enDetails = [
-    report.ipTypeReasonCode === 'backbone_transit'
-      ? 'Backbone network'
-      : report.ipType.replaceAll('_', ' '),
+    report.ipType.replaceAll('_', ' '),
     'Registrant compared with the network operator',
     'Network purpose and registration clues',
     'Hostname ownership and forward confirmation',
   ];
+  const rows = gates.map((gate, i) => {
+    const reason = residentialReasons[gate.reasonCode];
+    return {
+      ...gate,
+      label: names[i],
+      value: reason ? (en ? reason.en : reason.zh) : status[gate.status],
+      detail: en ? reason?.detailEn ?? enDetails[i] : reason?.detail ?? gate.summary,
+    };
+  });
   const summary = [
     en ? 'IPQC · Residential check' : 'IPQC · 住宅验收单',
     title,
-    ...gates.map((g, i) => names[i] + ' · ' + status[g.status]),
+    ...rows.map((row) => row.label + ' · ' + row.value),
     advice,
     en ? 'https://ipqc.cc/en/residential-ip-check' : 'https://ipqc.cc/residential-ip-check',
   ].join('\n');
@@ -318,14 +361,14 @@ function Residential({ report, en }: { report: IpReport; en: boolean }) {
         {report.score.value ?? '—'} / 100
       </Finding>
       <dl>
-        {gates.map((g, i) => (
+        {rows.map((g) => (
           <Fact
             key={g.gate}
-            label={names[i]}
+            label={g.label}
             tone={g.status === 'pass' ? 'good' : g.status === 'fail' ? 'warn' : 'muted'}
-            detail={en ? enDetails[i] : g.summary}
+            detail={g.detail}
           >
-            {status[g.status]}
+            {g.value}
           </Fact>
         ))}
       </dl>
