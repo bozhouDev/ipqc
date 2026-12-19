@@ -158,7 +158,7 @@
 }
 @media (max-width: 760px) {
   .reading {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     margin-top: 16px;
     gap: 22px;
     padding-top: 20px;
