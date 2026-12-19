@@ -148,6 +148,19 @@ describe('身份页与出口线路', () => {
     expect(v.route).toEqual({ text: '线路一致', tone: 'ok' });
   });
 
+  it('第三方 IPv4 回显与本站报告不同时，本站地址和归属使用同一来源', () => {
+    const siteReport = makeReport({ ip: '203.0.113.42' });
+    const egress = { ...EGRESS, ipv4: '198.51.100.44', endpoints: [] };
+    const verdict = makeVerdict({ usesDifferentEgress: true });
+    const view = buildAiPageView(input({ siteReport, egress, verdict }));
+    expect(view.exits.find((r) => r.key === 'site')).toMatchObject({ ip: siteReport.ip, note: '美国' });
+    expect(view.exits.find((r) => r.key === 'platform')?.ip).toBe(verdict.seenIp);
+    const pending = buildAiPageView(input({ egress, verdict }));
+    expect(pending.exits.find((r) => r.key === 'site')).toMatchObject({ ip: null, tone: 'pending' });
+    const changed = buildAiPageView(input({ siteReport, egress: EGRESS, verdict }));
+    expect(changed.exits.find((r) => r.key === 'site')?.meta).toBeNull();
+  });
+
   it('跨界行只跟评估里的扣分项走', () => {
     const webrtc: WebRtcReport = {
       status: 'critical', leakedIps: ['198.51.100.240'], globalStunIps: ['198.51.100.240'], chinaStunIps: [],

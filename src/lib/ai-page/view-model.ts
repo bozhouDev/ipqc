@@ -843,11 +843,12 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
   const chinaIp = egress?.chinaIp ?? chinaEp?.ip ?? null;
   const selfEp = egress?.endpoints.find((e) => e.category === 'self') ?? null;
   const cfEp = egress?.endpoints.find((e) => e.id === 'cloudflare' && e.reachable && e.ip) ?? null;
-  const siteIp = selfEp?.ip ?? egress?.ipv4 ?? (verdict?.usesDifferentEgress ? null : (report?.ip ?? null));
-  const siteCc = selfEp?.country ?? (verdict?.usesDifferentEgress ? null : (report?.geo.primary.countryCode ?? null));
+  // egress.ipv4 可能来自第三方回显，不能把它和本站报告的城市、运营商拼在一起。
+  const siteReport = input.siteReport ?? (!verdict?.usesDifferentEgress ? report : null);
+  const siteIp = selfEp?.ip ?? siteReport?.ip ?? null;
+  const effectiveSiteReport = siteReport?.ip === siteIp ? siteReport : null;
+  const siteCc = selfEp?.country ?? effectiveSiteReport?.geo.primary.countryCode ?? null;
   const platformIp = verdict?.seenIp ?? verdict?.targetIp ?? null;
-  const effectiveSiteReport =
-    input.siteReport ?? (!verdict?.usesDifferentEgress ? report : null);
 
   const reportMeta = (rep: IpReport | null | undefined, colo?: string | null): string | null => {
     const rawCity = rep?.geo.primary.city || rep?.geo.primary.region || '';
