@@ -42,6 +42,19 @@ describe('residential evidence and redacted summary', () => {
     expect(en).toContain('No PTR record found');
   });
 
+  it('distinguishes a pending registry lookup from a hostname with no verified access match', () => {
+    const report = backbone();
+    report.registry = null;
+    report.ptr = { status: 'found', hostname: 'edge.example.net', forwardConfirmed: true, ownershipVerified: false };
+    const html = renderToStaticMarkup(createElement(Residential, { report, en: false }));
+    const summary = html.split('<pre>')[1].split('</pre>')[0];
+    expect(summary).toContain('网段归属 · 待补查注册局');
+    expect(summary).toContain('登记内容 · 待补查注册局');
+    expect(summary).toContain('反向解析 · 未匹配到家宽域名');
+    expect(summary).not.toContain('edge.example.net');
+    expect(summary).not.toContain('未查到 PTR 记录');
+  });
+
   it('uses the actual grade for risky and unscored backbone addresses', () => {
     const report = backbone();
     report.score = { ...report.score, value: 31, grade: 'risky', label: '风险偏高' };

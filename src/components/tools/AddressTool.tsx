@@ -246,7 +246,21 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
 }
 
 // 脱敏验收单与页面共用固定短句，不把登记原文、主机名或地址写进复制内容。
-const residentialReasons: Record<string, { zh: string; en: string; detail: string; detailEn: string }> = {
+const residentialReasons: Record<string, { zh: string; en: string; detail?: string; detailEn?: string }> = {
+  unknown_network: { zh: '网络资料不足', en: 'Network role unavailable' },
+  registry_not_queried: { zh: '待补查注册局', en: 'Registry lookup pending' },
+  registry_unsupported: { zh: '暂不支持查询', en: 'Registry lookup unsupported' },
+  registry_unavailable: { zh: '暂未取得登记记录', en: 'Registry unavailable' },
+  curated_ip_leasing_registrant: { zh: '登记方为地址租赁商', en: 'IP leasing registrant' },
+  missing_direct_registrant: { zh: '未列出直接登记方', en: 'Registrant not listed' },
+  missing_asn_org: { zh: '缺少网络运营方名称', en: 'Network operator not listed' },
+  registrant_mismatch_not_curated: { zh: '登记方与运营方名称不同', en: 'Registrant and operator names differ' },
+  registry_static_broadband: { zh: '有固定宽带标记', en: 'Static broadband markers' },
+  registry_static_only: { zh: '仅有静态地址标记', en: 'Static address marker only' },
+  ptr_not_queried: { zh: '尚未查询 PTR', en: 'PTR lookup pending' },
+  ptr_forward_unconfirmed: { zh: '域名未通过正向回验', en: 'Forward lookup unconfirmed' },
+  ptr_ambiguous_static_keywords: { zh: '主机名用途不明确', en: 'Ambiguous hostname' },
+  ptr_ownership_unverified: { zh: '未匹配到家宽域名', en: 'No verified residential domain match' },
   backbone_transit: {
     zh: '运营商骨干网',
     en: 'Carrier backbone',
