@@ -12,7 +12,7 @@
 
 import type { AiPlatformKey, AiRiskTier } from '@/types/ipqc';
 
-export const AI_RISK_MODEL_VERSION = 'ai-v1.1';
+export const AI_RISK_MODEL_VERSION = 'ai-v1.2';
 
 export const AI_RISK_DISCLAIMER =
   '仅评估当前网络与浏览器环境层面的风控风险；账号历史、注册方式、支付资料与使用行为另算，不构成不封号保证。';
@@ -247,7 +247,7 @@ export const AI_RISK_PLATFORM_WEIGHTS: Record<AiPlatformKey, PlatformRiskWeights
     vpnOrBotProxy: { delta: -28, cap: 46 },
     dirtyVps: { delta: -12, cap: 80 },
     datacenterClean: { delta: -8, cap: 84 },
-    backboneTransit: { delta: -8, cap: 84 },
+    backboneTransit: { delta: -6 },
     applePrivateRelay: { delta: -5 },
     mobileCgnat: { delta: -4 },
     neighborHigh: { delta: -16, cap: 50 },

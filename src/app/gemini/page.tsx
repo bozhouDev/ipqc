@@ -8,6 +8,7 @@ import { PageShell } from '@/components/layout/PageShell';
 import { GeminiDualTrackTable } from '@/components/seo/GeminiDualTrackTable';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
+import { AI_RISK_PLATFORM_WEIGHTS } from '@/lib/scoring/ai-risk-rules';
 import { extractIpFromUserInput, isValidIpInput } from '@/components/ui/theme-tokens';
 
 interface GeminiPageProps {
@@ -306,6 +307,7 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
               </li>
             </ul>
             <p className="m-0 mt-2.5" style={{ color: 'var(--ink-secondary)' }}>
+              骨干转接网络在 IPQC 的 Gemini 环境评分中单独扣 {Math.abs(AI_RISK_PLATFORM_WEIGHTS.gemini.backboneTransit.delta)} 分，不设机房上限。网页与 API 地区支持情况仍分别核验。
               若是在 Google 搜索页面遇到「我们的系统检测到您的计算机网络中存在异常流量」，可参阅{' '}
               <Link
                 href="/guides/google-unusual-traffic-check"

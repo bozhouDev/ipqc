@@ -346,7 +346,7 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     ).toBe(true);
   });
 
-  it.each(['claude', 'chatgpt'] as const)('keeps independent risk checks on %s backbone exits', (platform) => {
+  it.each(['claude', 'chatgpt', 'gemini'] as const)('keeps independent risk checks on %s backbone exits', (platform) => {
     const ipReport = makeIpReport({
       ipType: 'business', ipTypeReasonCode: 'backbone_transit', ipTypeLabel: '骨干网',
       score: { ...makeIpReport().score, value: 94 },
@@ -359,7 +359,7 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     const flagged = evaluateAiEnvironmentRisk({
       ...input, ipReport: { ...ipReport, flags: { ...ipReport.flags, ipsumHits: 4 } },
     });
-    expect(flagged.hardCapApplied?.cap).toBe(34);
+    expect(flagged.hardCapApplied?.cap).toBe(platform === 'gemini' ? 36 : 34);
     expect(flagged.checks.find((check) => check.key === 'ip_reputation')?.status).toBe('fail');
     const polluted = evaluateAiEnvironmentRisk({
       ...input, ipReport: { ...ipReport, flags: { ...ipReport.flags, abuserScore: 0.08 } },

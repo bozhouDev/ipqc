@@ -621,13 +621,9 @@ describe('AI risk assessment for backbone_transit', () => {
     });
   }
 
-  it.each([
-    { platform: 'claude' as const, impact: -6, cap: undefined, score: 94 },
-    { platform: 'chatgpt' as const, impact: -6, cap: undefined, score: 94 },
-    { platform: 'gemini' as const, impact: -8, cap: 84, score: 84 },
-  ])(
-    'scores clean transit at $score for $platform and matches the public rule table',
-    ({ platform, impact, cap, score }) => {
+  it.each(['claude', 'chatgpt', 'gemini'] as const)(
+    'scores clean transit at 94 without a hosting cap for %s and matches the public rules',
+    (platform) => {
       const report = buildCleanBackboneReport();
       const assessment = evaluateAiEnvironmentRisk({
         platform,
@@ -637,17 +633,17 @@ describe('AI risk assessment for backbone_transit', () => {
 
       const factor = assessment.factors.find((f) => f.id === 'backbone_transit');
       expect(factor).toBeDefined();
-      expect(factor?.impact).toBe(impact);
-      expect(factor?.hardCap).toBe(cap);
+      expect(factor?.impact).toBe(-6);
+      expect(factor?.hardCap).toBeUndefined();
       expect(`${factor?.label} ${factor?.detail}`).toContain('骨干转接网络');
       expect(`${factor?.label} ${factor?.detail}`).not.toContain('机房');
-      expect(assessment.score).toBe(score);
-      expect(assessment.hardCapApplied?.cap).toBe(cap);
+      expect(assessment.score).toBe(94);
+      expect(assessment.hardCapApplied).toBeNull();
       expect(assessment.checks.find((item) => item.key === 'ip_reputation')?.status)
-        .toBe(cap ? 'warn' : 'notice');
+        .toBe('notice');
       const row = AI_RISK_RULE_GROUPS.find((group) => group.platform === platform)
         ?.rules.find((rule) => rule.id === 'backbone_transit');
-      expect(row).toMatchObject({ numericDelta: impact, numericCap: cap ?? null });
+      expect(row).toMatchObject({ numericDelta: -6, numericCap: null });
       expect(assessment.factors.some((item) => item.id === 'datacenter_clean')).toBe(false);
     },
   );

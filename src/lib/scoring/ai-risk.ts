@@ -781,34 +781,18 @@ export function evaluateAiEnvironmentRisk(
       });
     } else if (effectiveIpReport.ipTypeReasonCode === 'backbone_transit') {
       const provider = effectiveIpReport.asn.org ?? '骨干转接网络';
-      const rule = w.backboneTransit;
-      const capped = typeof rule.cap === 'number';
       pushFactor(
         {
           id: 'backbone_transit',
           category: 'ip',
           label: `骨干转接网络（${provider}）`,
-          severity: capped ? 'medium' : 'low',
+          severity: 'low',
           detail: '出口属于骨干转接网络。该属性不能证明家庭接入，也不能单独证明存在托管或滥用行为。',
         },
-        rule,
-        capped ? `骨干转接网络属性，上限 ≤ ${rule.cap}` : undefined,
+        w.backboneTransit,
       );
-      if (ipCheckStatus === 'pass') ipCheckStatus = capped ? 'warn' : 'notice';
+      if (ipCheckStatus === 'pass') ipCheckStatus = 'notice';
       ipIssues.push(`骨干转接网络（${provider}）`);
-      if (capped) {
-        rawActions.push({
-          id: 'ai_backbone_transit',
-          severity: 'medium',
-          category: 'ip',
-          title: `出口归属于骨干转接网络（${provider}）`,
-          action: '核对近期出口是否频繁变化。',
-          detail: `IPQC 对 ${platformName} 的环境评估保留了骨干网属性上限。`,
-          observed: `当前出口识别为骨干转接网络（${provider}），综合分上限 ≤ ${rule.cap}。`,
-          whenToCare: '遇到频繁验证或出口变化时。',
-          howToVerify: '查看近期出口稳定性记录并复测。',
-        });
-      }
     } else if (f.isRelay) {
       pushFactor(
         {

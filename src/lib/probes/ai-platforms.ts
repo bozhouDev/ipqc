@@ -1222,7 +1222,7 @@ export function evaluateGeminiVerdict(
       reasons.push(
         `${isBackboneOnly ? '地区可访问 · 仅骨干网属性' : '地区可访问 · 仅机房属性'}（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `generativelanguage.googleapis.com 实测返回 HTTP ${raw.apiHttpStatus}（API_KEY_INVALID，测试密钥按预期被拒，表明接口地区放行）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '仅因属于骨干转接网络' : '仅因属于数据中心/机房段'}，较家宽更易触发人机验证。${appApiNote}`;
+      evidence = `generativelanguage.googleapis.com 实测返回 HTTP ${raw.apiHttpStatus}（API_KEY_INVALID，测试密钥按预期被拒，表明接口地区放行）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '出口属于骨干转接网络，仅凭网络角色无法判断平台是否会要求验证' : '属于数据中心/机房段，较家宽更易触发人机验证'}。${appApiNote}`;
       suggestion = null;
     } else {
       status = 'accessible';

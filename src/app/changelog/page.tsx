@@ -89,6 +89,15 @@ const CHANGELOG_JSON_LD: Record<string, unknown> = {
 
 const RELEASES = [
   {
+    id: '2026-12-19-gemini-backbone',
+    date: '2026-12-19',
+    tag: 'Gemini 环境评分单独计算骨干网属性',
+    summary: '骨干转接网络从扣 8 分、最高 84 分调整为扣 6 分，取消机房上限。仅有这一项扣分时，三款 AI 工具均为 94 分。',
+    changes: [
+      'Gemini 网页与 API 的地区判断、DNS 和 IPv6 等检查保持不变。普通云机房仍按原规则评分。',
+    ],
+  },
+  {
     id: '2026-12-19-backbone-ai',
     date: '2026-12-19',
     tag: 'Claude 与 ChatGPT 环境评分单独计算骨干网属性',
