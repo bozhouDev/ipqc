@@ -346,6 +346,28 @@ describe('AI environment & ban-risk scoring rules & tiers', () => {
     ).toBe(true);
   });
 
+  it.each(['claude', 'chatgpt'] as const)('keeps independent risk checks on %s backbone exits', (platform) => {
+    const ipReport = makeIpReport({
+      ipType: 'business', ipTypeReasonCode: 'backbone_transit', ipTypeLabel: '骨干网',
+      score: { ...makeIpReport().score, value: 94 },
+    });
+    const input = makeFullCleanInput(platform, { ipReport });
+    const clean = evaluateAiEnvironmentRisk(input);
+    expect(clean).toMatchObject({ score: 94, tier: 'minimal', hardCapApplied: null });
+    expect(clean.priorityActions.some((a) => a.id === 'ai_backbone_transit')).toBe(false);
+
+    const flagged = evaluateAiEnvironmentRisk({
+      ...input, ipReport: { ...ipReport, flags: { ...ipReport.flags, ipsumHits: 4 } },
+    });
+    expect(flagged.hardCapApplied?.cap).toBe(34);
+    expect(flagged.checks.find((check) => check.key === 'ip_reputation')?.status).toBe('fail');
+    const polluted = evaluateAiEnvironmentRisk({
+      ...input, ipReport: { ...ipReport, flags: { ...ipReport.flags, abuserScore: 0.08 } },
+    });
+    expect(polluted.score).toBeLessThan(94);
+    expect(polluted.checks.find((check) => check.key === 'ip_reputation')?.status).toBe('warn');
+  });
+
   it('scores a fully clean residential environment at 100 (minimal risk) across all 3 platforms', () => {
     for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
       const res = evaluateAiEnvironmentRisk(makeFullCleanInput(platform));

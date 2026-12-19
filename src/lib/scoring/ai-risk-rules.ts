@@ -12,7 +12,7 @@
 
 import type { AiPlatformKey, AiRiskTier } from '@/types/ipqc';
 
-export const AI_RISK_MODEL_VERSION = 'ai-v1.0';
+export const AI_RISK_MODEL_VERSION = 'ai-v1.1';
 
 export const AI_RISK_DISCLAIMER =
   '仅评估当前网络与浏览器环境层面的风控风险；账号历史、注册方式、支付资料与使用行为另算，不构成不封号保证。';
@@ -120,6 +120,7 @@ export interface PlatformRiskWeights {
   vpnOrBotProxy: PenaltyRule;
   dirtyVps: PenaltyRule;
   datacenterClean: PenaltyRule;
+  backboneTransit: PenaltyRule;
   applePrivateRelay: PenaltyRule;
   mobileCgnat: PenaltyRule;
   neighborHigh: PenaltyRule;
@@ -163,6 +164,7 @@ export const AI_RISK_PLATFORM_WEIGHTS: Record<AiPlatformKey, PlatformRiskWeights
     vpnOrBotProxy: { delta: -32, cap: 44 },
     dirtyVps: { delta: -14, cap: 78 },
     datacenterClean: { delta: -10, cap: 82 },
+    backboneTransit: { delta: -6 },
     applePrivateRelay: { delta: -6 },
     mobileCgnat: { delta: -4 },
     neighborHigh: { delta: -20, cap: 48 },
@@ -203,6 +205,7 @@ export const AI_RISK_PLATFORM_WEIGHTS: Record<AiPlatformKey, PlatformRiskWeights
     vpnOrBotProxy: { delta: -34, cap: 40 },
     dirtyVps: { delta: -16, cap: 75 },
     datacenterClean: { delta: -12, cap: 78 },
+    backboneTransit: { delta: -6 },
     applePrivateRelay: { delta: -5 },
     mobileCgnat: { delta: -4 },
     neighborHigh: { delta: -22, cap: 44 },
@@ -244,6 +247,7 @@ export const AI_RISK_PLATFORM_WEIGHTS: Record<AiPlatformKey, PlatformRiskWeights
     vpnOrBotProxy: { delta: -28, cap: 46 },
     dirtyVps: { delta: -12, cap: 80 },
     datacenterClean: { delta: -8, cap: 84 },
+    backboneTransit: { delta: -8, cap: 84 },
     applePrivateRelay: { delta: -5 },
     mobileCgnat: { delta: -4 },
     neighborHigh: { delta: -16, cap: 50 },
@@ -368,14 +372,24 @@ function buildRulesForPlatform(w: PlatformRiskWeights): AiRiskRuleMeta[] {
       reason: '高复用匿名出口与公共 VPS 段更容易触发人机验证与风控审核。',
     },
     {
+      id: 'backbone_transit',
+      category: 'ip',
+      signal: '骨干转接网络',
+      delta: `${w.backboneTransit.delta}`,
+      cap: fmtCap(w.backboneTransit),
+      numericDelta: w.backboneTransit.delta,
+      numericCap: w.backboneTransit.cap ?? null,
+      reason: '骨干转接是网络角色，无法单凭这一点判断家庭接入、云托管或滥用。黑名单、分流和泄露按各自规则评估。',
+    },
+    {
       id: 'datacenter_clean',
       category: 'ip',
-      signal: '干净云厂商 / 数据中心机房段 / 骨干转接网络',
+      signal: '干净云厂商 / 数据中心机房段',
       delta: `${w.datacenterClean.delta}`,
       cap: fmtCap(w.datacenterClean),
       numericDelta: w.datacenterClean.delta,
       numericCap: w.datacenterClean.cap ?? null,
-      reason: '无黑名单的机房或纯骨干转接网络 IP 不属于住宅宽带接入段，较住宅宽带更易触发额外校验。',
+      reason: '无黑名单的机房 IP 不属于住宅宽带接入段，较住宅宽带更易触发额外校验。',
     },
     {
       id: 'subleased_hosting',

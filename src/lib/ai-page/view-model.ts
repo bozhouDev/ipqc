@@ -519,6 +519,9 @@ function describeNetwork(
   if (!report) return null;
   const isDirtyVps = Boolean(assessment?.factors.some((f) => f.id === 'dirty_vps'));
   if (dualIsp === 'pseudo') return { value: '外租托管 · 伪双 ISP', tone: 'warn', phrase: '外租托管出口（伪双 ISP）', code: 'SUBLEASE' };
+  if (report.ipTypeReasonCode === 'backbone_transit') {
+    return { value: '骨干网', tone: 'neutral', phrase: '骨干网出口', code: 'BB' };
+  }
   const typeShort =
     report.ipType === 'mobile' ? '移动网络' : report.ipType === 'isp_unverified' ? '运营商网段' : '家宽';
   if (dualIsp === 'verified') {

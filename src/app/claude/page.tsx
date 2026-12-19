@@ -311,7 +311,7 @@ export default async function ClaudePage({ searchParams }: ClaudePageProps) {
               <strong style={{ color: 'var(--ink-primary)' }}>网络类型</strong>
               ：确认为家庭住宅接入的宽带（而非泛泛所有运营商网段）在 ASN
               和用户画像上更贴近真实个人设备，而公共云数据中心（机房 IP）即使自身纯净度达到
-              80+ 分，由于 ASN 特征明显且容易被多人复用，仍然更容易被区别对待；第二看
+              80+ 分，IPQC 仍会单独评估机房属性。骨干转接网络单独扣 {Math.abs(CLAUDE_WEIGHTS.backboneTransit.delta)} 分，不设机房上限。第二看
               <strong style={{ color: 'var(--ink-primary)' }}>原生与广播</strong>
               ：通过五大 RIR
               登记库与地理定位交叉比对，跨区广播段或被多层代理商转租的网段更容易出现地区识别滞后；第三看

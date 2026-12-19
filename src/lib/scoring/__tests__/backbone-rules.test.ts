@@ -3,6 +3,7 @@ import { parseIp } from '@/lib/datasets/ip-utils';
 import type { OfflineLookupResult } from '@/lib/datasets/store';
 import { classifyNetworkAndEnvRiskReasons } from '@/lib/probes/ai-platforms';
 import {
+  AI_RISK_RULE_GROUPS,
   evaluateAiEnvironmentRisk,
   evaluateIpReport,
   extractConciseScoreTags,
@@ -621,12 +622,12 @@ describe('AI risk assessment for backbone_transit', () => {
   }
 
   it.each([
-    { platform: 'claude' as const, impact: -10, cap: 82 },
-    { platform: 'chatgpt' as const, impact: -12, cap: 78 },
-    { platform: 'gemini' as const, impact: -8, cap: 84 },
+    { platform: 'claude' as const, impact: -6, cap: undefined, score: 94 },
+    { platform: 'chatgpt' as const, impact: -6, cap: undefined, score: 94 },
+    { platform: 'gemini' as const, impact: -8, cap: 84, score: 84 },
   ])(
-    'deducts $impact / caps at $cap for $platform with "骨干转接网络" wording (no "机房")',
-    ({ platform, impact, cap }) => {
+    'scores clean transit at $score for $platform and matches the public rule table',
+    ({ platform, impact, cap, score }) => {
       const report = buildCleanBackboneReport();
       const assessment = evaluateAiEnvironmentRisk({
         platform,
@@ -640,7 +641,14 @@ describe('AI risk assessment for backbone_transit', () => {
       expect(factor?.hardCap).toBe(cap);
       expect(`${factor?.label} ${factor?.detail}`).toContain('骨干转接网络');
       expect(`${factor?.label} ${factor?.detail}`).not.toContain('机房');
-      expect(assessment.score).toBe(cap);
+      expect(assessment.score).toBe(score);
+      expect(assessment.hardCapApplied?.cap).toBe(cap);
+      expect(assessment.checks.find((item) => item.key === 'ip_reputation')?.status)
+        .toBe(cap ? 'warn' : 'notice');
+      const row = AI_RISK_RULE_GROUPS.find((group) => group.platform === platform)
+        ?.rules.find((rule) => rule.id === 'backbone_transit');
+      expect(row).toMatchObject({ numericDelta: impact, numericCap: cap ?? null });
+      expect(assessment.factors.some((item) => item.id === 'datacenter_clean')).toBe(false);
     },
   );
 

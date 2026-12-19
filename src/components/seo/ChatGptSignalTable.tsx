@@ -8,7 +8,7 @@ export function ChatGptSignalTable() {
       symptom: '反复弹出 Cloudflare Turnstile 人机验证',
       endpoint: 'chatgpt.com（Cloudflare 边缘）',
       signals: '数据中心机房 ASN、高复用公共 VPS 网段、同 /24 邻居高污染密度、所属 ASN 污染密度偏高',
-      rule: `机房 ${w.datacenterClean.delta}（≤${w.datacenterClean.cap}） · 高复用 VPS ${w.dirtyVps.delta}（≤${w.dirtyVps.cap}） · /24 高污染 ${w.neighborHigh.delta}（≤${w.neighborHigh.cap}） · ASN 高污染 ${w.asnPollutionHigh.delta}（≤${w.asnPollutionHigh.cap}）`,
+      rule: `骨干网 ${w.backboneTransit.delta}（不封顶） · 机房 ${w.datacenterClean.delta}（≤${w.datacenterClean.cap}） · 高复用 VPS ${w.dirtyVps.delta}（≤${w.dirtyVps.cap}） · /24 高污染 ${w.neighborHigh.delta}（≤${w.neighborHigh.cap}） · ASN 高污染 ${w.asnPollutionHigh.delta}（≤${w.asnPollutionHigh.cap}）`,
     },
     {
       symptom: '访问返回边缘 403 或拒绝服务',

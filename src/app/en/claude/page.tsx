@@ -63,7 +63,7 @@ const DIMENSION_TABLE_ROWS: ReadonlyArray<{
   {
     dimension: '2. IP Reputation, ASN & Blocklists',
     layer: 'Network-Layer Heuristic',
-    triggersAndWeights: `Tor exit (${W.torExit.delta}), Spamhaus DROP (${W.spamhausDrop.delta}), active/low DNSBL (${W.blacklistActive.delta}/${W.blacklistLow.delta}), VPN/proxy ASN (${W.vpnOrBotProxy.delta}), dirty VPS (${W.dirtyVps.delta}), clean datacenter (${W.datacenterClean.delta}), subleased dual-ISP/RIR broadcast (${SUBLEASED_RULE.delta}), neighbor/ASN pollution (${W.neighborHigh.delta}/${W.neighborMedium.delta}/${W.asnPollutionHigh.delta}).`,
+    triggersAndWeights: `Tor exit (${W.torExit.delta}), Spamhaus DROP (${W.spamhausDrop.delta}), active/low DNSBL (${W.blacklistActive.delta}/${W.blacklistLow.delta}), VPN/proxy ASN (${W.vpnOrBotProxy.delta}), dirty VPS (${W.dirtyVps.delta}), backbone transit (${W.backboneTransit.delta}, no cap), clean datacenter (${W.datacenterClean.delta}), subleased dual-ISP/RIR broadcast (${SUBLEASED_RULE.delta}), neighbor/ASN pollution (${W.neighborHigh.delta}/${W.neighborMedium.delta}/${W.asnPollutionHigh.delta}).`,
     capNote: `Caps ${W.torExit.cap}–${W.datacenterClean.cap} depending on active severity (${SUBLEASED_RULE.cap} for subleased/broadcast).`,
   },
   {

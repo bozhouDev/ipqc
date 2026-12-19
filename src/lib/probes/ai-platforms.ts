@@ -709,7 +709,7 @@ export function evaluateClaudeVerdict(
       reasons.push(
         `${isBackboneOnly ? '地区可访问 · 仅骨干网属性' : '地区可访问 · 仅机房属性'}（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（认证响应，表明地区层放行），claude.ai 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '仅因属于骨干转接网络' : '仅因属于数据中心/机房段'}，较家宽更易触发人机验证。${diffEgressNote}`;
+      evidence = `api.anthropic.com/v1/models 返回 HTTP ${raw.apiHttpStatus}（认证响应，表明地区层放行），claude.ai 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '出口属于骨干转接网络，仅凭网络角色无法判断平台是否会要求验证' : '属于数据中心/机房段，较家宽更易触发人机验证'}。${diffEgressNote}`;
       suggestion = null;
     } else {
       status = 'accessible';
@@ -970,7 +970,7 @@ export function evaluateChatGptVerdict(
       reasons.push(
         `${isBackboneOnly ? '地区可访问 · 仅骨干网属性' : '地区可访问 · 仅机房属性'}（${classified.datacenterOnly.join('；')}，本次核验未命中黑名单或严重泄露）`,
       );
-      evidence = `OpenAI 地区检查接口返回 HTTP 200 且未触发地区受限，chatgpt.com 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '仅因属于骨干转接网络' : '仅因属于数据中心/机房段'}，较家宽更易触发人机验证。本次仅测浏览器端网络层。${diffEgressNote}`;
+      evidence = `OpenAI 地区检查接口返回 HTTP 200 且未触发地区受限，chatgpt.com 回显出口 ${primarySeenIp ?? '未读到'}（${seenCountry ? `${countryCodeToZh(seenCountry)}，不在已知受限列表内，参考快照 ${AI_REGION_SNAPSHOT_DATE}` : '地区未知'}）；该出口未命中黑名单与严重网络泄露，${isBackboneOnly ? '出口属于骨干转接网络，仅凭网络角色无法判断平台是否会要求验证' : '属于数据中心/机房段，较家宽更易触发人机验证'}。本次仅测浏览器端网络层。${diffEgressNote}`;
       suggestion = null;
     } else {
       status = 'accessible';

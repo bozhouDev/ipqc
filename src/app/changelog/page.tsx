@@ -89,6 +89,17 @@ const CHANGELOG_JSON_LD: Record<string, unknown> = {
 
 const RELEASES = [
   {
+    id: '2026-12-19-backbone-ai',
+    date: '2026-12-19',
+    tag: 'Claude 与 ChatGPT 环境评分单独计算骨干网属性',
+    summary:
+      '骨干网属性在两项环境评分中均扣 6 分，取消原先沿用的机房上限。只有这一项扣分时，环境分为 94 分。',
+    changes: [
+      '骨干网身份本身不足以判断托管或滥用。地区限制、代理、黑名单、分流与泄露仍独立评估。Gemini 评分保持不变。',
+      '以上为 IPQC 的评估规则，平台实际采用的权重未知。',
+    ],
+  },
+  {
     id: '2026-12-19-backbone-purity',
     date: '2026-12-19',
     tag: '骨干网纯净度评分调整',

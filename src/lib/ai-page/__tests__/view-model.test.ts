@@ -61,6 +61,15 @@ describe('双 ISP 三态', () => {
     expect(classifyDualIsp(makeReport({ ipType: 'residential', subleaseInfo: { ...native, status: 'single_org' } }))).toBe('none');
     expect(classifyDualIsp(null)).toBe('none');
   });
+  it('骨干转接即使取得高分也保留骨干网标识', () => {
+    const view = buildAiPageView(input({
+      report: makeReport({ ipType: 'business', ipTypeLabel: '骨干网', ipTypeReasonCode: 'backbone_transit' }),
+      assessment: makeAssessment({ factors: [], hardCapApplied: null, score: 94, tier: 'minimal' }),
+    }));
+    expect(view.facts.find((f) => f.key === 'network')).toMatchObject({ value: '骨干网', tone: 'neutral' });
+    expect(view.verdict).toContain('骨干网出口');
+    expect(view.dualIsp).toBe('none');
+  });
   it('事实格和结论按三态写', () => {
     const verified = buildAiPageView(input({ report: makeReport({ ipType: 'residential', ipTypeLabel: '住宅家宽', subleaseInfo: native }), assessment: makeAssessment({ factors: [], hardCapApplied: null, score: 100, tier: 'minimal' }) }));
     expect(verified.facts.find((f) => f.key === 'network')).toMatchObject({ value: '家宽 · 双 ISP 已核实', tone: 'ok' });

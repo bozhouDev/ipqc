@@ -1687,8 +1687,8 @@ function translateFactorEn(
       return makeRow(
         'Network Heuristic',
         `Tier-1 / backbone transit ASN (${provider})`,
-        'Pure transit backbone networks do not provide residential broadband access and receive datacenter-level scrutiny.',
-        'Confirm whether your ISP range is verified broadband or evaluate a residential access subnet.',
+        'IPQC scores backbone transit separately from hosting. This network type alone does not establish abuse or residential access.',
+        'Check the other factors for specific issues affecting this connection.',
         'Matters when encountering frequent CAPTCHA verification or using high-priority accounts.',
         'Verify 7-day stability remains steady or re-test using a verified residential broadband exit.',
       );
@@ -2437,8 +2437,7 @@ export function buildEnClaudeViewModel(
           : baseNetType;
   const netTone: EnTone =
     dualIsp === 'pseudo' ||
-    report.ipType === 'datacenter' ||
-    report.ipTypeReasonCode === 'backbone_transit'
+    report.ipType === 'datacenter'
       ? 'warn'
       : report.ipType === 'residential' || report.ipType === 'mobile'
         ? 'ok'

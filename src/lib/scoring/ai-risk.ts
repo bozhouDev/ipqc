@@ -781,30 +781,34 @@ export function evaluateAiEnvironmentRisk(
       });
     } else if (effectiveIpReport.ipTypeReasonCode === 'backbone_transit') {
       const provider = effectiveIpReport.asn.org ?? '骨干转接网络';
+      const rule = w.backboneTransit;
+      const capped = typeof rule.cap === 'number';
       pushFactor(
         {
           id: 'backbone_transit',
           category: 'ip',
           label: `骨干转接网络（${provider}）`,
-          severity: 'medium',
-          detail: `当前出口未命中黑名单，但归属于纯骨干转接网络（${provider}），不直接提供家庭宽带接入，在 ${platformName} 上较住宅宽带更易触发额外人机校验。`,
+          severity: capped ? 'medium' : 'low',
+          detail: '出口属于骨干转接网络。该属性不能证明家庭接入，也不能单独证明存在托管或滥用行为。',
         },
-        w.datacenterClean,
-        `骨干转接网络属性，上限 ≤ ${w.datacenterClean.cap}`,
+        rule,
+        capped ? `骨干转接网络属性，上限 ≤ ${rule.cap}` : undefined,
       );
-      if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
+      if (ipCheckStatus === 'pass') ipCheckStatus = capped ? 'warn' : 'notice';
       ipIssues.push(`骨干转接网络（${provider}）`);
-      rawActions.push({
-        id: 'ai_backbone_transit',
-        severity: 'medium',
-        category: 'ip',
-        title: `出口归属于骨干转接网络（${provider}）`,
-        action: '骨干转接网段虽未命中恶意黑名单，但建议保持出口 IP 长期稳定不频繁切换；若反复遇到人机验证，可评估更换住宅/ISP 接入出口。',
-        detail: `骨干转接网络在 ${platformName} 侧带有非住宅基础风控权重，且对高频切换出口更为敏感。`,
-        observed: `当前出口识别为骨干转接网络（${provider}），综合分上限 ≤ ${w.datacenterClean.cap}。`,
-        whenToCare: '日常使用遇到频繁验证码或高价值账号长期驻留场景。',
-        howToVerify: '观察近期出口稳定性记录，确认无频繁跳变，或更换住宅/ISP 接入出口后复测。',
-      });
+      if (capped) {
+        rawActions.push({
+          id: 'ai_backbone_transit',
+          severity: 'medium',
+          category: 'ip',
+          title: `出口归属于骨干转接网络（${provider}）`,
+          action: '核对近期出口是否频繁变化。',
+          detail: `IPQC 对 ${platformName} 的环境评估保留了骨干网属性上限。`,
+          observed: `当前出口识别为骨干转接网络（${provider}），综合分上限 ≤ ${rule.cap}。`,
+          whenToCare: '遇到频繁验证或出口变化时。',
+          howToVerify: '查看近期出口稳定性记录并复测。',
+        });
+      }
     } else if (f.isRelay) {
       pushFactor(
         {
@@ -873,7 +877,7 @@ export function evaluateAiEnvironmentRisk(
         },
         w.neighborMedium,
       );
-      if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
+      if (ipCheckStatus === 'pass' || ipCheckStatus === 'notice') ipCheckStatus = 'warn';
       ipIssues.push(`/24 邻居偏杂(${nb.flaggedCount})`);
     }
 
@@ -894,7 +898,7 @@ export function evaluateAiEnvironmentRisk(
           ? `ASN 污染密度偏高，上限 ≤ ${w.asnPollutionHigh.cap}`
           : undefined,
       );
-      if (ipCheckStatus === 'pass') ipCheckStatus = 'warn';
+      if (ipCheckStatus === 'pass' || ipCheckStatus === 'notice') ipCheckStatus = 'warn';
       ipIssues.push(`ASN 污染 ${pct}%`);
     } else if (typeof abuserScore === 'number' && abuserScore >= 0.015) {
       const pct = (abuserScore * 100).toFixed(1);
