@@ -2307,3 +2307,31 @@ describe('DOM data-replay-block coverage on core workbenches & dynamic diagnosti
     expect(netHtml).toContain('data-nosnippet="true" data-replay-block=""');
   });
 });
+
+it('keeps the first opaque WebView error, preserving real frames, other routes and AbortErrors', async () => {
+  vi.stubGlobal('navigator', { userAgent: 'iPhone AppleWebKit/605.1.15 Mobile/15E148' });
+  let clock = 1_700_000_000_000;
+  let path = '/claude';
+  const tracker = createClientErrorTracker({
+    enabled: true, isOptedOut: () => false, now: () => clock, getPathname: () => path,
+    fetcher: async () => new Response('{"ok":true}'),
+  });
+  try {
+    const ref = () => tracker.handleWindowError({ error: new ReferenceError('unavailable') });
+    expect(ref()).toBe(true);
+    clock += 2300;
+    expect(ref()).toBe(false);
+    expect(tracker.handleWindowError({
+      error: new ReferenceError('unavailable'),
+      filename: 'https://ipqc.cc/_next/static/chunks/abcd1234.js', lineno: 2, colno: 20,
+    })).toBe(true);
+    path = '/ip-blacklist-check';
+    expect(ref()).toBe(true);
+    expect(tracker.handleWindowError({ error: new DOMException('cancel', 'AbortError') })).toBe(true);
+    clock += 31000;
+    expect(ref()).toBe(true);
+    await tracker.flush();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

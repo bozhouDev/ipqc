@@ -2,7 +2,7 @@
  * 客户端全局 JS 报错采集器（对齐 Umami v3.5.1 `type: "error"` 协议，Phase 2 闭集白名单加固）：
  * - 走同源第一方 `/api/e` 中转，零重复计 PV；
  * - 彻底去除报错原文：客户端仅本地分类并上报闭集错误类别、闭集错误代码、受控路径、第一方静态分片坐标与闭集 tags；
- * - 严格频控：每分钟最多 20 条、同一错误对象/签名 1 秒去重、队列上限 20 条；
+ * - 严格频控：每分钟最多 20 条、同一错误对象/签名 1 秒去重（特定无堆栈自动异常 30 秒）、队列上限 20 条；
  * - 尊重 `localStorage['umami.disabled']`、`aoff=1`、`navigator.webdriver` 与 `navigator.doNotTrack === '1'`；
  * - 仅在生产域名 `ipqc.cc` 且 `UMAMI_ERROR_INGEST_ENABLED === true` 时上报（支持测试环境注入配置进行单测）。
  */
@@ -26,6 +26,7 @@ export const DEFAULT_UMAMI_WEBSITE_ID = 'caf6bfa6-55ae-4fb9-b425-40d06dad12b7';
 export const ERROR_RATE_LIMIT_PER_MIN = 20;
 export const ERROR_RATE_WINDOW_MS = 60_000;
 export const ERROR_DEDUPE_WINDOW_MS = 1_000;
+const REPEATED_FRAMELESS_MS = 30_000;
 export const ERROR_QUEUE_MAX_SIZE = 20;
 
 export interface CaptureExceptionOptions {
@@ -250,19 +251,27 @@ export function createClientErrorTracker(config: ErrorTrackerConfig = {}): Clien
         source: options.source,
       });
 
-      // 4. 同一闭集错误签名 1 秒去重（内存中也不持有任何原始报错文本）
+      // Limit repeated opaque host errors without hiding a first-party frame or cancellation.
+      const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+      const iosWebView = /iP(?:hone|ad|od)/.test(ua) && /AppleWebKit/.test(ua) &&
+        !/(?:Safari|FxiOS|CriOS|EdgiOS)\//.test(ua);
+      const opaque = !classified.stack && options.source === 'window_error' &&
+        (classified.code === 'third_party_script_error' ||
+          (iosWebView && !options.filename && classified.name === 'ReferenceError' &&
+            classified.code === 'script_runtime_error'));
+      const dedupeMs = opaque ? REPEATED_FRAMELESS_MS : ERROR_DEDUPE_WINDOW_MS;
       const firstStackLine = classified.stack ? (classified.stack.split('\n')[0] ?? '') : '';
       const controlledUrl = resolveControlledErrorPath(options.url ?? getPathname());
-      const sig = `${classified.name}|${classified.code}|${controlledUrl}|${firstStackLine}`;
+      const sig = `${options.source}|${classified.name}|${classified.code}|${controlledUrl}|${firstStackLine}`;
       const prevSigTs = seenSignatures.get(sig);
-      if (prevSigTs !== undefined && now - prevSigTs < ERROR_DEDUPE_WINDOW_MS) {
+      if (prevSigTs !== undefined && now - prevSigTs < dedupeMs) {
         return false;
       }
 
       // 清理过期签名，限制内存占用
       if (seenSignatures.size > 64) {
         for (const [k, ts] of seenSignatures.entries()) {
-          if (now - ts >= ERROR_DEDUPE_WINDOW_MS) {
+          if (now - ts >= REPEATED_FRAMELESS_MS) {
             seenSignatures.delete(k);
           }
         }
