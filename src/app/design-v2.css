@@ -1964,6 +1964,10 @@ html.qc-theme-reveal body {
 }
 
 /* Panel ④ 底部统一收口（排障明细与进阶工具 + 分享导出） */
+.qc-adv-foot .qc-acc-btn > span:first-child > span {
+  margin-left: 8px;
+  font-size: 12.5px;
+}
 .qc-adv-foot {
   margin-top: 12px;
   border-top: 1px solid var(--border-default);
@@ -3707,6 +3711,7 @@ html.qc-theme-reveal body {
   color: var(--ink-secondary);
 }
 .qc-avail-comp-wrap {
+  min-width: 0;
   padding-top: 10px;
   border-top: 1px dashed var(--border-default);
 }
@@ -3721,9 +3726,14 @@ html.qc-theme-reveal body {
   font-weight: 600;
   color: var(--ink-muted);
 }
+.qc-avail-comp-h .qc-avail-st {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .qc-avail-comps {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px 18px;
 }
 .qc-avail-comp {
@@ -3847,6 +3857,15 @@ html.qc-theme-reveal body {
     white-space: normal;
     font-size: 13px;
   }
+  .qc-fold-s { gap: 8px; }
+  .qc-fold-t { flex-shrink: 0; }
+  .qc-fold-r { gap: 6px; color: var(--ink-secondary); }
+  .qc-adv-foot .qc-acc-btn > span:first-child > span {
+    display: block;
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
   .qc-wb-quick {
     display: block;
     padding: 12px 16px 10px;
@@ -3916,6 +3935,6 @@ html.qc-theme-reveal body {
 }
 @media (max-width: 479px) {
   .qc-wb-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 6px; gap: 2px; }
-  .qc-wb-utab { border: 0; margin: 0; border-radius: 8px; }
+  .qc-wb-utab { border: 0; margin: 0; border-radius: 8px; color: var(--ink-secondary); }
   .qc-wb-utab.is-on { background: var(--bg-subtle); color: var(--ink-primary); }
 }

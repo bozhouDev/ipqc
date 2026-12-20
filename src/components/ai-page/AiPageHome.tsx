@@ -778,7 +778,7 @@ export function AiPageHome(props: AiPageHomeProps) {
       >
         <span>
           <b>排障明细与进阶工具</b>
-          <span style={{ color: 'var(--ink-muted)', marginLeft: 8, fontSize: 12.5 }}>
+          <span>
             {platform === 'claude'
               ? '各域名出口与节点 · 7 日出口记录'
               : '各域名出口与节点 · 网页 vs 终端 · 7 日出口记录'}
