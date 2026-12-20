@@ -20,6 +20,8 @@ interface Props {
   verdict: PlatformVerdict | null;
   terminalChecked: boolean;
   explainTerminal?: boolean;
+  terminalCta?: string;
+  terminalNote?: string;
   /** 当前扣分/需关注项数，用于展示首按钮清晰指向 */
   issueCount?: number;
   onError: (preset: ErrorPresetChip) => void;
@@ -90,7 +92,11 @@ export function ClaudeTasks(props: Props) {
           }}
         >
           <Terminal />
-          {props.terminalChecked ? '终端核对结果' : props.explainTerminal ? '核对 Claude Code 出口' : '核对终端'}
+          {props.terminalChecked
+            ? '终端核对结果'
+            : props.explainTerminal
+              ? (props.terminalCta ?? '核对 Claude Code 出口')
+              : (props.terminalCta ?? '核对终端')}
         </button>
         <button type="button" aria-expanded={open === 'error'} onClick={() => toggle('error')}>
           <Wrench />
@@ -99,7 +105,9 @@ export function ClaudeTasks(props: Props) {
       </div>
 
       {props.explainTerminal && !props.terminalChecked && (
-        <p className={s.terminalNote}>浏览器和 Claude Code 可能使用不同的出口 IP。</p>
+        <p className={s.terminalNote}>
+          {props.terminalNote ?? '浏览器和 Claude Code 可能使用不同的出口 IP。'}
+        </p>
       )}
 
       {open === 'error' && (

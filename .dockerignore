@@ -1,0 +1,27 @@
+# Dependencies & build artifacts
+node_modules
+.next
+out
+dist
+coverage
+playwright-report
+test-results
+*.tsbuildinfo
+*.tar.gz
+*.sha256
+
+# Local secrets & runtime caches (never enter Docker build context)
+.env
+.env.*
+!.env.example
+.cache
+.git
+.github
+.code-review-graph
+
+# Internal workspace docs & ops logs
+docs
+SEO复盘
+mockups
+AGENTS.md
+CLAUDE.md

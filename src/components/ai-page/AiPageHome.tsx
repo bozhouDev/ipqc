@@ -71,11 +71,12 @@ import type {
 } from '@/types/ipqc';
 import { AiIdentityCard, type AiIdentityPhase } from './AiIdentityCard';
 import { ClaudeAvailabilityPanel } from './ClaudeAvailabilityPanel';
-import { useEntryTrial } from '@/lib/analytics/use-entry-trial';
+import { useExperiment } from '@/lib/analytics/use-entry-trial';
+import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { ClaudeTasks } from './ClaudeTasks';
 import { ClaudeToolWorkbench, type WorkbenchTabId } from './ClaudeToolWorkbench';
 
-export type TerminalEntrySource = 'exit_column' | 'triage_cli' | 'recheck';
+export type TerminalEntrySource = 'exit_column' | 'triage_cli' | 'recheck' | 'quick_task';
 
 /** 体检总项数（9 维） */
 const CHECK_TOTAL = 9;
@@ -128,6 +129,10 @@ export interface AiPageHomeProps {
     source: 'chip' | 'hash',
     result: TriageResult,
   ) => void;
+  /** 推广位严格准入（仅实时自检全部正常结束后为 true） */
+  promoEligible?: boolean;
+  /** 当前检测轮次本地去重键（绝不上传） */
+  scanRoundKey?: string;
 }
 
 export function AiPageHome(props: AiPageHomeProps) {
@@ -144,7 +149,17 @@ export function AiPageHome(props: AiPageHomeProps) {
     maskIp,
   } = props;
   const ui = useOptionalUi();
-  const explainTerminal = useEntryTrial('claude_desktop', platform === 'claude' && state.mode === 'self');
+  const claudeTrial = useExperiment('claude_desktop', platform === 'claude' && state.mode === 'self');
+  const explainTerminal =
+    claudeTrial.isVariant && claudeTrial.params.explainTerminal !== false;
+  const terminalCtaText =
+    typeof claudeTrial.params.cta === 'string' && claudeTrial.params.cta.trim()
+      ? claudeTrial.params.cta
+      : undefined;
+  const terminalNoteText =
+    typeof claudeTrial.params.note === 'string' && claudeTrial.params.note.trim()
+      ? claudeTrial.params.note
+      : undefined;
 
   // 统一工作台状态（仅 /claude 挂载后使用；SSR 保持空初始值避免水合不一致）
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('check');
@@ -858,6 +873,8 @@ export function AiPageHome(props: AiPageHomeProps) {
           platform === 'claude' && mounted && phase === 'ready' ? (
             <ClaudeTasks
               explainTerminal={explainTerminal}
+              terminalCta={terminalCtaText}
+              terminalNote={terminalNoteText}
               purity={report?.score.value ?? null}
               environment={view.score}
               scanning={isScanning}
@@ -867,7 +884,7 @@ export function AiPageHome(props: AiPageHomeProps) {
               issueCount={deductions.length}
               onError={handlePresetErrorClick}
               onWhy={handleWhy}
-              onTerminal={() => handleGotoPath('term')}
+              onTerminal={() => handleGotoPath('term', 'quick_task')}
             />
           ) : null
         }
@@ -907,6 +924,17 @@ export function AiPageHome(props: AiPageHomeProps) {
           statusView={props.statusSlot ? null : props.statusView}
           statusLoading={props.statusSlot ? false : Boolean(props.statusLoading)}
           onRefreshStatus={props.onRefreshStatus}
+        />
+      ) : null}
+
+      {platform === 'claude' ? (
+        <IpsteadyPromo
+          page="claude"
+          compact
+          ready={Boolean(props.promoEligible)}
+          scanRoundKey={props.scanRoundKey}
+          score={report?.score.value ?? null}
+          placement="after_availability"
         />
       ) : null}
 

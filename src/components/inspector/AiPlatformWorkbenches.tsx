@@ -1739,6 +1739,14 @@ function AiPlatformDedicatedBody({
 
   // 身份页布局：自查时用设计规范 v2 的首屏；查指定 IP 仍走下面的旧卡片
   if (layout === 'identity' && !isLookup) {
+    const claudePromoEligible =
+      Boolean(ctx.promoEligible) &&
+      hasRealIpReport &&
+      Boolean(platformReport) &&
+      !platformReport!.isPrivate &&
+      !platformReport!.dataFreshness.degraded &&
+      typeof platformReport!.score.value === 'number' &&
+      Number.isFinite(platformReport!.score.value);
     return (
       <AiPageHome
         platform={platform}
@@ -1752,6 +1760,8 @@ function AiPlatformDedicatedBody({
         report={hasRealIpReport ? platformReport : null}
         maskIp={maskIp}
         statusLine={ctx.statusLine}
+        promoEligible={claudePromoEligible}
+        scanRoundKey={ctx.scanRoundKey}
         onToggleMask={onToggleMaskIp}
         onRetest={onRetest}
         statusSlot={null}

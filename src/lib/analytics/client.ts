@@ -9,7 +9,7 @@ import {
   type CaptureExceptionOptions,
   type ClientErrorTracker,
 } from './error-tracker';
-import { trialFields } from './entry-trial';
+import { RELATED_EVENTS, trialFields } from './entry-trial';
 import { getFirstTouchAttributes } from './first-touch';
 import {
   UMAMI_ERROR_INGEST_ENABLED,
@@ -22,6 +22,13 @@ import {
   isReplayTerminatedForDocument,
   terminateReplayForDocument,
 } from './replay-loader';
+import {
+  hasPendingEnrollments,
+  isRuntimeConfigReadyAndFresh,
+  onRuntimeBarrierClear,
+  preloadRuntimeExperiments,
+  shouldDeferRelatedAnalyticsEvent,
+} from './runtime-experiments';
 import { cleanPath, cleanQuery, cleanReferrer } from './url-clean';
 
 export {
@@ -267,15 +274,15 @@ export function onUmamiCacheChange(listener: (token: string) => void): () => voi
 
 let pendingFirstReferrer = true;
 
-function postToRelay(payload: Record<string, unknown>): void {
+function postToRelay(payload: Record<string, unknown>): Promise<boolean> {
   try {
-    if (!isAnalyticsEnabledOnClient()) return;
+    if (!isAnalyticsEnabledOnClient()) return Promise.resolve(false);
     const cache = getUmamiCacheToken();
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (cache) {
       headers['x-umami-cache'] = cache;
     }
-    void fetch('/api/e', {
+    return fetch('/api/e', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -289,15 +296,18 @@ function postToRelay(payload: Record<string, unknown>): void {
       keepalive: true,
     })
       .then(async (res) => {
-        if (res.status !== 200) return;
-        const json = (await res.json().catch(() => null)) as { cache?: unknown } | null;
+        // P0-R2-04：真实 /api/e 在上游 Umami 失败/超时/未配置时降级返回 HTTP 204；仅 HTTP 200 + 明确 ok/cache 才视为确认落地
+        if (res.status !== 200) return false;
+        const json = (await res.json().catch(() => null)) as { ok?: unknown; cache?: unknown } | null;
         if (typeof json?.cache === 'string' && json.cache) {
           setUmamiCacheToken(json.cache);
+          return true;
         }
+        return json?.ok === true;
       })
-      .catch(() => {});
+      .catch(() => false);
   } catch {
-    // never block UX
+    return Promise.resolve(false);
   }
 }
 
@@ -319,6 +329,106 @@ export function sendPageview(pathname: string): void {
   }
 }
 
+interface QueuedTrackEvent {
+  name: string;
+  data: Record<string, UmamiScalar>;
+  includeFirstTouch: boolean;
+  url: string;
+}
+
+const MAX_QUEUED_RELATED_EVENTS = 24;
+const ENTER_SETTLE_CAP_MS = 1_200;
+const queuedRelatedEvents: QueuedTrackEvent[] = [];
+let queueFlushListenersInstalled = false;
+let queueSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingEnterCount = 0;
+/** P0-R2-04：记录本页已发起的 experiment_enter 与已收到 200 确认的入组键，未确认前绝不给下游事件错绑实验字段 */
+const initiatedEnterKeys = new Set<string>();
+const confirmedEnterKeys = new Set<string>();
+
+function enterPairKey(experiment: unknown, arm: unknown): string {
+  return `${String(experiment ?? '')}|${String(arm ?? '')}`;
+}
+
+function dispatchTrackEventNow(item: QueuedTrackEvent): Promise<boolean> {
+  if (!isAnalyticsEnabledOnClient()) return Promise.resolve(false);
+  const merged: Record<string, UmamiScalar> = { ...item.data };
+  // 事件自身字段排在前面，避免 cleanData 的 12 键上限把 latency_bucket / revisit_bucket 截掉；
+  // P0-R2-04：仅当配置新鲜且无 pending 入组，且若本页发起了该 experiment_enter 则必须已获 HTTP 200 确认时才附着 trialFields
+  if (
+    Object.keys(merged).length <= 10 &&
+    isRuntimeConfigReadyAndFresh() &&
+    !hasPendingEnrollments() &&
+    pendingEnterCount === 0
+  ) {
+    const tf = trialFields(item.name);
+    if (tf) {
+      const k = enterPairKey(tf.experiment, tf.arm);
+      const needsConfirm = initiatedEnterKeys.has(k);
+      if (!needsConfirm || confirmedEnterKeys.has(k)) {
+        Object.assign(merged, tf);
+      }
+    }
+  }
+  if (item.includeFirstTouch) {
+    for (const [k, v] of Object.entries(getFirstTouchAttributes())) {
+      if (!(k in merged)) {
+        merged[k] = v;
+      }
+    }
+  }
+
+  return postToRelay({
+    url: item.url,
+    name: item.name,
+    ...(Object.keys(merged).length > 0 ? { data: merged } : {}),
+  });
+}
+
+export function flushPendingTrackEvents(options?: { force?: boolean }): void {
+  const force = Boolean(options?.force);
+  if (!force && (pendingEnterCount > 0 || shouldDeferRelatedAnalyticsEvent())) {
+    return;
+  }
+  if (queueSafetyTimer !== null) {
+    globalThis.clearTimeout(queueSafetyTimer);
+    queueSafetyTimer = null;
+  }
+  if (queuedRelatedEvents.length === 0) return;
+  const batch = queuedRelatedEvents.splice(0, queuedRelatedEvents.length);
+  for (const item of batch) {
+    try {
+      void dispatchTrackEventNow(item);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function ensureQueueFlushListeners(): void {
+  if (queueFlushListenersInstalled || typeof window === 'undefined') return;
+  queueFlushListenersInstalled = true;
+  onRuntimeBarrierClear(() => {
+    flushPendingTrackEvents();
+  });
+  window.addEventListener('pagehide', () => {
+    flushPendingTrackEvents({ force: true });
+  });
+}
+
+/** 测试用：清空待发送事件队列、入组屏障与确认集合 */
+export function resetAnalyticsEventQueueForTests(): void {
+  queuedRelatedEvents.length = 0;
+  pendingEnterCount = 0;
+  initiatedEnterKeys.clear();
+  confirmedEnterKeys.clear();
+  queueFlushListenersInstalled = false;
+  if (queueSafetyTimer !== null) {
+    globalThis.clearTimeout(queueSafetyTimer);
+    queueSafetyTimer = null;
+  }
+}
+
 export function trackEvent(
   name: string,
   data: Record<string, UmamiScalar | null | undefined> = {},
@@ -331,29 +441,66 @@ export function trackEvent(
   ) {
     terminateReplayForDocument();
   }
+  if (!isAnalyticsEnabledOnClient()) return;
   try {
-    const merged: Record<string, UmamiScalar> = {};
-    // 事件自身字段排在前面，避免 cleanData 的 12 键上限把 latency_bucket / revisit_bucket 截掉
+    const ownData: Record<string, UmamiScalar> = {};
     for (const [k, v] of Object.entries(data)) {
       if (v === null || v === undefined) continue;
-      merged[k] = v;
+      ownData[k] = v;
     }
-    if (Object.keys(merged).length <= 10 && isAnalyticsEnabledOnClient()) {
-      Object.assign(merged, trialFields(name));
-    }
-    if (options.includeFirstTouch) {
-      for (const [k, v] of Object.entries(getFirstTouchAttributes())) {
-        if (!(k in merged)) {
-          merged[k] = v;
+    const item: QueuedTrackEvent = {
+      name,
+      data: ownData,
+      includeFirstTouch: Boolean(options.includeFirstTouch),
+      url: cleanPath(window.location.pathname) + cleanQuery(window.location.search),
+    };
+
+    // P0-R2-04：experiment_enter 立即发送；仅当收到 HTTP 200 且未超时才标记 confirmedEnterKeys；
+    // 若失败（503/网络错误）、超时（>1.2s）或 pagehide 强制清队，下游事件绝不附着未确认实验字段
+    if (name === 'experiment_enter') {
+      ensureQueueFlushListeners();
+      const key = enterPairKey(ownData.experiment, ownData.arm);
+      initiatedEnterKeys.add(key);
+      confirmedEnterKeys.delete(key);
+      pendingEnterCount += 1;
+      let settled = false;
+      const done = (confirmed: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (confirmed) {
+          confirmedEnterKeys.add(key);
         }
-      }
+        pendingEnterCount = Math.max(0, pendingEnterCount - 1);
+        flushPendingTrackEvents();
+      };
+      const capTimer = globalThis.setTimeout(() => done(false), ENTER_SETTLE_CAP_MS);
+      void dispatchTrackEventNow(item).then((ok) => {
+        globalThis.clearTimeout(capTimer);
+        done(ok);
+      });
+      return;
     }
 
-    postToRelay({
-      url: cleanPath(window.location.pathname) + cleanQuery(window.location.search),
-      name,
-      ...(Object.keys(merged).length > 0 ? { data: merged } : {}),
-    });
+    // P0-07 / P0-R2-04：在运行时配置、入组或 experiment_enter 请求未落地前，对实验相关事件做有界内存排队
+    if (RELATED_EVENTS.has(name) && (pendingEnterCount > 0 || shouldDeferRelatedAnalyticsEvent())) {
+      ensureQueueFlushListeners();
+      if (queuedRelatedEvents.length >= MAX_QUEUED_RELATED_EVENTS) {
+        queuedRelatedEvents.shift();
+      }
+      queuedRelatedEvents.push(item);
+      if (queueSafetyTimer === null) {
+        queueSafetyTimer = globalThis.setTimeout(() => {
+          queueSafetyTimer = null;
+          flushPendingTrackEvents({ force: true });
+        }, 1800);
+      }
+      if (shouldDeferRelatedAnalyticsEvent()) {
+        void preloadRuntimeExperiments();
+      }
+      return;
+    }
+
+    void dispatchTrackEventNow(item);
   } catch {
     // ignore
   }

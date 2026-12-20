@@ -17,6 +17,8 @@ import { formatPurityGradeEn } from '@/lib/en/formatters';
 import { formatDnsblMeaningEn } from '@/lib/en/purity-en-view';
 import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
+import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
+import { isAddressToolEligibleForPromo } from '@/lib/experiments/promo-gate';
 import type { IpReport, RegistryLookupResult } from '@/types/ipqc';
 import { Fact, Finding, PrivateSummary, Retry } from './Controls';
 import s from './tools.module.css';
@@ -37,7 +39,11 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
   const [target, setTarget] = useState(initial ?? handedOffIp);
   const [round, setRound] = useState(0);
   const [invalid, setInvalid] = useState(false);
-  const [result, setResult] = useState<Awaited<ReturnType<typeof addressReport>>>();
+  const [resultEntry, setResultEntry] = useState<{
+    data: Awaited<ReturnType<typeof addressReport>>;
+    forTarget: string | null;
+    forRound: number;
+  }>();
   const [error, setError] = useState('');
   const [hidden, setHidden] = useState(true);
   const [mounted, setMounted] = useState(false);
@@ -50,20 +56,26 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
     if (!initial && nextIp) {
       setInvalid(false);
       setError('');
-      setResult(undefined);
+      setResultEntry(undefined);
       setHidden(true);
       setTarget(nextIp);
     }
   }, [pendingLookupIp, pendingLookupTarget, clearPendingLookup, expectedPath, initial]);
+  const result =
+    resultEntry && resultEntry.forTarget === target && resultEntry.forRound === round
+      ? resultEntry.data
+      : undefined;
   const busy = !error && !result;
 
   useEffect(() => {
     const controller = new AbortController();
     const mode = target ? 'lookup' : 'self';
+    const currentTarget = target;
+    const currentRound = round;
     void addressReport(target, round > 0, controller.signal, en)
       .then((data) => {
         if (controller.signal.aborted) return;
-        setResult(data);
+        setResultEntry({ data, forTarget: currentTarget, forRound: currentRound });
         trackEvent('tool_result', {
           tool: id,
           mode,
@@ -92,7 +104,7 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
     }
     setInvalid(false);
     setError('');
-    setResult(undefined);
+    setResultEntry(undefined);
     setTarget(ip);
     setInput('');
     setHidden(true);
@@ -215,6 +227,25 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
                 ? 'IP lookup'
                 : 'IP 查询'}
           </div>
+          {id === 'residential-ip-check' && (
+            <IpsteadyPromo
+              page="residential_ip_check"
+              ready={isAddressToolEligibleForPromo({
+                mounted,
+                toolId: id,
+                target,
+                round,
+                resultForTarget: resultEntry?.forTarget,
+                resultForRound: resultEntry?.forRound,
+                busy,
+                error,
+                report,
+              })}
+              scanRoundKey={`${round}|${report.queriedAt}`}
+              score={report.score.value}
+              placement="after_result"
+            />
+          )}
         </>
       )}
       {!en && (

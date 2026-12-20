@@ -9,6 +9,7 @@
  * 本机有没有跨界泄露（本机环境）。逐项证据默认折叠在最下面。
  */
 import { useMemo, type CSSProperties, type ReactNode } from 'react';
+import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { countryCodeToFlag, maskIpsInText } from '@/components/ui/theme-tokens';
 import { buildPurityView, type PurityEnvCell, type PurityExit } from '@/lib/purity/view-model';
 import type { FixSuggestion, FullScanState, IpReport } from '@/types/ipqc';
@@ -51,6 +52,10 @@ export interface PurityHomeProps {
   onToggleDetails: () => void;
   /** "为什么是 N 分"：滚到账单 */
   onWhy: () => void;
+  /** 推广位严格准入（仅实时自检全部正常结束后为 true） */
+  promoEligible?: boolean;
+  /** 当前检测轮次本地去重键（绝不上传） */
+  scanRoundKey?: string;
 }
 
 /** 环境格状态 → 图标字符 */
@@ -247,6 +252,13 @@ export function PurityHome(props: PurityHomeProps) {
         </section>
       ) : null}
 
+      <IpsteadyPromo
+        page="home"
+        ready={Boolean(props.promoEligible)}
+        scanRoundKey={props.scanRoundKey}
+        score={report?.score.value ?? null}
+        placement="after_todos"
+      />
       {props.aiLinksSlot}
 
       {/* ---- 证据：账单展开，逐项明细默认折叠 ---- */}

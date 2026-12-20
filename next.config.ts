@@ -40,6 +40,12 @@ const nextConfig: NextConfig = {
     ...(process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID
       ? { UMAMI_BUILD_WEBSITE_ID: process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID }
       : {}),
+    ...(process.env.NEXT_PUBLIC_HOME_ENTRY_TRIAL
+      ? { HOME_ENTRY_TRIAL_BUILD: process.env.NEXT_PUBLIC_HOME_ENTRY_TRIAL }
+      : {}),
+    ...(process.env.NEXT_PUBLIC_CLAUDE_ENTRY_TRIAL
+      ? { CLAUDE_ENTRY_TRIAL_BUILD: process.env.NEXT_PUBLIC_CLAUDE_ENTRY_TRIAL }
+      : {}),
   },
   ...(process.env.DOCKER_BUILD === 'true' && { output: 'standalone' }),
   devIndicators: false,

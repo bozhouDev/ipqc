@@ -3,6 +3,7 @@
  * 只在访客首次进站时记录外部来源 origin、utm_source/medium/campaign 与初始落地页。
  */
 
+import { isClientOptedOut } from './opt-out';
 import { containsIpLiteral } from './payload';
 import { cleanPath, cleanReferrer, sanitizeToolkitAgent } from './url-clean';
 
@@ -61,7 +62,7 @@ export function parseFirstTouchFromUrl(input: {
 }
 
 export function captureFirstTouch(): FirstTouchRecord | null {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || isClientOptedOut()) return null;
   try {
     const existingRaw = window.localStorage.getItem(FIRST_TOUCH_STORAGE_KEY);
     if (existingRaw) {
@@ -90,7 +91,7 @@ export function captureFirstTouch(): FirstTouchRecord | null {
 }
 
 export function getFirstTouchAttributes(): Record<string, string> {
-  if (typeof window === 'undefined') return {};
+  if (typeof window === 'undefined' || isClientOptedOut()) return {};
   try {
     const raw = window.localStorage.getItem(FIRST_TOUCH_STORAGE_KEY);
     if (!raw) return {};

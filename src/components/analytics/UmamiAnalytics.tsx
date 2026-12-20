@@ -3,6 +3,7 @@
 import { usePathname } from 'next/navigation';
 import { useEffect } from 'react';
 import {
+  flushPendingTrackEvents,
   installUmamiErrorBridge,
   onUmamiCacheChange,
   sendPageview,
@@ -12,11 +13,12 @@ import {
   UMAMI_ERROR_INGEST_ENABLED,
   UMAMI_REPLAY_INGEST_ENABLED,
 } from '@/lib/analytics/ingest-flags';
-import { applyOptOutQueryParam } from '@/lib/analytics/opt-out';
+import { applyOptOutQueryParam, isClientOptedOut } from '@/lib/analytics/opt-out';
 import {
   checkAndLatchReplayLocation,
   maybeLoadUmamiRecorder,
 } from '@/lib/analytics/replay-loader';
+import { preloadRuntimeExperiments } from '@/lib/analytics/runtime-experiments';
 
 /**
  * 第一方无 Cookie Umami 统计、JS 报错采集与隐私安全回放加载组件（不渲染任何 DOM）：
@@ -34,7 +36,12 @@ export function UmamiAnalytics() {
       checkAndLatchReplayLocation(window.location.pathname, window.location.search);
     }
     applyOptOutQueryParam();
-    captureFirstTouch();
+    if (!isClientOptedOut()) {
+      captureFirstTouch();
+      void preloadRuntimeExperiments();
+    }
+    const onPageHide = () => flushPendingTrackEvents();
+    window.addEventListener('pagehide', onPageHide);
     const uninstallErrors =
       UMAMI_ERROR_INGEST_ENABLED || UMAMI_REPLAY_INGEST_ENABLED
         ? installUmamiErrorBridge()
@@ -48,6 +55,7 @@ export function UmamiAnalytics() {
       maybeLoadUmamiRecorder();
     }
     return () => {
+      window.removeEventListener('pagehide', onPageHide);
       unsubscribeCache();
       uninstallErrors();
     };

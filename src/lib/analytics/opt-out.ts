@@ -10,6 +10,14 @@ export const OPT_OUT_STORAGE_KEY = 'umami.disabled';
 export const OPT_OUT_COOKIE = 'aoff';
 export const OPT_OUT_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 
+/** 文档级内存退出锁存：即使 Cookie 与 localStorage 均不可用，清理 ?aoff=1 后仍在本页持续生效 */
+let documentOptedOut: boolean | null = null;
+
+/** 测试用复位函数 */
+export function resetDocumentOptOutForTests(): void {
+  documentOptedOut = null;
+}
+
 export function readCookieValue(
   cookieString: string | null | undefined,
   name: string,
@@ -46,6 +54,22 @@ export function isClientOptedOut(): boolean {
     // ignore
   }
   try {
+    const search = window.location?.search;
+    if (search) {
+      const param = new URLSearchParams(search).get(OPT_OUT_COOKIE);
+      if (param === '1') {
+        documentOptedOut = true;
+        return true;
+      }
+      if (param === '0') {
+        documentOptedOut = false;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  if (documentOptedOut === true) return true;
+  try {
     if (hasOptOutCookie(document.cookie)) return true;
   } catch {
     // ignore
@@ -79,6 +103,7 @@ export function applyOptOutQueryParam(): 'enabled' | 'disabled' | 'unchanged' {
     if (param !== '1' && param !== '0') return 'unchanged';
 
     const shouldOptOut = param === '1';
+    documentOptedOut = shouldOptOut;
     if (shouldOptOut) {
       try {
         window.localStorage.setItem(OPT_OUT_STORAGE_KEY, '1');

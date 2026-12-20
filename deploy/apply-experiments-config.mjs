@@ -1,0 +1,225 @@
+#!/usr/bin/env node
+/**
+ * VPS 受限 SSH 运行时实验配置原子应用脚本（零外部依赖，纯 Node.js 22 可直接运行，无需 tsx，回应 P0-R2-03）。
+ *
+ * 典型受限 SSH 部署链路：
+ *   1. 本地开发机执行 `npx tsx scripts/ab-config.mjs --kill ipsteady_promo --from-prod --out /tmp/exp-next.json`
+ *   2. `scp /tmp/exp-next.json vps:/opt/ipqc/cache/experiments.incoming.json`
+ *   3. `ssh vps "node /opt/ipqc/deploy/apply-experiments-config.mjs --file /opt/ipqc/cache/experiments.incoming.json --expected-version <N>"`
+ *
+ * 校验项：大小 <= 16KB、严格 JSON/字段结构与精确渠道链接、expectedVersion 匹配、version 严格递增、0600 临时文件原子 rename。
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const MAX_BYTES = 16_384;
+const PINNED_HREF = 'https://ipsteady.com/?c=ipqc';
+const SAFE_TEXT_RE = /^[^<>]{0,120}$/;
+const SAFE_RUN_ID_RE = /^(?:|[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})$/;
+const ALLOWED_STYLES = new Set(['card', 'compact']);
+const ALLOWED_SPEC_KEYS = new Set([
+  'id',
+  'runId',
+  'mode',
+  'trafficPercent',
+  'variantRatio',
+  'ttlDays',
+  'control',
+  'variant',
+]);
+const ALLOWED_PROMO_SPEC_KEYS = new Set([...ALLOWED_SPEC_KEYS, 'enabled']);
+
+function assertSafeText(val, label) {
+  if (typeof val !== 'string' || !SAFE_TEXT_RE.test(val)) {
+    throw new Error(`${label} 不合法（仅允许 <=120 字符纯文本，禁止 HTML 标签）`);
+  }
+}
+
+function assertExactKeys(obj, requiredKeys, optionalKeys, label) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error(`${label} 必须为对象`);
+  }
+  const allowed = new Set([...requiredKeys, ...optionalKeys]);
+  for (const k of Object.keys(obj)) {
+    if (!allowed.has(k)) throw new Error(`${label}.${k} 为未允许字段`);
+  }
+  for (const k of requiredKeys) {
+    if (!Object.prototype.hasOwnProperty.call(obj, k)) {
+      throw new Error(`${label} 缺少必填字段 ${k}`);
+    }
+  }
+}
+
+function assertArmShape(id, arm, label) {
+  if (id === 'home_mobile') {
+    assertExactKeys(arm, ['showClaude', 'cta'], [], label);
+    if (typeof arm.showClaude !== 'boolean') throw new Error(`${label}.showClaude 必须为布尔值`);
+    assertSafeText(arm.cta, `${label}.cta`);
+    return;
+  }
+  if (id === 'claude_desktop') {
+    assertExactKeys(arm, ['explainTerminal', 'cta', 'note'], [], label);
+    if (typeof arm.explainTerminal !== 'boolean') {
+      throw new Error(`${label}.explainTerminal 必须为布尔值`);
+    }
+    assertSafeText(arm.cta, `${label}.cta`);
+    assertSafeText(arm.note, `${label}.note`);
+    return;
+  }
+  assertExactKeys(
+    arm,
+    ['visible', 'href', 'headline', 'body', 'compactBody', 'cta', 'compactCta', 'onlyWhenScoreBelow'],
+    ['style'],
+    label,
+  );
+  if (typeof arm.visible !== 'boolean') throw new Error(`${label}.visible 必须为布尔值`);
+  if (arm.href !== PINNED_HREF) throw new Error(`${label}.href 必须严格等于 ${PINNED_HREF}`);
+  for (const k of ['headline', 'body', 'compactBody', 'cta', 'compactCta']) {
+    assertSafeText(arm[k], `${label}.${k}`);
+  }
+  if (arm.style !== undefined && (typeof arm.style !== 'string' || !ALLOWED_STYLES.has(arm.style))) {
+    throw new Error(`${label}.style 不合法`);
+  }
+  if (
+    typeof arm.onlyWhenScoreBelow !== 'number' ||
+    !Number.isFinite(arm.onlyWhenScoreBelow) ||
+    arm.onlyWhenScoreBelow < 0 ||
+    arm.onlyWhenScoreBelow > 100
+  ) {
+    throw new Error(`${label}.onlyWhenScoreBelow 不合法`);
+  }
+}
+
+function assertConfigShape(cfg) {
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('配置必须为对象');
+  const topKeys = Object.keys(cfg).sort();
+  if (topKeys.join(',') !== 'experiments,updatedAt,version') throw new Error('顶层字段不合法');
+  if (!Number.isSafeInteger(cfg.version) || cfg.version < 1) throw new Error('version 必须为安全正整数');
+  if (typeof cfg.updatedAt !== 'string' || cfg.updatedAt.length === 0 || cfg.updatedAt.length > 64) {
+    throw new Error('updatedAt 不合法');
+  }
+  const exps = cfg.experiments;
+  if (!exps || typeof exps !== 'object' || Array.isArray(exps)) throw new Error('缺少 experiments');
+  const expIds = Object.keys(exps).sort();
+  if (expIds.join(',') !== 'claude_desktop,home_mobile,ipsteady_promo') {
+    throw new Error('experiments 键集合不合法');
+  }
+  for (const id of ['home_mobile', 'claude_desktop', 'ipsteady_promo']) {
+    const s = exps[id];
+    const isPromo = id === 'ipsteady_promo';
+    const allowedKeys = isPromo ? ALLOWED_PROMO_SPEC_KEYS : ALLOWED_SPEC_KEYS;
+    if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error(`${id} 必须为对象`);
+    for (const k of Object.keys(s)) {
+      if (!allowedKeys.has(k)) throw new Error(`${id}.${k} 为未允许字段`);
+    }
+    if (s.id !== id) throw new Error(`${id}.id 错配`);
+    if (typeof s.runId !== 'string' || !SAFE_RUN_ID_RE.test(s.runId)) throw new Error(`${id}.runId 不合法`);
+    if (!['off', 'aa', 'ab'].includes(s.mode)) throw new Error(`${id}.mode 不合法`);
+    if (
+      typeof s.trafficPercent !== 'number' ||
+      !Number.isFinite(s.trafficPercent) ||
+      s.trafficPercent < 0 ||
+      s.trafficPercent > 100
+    ) {
+      throw new Error(`${id}.trafficPercent 不合法`);
+    }
+    if (
+      typeof s.variantRatio !== 'number' ||
+      !Number.isFinite(s.variantRatio) ||
+      s.variantRatio < 0 ||
+      s.variantRatio > 1
+    ) {
+      throw new Error(`${id}.variantRatio 不合法`);
+    }
+    if (!Number.isInteger(s.ttlDays) || s.ttlDays < 1 || s.ttlDays > 60) {
+      throw new Error(`${id}.ttlDays 不合法`);
+    }
+    if (isPromo && typeof s.enabled !== 'boolean') {
+      throw new Error('ipsteady_promo.enabled 必须为布尔值');
+    }
+    assertArmShape(id, s.control, `${id}.control`);
+    assertArmShape(id, s.variant, `${id}.variant`);
+  }
+}
+
+function parseArgs(argv) {
+  const out = {
+    file: null,
+    target: path.join(process.env.IPQC_CACHE_DIR || '/opt/ipqc/cache', 'experiments.json'),
+    expectedVersion: NaN,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--file' && argv[i + 1]) out.file = argv[++i];
+    else if (argv[i] === '--target' && argv[i + 1]) out.target = argv[++i];
+    else if (argv[i] === '--expected-version' && argv[i + 1]) out.expectedVersion = Number(argv[++i]);
+  }
+  return out;
+}
+
+function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (!args.file || !Number.isSafeInteger(args.expectedVersion) || args.expectedVersion < 1) {
+    console.error('用法：node deploy/apply-experiments-config.mjs --file <incoming.json> --expected-version <N> [--target <path>]');
+    process.exitCode = 1;
+    return;
+  }
+  const st = fs.lstatSync(args.file);
+  if (!st.isFile() || st.size > MAX_BYTES) {
+    throw new Error(`输入文件超限或非普通文件（禁止符号链接，上限 ${MAX_BYTES} 字节）`);
+  }
+  const incoming = JSON.parse(fs.readFileSync(args.file, 'utf8'));
+  assertConfigShape(incoming);
+
+  const targetPath = path.resolve(args.target);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const lockPath = `${targetPath}.lock`;
+  const token = crypto.randomBytes(12).toString('hex');
+  const tmpLock = `${lockPath}.tmp.${process.pid}.${token}`;
+  fs.writeFileSync(tmpLock, JSON.stringify({ pid: process.pid, token, startedAt: Date.now() }), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  try {
+    fs.linkSync(tmpLock, lockPath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpLock)) fs.unlinkSync(tmpLock);
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    let currentVersion = 1;
+    if (fs.existsSync(targetPath)) {
+      const cur = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+      if (!Number.isSafeInteger(cur?.version) || cur.version < 1) throw new Error('现有活动配置损坏，请人工先备份修复');
+      currentVersion = cur.version;
+    }
+    if (currentVersion !== args.expectedVersion) {
+      throw new Error(`版本冲突：expectedVersion=${args.expectedVersion}, actual=${currentVersion}`);
+    }
+    if (incoming.version <= currentVersion) {
+      throw new Error(`新版本(${incoming.version})必须严格大于当前版本(${currentVersion})`);
+    }
+    const serialized = `${JSON.stringify(incoming, null, 2)}\n`;
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_BYTES) {
+      throw new Error('序列化后超过 16KB 上限');
+    }
+    const tmpTarget = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpTarget, serialized, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpTarget, targetPath);
+    console.log(JSON.stringify({ ok: true, target: targetPath, version: incoming.version }));
+  } finally {
+    try {
+      const curLock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      if (curLock?.token === token) fs.unlinkSync(lockPath);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+main();

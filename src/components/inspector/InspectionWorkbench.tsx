@@ -59,7 +59,8 @@ import {
 import { formatCompletedAgeZh } from '@/lib/probes/cache-freshness';
 import type { ExtendedFullScanState } from '@/lib/probes/orchestrator';
 import { useScanObservation } from '@/lib/analytics/use-scan-observation';
-import { useEntryTrial } from '@/lib/analytics/use-entry-trial';
+import { useExperiment } from '@/lib/analytics/use-entry-trial';
+import { isScanEligibleForPromo } from '@/lib/experiments/promo-gate';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { extractConciseScoreTags } from '@/lib/scoring/engine';
 import type {
@@ -71,7 +72,7 @@ import type {
   PlatformId,
 } from '@/types/ipqc';
 
-export type CliModalSource = 'exit_column' | 'triage_cli' | 'recheck' | 'hash' | 'footer';
+export type CliModalSource = 'exit_column' | 'triage_cli' | 'recheck' | 'quick_task' | 'hash' | 'footer';
 
 export interface DedicatedRenderContext {
   state: FullScanState;
@@ -95,6 +96,10 @@ export interface DedicatedRenderContext {
   onClearPlatformStability?: (platform?: AiPlatformKey) => void;
   /** 工具条状态文字（"检测完成" / "正在识别公网出口…"），身份页布局的专页自己画工具条时用 */
   statusLine?: { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' };
+  /** 推广位严格准入（仅实时自检全部正常结束后为 true，排除缓存恢复/降级/出错/空分/指定查询） */
+  promoEligible?: boolean;
+  /** 本次检测轮次的本地去重键（仅限前端去重，绝不上报） */
+  scanRoundKey?: string;
 }
 
 interface InspectionWorkbenchProps {
@@ -288,10 +293,15 @@ export function InspectionWorkbench({
   }, [state.phase, completedAtMs]);
 
   const isLookup = state.mode === 'lookup';
-  const showClaude = useEntryTrial(
+  const homeTrial = useExperiment(
     'home_mobile',
     analyticsPage === 'home' && !isLookup && !initialLookupIp && !pendingLookupIp,
   );
+  const showClaude = homeTrial.isVariant && homeTrial.params.showClaude !== false;
+  const claudeCta =
+    typeof homeTrial.params.cta === 'string' && homeTrial.params.cta.trim()
+      ? homeTrial.params.cta
+      : undefined;
   const markRetest = useScanObservation(analyticsPage, state, restoredFromCache);
   // 专页用身份页布局：只在自查时生效，查指定 IP 仍走旧卡片
   const isIdentityDedicated = Boolean(renderDedicatedBody) && dedicatedLayout === 'identity' && !isLookup;
@@ -1119,6 +1129,23 @@ export function InspectionWorkbench({
     />
   ) : null;
 
+  // 推广位严格准入（P0-04）：仅本次真实自检评分全部正常结束后才允许展示
+  const promoEligible = isScanEligibleForPromo({
+    mounted,
+    restoredFromCache,
+    isLookup,
+    initialLookupIp,
+    pendingLookupIp,
+    resolvingDomain,
+    phase: state.phase,
+    isScanning,
+    hasRealIpReport,
+    report,
+    error: state.error,
+    reportFailure: state.reportFailure,
+  });
+  const promoScanRoundKey = state.startedAt ?? '';
+
   // 专页主体的上下文：旧卡片和身份页两种布局共用
   const dedicatedCtx: DedicatedRenderContext = {
     state,
@@ -1140,6 +1167,8 @@ export function InspectionWorkbench({
     onUpdateCliLinkage: updateCliLinkage,
     onClearPlatformStability: clearPlatformStability,
     statusLine: mounted ? statusLine : undefined,
+    promoEligible,
+    scanRoundKey: promoScanRoundKey,
   };
 
   return (
@@ -1270,7 +1299,11 @@ export function InspectionWorkbench({
             onBackToSelf={handleBackToSelf}
             onLookupIp={handleLookupExitIp}
             onOpenSearch={openSearch}
-            taskSlot={mounted && report ? <HomeTasks state={state} showClaude={showClaude} /> : null}
+            taskSlot={
+              mounted && report ? (
+                <HomeTasks state={state} showClaude={showClaude} claudeCta={claudeCta} />
+              ) : null
+            }
             searchSlot={searchArea}
             aiLinksSlot={aiLinksNav}
             exportSlot={homeExportSlot}
@@ -1278,6 +1311,8 @@ export function InspectionWorkbench({
             detailsOpen={detailsExpanded}
             onToggleDetails={toggleDetails}
             onWhy={scrollToScoreLedger}
+            promoEligible={promoEligible}
+            scanRoundKey={promoScanRoundKey}
           />
         ) : isIdentityDedicated && renderDedicatedBody ? (
           <div className="qc-scope">{renderDedicatedBody(dedicatedCtx)}</div>

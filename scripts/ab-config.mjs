@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+/**
+ * IPQC 轻量自动挡运行时 AB 配置管理工具（仅人工在受控开发机执行，生成校验后的 JSON 再经受限 SSH 原子更新 VPS /opt/ipqc/cache/experiments.json）。
+ * 绝不通过 HTTP 传输管理密钥，也不在基线未知时擅自生成全量覆盖文件（回应 P0-R2-03 / P1-R2-01）。
+ *
+ * 用法：
+ *   npx tsx scripts/ab-config.mjs --show [local|prod]
+ *   npx tsx scripts/ab-config.mjs --validate <file.json>
+ *   npx tsx scripts/ab-config.mjs --apply-local <file.json> --expected-version <N>
+ *   npx tsx scripts/ab-config.mjs --kill <testId> [--from-prod | --base-file <file.json>] [--out <file.json>]
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  DEFAULT_IPSTEADY_HREF,
+  EXPERIMENT_TEST_IDS,
+  runtimeExperimentsConfigSchema,
+} from '../src/lib/experiments/schema.ts';
+import {
+  getRuntimeExperimentsConfig,
+  resolveExperimentsConfigPath,
+  writeRuntimeExperimentsConfig,
+} from '../src/lib/experiments/store.ts';
+
+const PINNED_PROD_URL = 'https://ipqc.cc/api/experiments';
+
+function parseArgs(argv) {
+  const out = {
+    show: null,
+    validate: null,
+    applyLocal: null,
+    kill: null,
+    fromProd: false,
+    baseFile: null,
+    outFile: null,
+    expectedVersion: undefined,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--show') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('--')) {
+        out.show = argv[++i];
+      } else {
+        out.show = 'local';
+      }
+    } else if (a === '--validate' && argv[i + 1]) {
+      out.validate = argv[++i];
+    } else if (a === '--apply-local' && argv[i + 1]) {
+      out.applyLocal = argv[++i];
+    } else if (a === '--kill' && argv[i + 1]) {
+      out.kill = argv[++i];
+    } else if (a === '--from-prod') {
+      out.fromProd = true;
+    } else if (a === '--base-file' && argv[i + 1]) {
+      out.baseFile = argv[++i];
+    } else if (a === '--out' && argv[i + 1]) {
+      out.outFile = argv[++i];
+    } else if (a === '--expected-version' && argv[i + 1]) {
+      out.expectedVersion = Number(argv[++i]);
+    }
+  }
+  return out;
+}
+
+async function fetchProdBaseline() {
+  const res = await fetch(PINNED_PROD_URL, {
+    headers: { Accept: 'application/json' },
+    redirect: 'error',
+  });
+  if (!res.ok) {
+    throw new Error(`GET ${PINNED_PROD_URL} 失败：HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  const parsed = runtimeExperimentsConfigSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new Error('线上 /api/experiments 响应未通过严格 schema 校验');
+  }
+  return parsed.data;
+}
+
+function canonicalTargetPath(filePath) {
+  const abs = path.resolve(filePath);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    try {
+      return path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs));
+    } catch {
+      return abs;
+    }
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+
+  if (args.show) {
+    if (args.show === 'local') {
+      const res = getRuntimeExperimentsConfig({ forceReload: true });
+      console.log(
+        JSON.stringify(
+          {
+            filePath: resolveExperimentsConfigPath(),
+            source: res.source,
+            error: res.error,
+            ...res.config,
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    if (args.show === 'prod') {
+      const data = await fetchProdBaseline();
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.error(`不支持的 --show 目标：${args.show}（仅支持 local 或 prod）`);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (args.validate) {
+    const raw = JSON.parse(fs.readFileSync(args.validate, 'utf8'));
+    const parsed = runtimeExperimentsConfigSchema.safeParse(raw);
+    if (!parsed.success) {
+      console.error(
+        '校验失败：\n' +
+          parsed.error.issues.map((i) => `- ${i.path.join('.')}: ${i.message}`).join('\n'),
+      );
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`校验通过（version=${parsed.data.version}, href=${DEFAULT_IPSTEADY_HREF}）`);
+    return;
+  }
+
+  if (args.applyLocal) {
+    if (!Number.isInteger(args.expectedVersion) || args.expectedVersion < 1) {
+      console.error('拒绝写入：--apply-local 必须显式传入 --expected-version <N> 以防并发覆盖（P1-R2-01）');
+      process.exitCode = 1;
+      return;
+    }
+    const raw = JSON.parse(fs.readFileSync(args.applyLocal, 'utf8'));
+    const saved = writeRuntimeExperimentsConfig(raw, {
+      expectedVersion: args.expectedVersion,
+    });
+    console.log(
+      JSON.stringify({
+        ok: true,
+        filePath: resolveExperimentsConfigPath(),
+        version: saved.version,
+        updatedAt: saved.updatedAt,
+      }),
+    );
+    return;
+  }
+
+  if (args.kill) {
+    if (!EXPERIMENT_TEST_IDS.includes(args.kill)) {
+      console.error(`未知实验 ID：${args.kill}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    // P0-R2-03：禁止在没有真实基线的情况下用全 off 默认值生成覆盖文件，防止误关线上运行中的探索实验
+    let cur;
+    let baselineSource;
+    if (args.fromProd) {
+      cur = await fetchProdBaseline();
+      baselineSource = 'prod';
+    } else if (args.baseFile) {
+      cur = runtimeExperimentsConfigSchema.parse(
+        JSON.parse(fs.readFileSync(args.baseFile, 'utf8')),
+      );
+      baselineSource = 'base_file';
+    } else {
+      const localState = getRuntimeExperimentsConfig({ forceReload: true });
+      if (localState.source !== 'override') {
+        console.error(
+          '拒绝执行 --kill：本地尚未存在 experiments.json 覆盖基线，直接生成全量配置可能误把线上构建期开启的实验改成 off。' +
+            '请改用 --kill <id> --from-prod --out /tmp/experiments.next.json 拉取线上真实生效基线，或指定 --base-file <json>。',
+        );
+        process.exitCode = 1;
+        return;
+      }
+      cur = localState.config;
+      baselineSource = 'local_override';
+    }
+
+    const next = structuredClone(cur);
+    next.version = cur.version + 1;
+    next.updatedAt = new Date().toISOString();
+    next.experiments[args.kill].mode = 'off';
+    if (args.kill === 'ipsteady_promo') {
+      next.experiments.ipsteady_promo.enabled = false;
+      next.experiments.ipsteady_promo.control.visible = false;
+      next.experiments.ipsteady_promo.variant.visible = false;
+    }
+    const validated = runtimeExperimentsConfigSchema.parse(next);
+
+    if (args.outFile) {
+      // P0-R2-03 / P1-R2-01：禁止 --out 直接写入活动配置文件或其等价路径，避免绕过乐观锁、版本递增与原子替换
+      const activeCanonical = canonicalTargetPath(resolveExperimentsConfigPath());
+      const outCanonical = canonicalTargetPath(args.outFile);
+      if (outCanonical === activeCanonical) {
+        console.error(
+          '拒绝写入：--out 目标禁止指向正在生效的 experiments.json。请输出到临时草稿路径，再经 --apply-local <file> --expected-version <N> 或受限 SSH 原子应用脚本 deploy/apply-experiments-config.mjs 生效。',
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const outAbs = path.resolve(args.outFile);
+      fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+      const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmpOut, `${JSON.stringify(validated, null, 2)}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      fs.renameSync(tmpOut, outAbs);
+      console.log(
+        JSON.stringify({
+          ok: true,
+          killed: args.kill,
+          baselineSource,
+          outFile: outAbs,
+          version: validated.version,
+          promoEnabled: validated.experiments.ipsteady_promo.enabled,
+        }),
+      );
+      return;
+    }
+
+    if (baselineSource !== 'local_override') {
+      console.error('从 --from-prod 或 --base-file 生成配置时请配合 --out <file.json> 输出并通过受限 SSH 原子部署');
+      process.exitCode = 1;
+      return;
+    }
+
+    const saved = writeRuntimeExperimentsConfig(validated, { expectedVersion: cur.version });
+    console.log(
+      JSON.stringify({
+        ok: true,
+        killed: args.kill,
+        baselineSource,
+        version: saved.version,
+        promoEnabled: saved.experiments.ipsteady_promo.enabled,
+      }),
+    );
+    return;
+  }
+
+  console.log(
+    '用法：npx tsx scripts/ab-config.mjs --show [local|prod] | --validate <file> | --apply-local <file> --expected-version <N> | --kill <testId> [--from-prod --out <file>]',
+  );
+}
+
+main().catch((err) => {
+  console.error(err?.message ?? '执行失败');
+  process.exitCode = 1;
+});

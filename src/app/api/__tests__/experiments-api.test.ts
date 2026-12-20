@@ -1,0 +1,375 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GET, PUT } from '@/app/api/experiments/route';
+import {
+  buildDefaultRuntimeConfig,
+  MAX_EXPERIMENTS_CONFIG_BYTES,
+  runtimeExperimentsConfigSchema,
+} from '@/lib/experiments/schema';
+import {
+  ConfigVersionConflictError,
+  getRuntimeExperimentsConfig,
+  resetExperimentsStoreCache,
+  writeRuntimeExperimentsConfig,
+} from '@/lib/experiments/store';
+
+const tempDirs: string[] = [];
+
+function makeTempCache() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ipqc-exp-api-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  resetExperimentsStoreCache();
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 全部 P0/P1 回归）', () => {
+  it('GET 在首次无覆盖文件时返回严格 schema JSON、no-store 与 noindex，并继承构建期实验开关', async () => {
+    vi.stubEnv('IPQC_CACHE_DIR', makeTempCache());
+    vi.stubEnv('NEXT_PUBLIC_HOME_ENTRY_TRIAL', 'ab');
+    vi.stubEnv('NEXT_PUBLIC_CLAUDE_ENTRY_TRIAL', 'ab');
+
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    expect(res.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    expect(res.headers.get('x-experiments-source')).toBe('default');
+
+    const body = await res.json();
+    const parsed = runtimeExperimentsConfigSchema.safeParse(body);
+    expect(parsed.success).toBe(true);
+    expect(body.experiments.home_mobile.mode).toBe('ab');
+    expect(body.experiments.claude_desktop.mode).toBe('ab');
+    expect(body.experiments.ipsteady_promo.enabled).toBe(true);
+    expect(body.experiments.ipsteady_promo.control.href).toBe('https://ipsteady.com/?c=ipqc');
+  });
+
+  it('P0-01 / P0-02：PUT 永远返回 405 Method Not Allowed', async () => {
+    vi.stubEnv('IPQC_CACHE_DIR', makeTempCache());
+    const res = await PUT();
+    expect(res.status).toBe(405);
+    expect(res.headers.get('allow')).toBe('GET');
+    expect(res.headers.get('cache-control')).toContain('no-store');
+  });
+
+  it('P0-R2-01：覆盖文件损坏为 `{` 或超限 >16KB 时，GET 返回 503 且内部 fail-closed 关闭推广（绝不 200 恢复展示）', async () => {
+    const cacheDir = makeTempCache();
+    vi.stubEnv('IPQC_CACHE_DIR', cacheDir);
+    const filePath = path.join(cacheDir, 'experiments.json');
+
+    // 1) JSON 损坏为 `{`
+    fs.writeFileSync(filePath, '{', 'utf8');
+    resetExperimentsStoreCache();
+    const corruptState = getRuntimeExperimentsConfig({ forceReload: true });
+    expect(corruptState.source).toBe('corrupt_fallback');
+    expect(corruptState.config.experiments.ipsteady_promo.enabled).toBe(false);
+    expect(corruptState.config.experiments.ipsteady_promo.control.visible).toBe(false);
+    const resCorrupt = await GET();
+    expect(resCorrupt.status).toBe(503);
+    expect(resCorrupt.headers.get('x-experiments-source')).toBe('corrupt_fallback');
+
+    // 2) 超出 16KB 上限
+    fs.writeFileSync(filePath, ' '.repeat(MAX_EXPERIMENTS_CONFIG_BYTES + 100), 'utf8');
+    resetExperimentsStoreCache();
+    const bigState = getRuntimeExperimentsConfig({ forceReload: true });
+    expect(bigState.source).toBe('corrupt_fallback');
+    expect(bigState.config.experiments.ipsteady_promo.enabled).toBe(false);
+    const resBig = await GET();
+    expect(resBig.status).toBe(503);
+
+    // 3) P0-R2-01 热缓存绕过回归：首次 200 成功读取后撤销读权限（chmod 000，mtime 与 size 不变），推进 >5s 复检必须返回 corrupt_fallback 与 503
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const okCfg = buildDefaultRuntimeConfig();
+      okCfg.version = 4;
+      fs.writeFileSync(filePath, `${JSON.stringify(okCfg, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      resetExperimentsStoreCache();
+      const baseNow = 1_800_000_000_000;
+      const warm = getRuntimeExperimentsConfig({ nowMs: baseNow });
+      expect(warm.source).toBe('override');
+      expect(warm.config.version).toBe(4);
+
+      const stBefore = fs.statSync(filePath);
+      fs.chmodSync(filePath, 0o000);
+      try {
+        // 保持 mtime 不变，推进 8s 超过 5s RECHECK_INTERVAL_MS，不传 forceReload 也必须检测到 EACCES
+        const rechecked = getRuntimeExperimentsConfig({ nowMs: baseNow + 8_000 });
+        expect(rechecked.source).toBe('corrupt_fallback');
+        expect(rechecked.config.experiments.ipsteady_promo.enabled).toBe(false);
+        expect(rechecked.config.experiments.ipsteady_promo.control.visible).toBe(false);
+        expect(stBefore.size).toBeGreaterThan(0);
+
+        const resRevoked = await GET();
+        expect(resRevoked.status).toBe(503);
+      } finally {
+        fs.chmodSync(filePath, 0o600);
+      }
+    }
+  });
+
+  it('P1-01 / P1-02 / P1-08：逐项独立校验非法渠道链接、非预期端口/路径、HTML 注入、字符串 "false"、实验键错配与未实现 placement', () => {
+    const base = buildDefaultRuntimeConfig();
+
+    const badPort = structuredClone(base);
+    (badPort.experiments.ipsteady_promo.variant as Record<string, unknown>).href =
+      'https://ipsteady.com:8443/?c=ipqc';
+    expect(runtimeExperimentsConfigSchema.safeParse(badPort).success).toBe(false);
+
+    const badQuery = structuredClone(base);
+    (badQuery.experiments.ipsteady_promo.variant as Record<string, unknown>).href =
+      'https://ipsteady.com/other?c=hijack';
+    expect(runtimeExperimentsConfigSchema.safeParse(badQuery).success).toBe(false);
+
+    const badHtml = structuredClone(base);
+    badHtml.experiments.home_mobile.variant.cta = '<script>alert(1)</script>';
+    expect(runtimeExperimentsConfigSchema.safeParse(badHtml).success).toBe(false);
+
+    const badVisible = structuredClone(base);
+    (badVisible.experiments.ipsteady_promo.control as Record<string, unknown>).visible = 'false';
+    expect(runtimeExperimentsConfigSchema.safeParse(badVisible).success).toBe(false);
+
+    const badId = structuredClone(base);
+    (badId.experiments.home_mobile as Record<string, unknown>).id = 'claude_desktop';
+    expect(runtimeExperimentsConfigSchema.safeParse(badId).success).toBe(false);
+
+    const badPlacement = structuredClone(base);
+    (badPlacement.experiments.ipsteady_promo.variant as Record<string, unknown>).placement =
+      'top_banner';
+    expect(runtimeExperimentsConfigSchema.safeParse(badPlacement).success).toBe(false);
+  });
+
+  it('P0-03 / P1-03 / P1-R2-01：本地原子写入强制 expectedVersion 且强制版本严格递增（拒绝省略版本与版本回退）', async () => {
+    const cacheDir = makeTempCache();
+    vi.stubEnv('IPQC_CACHE_DIR', cacheDir);
+
+    const v2 = buildDefaultRuntimeConfig();
+    v2.version = 2;
+    v2.updatedAt = '2026-12-20T22:30:00+08:00';
+    v2.experiments.ipsteady_promo.mode = 'ab';
+    v2.experiments.ipsteady_promo.runId = 'r001';
+    v2.experiments.ipsteady_promo.trafficPercent = 20;
+    v2.experiments.ipsteady_promo.variant.onlyWhenScoreBelow = 80;
+    v2.experiments.ipsteady_promo.variant.cta = '试试独享静态家宽';
+
+    writeRuntimeExperimentsConfig(v2, { expectedVersion: 1 });
+    const getRes = await GET();
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get('x-experiments-source')).toBe('override');
+    const live = await getRes.json();
+    expect(live.version).toBe(2);
+
+    // 1) 乐观锁冲突（基于旧 version=1 写入必须抛出 ConfigVersionConflictError）
+    const staleWrite = structuredClone(v2);
+    staleWrite.version = 3;
+    expect(() => writeRuntimeExperimentsConfig(staleWrite, { expectedVersion: 1 })).toThrow(
+      ConfigVersionConflictError,
+    );
+
+    // 2) P1-R2-01：即使 expectedVersion=2 匹配，回退到 version=1 或重复 version=2 也必须被拒绝
+    const rollback = structuredClone(v2);
+    rollback.version = 1;
+    expect(() => writeRuntimeExperimentsConfig(rollback, { expectedVersion: 2 })).toThrow(
+      ConfigVersionConflictError,
+    );
+    expect(() => writeRuntimeExperimentsConfig(v2, { expectedVersion: 2 })).toThrow(
+      ConfigVersionConflictError,
+    );
+  });
+
+  it('P0-R2-03：ab-config.mjs --kill 在无覆盖基线时拒绝误关线上实验；传入真实基线时只关闭目标实验并保留其余 ab 实验', () => {
+    const cacheDir = makeTempCache();
+    const repoRoot = process.cwd();
+
+    // 1) 空缓存目录直接 --kill ipsteady_promo 必须退出非 0，绝不静默生成 home_mobile=off / claude_desktop=off
+    let failedWithoutBaseline = false;
+    try {
+      execFileSync(process.execPath, ['--import', 'tsx', 'scripts/ab-config.mjs', '--kill', 'ipsteady_promo'], {
+        cwd: repoRoot,
+        env: { ...process.env, IPQC_CACHE_DIR: cacheDir },
+        stdio: 'pipe',
+      });
+    } catch {
+      failedWithoutBaseline = true;
+    }
+    expect(failedWithoutBaseline).toBe(true);
+    expect(fs.existsSync(path.join(cacheDir, 'experiments.json'))).toBe(false);
+
+    // 2) 提供真实基线文件（home_mobile=ab, claude_desktop=ab）并输出到目标文件
+    const baseCfg = buildDefaultRuntimeConfig();
+    baseCfg.experiments.home_mobile.mode = 'ab';
+    baseCfg.experiments.claude_desktop.mode = 'ab';
+    const basePath = path.join(cacheDir, 'prod-baseline.json');
+    const outPath = path.join(cacheDir, 'killed.json');
+    fs.writeFileSync(basePath, JSON.stringify(baseCfg, null, 2), 'utf8');
+
+    execFileSync(
+      process.execPath,
+      ['--import', 'tsx', 'scripts/ab-config.mjs', '--kill', 'ipsteady_promo', '--base-file', basePath, '--out', outPath],
+      {
+        cwd: repoRoot,
+        env: { ...process.env, IPQC_CACHE_DIR: cacheDir },
+        stdio: 'pipe',
+      },
+    );
+    const killed = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+    expect(killed.version).toBe(2);
+    expect(killed.experiments.home_mobile.mode).toBe('ab');
+    expect(killed.experiments.claude_desktop.mode).toBe('ab');
+    expect(killed.experiments.ipsteady_promo.enabled).toBe(false);
+    expect(killed.experiments.ipsteady_promo.control.visible).toBe(false);
+
+    // 3) P0-R2-03 / P1-R2-01：--out 严禁指向正在生效的活动 experiments.json（或其符号链接），杜绝绕过版本保护回退
+    const activePath = path.join(cacheDir, 'experiments.json');
+    const activeV9 = buildDefaultRuntimeConfig();
+    activeV9.version = 9;
+    activeV9.experiments.home_mobile.mode = 'ab';
+    fs.writeFileSync(activePath, `${JSON.stringify(activeV9, null, 2)}\n`, 'utf8');
+
+    let blockedDirectOut = false;
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          '--import',
+          'tsx',
+          'scripts/ab-config.mjs',
+          '--kill',
+          'ipsteady_promo',
+          '--base-file',
+          basePath,
+          '--out',
+          activePath,
+        ],
+        {
+          cwd: repoRoot,
+          env: { ...process.env, IPQC_CACHE_DIR: cacheDir },
+          stdio: 'pipe',
+        },
+      );
+    } catch {
+      blockedDirectOut = true;
+    }
+    expect(blockedDirectOut).toBe(true);
+    expect(JSON.parse(fs.readFileSync(activePath, 'utf8')).version).toBe(9);
+  });
+
+  it('P0-R2-03 / P1-R2-03：受限 SSH 原子应用脚本 deploy/apply-experiments-config.mjs 端到端校验 + 存储锁不抢占存活进程', () => {
+    const cacheDir = makeTempCache();
+    const repoRoot = process.cwd();
+    const targetPath = path.join(cacheDir, 'experiments.json');
+    const incomingPath = path.join(cacheDir, 'incoming.json');
+
+    // 1) 合法 v1 -> v2 应用成功（纯 node 零 tsx 依赖）
+    const v2 = buildDefaultRuntimeConfig();
+    v2.version = 2;
+    v2.experiments.home_mobile.mode = 'ab';
+    v2.experiments.ipsteady_promo.enabled = false;
+    v2.experiments.ipsteady_promo.control.visible = false;
+    fs.writeFileSync(incomingPath, `${JSON.stringify(v2, null, 2)}\n`, 'utf8');
+
+    const out = execFileSync(
+      process.execPath,
+      [
+        'deploy/apply-experiments-config.mjs',
+        '--file',
+        incomingPath,
+        '--expected-version',
+        '1',
+        '--target',
+        targetPath,
+      ],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    expect(JSON.parse(out)).toMatchObject({ ok: true, version: 2 });
+    expect(JSON.parse(fs.readFileSync(targetPath, 'utf8')).version).toBe(2);
+
+    // 2) expectedVersion 不匹配被拒绝
+    const v3 = structuredClone(v2);
+    v3.version = 3;
+    fs.writeFileSync(incomingPath, `${JSON.stringify(v3, null, 2)}\n`, 'utf8');
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        [
+          'deploy/apply-experiments-config.mjs',
+          '--file',
+          incomingPath,
+          '--expected-version',
+          '1',
+          '--target',
+          targetPath,
+        ],
+        { cwd: repoRoot, stdio: 'pipe' },
+      ),
+    ).toThrow();
+
+    // 3) 版本回退（version=1, expectedVersion=2）与非法 href / HTML 注入全部被拒绝
+    for (const mutate of [
+      (c: ReturnType<typeof buildDefaultRuntimeConfig>) => {
+        c.version = 1;
+      },
+      (c: ReturnType<typeof buildDefaultRuntimeConfig>) => {
+        c.version = 3;
+        (c.experiments.ipsteady_promo.control as Record<string, unknown>).href =
+          'https://evil.example/?c=ipqc';
+      },
+      (c: ReturnType<typeof buildDefaultRuntimeConfig>) => {
+        c.version = 3;
+        c.experiments.home_mobile.variant.cta = '<script>alert(1)</script>';
+      },
+    ]) {
+      const bad = structuredClone(v2);
+      mutate(bad);
+      fs.writeFileSync(incomingPath, `${JSON.stringify(bad, null, 2)}\n`, 'utf8');
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          [
+            'deploy/apply-experiments-config.mjs',
+            '--file',
+            incomingPath,
+            '--expected-version',
+            '2',
+            '--target',
+            targetPath,
+          ],
+          { cwd: repoRoot, stdio: 'pipe' },
+        ),
+      ).toThrow();
+    }
+    expect(JSON.parse(fs.readFileSync(targetPath, 'utf8')).version).toBe(2);
+
+    // 4) P1-R2-03：存活 PID 持有的配置写锁绝不被抢占，而死 PID 遗留锁可安全自愈
+    vi.stubEnv('IPQC_CACHE_DIR', cacheDir);
+    const lockPath = `${targetPath}.lock`;
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, token: 'alive-holder', startedAt: 1_000 }),
+      'utf8',
+    );
+    expect(() =>
+      writeRuntimeExperimentsConfig(v3, { expectedVersion: 2, nowFn: () => 1_000 + 60_000 }),
+    ).toThrow(/配置写锁被占用/);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf8')).token).toBe('alive-holder');
+
+    // 切换为已死 PID 遗留锁 -> 自动清理并成功写入 v3
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 999_999_999, token: 'dead-holder', startedAt: 1_000 }),
+      'utf8',
+    );
+    const savedV3 = writeRuntimeExperimentsConfig(v3, {
+      expectedVersion: 2,
+      nowFn: () => 2_000,
+    });
+    expect(savedV3.version).toBe(3);
+  });
+});

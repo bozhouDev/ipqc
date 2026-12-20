@@ -21,7 +21,15 @@ import { snapshot } from '@/lib/tools/comparison';
 import type { FullScanState } from '@/types/ipqc';
 import s from './tasks.module.css';
 
-export function HomeTasks({ state, showClaude }: { state: FullScanState; showClaude?: boolean }) {
+export function HomeTasks({
+  state,
+  showClaude,
+  claudeCta,
+}: {
+  state: FullScanState;
+  showClaude?: boolean;
+  claudeCta?: string;
+}) {
   const router = useRouter();
   const { showToast, historyVersion, maskIp, maskIpReady, requestInPageLookup } = useUi();
   const effectiveMaskIp = maskIpReady ? maskIp : true;
@@ -128,7 +136,7 @@ export function HomeTasks({ state, showClaude }: { state: FullScanState; showCla
             from: 'home', to: 'claude', source: 'home_result',
           })}
         >
-          检查 Claude 网络环境 <ArrowRight size={15} aria-hidden="true" />
+          {claudeCta || '检查 Claude 网络环境'} <ArrowRight size={15} aria-hidden="true" />
         </Link>
       )}
     </div>
