@@ -5,11 +5,13 @@ import Image from 'next/image';
 import { useEffect, useRef } from 'react';
 import { trackEvent } from '@/lib/analytics/client';
 import { getActiveExperimentSpec, isRuntimeConfigFailed } from '@/lib/analytics/entry-trial';
-import { useExperiment } from '@/lib/analytics/use-entry-trial';
+import { useExperiment, type ExperimentDecision } from '@/lib/analytics/use-entry-trial';
 import { evaluatePromoPresentation } from '@/lib/experiments/promo-gate';
 import { DEFAULT_IPSTEADY_HREF } from '@/lib/experiments/schema';
 import {
   DEFAULT_IPSTEADY_PRICE_ANCHOR,
+  isIpsteadyIssueScenario,
+  resolveIpsteadyScenario,
   resolveIpsteadyScenarioCopy,
   type IpsteadyPromoPage,
   type IpsteadyScenarioId,
@@ -45,6 +47,8 @@ export interface IpsteadyPromoProps {
   aiAssessment?: AiEnvironmentAssessment | null;
   /** 首页本机检测到本次重测或换网出口变化（仅用于本机场景匹配，绝不上传） */
   hasRetestOrExitChange?: boolean;
+  /** 可选：由父容器统一调用一次 useExperiment 后透传决策，避免单页多版位重复入组 */
+  decisionOverride?: ExperimentDecision;
 }
 
 /** 历史旧版全局通用文案集合：线上若仍存旧 JSON 且未显式设为 static，避免盖掉新场景文案 */
@@ -96,11 +100,25 @@ export function IpsteadyPromo({
   residentialResult = null,
   aiAssessment = null,
   hasRetestOrExitChange = false,
+  decisionOverride,
 }: IpsteadyPromoProps) {
   const effectiveScore = score ?? report?.score?.value ?? null;
   const hasFiniteScore = typeof effectiveScore === 'number' && Number.isFinite(effectiveScore);
   const eligible = ready && hasFiniteScore;
-  const exp = useExperiment('ipsteady_promo', eligible);
+  const resolvedScenarioId = resolveIpsteadyScenario({
+    page,
+    mode,
+    report,
+    residentialResult,
+    aiAssessment,
+    hasRetestOrExitChange,
+  });
+  const isIssueScenario = isIpsteadyIssueScenario(resolvedScenarioId, effectiveScore);
+
+  const ownExp = useExperiment('ipsteady_promo', decisionOverride ? false : eligible, {
+    isIssueScenario,
+  });
+  const exp = decisionOverride ?? ownExp;
   const rootRef = useRef<HTMLElement>(null);
 
   const spec = getActiveExperimentSpec('ipsteady_promo');
@@ -112,6 +130,8 @@ export function IpsteadyPromo({
     expReady: exp.ready,
     expFailed: exp.failed || isRuntimeConfigFailed(),
     specEnabled: spec.enabled === true,
+    triggerMode: spec.triggerMode,
+    isIssueScenario,
     params,
   });
 
@@ -174,6 +194,7 @@ export function IpsteadyPromo({
           placement,
           promo: 'ipsteady',
           style: effectiveStyle,
+          scenario: contextual.scenarioId,
         });
       }, 1000);
     };
@@ -191,7 +212,7 @@ export function IpsteadyPromo({
       observer.disconnect();
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [shouldRender, viewDedupKey, page, placement, effectiveStyle]);
+  }, [shouldRender, viewDedupKey, page, placement, effectiveStyle, contextual.scenarioId]);
 
   if (!shouldRender) return null;
 
@@ -202,9 +223,10 @@ export function IpsteadyPromo({
       data-nosnippet=""
       data-replay-block=""
       data-promo-scenario={contextual.scenarioId}
+      data-promo-placement={placement}
       className={
         effectiveCompact
-          ? 'mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-paper)] px-3.5 py-2.5 text-[13px]'
+          ? 'mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-[var(--border-default)] bg-[var(--bg-paper)] px-3.5 py-2.5 text-[13px] md:flex-nowrap'
           : 'mt-3 grid grid-cols-[1fr_23%] items-center gap-x-3 gap-y-2 overflow-hidden rounded-[14px] border border-[var(--border-default)] bg-[var(--bg-paper)] p-4 md:grid-cols-[20%_1fr_auto] md:gap-x-5 md:gap-y-1 md:p-0'
       }
     >
@@ -220,7 +242,7 @@ export function IpsteadyPromo({
         </div>
       )}
       <div
-        className={`flex items-center gap-1.5 font-semibold ${
+        className={`flex shrink-0 items-center gap-1.5 font-semibold ${
           effectiveCompact ? '' : 'text-sm md:mt-[18px] md:text-[15px]'
         }`}
       >
@@ -236,7 +258,7 @@ export function IpsteadyPromo({
       <p
         className={`text-[var(--ink-secondary)] ${
           effectiveCompact
-            ? 'max-md:order-last max-md:w-full'
+            ? 'min-w-0 flex-1 max-md:order-last max-md:w-full max-md:flex-none'
             : 'col-span-full text-[13px] leading-relaxed md:col-span-1 md:mb-[18px] md:text-sm'
         }`}
       >
@@ -252,13 +274,14 @@ export function IpsteadyPromo({
             placement,
             promo: 'ipsteady',
             style: effectiveStyle,
+            scenario: contextual.scenarioId,
             // P1-05：区分“确认有效曝光（>=1s 可见）后的点击”与“1 秒内快速点击”，避免误算无约束 CTR
             after_view: viewedPromoKeys.has(viewDedupKey),
           })
         }
-        className={`inline-flex items-center gap-1.5 justify-self-start font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${
+        className={`inline-flex shrink-0 items-center gap-1.5 justify-self-start font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${
           effectiveCompact
-            ? 'text-[var(--tone-tier4)] hover:underline max-md:ml-auto'
+            ? 'text-[var(--tone-tier4)] hover:underline max-md:ml-auto md:ml-auto'
             : 'rounded-lg bg-[var(--ink-primary)] px-3 py-2 text-[13px] text-[var(--bg-paper)] hover:opacity-85 md:col-start-3 md:row-span-3 md:row-start-1 md:mr-5 md:rounded-[10px] md:px-4 md:py-[11px] md:text-sm'
         }`}
       >

@@ -71,6 +71,7 @@ const ipsteadyPromoArmSchema = z
     cta: safeTextSchema,
     compactCta: safeTextSchema,
     style: z.enum(['card', 'compact']).optional(),
+    placement: z.enum(['after_card', 'after_todos']).optional(),
     copyMode: z.enum(['contextual', 'static']).optional(),
     priceAnchor: safeTextSchema.optional(),
     scenarioOverrides: ipsteadyScenarioOverridesMapSchema.optional(),
@@ -104,6 +105,7 @@ export const ipsteadyPromoSpecSchema = z
   .object({
     ...makeBaseExperimentShape('ipsteady_promo', ipsteadyPromoArmSchema),
     enabled: z.boolean(),
+    triggerMode: z.enum(['issue_only', 'all']).optional(),
   })
   .strict();
 
@@ -186,14 +188,17 @@ export function buildDefaultRuntimeConfig(): RuntimeExperimentsConfig {
       ipsteady_promo: {
         id: 'ipsteady_promo',
         enabled: true,
-        runId: '',
-        mode: 'off',
+        runId: 'r001',
+        mode: 'ab',
+        triggerMode: 'issue_only',
         trafficPercent: 100,
         variantRatio: 0.5,
         ttlDays: 28,
         control: {
-          visible: true,
+          visible: false,
           href: DEFAULT_IPSTEADY_HREF,
+          style: 'compact',
+          placement: 'after_card',
           copyMode: 'contextual',
           priceAnchor: DEFAULT_IPSTEADY_PRICE_ANCHOR,
           headline: '',
@@ -206,6 +211,8 @@ export function buildDefaultRuntimeConfig(): RuntimeExperimentsConfig {
         variant: {
           visible: true,
           href: DEFAULT_IPSTEADY_HREF,
+          style: 'compact',
+          placement: 'after_card',
           copyMode: 'contextual',
           priceAnchor: DEFAULT_IPSTEADY_PRICE_ANCHOR,
           headline: '',

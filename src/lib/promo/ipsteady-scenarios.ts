@@ -39,6 +39,27 @@ export const IPSTEADY_SCENARIO_IDS = [
 
 export type IpsteadyScenarioId = (typeof IPSTEADY_SCENARIO_IDS)[number];
 
+/** 存在明确网络/风险/非住宅痛点的 6 个场景（区别于高分纯净场景 clean_price / res_pass_price） */
+export const IPSTEADY_ISSUE_SCENARIO_IDS = [
+  'ai_risk',
+  'res_fail',
+  'blacklist_hit',
+  'broadcast_geo',
+  'retest_hopping',
+  'vps_clean',
+] as const;
+
+/** 判断是否命中问题/低分触发门槛（90+ 分干净住宅/骨干出口返回 false，不打扰纯净用户） */
+export function isIpsteadyIssueScenario(
+  scenarioId: IpsteadyScenarioId,
+  score?: number | null,
+): boolean {
+  if ((IPSTEADY_ISSUE_SCENARIO_IDS as readonly string[]).includes(scenarioId)) {
+    return true;
+  }
+  return typeof score === 'number' && Number.isFinite(score) && score < 80;
+}
+
 export const DEFAULT_IPSTEADY_PRICE_ANCHOR = '$3.9/月起';
 
 export interface IpsteadyScenarioContext {

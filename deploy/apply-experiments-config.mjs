@@ -19,6 +19,8 @@ const PINNED_HREF = 'https://ipsteady.com/?c=ipqc';
 const SAFE_TEXT_RE = /^[^<>]{0,120}$/;
 const SAFE_RUN_ID_RE = /^(?:|[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})$/;
 const ALLOWED_STYLES = new Set(['card', 'compact']);
+const ALLOWED_PLACEMENTS = new Set(['after_card', 'after_todos']);
+const ALLOWED_TRIGGER_MODES = new Set(['issue_only', 'all']);
 const ALLOWED_COPY_MODES = new Set(['contextual', 'static']);
 const ALLOWED_SCENARIO_IDS = [
   'ai_risk',
@@ -41,7 +43,7 @@ const ALLOWED_SPEC_KEYS = new Set([
   'control',
   'variant',
 ]);
-const ALLOWED_PROMO_SPEC_KEYS = new Set([...ALLOWED_SPEC_KEYS, 'enabled']);
+const ALLOWED_PROMO_SPEC_KEYS = new Set([...ALLOWED_SPEC_KEYS, 'enabled', 'triggerMode']);
 
 function assertSafeText(val, label) {
   if (typeof val !== 'string' || !SAFE_TEXT_RE.test(val)) {
@@ -83,7 +85,7 @@ function assertArmShape(id, arm, label) {
   assertExactKeys(
     arm,
     ['visible', 'href', 'headline', 'body', 'compactBody', 'cta', 'compactCta', 'onlyWhenScoreBelow'],
-    ['style', 'copyMode', 'priceAnchor', 'scenarioOverrides'],
+    ['style', 'placement', 'copyMode', 'priceAnchor', 'scenarioOverrides'],
     label,
   );
   if (typeof arm.visible !== 'boolean') throw new Error(`${label}.visible 必须为布尔值`);
@@ -93,6 +95,12 @@ function assertArmShape(id, arm, label) {
   }
   if (arm.style !== undefined && (typeof arm.style !== 'string' || !ALLOWED_STYLES.has(arm.style))) {
     throw new Error(`${label}.style 不合法`);
+  }
+  if (
+    arm.placement !== undefined &&
+    (typeof arm.placement !== 'string' || !ALLOWED_PLACEMENTS.has(arm.placement))
+  ) {
+    throw new Error(`${label}.placement 不合法`);
   }
   if (
     arm.copyMode !== undefined &&
@@ -176,6 +184,13 @@ function assertConfigShape(cfg) {
     }
     if (isPromo && typeof s.enabled !== 'boolean') {
       throw new Error('ipsteady_promo.enabled 必须为布尔值');
+    }
+    if (
+      isPromo &&
+      s.triggerMode !== undefined &&
+      (typeof s.triggerMode !== 'string' || !ALLOWED_TRIGGER_MODES.has(s.triggerMode))
+    ) {
+      throw new Error('ipsteady_promo.triggerMode 不合法');
     }
     assertArmShape(id, s.control, `${id}.control`);
     assertArmShape(id, s.variant, `${id}.variant`);

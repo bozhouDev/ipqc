@@ -31,6 +31,7 @@ import {
 } from '@/lib/experiments/promo-gate';
 import { buildDefaultRuntimeConfig } from '@/lib/experiments/schema';
 import {
+  isIpsteadyIssueScenario,
   resolveIpsteadyScenario,
   resolveIpsteadyScenarioCopy,
 } from '@/lib/promo/ipsteady-scenarios';
@@ -160,8 +161,11 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
   it('P0-05 / P0-06：仅当 ready + exp.ready + !exp.failed + enabled + visible + 命中阈值时渲染精确渠道链接', () => {
     const cfg = buildDefaultRuntimeConfig();
     cfg.experiments.ipsteady_promo.enabled = true;
+    cfg.experiments.ipsteady_promo.triggerMode = 'all';
     cfg.experiments.ipsteady_promo.control = {
       ...cfg.experiments.ipsteady_promo.control,
+      visible: true,
+      style: 'card',
       onlyWhenScoreBelow: 80,
       cta: '换独享静态家宽',
     };
@@ -209,6 +213,18 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     expect(lowScoreHtml).not.toMatch(/站长自营|泊舟的另一个产品/);
 
     // 紧凑条样式（/claude）不含大图
+    const compactCfg = structuredClone(cfg);
+    compactCfg.experiments.ipsteady_promo.control.style = 'compact';
+    setActiveRuntimeConfig(compactCfg);
+    vi.spyOn(useEntryTrialMod, 'useExperiment').mockReturnValue({
+      ready: true,
+      failed: false,
+      enrolled: false,
+      isVariant: false,
+      arm: 'off',
+      experimentKey: null,
+      params: compactCfg.experiments.ipsteady_promo.control,
+    });
     const compactHtml = renderToStaticMarkup(
       createElement(IpsteadyPromo, {
         page: 'claude',
@@ -731,6 +747,8 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     const cfg = buildDefaultRuntimeConfig();
     cfg.experiments.ipsteady_promo.control = {
       ...cfg.experiments.ipsteady_promo.control,
+      visible: true,
+      style: 'card',
       // 模拟线上遗留旧通用文案但未显式设 static：必须自动走新场景文案
       headline: '独享静态住宅 IP，按月租用',
       cta: '了解稳稳 IP',
@@ -768,5 +786,140 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     expect(vpsHtml).toContain('首月 $1.99 起');
     expect(vpsHtml).toContain('一键叠加家宽落地');
     expect(vpsHtml).not.toContain('独享静态住宅 IP，按月租用');
+  });
+
+  it('方案 A 防反感对照实验：94 分纯净用户绝不入组也不展示；问题场景 50% 无广告对照 vs 50% 主卡下 1 行轻量紧凑条', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+    try {
+      const cfg = buildDefaultRuntimeConfig();
+      expect(cfg.experiments.ipsteady_promo.mode).toBe('ab');
+      expect(cfg.experiments.ipsteady_promo.runId).toBe('r001');
+      expect(cfg.experiments.ipsteady_promo.triggerMode).toBe('issue_only');
+      expect(cfg.experiments.ipsteady_promo.control.visible).toBe(false);
+      expect(cfg.experiments.ipsteady_promo.variant.visible).toBe(true);
+      expect(cfg.experiments.ipsteady_promo.variant.style).toBe('compact');
+      expect(cfg.experiments.ipsteady_promo.variant.placement).toBe('after_card');
+
+      // 1) 94 分干净住宅/骨干出口 -> 命中 clean_price，非问题场景
+      expect(isIpsteadyIssueScenario('clean_price', 94)).toBe(false);
+      expect(isIpsteadyIssueScenario('res_pass_price', 92)).toBe(false);
+      // 任何问题场景或 <80 分 -> 命中问题门槛
+      expect(isIpsteadyIssueScenario('vps_clean', 85)).toBe(true);
+      expect(isIpsteadyIssueScenario('ai_risk', 82)).toBe(true);
+      expect(isIpsteadyIssueScenario('clean_price', 75)).toBe(true);
+
+      const storeMap = new Map<string, string>();
+      const memStorage = {
+        getItem: (k: string) => storeMap.get(k) ?? null,
+        setItem: (k: string, v: string) => storeMap.set(k, v),
+        removeItem: (k: string) => storeMap.delete(k),
+        clear: () => storeMap.clear(),
+        key: () => null,
+        length: 0,
+      };
+      const setItemSpy = vi.spyOn(memStorage, 'setItem');
+      const fetchMock = vi.fn((url: string) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(
+            new Response(JSON.stringify(cfg), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c1' }), { status: 200 }));
+      });
+      vi.stubGlobal('window', {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+        location: { search: '', hostname: 'ipqc.cc', pathname: '/' },
+        screen: { width: 1440, height: 900 },
+        localStorage: memStorage,
+        sessionStorage: memStorage,
+        addEventListener: vi.fn(),
+      });
+      vi.stubGlobal('document', {
+        cookie: '',
+        hidden: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+      vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+      vi.stubGlobal('fetch', fetchMock);
+
+      // 2) 94 分纯净用户：不入组、不写 localStorage、不发 experiment_enter、不渲染广告
+      const cleanCtrl = useEntryTrialMod.createExperimentController('ipsteady_promo', true, {
+        isIssueScenario: false,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(cleanCtrl.getDecision().enrolled).toBe(false);
+      expect(cleanCtrl.getDecision().arm).toBe('off');
+      expect(setItemSpy).not.toHaveBeenCalled();
+      expect(fetchMock.mock.calls.filter(([u]) => u === '/api/e')).toHaveLength(0);
+      cleanCtrl.dispose();
+
+      // 3) 问题场景用户进入实验组（variant）-> 落入 ipsteady_promo_ab_r001，渲染主卡下 1 行紧凑条（无大图）
+      vi.spyOn(Math, 'random').mockReturnValue(0.8);
+      const issueCtrl = useEntryTrialMod.createExperimentController('ipsteady_promo', true, {
+        isIssueScenario: true,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const issueDec = issueCtrl.getDecision();
+      expect(issueDec.enrolled).toBe(true);
+      expect(issueDec.arm).toBe('variant');
+      expect(issueDec.experimentKey).toBe('ipsteady_promo_ab_r001');
+      expect(issueDec.params.placement).toBe('after_card');
+      expect(issueDec.params.style).toBe('compact');
+
+      const dcReport = makeReport({
+        ipType: 'datacenter',
+        flags: { ...makeReport().flags, isDatacenter: true },
+        score: { ...makeReport().score, value: 78 },
+      });
+      const stripHtml = renderToStaticMarkup(
+        createElement(IpsteadyPromo, {
+          page: 'home',
+          compact: true,
+          ready: true,
+          scanRoundKey: 'home-dc-1',
+          report: dcReport,
+          score: dcReport.score.value,
+          placement: 'after_card',
+          decisionOverride: issueDec,
+        }),
+      );
+      expect(stripHtml).toContain('data-promo-placement="after_card"');
+      expect(stripHtml).toContain('data-promo-scenario="vps_clean"');
+      expect(stripHtml).toContain('href="https://ipsteady.com/?c=ipqc"');
+      expect(stripHtml).not.toContain('src="/ipsteady/home.webp"');
+      expect(stripHtml).toContain('src="/ipsteady/mark.svg"');
+
+      // 4) 同样的机房报告在对照组（control）-> 彻底不渲染（纯净无广告基线）
+      const controlHtml = renderToStaticMarkup(
+        createElement(IpsteadyPromo, {
+          page: 'home',
+          compact: true,
+          ready: true,
+          scanRoundKey: 'home-dc-2',
+          report: dcReport,
+          score: dcReport.score.value,
+          placement: 'after_card',
+          decisionOverride: {
+            ready: true,
+            failed: false,
+            enrolled: true,
+            isVariant: false,
+            arm: 'control',
+            experimentKey: 'ipsteady_promo_ab_r001',
+            params: cfg.experiments.ipsteady_promo.control,
+          },
+        }),
+      );
+      expect(controlHtml).toBe('');
+      issueCtrl.dispose();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

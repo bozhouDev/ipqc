@@ -11,6 +11,11 @@
 import { useMemo, type CSSProperties, type ReactNode } from 'react';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { countryCodeToFlag, maskIpsInText } from '@/components/ui/theme-tokens';
+import { useExperiment } from '@/lib/analytics/use-entry-trial';
+import {
+  isIpsteadyIssueScenario,
+  resolveIpsteadyScenario,
+} from '@/lib/promo/ipsteady-scenarios';
 import { buildPurityView, type PurityEnvCell, type PurityExit } from '@/lib/purity/view-model';
 import type { FixSuggestion, FullScanState, IpReport } from '@/types/ipqc';
 import { ConnectivityPanel } from './ConnectivityPanel';
@@ -120,6 +125,20 @@ export function PurityHome(props: PurityHomeProps) {
     ) : null;
 
   const showSelfPanels = !isLookup && phase !== 'error';
+  const promoScore = report?.score.value ?? null;
+  const homePromoReady = Boolean(props.promoEligible) && typeof promoScore === 'number' && Number.isFinite(promoScore);
+  const homeScenarioId = resolveIpsteadyScenario({
+    page: 'home',
+    mode: isLookup ? 'lookup' : 'self',
+    report,
+    hasRetestOrExitChange: Boolean(props.hasRetestOrExitChange),
+  });
+  const homeIsIssueScenario = isIpsteadyIssueScenario(homeScenarioId, promoScore);
+  const homePromoDecision = useExperiment('ipsteady_promo', homePromoReady, {
+    isIssueScenario: homeIsIssueScenario,
+  });
+  const homePromoPlacement =
+    homePromoDecision.params.placement === 'after_todos' ? 'after_todos' : 'after_card';
 
   return (
     <div className="qc-home" data-seo-protect="ipqc-identity">
@@ -167,6 +186,21 @@ export function PurityHome(props: PurityHomeProps) {
         onRetry={props.onRetest}
         onSearch={props.onOpenSearch}
       />
+
+      {homePromoPlacement === 'after_card' ? (
+        <IpsteadyPromo
+          page="home"
+          compact
+          ready={Boolean(props.promoEligible)}
+          scanRoundKey={props.scanRoundKey}
+          score={promoScore}
+          mode={isLookup ? 'lookup' : 'self'}
+          report={report}
+          hasRetestOrExitChange={Boolean(props.hasRetestOrExitChange)}
+          placement="after_card"
+          decisionOverride={homePromoDecision}
+        />
+      ) : null}
 
       {/* ---- 出口一览（自查才有） ---- */}
       {showSelfPanels ? (
@@ -254,16 +288,19 @@ export function PurityHome(props: PurityHomeProps) {
         </section>
       ) : null}
 
-      <IpsteadyPromo
-        page="home"
-        ready={Boolean(props.promoEligible)}
-        scanRoundKey={props.scanRoundKey}
-        score={report?.score.value ?? null}
-        mode={isLookup ? 'lookup' : 'self'}
-        report={report}
-        hasRetestOrExitChange={Boolean(props.hasRetestOrExitChange)}
-        placement="after_todos"
-      />
+      {homePromoPlacement === 'after_todos' ? (
+        <IpsteadyPromo
+          page="home"
+          ready={Boolean(props.promoEligible)}
+          scanRoundKey={props.scanRoundKey}
+          score={promoScore}
+          mode={isLookup ? 'lookup' : 'self'}
+          report={report}
+          hasRetestOrExitChange={Boolean(props.hasRetestOrExitChange)}
+          placement="after_todos"
+          decisionOverride={homePromoDecision}
+        />
+      ) : null}
       {props.aiLinksSlot}
 
       {/* ---- 证据：账单展开，逐项明细默认折叠 ---- */}

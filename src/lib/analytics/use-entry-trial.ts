@@ -43,6 +43,11 @@ export function unreadyExperimentDecision(test: EntryTest): ExperimentDecision {
   };
 }
 
+export interface ExperimentControllerOptions {
+  /** 仅用于 ipsteady_promo：是否命中问题/低分场景（当 triggerMode='issue_only' 时，false 不入组不发 experiment_enter） */
+  isIssueScenario?: boolean;
+}
+
 export interface ExperimentController {
   setEligible: (eligible: boolean) => void;
   getDecision: () => ExperimentDecision;
@@ -59,6 +64,7 @@ export interface ExperimentController {
 export function createExperimentController(
   test: EntryTest,
   initialEligible = false,
+  options?: ExperimentControllerOptions,
 ): ExperimentController {
   let eligible = initialEligible;
   let disposed = false;
@@ -170,6 +176,24 @@ export function createExperimentController(
           arm: isVar ? 'variant' : 'control',
           experimentKey: null,
           params: isVar ? spec.variant : spec.control,
+        });
+        return;
+      }
+
+      if (
+        test === 'ipsteady_promo' &&
+        'triggerMode' in spec &&
+        spec.triggerMode === 'issue_only' &&
+        options?.isIssueScenario === false
+      ) {
+        commit(myEvalSeq, {
+          ready: true,
+          failed: false,
+          enrolled: false,
+          isVariant: false,
+          arm: 'off',
+          experimentKey: null,
+          params: spec.control,
         });
         return;
       }
@@ -314,13 +338,20 @@ export function createExperimentController(
 interface HookDecisionState {
   forTest: EntryTest;
   forEligible: boolean;
+  forIssue: boolean | undefined;
   decision: ExperimentDecision;
 }
 
-export function useExperiment(test: EntryTest, eligible: boolean): ExperimentDecision {
+export function useExperiment(
+  test: EntryTest,
+  eligible: boolean,
+  options?: ExperimentControllerOptions,
+): ExperimentDecision {
+  const isIssueScenario = options?.isIssueScenario;
   const [state, setState] = useState<HookDecisionState>(() => ({
     forTest: test,
     forEligible: false,
+    forIssue: isIssueScenario,
     decision: unreadyExperimentDecision(test),
   }));
 
@@ -329,16 +360,18 @@ export function useExperiment(test: EntryTest, eligible: boolean): ExperimentDec
       setState({
         forTest: test,
         forEligible: false,
+        forIssue: isIssueScenario,
         decision: unreadyExperimentDecision(test),
       });
       return;
     }
 
-    const controller = createExperimentController(test, true);
+    const controller = createExperimentController(test, true, { isIssueScenario });
     const unsub = controller.subscribe((next) => {
       setState({
         forTest: test,
         forEligible: true,
+        forIssue: isIssueScenario,
         decision: next,
       });
     });
@@ -346,9 +379,14 @@ export function useExperiment(test: EntryTest, eligible: boolean): ExperimentDec
       unsub();
       controller.dispose();
     };
-  }, [test, eligible]);
+  }, [test, eligible, isIssueScenario]);
 
-  if (!eligible || state.forTest !== test || state.forEligible !== eligible) {
+  if (
+    !eligible ||
+    state.forTest !== test ||
+    state.forEligible !== eligible ||
+    state.forIssue !== isIssueScenario
+  ) {
     return unreadyExperimentDecision(test);
   }
   return state.decision;

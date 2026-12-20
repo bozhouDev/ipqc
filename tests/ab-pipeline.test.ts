@@ -1244,9 +1244,10 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(r20Conf.decisionState).toBe('READY_TO_SHIP');
   });
 
-  it('#23 / 第五节预算：全量 16 事件 24 小时在单轮 150 预算下多轮断点续拉完整补齐；当前 2 实验按需仅拉 14 事件', async () => {
+  it('#23 / 第五节预算：全量 16 事件 24 小时在单轮 150 预算下多轮断点续拉完整补齐；2 入口实验拉 14 事件，含推广实验共拉 16 事件', async () => {
     expect(REQUIRED_EXPERIMENT_EVENTS.length).toBe(16);
-    expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS).length).toBe(14);
+    expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS.slice(0, 2)).length).toBe(14);
+    expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS).length).toBe(16);
 
     const t0 = Date.parse('2026-12-19T00:00:00+08:00');
     const W = t0 + 24 * 3_600_000;
@@ -2346,6 +2347,10 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(sanitizeCachedPropValue('unchecked', 'term_state')).toBe('unchecked');
     expect(sanitizeCachedPropValue('replaced', 'result')).toBe('replaced');
     expect(sanitizeCachedPropValue('user_123456', 'last_unit')).toBe('[redacted]');
+    expect(sanitizeCachedPropValue('vps_clean', 'scenario')).toBe('vps_clean');
+    expect(sanitizeCachedPropValue('user_123456', 'scenario')).toBe('[redacted]');
+    expect(sanitizeCachedPropValue('after_card', 'placement')).toBe('after_card');
+    expect(sanitizeCachedPropValue('after_env', 'placement')).toBe('after_env');
 
     if (process.platform !== 'win32') {
       const secDir = makeTempDir('ab-sec-');

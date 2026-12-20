@@ -84,6 +84,8 @@ export interface PromoPresentationInput {
   expReady: boolean;
   expFailed: boolean;
   specEnabled: boolean;
+  triggerMode?: 'issue_only' | 'all';
+  isIssueScenario?: boolean;
   params: ExperimentArmParams | IpsteadyPromoArmParams;
 }
 
@@ -91,6 +93,7 @@ export interface PromoPresentationInput {
  * 推广位最终渲染决策（fail-closed）：
  * - 运行时实验配置未就绪或请求失败时一律不渲染，杜绝先闪默认文案再异步隐藏（P0-05）
  * - 严格布尔校验 specEnabled === true 且 params.visible === true（拒绝字符串 "false"）
+ * - 当 triggerMode === 'issue_only' 且未命中问题/低分场景时，不打扰高分纯净用户
  */
 export function evaluatePromoPresentation(input: PromoPresentationInput): {
   shouldRender: boolean;
@@ -105,6 +108,8 @@ export function evaluatePromoPresentation(input: PromoPresentationInput): {
       : 0;
   const passesScoreGate =
     scoreThreshold <= 0 || (hasFiniteScore && (input.score as number) < scoreThreshold);
+  const passesTriggerGate =
+    input.triggerMode !== 'issue_only' || input.isIssueScenario !== false;
   const effectiveCompact =
     input.params.style === 'compact'
       ? true
@@ -118,7 +123,8 @@ export function evaluatePromoPresentation(input: PromoPresentationInput): {
     !input.expFailed &&
     input.specEnabled === true &&
     input.params.visible === true &&
-    passesScoreGate;
+    passesScoreGate &&
+    passesTriggerGate;
   return {
     shouldRender,
     effectiveCompact,
