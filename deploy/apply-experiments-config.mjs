@@ -15,7 +15,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const MAX_BYTES = 16_384;
-const PINNED_HREF = 'https://ipsteady.com/?c=ipqc';
+const ALLOWED_HREFS = new Set([
+  'https://ipsteady.com/?c=ipqc',
+  'https://ipsteady.com/pricing?c=ipqc',
+  'https://ipsteady.com/static-residential?c=ipqc',
+  'https://ipsteady.com/use-cases/ai?c=ipqc',
+  'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
+  'https://ipsteady.com/verify-residential-ip?c=ipqc',
+  'https://ipsteady.com/static-vs-rotating-proxies?c=ipqc',
+  'https://ipsteady.com/use-cases/social?c=ipqc',
+  'https://ipsteady.com/use-cases/ecommerce?c=ipqc',
+  'https://ipsteady.com/use-cases/tiktok?c=ipqc',
+]);
 const SAFE_TEXT_RE = /^[^<>]{0,120}$/;
 const SAFE_RUN_ID_RE = /^(?:|[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})$/;
 const ALLOWED_STYLES = new Set(['card', 'compact']);
@@ -32,7 +43,7 @@ const ALLOWED_SCENARIO_IDS = [
   'res_pass_price',
   'clean_price',
 ];
-const ALLOWED_OVERRIDE_FIELDS = ['headline', 'body', 'compactBody', 'cta', 'compactCta'];
+const ALLOWED_OVERRIDE_FIELDS = ['href', 'headline', 'body', 'compactBody', 'cta', 'compactCta'];
 const ALLOWED_SPEC_KEYS = new Set([
   'id',
   'runId',
@@ -89,7 +100,9 @@ function assertArmShape(id, arm, label) {
     label,
   );
   if (typeof arm.visible !== 'boolean') throw new Error(`${label}.visible 必须为布尔值`);
-  if (arm.href !== PINNED_HREF) throw new Error(`${label}.href 必须严格等于 ${PINNED_HREF}`);
+  if (typeof arm.href !== 'string' || !ALLOWED_HREFS.has(arm.href)) {
+    throw new Error(`${label}.href 必须在稳稳 IP 官方落地页白名单内且带 ?c=ipqc`);
+  }
   for (const k of ['headline', 'body', 'compactBody', 'cta', 'compactCta']) {
     assertSafeText(arm[k], `${label}.${k}`);
   }
@@ -122,7 +135,12 @@ function assertArmShape(id, arm, label) {
         `${label}.scenarioOverrides.${sid}`,
       );
       for (const [fk, fv] of Object.entries(override)) {
-        if (fv !== undefined) {
+        if (fv === undefined) continue;
+        if (fk === 'href') {
+          if (typeof fv !== 'string' || !ALLOWED_HREFS.has(fv)) {
+            throw new Error(`${label}.scenarioOverrides.${sid}.href 不在白名单内`);
+          }
+        } else {
           assertSafeText(fv, `${label}.scenarioOverrides.${sid}.${fk}`);
         }
       }

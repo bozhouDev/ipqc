@@ -62,6 +62,27 @@ export function isIpsteadyIssueScenario(
 
 export const DEFAULT_IPSTEADY_PRICE_ANCHOR = '$3.9/月起';
 
+export const ALLOWED_IPSTEADY_HREFS = [
+  'https://ipsteady.com/?c=ipqc',
+  'https://ipsteady.com/pricing?c=ipqc',
+  'https://ipsteady.com/static-residential?c=ipqc',
+  'https://ipsteady.com/use-cases/ai?c=ipqc',
+  'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
+  'https://ipsteady.com/verify-residential-ip?c=ipqc',
+  'https://ipsteady.com/static-vs-rotating-proxies?c=ipqc',
+  'https://ipsteady.com/use-cases/social?c=ipqc',
+  'https://ipsteady.com/use-cases/ecommerce?c=ipqc',
+  'https://ipsteady.com/use-cases/tiktok?c=ipqc',
+] as const;
+
+export type AllowedIpsteadyHref = (typeof ALLOWED_IPSTEADY_HREFS)[number];
+
+const ALLOWED_IPSTEADY_HREF_SET = new Set<string>(ALLOWED_IPSTEADY_HREFS);
+
+export function isAllowedIpsteadyHref(raw: unknown): raw is AllowedIpsteadyHref {
+  return typeof raw === 'string' && ALLOWED_IPSTEADY_HREF_SET.has(raw);
+}
+
 export interface IpsteadyScenarioContext {
   page: IpsteadyPromoPage;
   mode?: 'self' | 'lookup';
@@ -74,6 +95,7 @@ export interface IpsteadyScenarioContext {
 
 export interface IpsteadyScenarioCopy {
   scenarioId: IpsteadyScenarioId;
+  href: AllowedIpsteadyHref;
   headline: string;
   body: string;
   compactBody: string;
@@ -82,6 +104,7 @@ export interface IpsteadyScenarioCopy {
 }
 
 export interface IpsteadyScenarioOverride {
+  href?: AllowedIpsteadyHref;
   headline?: string;
   body?: string;
   compactBody?: string;
@@ -260,9 +283,10 @@ function buildDefaultCopyForScenario(
       const platform = isAiPage(ctx.page) ? aiPlatformDisplayName(ctx.page) : 'AI';
       return {
         scenarioId,
+        href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
         headline: `主力 ${platform} 账号，还在用共享/机房出口凑合？`,
-        body: `别拿几十美金的订阅和工作流去赌公共节点。稳稳 IP 美区独享静态家宽 ${price}，一人独享、续费保留原 IP，SOCKS5 可接入常用工具或终端（需自备境外网络）。`,
-        compactBody: `主力 ${platform} 账号别拿共享出口凑合：稳稳 IP 美区独享静态家宽 ${price}，续费不换 IP，支持 SOCKS5（需自备境外网络）。`,
+        body: `别拿几十美金的订阅和工作流去赌公共节点。稳稳 IP 美区独享静态家宽 ${price}，一人独享、续费保留原 IP，支持通过常用代理客户端接入网页或终端（需自备境外网络）。`,
+        compactBody: `主力 ${platform} 账号别拿共享出口凑合：稳稳 IP 美区独享静态家宽 ${price}，续费不换 IP，支持网页与终端链式接入（需自备境外网络）。`,
         cta: '配一条独享家宽',
         compactCta: '配独享家宽',
       };
@@ -288,6 +312,7 @@ function buildDefaultCopyForScenario(
 
       return {
         scenarioId,
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
         headline,
         body: `与其买完再回来踩坑验货，稳稳 IP 交付前自动体检类型、地区一致率与风险分，不达标自动换。美区真实原生家宽 ${price}（需自备境外网络）。`,
         compactBody: `${headline} 稳稳 IP 交付前自动体检类型、地区与风险分，不达标自动换，美区 ${price}（需自备境外网络）。`,
@@ -299,6 +324,7 @@ function buildDefaultCopyForScenario(
     case 'blacklist_hit':
       return {
         scenarioId,
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
         headline: '出口已有黑名单记录，换共享节点也容易踩前人的坑',
         body: `稳稳 IP 租期内一人独享、不设免费试用防池子被薅脏，开通前自动验风险分、续费不换 IP。美区独享家宽 ${price}（需自备境外网络）。`,
         compactBody: `出口已有黑名单记录？稳稳 IP 租期内一人独享防连坐，交付前自动验风险分，美区 ${price}（需自备境外网络）。`,
@@ -309,6 +335,7 @@ function buildDefaultCopyForScenario(
     case 'broadcast_geo':
       return {
         scenarioId,
+        href: 'https://ipsteady.com/pricing?c=ipqc',
         headline: '测出广播段或定位漂移？直接按地区选原生住宅段',
         body: `稳稳 IP 支持 26 国及主流运营商自选，交付前自动核验多库地区一致率，按月固定不乱飘。美区 ${price}（需自备境外网络）。`,
         compactBody: `测出广播段或定位漂移？稳稳 IP 支持 26 国运营商自选，交付前核验地区一致率，美区 ${price}（需自备境外网络）。`,
@@ -319,6 +346,7 @@ function buildDefaultCopyForScenario(
     case 'retest_hopping':
       return {
         scenarioId,
+        href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
         headline: '还在反复切节点、每次换网都要重新测？',
         body: `与其每周花精力赌干净节点，不如固定一条一人独享、续费保留原 IP 的静态家宽，美区 ${price}，省心用到期（需自备境外网络）。`,
         compactBody: `还在反复切节点重测？不如固定一条一人独享、续费保留原 IP 的静态家宽，美区 ${price}（需自备境外网络）。`,
@@ -329,6 +357,7 @@ function buildDefaultCopyForScenario(
     case 'vps_clean':
       return {
         scenarioId,
+        href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
         headline: '自建机房出口很干净，只差最后一步“住宅属性”？',
         body: `不用推倒重搭现有线路——稳稳 IP 提供 SOCKS5 独享静态家宽，可直接叠在你现有境外节点后面做家宽落地，美区 ${price}。`,
         compactBody: `自建机房出口想叠加住宅属性？稳稳 IP 提供 SOCKS5 独享静态家宽做链式落地，美区 ${price}。`,
@@ -339,6 +368,7 @@ function buildDefaultCopyForScenario(
     case 'res_pass_price':
       return {
         scenarioId,
+        href: 'https://ipsteady.com/pricing?c=ipqc',
         headline: `美国独享静态住宅 IP 只要 ${price}，比价或批量维护可以直接对照`,
         body: `交付前自动体检、一人独享、续费不换原 IP；3 条起享阶梯折扣，支持自定义备注与 AdsPower / 比特浏览器一键导出，微信/支付宝 2 分钟开通（需自备境外网络）。`,
         compactBody: `美国独享静态家宽只要 ${price}，交付前自动体检、3 条起阶梯折扣，支持指纹浏览器一键导出（需自备境外网络）。`,
@@ -350,6 +380,7 @@ function buildDefaultCopyForScenario(
     default:
       return {
         scenarioId: 'clean_price',
+        href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
         headline: `美国独享静态住宅 IP 只要 ${price}，给重要账号备一条独立固定出口`,
         body: `不必等现有线路出问题或多账号关联才临时找——一人独享、续费保留原 IP，支持多国运营商自选与指纹浏览器导出（需自备境外网络）。`,
         compactBody: `美国独享静态家宽只要 ${price}，一人独享、续费保留原 IP，适合给重要账号备一条独立固定出口（需自备境外网络）。`,
@@ -379,6 +410,7 @@ export function resolveIpsteadyScenarioCopy(
 
   return {
     scenarioId,
+    href: isAllowedIpsteadyHref(override.href) ? override.href : base.href,
     headline: pick(override.headline, base.headline),
     body: pick(override.body, base.body),
     compactBody: pick(override.compactBody, base.compactBody),

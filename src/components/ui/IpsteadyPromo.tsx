@@ -10,6 +10,7 @@ import { evaluatePromoPresentation } from '@/lib/experiments/promo-gate';
 import { DEFAULT_IPSTEADY_HREF } from '@/lib/experiments/schema';
 import {
   DEFAULT_IPSTEADY_PRICE_ANCHOR,
+  isAllowedIpsteadyHref,
   isIpsteadyIssueScenario,
   resolveIpsteadyScenario,
   resolveIpsteadyScenarioCopy,
@@ -160,6 +161,19 @@ export function IpsteadyPromo({
     },
   );
 
+  const hasScenarioHrefOverride = Boolean(
+    scenarioOverrides?.[contextual.scenarioId]?.href &&
+      isAllowedIpsteadyHref(scenarioOverrides[contextual.scenarioId]?.href),
+  );
+  const armHref = isAllowedIpsteadyHref(params.href) ? params.href : null;
+  const resolvedHref = forceStatic
+    ? (armHref ?? DEFAULT_IPSTEADY_HREF)
+    : hasScenarioHrefOverride
+      ? contextual.href
+      : armHref && armHref !== DEFAULT_IPSTEADY_HREF
+        ? armHref
+        : contextual.href;
+
   const headline = pickParamOverride(params.headline, contextual.headline, forceStatic);
   const body = pickParamOverride(params.body, contextual.body, forceStatic);
   const compactBody = pickParamOverride(params.compactBody, contextual.compactBody, forceStatic);
@@ -265,7 +279,7 @@ export function IpsteadyPromo({
         {effectiveCompact ? compactBody : body}
       </p>
       <a
-        href={DEFAULT_IPSTEADY_HREF}
+        href={resolvedHref}
         target="_blank"
         rel="sponsored noopener noreferrer"
         onClick={() =>

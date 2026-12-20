@@ -392,8 +392,13 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     v2.experiments.ipsteady_promo.runId = 'price01';
     v2.experiments.ipsteady_promo.variant.copyMode = 'contextual';
     v2.experiments.ipsteady_promo.variant.priceAnchor = '首月 $1.99 起';
+    v2.experiments.ipsteady_promo.variant.href = 'https://ipsteady.com/pricing?c=ipqc';
     v2.experiments.ipsteady_promo.variant.scenarioOverrides = {
-      ai_risk: { headline: '主力 AI 账号，给它配一条独享静态家宽', cta: '限时体验' },
+      ai_risk: {
+        href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
+        headline: '主力 AI 账号，给它配一条独享静态家宽',
+        cta: '限时体验',
+      },
     };
 
     expect(runtimeExperimentsConfigSchema.safeParse(v2).success).toBe(true);
@@ -412,31 +417,49 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
       { cwd: repoRoot, stdio: 'pipe' },
     );
     const applied = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+    expect(applied.experiments.ipsteady_promo.variant.href).toBe('https://ipsteady.com/pricing?c=ipqc');
     expect(applied.experiments.ipsteady_promo.variant.priceAnchor).toBe('首月 $1.99 起');
+    expect(applied.experiments.ipsteady_promo.variant.scenarioOverrides.ai_risk.href).toBe(
+      'https://ipsteady.com/use-cases/ai?c=ipqc',
+    );
     expect(applied.experiments.ipsteady_promo.variant.scenarioOverrides.ai_risk.cta).toBe('限时体验');
 
-    // 非法场景 ID 与 HTML 注入均被 schema 与部署脚本双重拒绝
-    const badScenario = structuredClone(v2);
-    badScenario.version = 3;
-    (badScenario.experiments.ipsteady_promo.variant.scenarioOverrides as Record<string, unknown>).unknown_scene = {
-      headline: 'bad',
-    };
-    expect(runtimeExperimentsConfigSchema.safeParse(badScenario).success).toBe(false);
-    fs.writeFileSync(incomingPath, `${JSON.stringify(badScenario, null, 2)}\n`, 'utf8');
-    expect(() =>
-      execFileSync(
-        process.execPath,
-        [
-          'deploy/apply-experiments-config.mjs',
-          '--file',
-          incomingPath,
-          '--expected-version',
-          '2',
-          '--target',
-          targetPath,
-        ],
-        { cwd: repoRoot, stdio: 'pipe' },
-      ),
-    ).toThrow();
+    // 非法场景 ID、非白名单落地页与渠道劫持参数均被 schema 与部署脚本双重拒绝
+    for (const mutate of [
+      (c: ReturnType<typeof buildDefaultRuntimeConfig>) => {
+        (c.experiments.ipsteady_promo.variant.scenarioOverrides as Record<string, unknown>).unknown_scene = {
+          headline: 'bad',
+        };
+      },
+      (c: ReturnType<typeof buildDefaultRuntimeConfig>) => {
+        (c.experiments.ipsteady_promo.variant.scenarioOverrides!.ai_risk as Record<string, unknown>).href =
+          'https://ipsteady.com/use-cases/ai?c=hijack';
+      },
+      (c: ReturnType<typeof buildDefaultRuntimeConfig>) => {
+        (c.experiments.ipsteady_promo.variant as Record<string, unknown>).href =
+          'https://ipsteady.com/not-allowlisted?c=ipqc';
+      },
+    ]) {
+      const badScenario = structuredClone(v2);
+      badScenario.version = 3;
+      mutate(badScenario);
+      expect(runtimeExperimentsConfigSchema.safeParse(badScenario).success).toBe(false);
+      fs.writeFileSync(incomingPath, `${JSON.stringify(badScenario, null, 2)}\n`, 'utf8');
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          [
+            'deploy/apply-experiments-config.mjs',
+            '--file',
+            incomingPath,
+            '--expected-version',
+            '2',
+            '--target',
+            targetPath,
+          ],
+          { cwd: repoRoot, stdio: 'pipe' },
+        ),
+      ).toThrow();
+    }
   });
 });

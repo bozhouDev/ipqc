@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { DEFAULT_IPSTEADY_PRICE_ANCHOR } from '@/lib/promo/ipsteady-scenarios';
+import {
+  ALLOWED_IPSTEADY_HREFS,
+  DEFAULT_IPSTEADY_PRICE_ANCHOR,
+} from '@/lib/promo/ipsteady-scenarios';
 
 export const EXPERIMENT_TEST_IDS = [
   'home_mobile',
@@ -38,8 +41,11 @@ const claudeDesktopArmSchema = z
   })
   .strict();
 
+const ipsteadyHrefSchema = z.enum(ALLOWED_IPSTEADY_HREFS);
+
 const ipsteadyScenarioOverrideSchema = z
   .object({
+    href: ipsteadyHrefSchema.optional(),
     headline: safeTextSchema.optional(),
     body: safeTextSchema.optional(),
     compactBody: safeTextSchema.optional(),
@@ -64,7 +70,7 @@ const ipsteadyScenarioOverridesMapSchema = z
 const ipsteadyPromoArmSchema = z
   .object({
     visible: z.boolean(),
-    href: z.literal(DEFAULT_IPSTEADY_HREF),
+    href: ipsteadyHrefSchema,
     headline: safeTextSchema,
     body: safeTextSchema,
     compactBody: safeTextSchema,
