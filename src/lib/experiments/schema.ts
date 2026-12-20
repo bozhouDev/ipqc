@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_IPSTEADY_PRICE_ANCHOR } from '@/lib/promo/ipsteady-scenarios';
 
 export const EXPERIMENT_TEST_IDS = [
   'home_mobile',
@@ -9,7 +10,7 @@ export const EXPERIMENT_TEST_IDS = [
 export type ExperimentTestId = (typeof EXPERIMENT_TEST_IDS)[number];
 export type ExperimentMode = 'off' | 'aa' | 'ab';
 export type ExperimentParamScalar = string | number | boolean;
-export type ExperimentArmParams = Record<string, ExperimentParamScalar>;
+export type ExperimentArmParams = Record<string, unknown>;
 
 export const MAX_EXPERIMENTS_CONFIG_BYTES = 16_384;
 export const DEFAULT_IPSTEADY_HREF = 'https://ipsteady.com/?c=ipqc';
@@ -37,6 +38,29 @@ const claudeDesktopArmSchema = z
   })
   .strict();
 
+const ipsteadyScenarioOverrideSchema = z
+  .object({
+    headline: safeTextSchema.optional(),
+    body: safeTextSchema.optional(),
+    compactBody: safeTextSchema.optional(),
+    cta: safeTextSchema.optional(),
+    compactCta: safeTextSchema.optional(),
+  })
+  .strict();
+
+const ipsteadyScenarioOverridesMapSchema = z
+  .object({
+    ai_risk: ipsteadyScenarioOverrideSchema.optional(),
+    res_fail: ipsteadyScenarioOverrideSchema.optional(),
+    blacklist_hit: ipsteadyScenarioOverrideSchema.optional(),
+    broadcast_geo: ipsteadyScenarioOverrideSchema.optional(),
+    retest_hopping: ipsteadyScenarioOverrideSchema.optional(),
+    vps_clean: ipsteadyScenarioOverrideSchema.optional(),
+    res_pass_price: ipsteadyScenarioOverrideSchema.optional(),
+    clean_price: ipsteadyScenarioOverrideSchema.optional(),
+  })
+  .strict();
+
 const ipsteadyPromoArmSchema = z
   .object({
     visible: z.boolean(),
@@ -47,6 +71,9 @@ const ipsteadyPromoArmSchema = z
     cta: safeTextSchema,
     compactCta: safeTextSchema,
     style: z.enum(['card', 'compact']).optional(),
+    copyMode: z.enum(['contextual', 'static']).optional(),
+    priceAnchor: safeTextSchema.optional(),
+    scenarioOverrides: ipsteadyScenarioOverridesMapSchema.optional(),
     onlyWhenScoreBelow: z.number().min(0).max(100),
   })
   .strict();
@@ -167,21 +194,25 @@ export function buildDefaultRuntimeConfig(): RuntimeExperimentsConfig {
         control: {
           visible: true,
           href: DEFAULT_IPSTEADY_HREF,
-          headline: '独享静态住宅 IP，按月租用',
-          body: '可自选地区和运营商，按时续费保留原 IP。使用前需自备境外网络。',
-          compactBody: '独享静态住宅 IP，按月租用。使用前需自备境外网络。',
-          cta: '了解稳稳 IP',
-          compactCta: '了解详情',
+          copyMode: 'contextual',
+          priceAnchor: DEFAULT_IPSTEADY_PRICE_ANCHOR,
+          headline: '',
+          body: '',
+          compactBody: '',
+          cta: '',
+          compactCta: '',
           onlyWhenScoreBelow: 0,
         },
         variant: {
           visible: true,
           href: DEFAULT_IPSTEADY_HREF,
-          headline: '独享静态住宅 IP，按月租用',
-          body: '可自选地区和运营商，按时续费保留原 IP。使用前需自备境外网络。',
-          compactBody: '独享静态住宅 IP，按月租用。使用前需自备境外网络。',
-          cta: '了解稳稳 IP',
-          compactCta: '了解详情',
+          copyMode: 'contextual',
+          priceAnchor: DEFAULT_IPSTEADY_PRICE_ANCHOR,
+          headline: '',
+          body: '',
+          compactBody: '',
+          cta: '',
+          compactCta: '',
           onlyWhenScoreBelow: 0,
         },
       },

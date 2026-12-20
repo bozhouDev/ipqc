@@ -269,6 +269,7 @@ export function InspectionWorkbench({
   const resolveAbortRef = useRef<AbortController | null>(null);
   const prevInitialLookupRef = useRef<string | null | undefined>(undefined);
   const [shakeKey, setShakeKey] = useState(0);
+  const [sessionRetestCount, setSessionRetestCount] = useState(0);
   const [copiedIp, setCopiedIp] = useState(false);
   const [cliModalOpen, setCliModalOpen] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -798,6 +799,7 @@ export function InspectionWorkbench({
   };
 
   const handleRetest = () => {
+    setSessionRetestCount((n) => n + 1);
     markRetest();
     trackEvent('retest_click', { page: analyticsPage, mode: state.mode });
     void rescan({ ...scanOptions, refresh: true });
@@ -1129,7 +1131,7 @@ export function InspectionWorkbench({
     />
   ) : null;
 
-  // 推广位严格准入（P0-04）：仅本次真实自检评分全部正常结束后才允许展示
+  // 推广位严格准入（P0-04）：仅本次实时评分检测全部正常结束后才允许展示（首页支持自检及指定 IP 验货）
   const promoEligible = isScanEligibleForPromo({
     mounted,
     restoredFromCache,
@@ -1143,8 +1145,16 @@ export function InspectionWorkbench({
     report,
     error: state.error,
     reportFailure: state.reportFailure,
+    allowLookup: isHome,
   });
   const promoScanRoundKey = state.startedAt ?? '';
+  const latestHistoryChangedIp =
+    !isLookup &&
+    history.length >= 2 &&
+    Boolean(history[0]?.ip) &&
+    Boolean(history[1]?.ip) &&
+    history[0].ip !== history[1].ip;
+  const hasRetestOrExitChange = !isLookup && (sessionRetestCount >= 1 || latestHistoryChangedIp);
 
   // 专页主体的上下文：旧卡片和身份页两种布局共用
   const dedicatedCtx: DedicatedRenderContext = {
@@ -1313,6 +1323,7 @@ export function InspectionWorkbench({
             onWhy={scrollToScoreLedger}
             promoEligible={promoEligible}
             scanRoundKey={promoScanRoundKey}
+            hasRetestOrExitChange={hasRetestOrExitChange}
           />
         ) : isIdentityDedicated && renderDedicatedBody ? (
           <div className="qc-scope">{renderDedicatedBody(dedicatedCtx)}</div>

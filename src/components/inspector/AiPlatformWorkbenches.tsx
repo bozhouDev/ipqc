@@ -41,6 +41,7 @@ import { PlatformStabilityCard } from '@/components/inspector/PlatformStabilityC
 import { ChecklistSection } from '@/components/ui/ChecklistSection';
 import { CliLinkageWidget } from '@/components/ui/CliLinkageWidget';
 import { ExportActions } from '@/components/ui/ExportActions';
+import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { trackEvent } from '@/lib/analytics/client';
 import { InfoTip } from '@/components/ui/InfoTip';
 import { jumpTo } from '@/lib/ai-page/jump';
@@ -1737,16 +1738,18 @@ function AiPlatformDedicatedBody({
       return next;
     });
 
+  const aiPromoEligible =
+    Boolean(ctx.promoEligible) &&
+    !isLookup &&
+    hasRealIpReport &&
+    Boolean(platformReport) &&
+    !platformReport!.isPrivate &&
+    !platformReport!.dataFreshness.degraded &&
+    typeof platformReport!.score.value === 'number' &&
+    Number.isFinite(platformReport!.score.value);
+
   // 身份页布局：自查时用设计规范 v2 的首屏；查指定 IP 仍走下面的旧卡片
   if (layout === 'identity' && !isLookup) {
-    const claudePromoEligible =
-      Boolean(ctx.promoEligible) &&
-      hasRealIpReport &&
-      Boolean(platformReport) &&
-      !platformReport!.isPrivate &&
-      !platformReport!.dataFreshness.degraded &&
-      typeof platformReport!.score.value === 'number' &&
-      Number.isFinite(platformReport!.score.value);
     return (
       <AiPageHome
         platform={platform}
@@ -1760,7 +1763,7 @@ function AiPlatformDedicatedBody({
         report={hasRealIpReport ? platformReport : null}
         maskIp={maskIp}
         statusLine={ctx.statusLine}
-        promoEligible={claudePromoEligible}
+        promoEligible={aiPromoEligible}
         scanRoundKey={ctx.scanRoundKey}
         onToggleMask={onToggleMaskIp}
         onRetest={onRetest}
@@ -2039,6 +2042,17 @@ function AiPlatformDedicatedBody({
 
       {/* 3. 环境体检：清爽 3x3 卡片，点击任意一项展开详情与比对依据 */}
       {envSection}
+
+      <IpsteadyPromo
+        page={platform}
+        compact
+        ready={aiPromoEligible}
+        scanRoundKey={ctx.scanRoundKey}
+        score={platformReport?.score.value ?? null}
+        report={hasRealIpReport ? platformReport : null}
+        aiAssessment={effectiveAssessment}
+        placement="after_env"
+      />
 
       {/* 4. 各网站访问速度与进阶工具（默认折叠，异常自动展开） */}
       <div

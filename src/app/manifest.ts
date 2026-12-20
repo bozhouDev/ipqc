@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: 'IPQC · 中文 IP 纯净度质检站',
     short_name: 'IPQC',
     description:
-      '中立无广、公开算法的中文 IP 纯净度检测与网络环境质检站，换节点复测自动对比上次分数变化。',
+      '评分中立、公开算法的中文 IP 纯净度检测与网络环境质检站，换节点复测自动对比上次分数变化。',
     start_url: '/',
     display: 'standalone',
     background_color: '#F5F2EB',

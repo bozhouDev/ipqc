@@ -296,10 +296,10 @@ export default function PrivacyPage() {
           </section>
           <section className="panel-surface p-5 sm:p-6">
             <h2 className="font-serif-qc m-0 mb-2 text-[17px] font-bold" style={{ color: 'var(--ink-primary)' }}>
-              6. 不出售数据、匿名访问统计与无追踪广告
+              6. 不出售数据、匿名访问统计与独立推广说明
             </h2>
             <p className="m-0">
-              本站不接入第三方广告网络，不放置跨站追踪像素，<strong>绝不出售用户数据</strong>，也不将查询记录用于广告画像、构建自有 IP 库或生成「共享人数」。除第 2 节为完成公网 IP 核验而向列明第三方核验服务发送纯公网 IP / ASN 外，本站不会向第三方披露你的其他数据。如站点启用自建无 Cookie 统计（Umami），仅用于了解页面访问趋势与功能使用率。
+              本站不接入第三方广告联盟，不放置跨站追踪像素，<strong>绝不出售用户数据</strong>，也不将查询记录上传用于跨站画像、构建自有 IP 库或生成「共享人数」。站内如展示明确标注「推广」的内容，均独立于评分与检测体系，相关场景匹配仅在你的浏览器本地完成，不会向合作方传输你的 IP 地址或完整检测档案。除第 2 节为完成公网 IP 核验而向列明第三方核验服务发送纯公网 IP / ASN 外，本站不会向第三方披露你的其他数据。如站点启用自建无 Cookie 统计（Umami），仅用于了解页面访问趋势与功能使用率。
             </p>
           </section>
 

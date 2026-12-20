@@ -227,7 +227,7 @@ describe('export', () => {
     expect(md).not.toContain('/?ip=203.0.113.42');
     expect(md).not.toContain('AI 平台（网络层）');
     expect(md).toContain('仅支持本机出口实测');
-    expect(md).toContain('公开规则 · 地理数据 DB-IP · 中立无广');
+    expect(md).toContain('公开规则 · 地理数据 DB-IP · 评分中立');
     expect(md).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
     expect(md).toContain('DB-IP');
     expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
@@ -299,7 +299,7 @@ describe('export', () => {
     const publicVersionRe = /\b(?:ai-)?v\d+\.\d+/i;
     expect(generateMarkdownCard(makeSampleState())).not.toMatch(publicVersionRe);
     expect(generateMarkdownCard(withoutModelVersion)).not.toMatch(publicVersionRe);
-    expect(generateMarkdownCard(withoutModelVersion)).toContain('公开规则 · 地理数据 DB-IP · 中立无广');
+    expect(generateMarkdownCard(withoutModelVersion)).toContain('公开规则 · 地理数据 DB-IP · 评分中立');
     expect(JSON.stringify(generateStructuredSummary(withoutModelVersion))).not.toMatch(
       publicVersionRe,
     );

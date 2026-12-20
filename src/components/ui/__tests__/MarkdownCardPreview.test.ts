@@ -19,7 +19,7 @@ const SAMPLE_MARKDOWN = [
   '',
   '> **核心结论**：该地址属于机房段，纯净度中性（轻度风控）。',
   '> *注：AI 平台标签只代表网络和 IP 层面，账号、支付、使用行为另算。*',
-  '> 检测来源：[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)（公开规则 · 地理数据 DB-IP · 中立无广）',
+  '> 检测来源：[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)（公开规则 · 地理数据 DB-IP · 评分中立）',
 ].join('\n');
 
 describe('MarkdownCardPreview', () => {

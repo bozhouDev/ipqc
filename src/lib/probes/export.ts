@@ -706,7 +706,7 @@ export function generateMarkdownCard(
       : 'ipqc.cc 中文 IP 纯净度质检';
 
   lines.push(
-    `> 检测来源：[${sourceLabel}](${targetLink})（公开规则 · 地理数据 DB-IP · 中立无广）`,
+    `> 检测来源：[${sourceLabel}](${targetLink})（公开规则 · 地理数据 DB-IP · 评分中立）`,
   );
 
   return lines.join('\n');

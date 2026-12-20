@@ -52,10 +52,12 @@ export interface PurityHomeProps {
   onToggleDetails: () => void;
   /** "为什么是 N 分"：滚到账单 */
   onWhy: () => void;
-  /** 推广位严格准入（仅实时自检全部正常结束后为 true） */
+  /** 推广位严格准入（仅实时检测全部正常结束后为 true） */
   promoEligible?: boolean;
   /** 当前检测轮次本地去重键（绝不上传） */
   scanRoundKey?: string;
+  /** 本机检测到本次会话重测或最近两次自检出口 IP 发生变化（仅用于本机场景匹配，绝不上传） */
+  hasRetestOrExitChange?: boolean;
 }
 
 /** 环境格状态 → 图标字符 */
@@ -257,6 +259,9 @@ export function PurityHome(props: PurityHomeProps) {
         ready={Boolean(props.promoEligible)}
         scanRoundKey={props.scanRoundKey}
         score={report?.score.value ?? null}
+        mode={isLookup ? 'lookup' : 'self'}
+        report={report}
+        hasRetestOrExitChange={Boolean(props.hasRetestOrExitChange)}
         placement="after_todos"
       />
       {props.aiLinksSlot}

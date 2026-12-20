@@ -19,6 +19,18 @@ const PINNED_HREF = 'https://ipsteady.com/?c=ipqc';
 const SAFE_TEXT_RE = /^[^<>]{0,120}$/;
 const SAFE_RUN_ID_RE = /^(?:|[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})$/;
 const ALLOWED_STYLES = new Set(['card', 'compact']);
+const ALLOWED_COPY_MODES = new Set(['contextual', 'static']);
+const ALLOWED_SCENARIO_IDS = [
+  'ai_risk',
+  'res_fail',
+  'blacklist_hit',
+  'broadcast_geo',
+  'retest_hopping',
+  'vps_clean',
+  'res_pass_price',
+  'clean_price',
+];
+const ALLOWED_OVERRIDE_FIELDS = ['headline', 'body', 'compactBody', 'cta', 'compactCta'];
 const ALLOWED_SPEC_KEYS = new Set([
   'id',
   'runId',
@@ -71,7 +83,7 @@ function assertArmShape(id, arm, label) {
   assertExactKeys(
     arm,
     ['visible', 'href', 'headline', 'body', 'compactBody', 'cta', 'compactCta', 'onlyWhenScoreBelow'],
-    ['style'],
+    ['style', 'copyMode', 'priceAnchor', 'scenarioOverrides'],
     label,
   );
   if (typeof arm.visible !== 'boolean') throw new Error(`${label}.visible 必须为布尔值`);
@@ -81,6 +93,32 @@ function assertArmShape(id, arm, label) {
   }
   if (arm.style !== undefined && (typeof arm.style !== 'string' || !ALLOWED_STYLES.has(arm.style))) {
     throw new Error(`${label}.style 不合法`);
+  }
+  if (
+    arm.copyMode !== undefined &&
+    (typeof arm.copyMode !== 'string' || !ALLOWED_COPY_MODES.has(arm.copyMode))
+  ) {
+    throw new Error(`${label}.copyMode 不合法`);
+  }
+  if (arm.priceAnchor !== undefined) {
+    assertSafeText(arm.priceAnchor, `${label}.priceAnchor`);
+  }
+  if (arm.scenarioOverrides !== undefined) {
+    assertExactKeys(arm.scenarioOverrides, [], ALLOWED_SCENARIO_IDS, `${label}.scenarioOverrides`);
+    for (const [sid, override] of Object.entries(arm.scenarioOverrides)) {
+      if (override === undefined) continue;
+      assertExactKeys(
+        override,
+        [],
+        ALLOWED_OVERRIDE_FIELDS,
+        `${label}.scenarioOverrides.${sid}`,
+      );
+      for (const [fk, fv] of Object.entries(override)) {
+        if (fv !== undefined) {
+          assertSafeText(fv, `${label}.scenarioOverrides.${sid}.${fk}`);
+        }
+      }
+    }
   }
   if (
     typeof arm.onlyWhenScoreBelow !== 'number' ||

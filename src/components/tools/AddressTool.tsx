@@ -19,6 +19,7 @@ import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { isAddressToolEligibleForPromo } from '@/lib/experiments/promo-gate';
+import { toolIdToPromoPage } from '@/lib/promo/ipsteady-scenarios';
 import type { IpReport, RegistryLookupResult } from '@/types/ipqc';
 import { Fact, Finding, PrivateSummary, Retry } from './Controls';
 import s from './tools.module.css';
@@ -47,6 +48,11 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
   const [error, setError] = useState('');
   const [hidden, setHidden] = useState(true);
   const [mounted, setMounted] = useState(false);
+  const [rdapOverlay, setRdapOverlay] = useState<{
+    ip: string;
+    registry?: RegistryLookupResult;
+    checking: boolean;
+  } | null>(null);
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
@@ -119,6 +125,13 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
   }
 
   const report = result?.report;
+  const promoPage = en ? null : toolIdToPromoPage(id);
+  const matchedRdapOverlay = report && rdapOverlay?.ip === report.ip ? rdapOverlay : null;
+  const residentialResultForPromo =
+    promoPage === 'residential_ip_check' && report
+      ? checkResidential(report, matchedRdapOverlay?.registry)
+      : null;
+  const checkingRdap = Boolean(matchedRdapOverlay?.checking);
   return (
     <div className={s.panel} data-nosnippet data-replay-block="">
       <form
@@ -210,7 +223,14 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
             </p>
           )}
           {id.endsWith('residential-ip-check') ? (
-            <Residential key={report.ip} report={report} en={en} />
+            <Residential
+              key={report.ip}
+              report={report}
+              en={en}
+              onRdapStateChange={(registry, checking) =>
+                setRdapOverlay({ ip: report.ip, registry, checking })
+              }
+            />
           ) : id === 'native-ip-check' ? (
             <Native report={report} />
           ) : (
@@ -227,9 +247,9 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
                 ? 'IP lookup'
                 : 'IP 查询'}
           </div>
-          {id === 'residential-ip-check' && (
+          {promoPage && (
             <IpsteadyPromo
-              page="residential_ip_check"
+              page={promoPage}
               ready={isAddressToolEligibleForPromo({
                 mounted,
                 toolId: id,
@@ -240,9 +260,13 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
                 busy,
                 error,
                 report,
+                checkingRdap,
               })}
               scanRoundKey={`${round}|${report.queriedAt}`}
+              mode={target ? 'lookup' : 'self'}
               score={report.score.value}
+              report={report}
+              residentialResult={residentialResultForPromo}
               placement="after_result"
             />
           )}
@@ -324,7 +348,15 @@ const residentialReasons: Record<string, { zh: string; en: string; detail?: stri
   },
 };
 
-export function Residential({ report, en }: { report: IpReport; en: boolean }) {
+export function Residential({
+  report,
+  en,
+  onRdapStateChange,
+}: {
+  report: IpReport;
+  en: boolean;
+  onRdapStateChange?: (registry: RegistryLookupResult | undefined, checking: boolean) => void;
+}) {
   const [registry, setRegistry] = useState<RegistryLookupResult>();
   const [checking, setChecking] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -334,6 +366,8 @@ export function Residential({ report, en }: { report: IpReport; en: boolean }) {
     const controller = new AbortController();
     request.current = controller;
     setChecking(true);
+    onRdapStateChange?.(registry, true);
+    let nextRegistry = registry;
     try {
       const data = await queryBrowserRdap(report.ip, {
         signal: controller.signal,
@@ -345,9 +379,15 @@ export function Residential({ report, en }: { report: IpReport; en: boolean }) {
             referrerPolicy: 'no-referrer',
           }),
       });
-      if (!controller.signal.aborted) setRegistry(data);
+      if (!controller.signal.aborted) {
+        nextRegistry = data;
+        setRegistry(data);
+      }
     } finally {
-      if (!controller.signal.aborted) setChecking(false);
+      if (!controller.signal.aborted) {
+        setChecking(false);
+        onRdapStateChange?.(nextRegistry, false);
+      }
     }
   }
   const result = checkResidential(report, registry);

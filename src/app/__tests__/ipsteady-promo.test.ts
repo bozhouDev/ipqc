@@ -5,7 +5,10 @@ import Home from '@/app/page';
 import Claude from '@/app/claude/page';
 import Residential from '@/app/residential-ip-check/page';
 import ChatGPT from '@/app/chatgpt/page';
+import Gemini from '@/app/gemini/page';
 import Blacklist from '@/app/ip-blacklist-check/page';
+import NativeCheck from '@/app/native-ip-check/page';
+import VpsCheck from '@/app/vps-ip-check/page';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import {
   assignEntry,
@@ -27,7 +30,15 @@ import {
   isScanEligibleForPromo,
 } from '@/lib/experiments/promo-gate';
 import { buildDefaultRuntimeConfig } from '@/lib/experiments/schema';
-import type { IpReport } from '@/types/ipqc';
+import {
+  resolveIpsteadyScenario,
+  resolveIpsteadyScenarioCopy,
+} from '@/lib/promo/ipsteady-scenarios';
+import type {
+  AiEnvironmentAssessment,
+  IpReport,
+  ResidentialEvaluationResult,
+} from '@/types/ipqc';
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -95,7 +106,10 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     ['住宅 IP', Residential],
     ['Claude', Claude],
     ['ChatGPT', ChatGPT],
+    ['Gemini', Gemini],
     ['黑名单', Blacklist],
+    ['原生 IP', NativeCheck],
+    ['VPS IP', VpsCheck],
   ] as const)('%s 首屏 SSR / 刷新未完检阶段严禁提前渲染稳稳 IP 推广', async (_, page) => {
     const html = renderToStaticMarkup(
       await page({ searchParams: Promise.resolve({ ip: '8.8.8.8' }) }),
@@ -249,11 +263,13 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     expect(isScanEligibleForPromo(clean)).toBe(true);
     // 10 分钟缓存恢复 -> 严禁首帧展示
     expect(isScanEligibleForPromo({ ...clean, restoredFromCache: true })).toBe(false);
-    // 指定 IP 查询 / 待查 / 域名解析 -> 严禁展示
+    // 指定 IP 查询默认严禁展示（AI 专页）；首页传 allowLookup=true 时在完检后放行，但域名解析/待跳转仍严禁展示
     expect(isScanEligibleForPromo({ ...clean, isLookup: true })).toBe(false);
     expect(isScanEligibleForPromo({ ...clean, initialLookupIp: '8.8.8.8' })).toBe(false);
-    expect(isScanEligibleForPromo({ ...clean, pendingLookupIp: '8.8.8.8' })).toBe(false);
-    expect(isScanEligibleForPromo({ ...clean, resolvingDomain: true })).toBe(false);
+    expect(isScanEligibleForPromo({ ...clean, isLookup: true, allowLookup: true })).toBe(true);
+    expect(isScanEligibleForPromo({ ...clean, initialLookupIp: '8.8.8.8', allowLookup: true })).toBe(true);
+    expect(isScanEligibleForPromo({ ...clean, pendingLookupIp: '8.8.8.8', allowLookup: true })).toBe(false);
+    expect(isScanEligibleForPromo({ ...clean, resolvingDomain: true, allowLookup: true })).toBe(false);
     // 重测中 / 非 complete 阶段 -> 严禁展示
     expect(isScanEligibleForPromo({ ...clean, phase: 'probing' })).toBe(false);
     expect(isScanEligibleForPromo({ ...clean, isScanning: true })).toBe(false);
@@ -278,7 +294,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       }),
     ).toBe(false);
 
-    // AddressTool（住宅 IP 专项页）同样排除指定 IP、跨轮次旧结果、降级报告与空分
+    // AddressTool（4 个中文工具页）放行自检与指定 IP 验货，严禁英文页、非地址工具、RDAP 补查中、跨轮次旧结果、降级与空分
     const cleanAddr = {
       mounted: true,
       toolId: 'residential-ip-check',
@@ -289,10 +305,17 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       busy: false,
       error: '',
       report: makeReport(),
+      checkingRdap: false,
     };
     expect(isAddressToolEligibleForPromo(cleanAddr)).toBe(true);
-    expect(isAddressToolEligibleForPromo({ ...cleanAddr, toolId: 'ip-blacklist-check' })).toBe(false);
-    expect(isAddressToolEligibleForPromo({ ...cleanAddr, target: '8.8.8.8', resultForTarget: '8.8.8.8' })).toBe(false);
+    expect(isAddressToolEligibleForPromo({ ...cleanAddr, toolId: 'ip-blacklist-check' })).toBe(true);
+    expect(isAddressToolEligibleForPromo({ ...cleanAddr, toolId: 'native-ip-check' })).toBe(true);
+    expect(isAddressToolEligibleForPromo({ ...cleanAddr, toolId: 'vps-ip-check' })).toBe(true);
+    expect(isAddressToolEligibleForPromo({ ...cleanAddr, toolId: 'en/residential-ip-check' })).toBe(false);
+    expect(isAddressToolEligibleForPromo({ ...cleanAddr, toolId: 'dns-leak-test' })).toBe(false);
+    expect(isAddressToolEligibleForPromo({ ...cleanAddr, target: '8.8.8.8', resultForTarget: '8.8.8.8' })).toBe(true);
+    expect(isAddressToolEligibleForPromo({ ...cleanAddr, target: '8.8.8.8', resultForTarget: null })).toBe(false);
+    expect(isAddressToolEligibleForPromo({ ...cleanAddr, checkingRdap: true })).toBe(false);
     expect(isAddressToolEligibleForPromo({ ...cleanAddr, resultForRound: 0 })).toBe(false);
     expect(isAddressToolEligibleForPromo({ ...cleanAddr, busy: true })).toBe(false);
     expect(isAddressToolEligibleForPromo({ ...cleanAddr, error: 'timeout' })).toBe(false);
@@ -607,5 +630,143 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('通用场景引擎覆盖 8 大页面情景，彻底取代旧通用文案，并支持 priceAnchor 与 scenarioOverrides 热配联动', () => {
+    const dcReport = makeReport({
+      ipType: 'datacenter',
+      flags: {
+        ...makeReport().flags,
+        isDatacenter: true,
+      },
+      score: { ...makeReport().score, value: 78 },
+    });
+    const subleasedReport = makeReport({
+      subleaseInfo: {
+        status: 'subleased_hosting',
+        label: '运营商外租机房',
+        asnOrg: 'ISP',
+        registrantOrg: 'Host',
+        evidence: 'rdap',
+      },
+      score: { ...makeReport().score, value: 66 },
+    });
+    const blacklistedReport = makeReport({
+      dnsblResults: [
+        { zoneId: 'zen', name: 'Spamhaus', category: 'attack', status: 'listed' },
+      ],
+      score: { ...makeReport().score, value: 58 },
+    });
+    const pblOnlyReport = makeReport({
+      dnsblResults: [
+        { zoneId: 'pbl', name: 'Spamhaus PBL', category: 'policy_info', status: 'listed' },
+      ],
+      score: { ...makeReport().score, value: 92 },
+    });
+    const broadcastReport = makeReport({
+      nativeCheck: {
+        status: 'broadcast',
+        registeredCountry: 'NL',
+        locatedCountry: 'US',
+        source: 'rdap',
+      } as IpReport['nativeCheck'],
+      score: { ...makeReport().score, value: 84 },
+    });
+    const cleanResReport = makeReport({
+      ipType: 'residential',
+      score: { ...makeReport().score, value: 94 },
+    });
+    const highRiskAi = {
+      platform: 'claude',
+      score: 62,
+      tier: 'elevated',
+      factors: [
+        {
+          id: 'dc',
+          category: 'ip',
+          label: '机房段',
+          impact: -20,
+          severity: 'high',
+          detail: 'datacenter',
+        },
+      ],
+    } as unknown as AiEnvironmentAssessment;
+    const naturalAi = {
+      platform: 'claude',
+      score: 96,
+      tier: 'minimal',
+      factors: [],
+    } as unknown as AiEnvironmentAssessment;
+    const resFail = { verdict: '不是住宅' } as unknown as ResidentialEvaluationResult;
+    const resUnknown = { verdict: '无法确认' } as unknown as ResidentialEvaluationResult;
+    const resPass = { verdict: '真住宅' } as unknown as ResidentialEvaluationResult;
+
+    // 1) AI 专页按平台动态切换文案，高分自然切到价格直打
+    expect(resolveIpsteadyScenario({ page: 'claude', report: dcReport, aiAssessment: highRiskAi })).toBe('ai_risk');
+    expect(resolveIpsteadyScenarioCopy({ page: 'chatgpt', report: dcReport }).headline).toContain('主力 ChatGPT 账号');
+    expect(resolveIpsteadyScenarioCopy({ page: 'gemini', report: dcReport }).headline).toContain('主力 Gemini 账号');
+    expect(resolveIpsteadyScenario({ page: 'claude', report: cleanResReport, aiAssessment: naturalAi })).toBe('clean_price');
+
+    // 2) 住宅核验页：不是住宅 / 无法确认 / 真住宅
+    expect(resolveIpsteadyScenarioCopy({ page: 'residential_ip_check', report: dcReport, residentialResult: resFail }).headline).toContain('测出机房或外租段');
+    expect(resolveIpsteadyScenarioCopy({ page: 'residential_ip_check', report: cleanResReport, residentialResult: resUnknown }).headline).toContain('住宅属性还无法确认');
+    expect(resolveIpsteadyScenario({ page: 'residential_ip_check', report: cleanResReport, residentialResult: resPass })).toBe('res_pass_price');
+
+    // 3) 黑名单与 PBL 豁免
+    expect(resolveIpsteadyScenario({ page: 'ip_blacklist_check', report: blacklistedReport })).toBe('blacklist_hit');
+    expect(resolveIpsteadyScenario({ page: 'home', report: blacklistedReport })).toBe('blacklist_hit');
+    expect(resolveIpsteadyScenario({ page: 'home', report: pblOnlyReport })).toBe('clean_price');
+
+    // 4) 广播 / 跨库定位分歧
+    expect(resolveIpsteadyScenario({ page: 'native_ip_check', report: broadcastReport })).toBe('broadcast_geo');
+    expect(resolveIpsteadyScenario({ page: 'home', report: broadcastReport })).toBe('broadcast_geo');
+
+    // 5) 反复换网重测 vs 干净机房 VPS
+    expect(resolveIpsteadyScenario({ page: 'home', report: cleanResReport, hasRetestOrExitChange: true })).toBe('retest_hopping');
+    expect(resolveIpsteadyScenario({ page: 'vps_ip_check', report: dcReport })).toBe('vps_clean');
+    expect(resolveIpsteadyScenario({ page: 'home', report: dcReport })).toBe('vps_clean');
+    expect(resolveIpsteadyScenario({ page: 'home', report: subleasedReport })).toBe('res_fail');
+
+    // 6) 组件渲染：肉眼可见「推广」标、data-replay-block、priceAnchor 热联动与旧通用 JSON 自动忽略
+    const cfg = buildDefaultRuntimeConfig();
+    cfg.experiments.ipsteady_promo.control = {
+      ...cfg.experiments.ipsteady_promo.control,
+      // 模拟线上遗留旧通用文案但未显式设 static：必须自动走新场景文案
+      headline: '独享静态住宅 IP，按月租用',
+      cta: '了解稳稳 IP',
+      priceAnchor: '首月 $1.99 起',
+      scenarioOverrides: {
+        vps_clean: {
+          cta: '一键叠加家宽落地',
+        },
+      },
+    };
+    setActiveRuntimeConfig(cfg);
+    vi.spyOn(useEntryTrialMod, 'useExperiment').mockReturnValue({
+      ready: true,
+      failed: false,
+      enrolled: false,
+      isVariant: false,
+      arm: 'off',
+      experimentKey: null,
+      params: cfg.experiments.ipsteady_promo.control,
+    });
+
+    const vpsHtml = renderToStaticMarkup(
+      createElement(IpsteadyPromo, {
+        page: 'vps_ip_check',
+        ready: true,
+        scanRoundKey: 'vps-1',
+        report: dcReport,
+        score: dcReport.score.value,
+      }),
+    );
+    expect(vpsHtml).toContain('data-promo-scenario="vps_clean"');
+    expect(vpsHtml).toContain('data-replay-block');
+    expect(vpsHtml).toContain('>推广<');
+    expect(vpsHtml).toContain('自建机房出口很干净');
+    expect(vpsHtml).toContain('首月 $1.99 起');
+    expect(vpsHtml).toContain('一键叠加家宽落地');
+    expect(vpsHtml).not.toContain('独享静态住宅 IP，按月租用');
   });
 });

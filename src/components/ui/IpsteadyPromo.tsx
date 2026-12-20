@@ -8,12 +8,24 @@ import { getActiveExperimentSpec, isRuntimeConfigFailed } from '@/lib/analytics/
 import { useExperiment } from '@/lib/analytics/use-entry-trial';
 import { evaluatePromoPresentation } from '@/lib/experiments/promo-gate';
 import { DEFAULT_IPSTEADY_HREF } from '@/lib/experiments/schema';
+import {
+  DEFAULT_IPSTEADY_PRICE_ANCHOR,
+  resolveIpsteadyScenarioCopy,
+  type IpsteadyPromoPage,
+  type IpsteadyScenarioId,
+  type IpsteadyScenarioOverride,
+} from '@/lib/promo/ipsteady-scenarios';
+import type {
+  AiEnvironmentAssessment,
+  IpReport,
+  ResidentialEvaluationResult,
+} from '@/types/ipqc';
 
 export interface IpsteadyPromoProps {
-  page: 'home' | 'claude' | 'residential_ip_check';
+  page: IpsteadyPromoPage;
   /**
    * 仅当本次实时评分检测全部正常结束后才允许为 true：
-   * SSR、刷新、加载中、10 分钟缓存恢复、重测中、指定 IP/域名解析、降级/离线报告或空分均严格为 false（P0-04）。
+   * SSR、刷新、加载中、10 分钟缓存恢复、重测中、域名解析中、降级/离线报告或空分均严格为 false（P0-04）。
    */
   ready: boolean;
   /** 当前检测轮次的本地去重键（仅保留在浏览器内存，绝不上传至 Umami，回应 P1-04） */
@@ -23,7 +35,26 @@ export interface IpsteadyPromoProps {
   /** 当前纯净度分（仅用于本机判断是否命中 onlyWhenScoreBelow 阈值，绝不上传） */
   score?: number | null;
   placement?: string;
+  /** 本机自检或指定 IP 验货模式（仅用于本机场景匹配，绝不上传） */
+  mode?: 'self' | 'lookup';
+  /** 当前完整 IP 报告（仅用于本机场景匹配，绝不上传） */
+  report?: IpReport | null;
+  /** 住宅页最新四关核验结果（仅用于本机场景匹配，绝不上传） */
+  residentialResult?: ResidentialEvaluationResult | null;
+  /** AI 专页最新环境评估（仅用于本机场景匹配，绝不上传） */
+  aiAssessment?: AiEnvironmentAssessment | null;
+  /** 首页本机检测到本次重测或换网出口变化（仅用于本机场景匹配，绝不上传） */
+  hasRetestOrExitChange?: boolean;
 }
+
+/** 历史旧版全局通用文案集合：线上若仍存旧 JSON 且未显式设为 static，避免盖掉新场景文案 */
+const LEGACY_GENERIC_COPY = new Set([
+  '独享静态住宅 IP，按月租用',
+  '可自选地区和运营商，按时续费保留原 IP。使用前需自备境外网络。',
+  '独享静态住宅 IP，按月租用。使用前需自备境外网络。',
+  '了解稳稳 IP',
+  '了解详情',
+]);
 
 const MAX_VIEWED_KEYS = 64;
 const viewedPromoKeys = new Set<string>();
@@ -41,6 +72,18 @@ export function resetIpsteadyPromoViewDedupForTests(): void {
   viewedPromoKeys.clear();
 }
 
+function pickParamOverride(
+  raw: unknown,
+  fallback: string,
+  forceStatic: boolean,
+): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  if (!forceStatic && LEGACY_GENERIC_COPY.has(trimmed)) return fallback;
+  return trimmed;
+}
+
 export function IpsteadyPromo({
   page,
   ready,
@@ -48,8 +91,14 @@ export function IpsteadyPromo({
   compact = false,
   score = null,
   placement = 'default',
+  mode = 'self',
+  report = null,
+  residentialResult = null,
+  aiAssessment = null,
+  hasRetestOrExitChange = false,
 }: IpsteadyPromoProps) {
-  const hasFiniteScore = typeof score === 'number' && Number.isFinite(score);
+  const effectiveScore = score ?? report?.score?.value ?? null;
+  const hasFiniteScore = typeof effectiveScore === 'number' && Number.isFinite(effectiveScore);
   const eligible = ready && hasFiniteScore;
   const exp = useExperiment('ipsteady_promo', eligible);
   const rootRef = useRef<HTMLElement>(null);
@@ -58,7 +107,7 @@ export function IpsteadyPromo({
   const params = exp.params;
   const { shouldRender, effectiveCompact, effectiveStyle } = evaluatePromoPresentation({
     ready,
-    score,
+    score: effectiveScore,
     compact,
     expReady: exp.ready,
     expFailed: exp.failed || isRuntimeConfigFailed(),
@@ -66,24 +115,36 @@ export function IpsteadyPromo({
     params,
   });
 
-  const headline =
-    typeof params.headline === 'string' && params.headline.trim()
-      ? params.headline
-      : '独享静态住宅 IP，按月租用';
-  const body =
-    typeof params.body === 'string' && params.body.trim()
-      ? params.body
-      : '可自选地区和运营商，按时续费保留原 IP。使用前需自备境外网络。';
-  const compactBody =
-    typeof params.compactBody === 'string' && params.compactBody.trim()
-      ? params.compactBody
-      : '独享静态住宅 IP，按月租用。使用前需自备境外网络。';
-  const cta =
-    typeof params.cta === 'string' && params.cta.trim() ? params.cta : '了解稳稳 IP';
-  const compactCta =
-    typeof params.compactCta === 'string' && params.compactCta.trim()
-      ? params.compactCta
-      : '了解详情';
+  const forceStatic = params.copyMode === 'static';
+  const priceAnchor =
+    typeof params.priceAnchor === 'string' && params.priceAnchor.trim()
+      ? params.priceAnchor.trim()
+      : DEFAULT_IPSTEADY_PRICE_ANCHOR;
+  const scenarioOverrides =
+    params.scenarioOverrides && typeof params.scenarioOverrides === 'object'
+      ? (params.scenarioOverrides as Partial<Record<IpsteadyScenarioId, IpsteadyScenarioOverride>>)
+      : undefined;
+
+  const contextual = resolveIpsteadyScenarioCopy(
+    {
+      page,
+      mode,
+      report,
+      residentialResult,
+      aiAssessment,
+      hasRetestOrExitChange,
+    },
+    {
+      priceAnchor,
+      scenarioOverrides,
+    },
+  );
+
+  const headline = pickParamOverride(params.headline, contextual.headline, forceStatic);
+  const body = pickParamOverride(params.body, contextual.body, forceStatic);
+  const compactBody = pickParamOverride(params.compactBody, contextual.compactBody, forceStatic);
+  const cta = pickParamOverride(params.cta, contextual.cta, forceStatic);
+  const compactCta = pickParamOverride(params.compactCta, contextual.compactCta, forceStatic);
 
   const viewDedupKey = `${page}|${scanRoundKey || 'none'}|${placement}|${exp.experimentKey ?? 'default'}|${exp.arm}`;
 
@@ -139,9 +200,11 @@ export function IpsteadyPromo({
       ref={rootRef}
       aria-label="稳稳 IP 推广"
       data-nosnippet=""
+      data-replay-block=""
+      data-promo-scenario={contextual.scenarioId}
       className={
         effectiveCompact
-          ? 'mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 py-1 text-[13px]'
+          ? 'mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-paper)] px-3.5 py-2.5 text-[13px]'
           : 'mt-3 grid grid-cols-[1fr_23%] items-center gap-x-3 gap-y-2 overflow-hidden rounded-[14px] border border-[var(--border-default)] bg-[var(--bg-paper)] p-4 md:grid-cols-[20%_1fr_auto] md:gap-x-5 md:gap-y-1 md:p-0'
       }
     >
@@ -162,7 +225,10 @@ export function IpsteadyPromo({
         }`}
       >
         <Image src="/ipsteady/mark.svg" width={20} height={20} alt="" unoptimized />
-        稳稳 IP
+        <span>稳稳 IP</span>
+        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--ink-muted)]">
+          推广
+        </span>
       </div>
       {!effectiveCompact && (
         <strong className="text-base leading-snug font-semibold lg:text-xl">{headline}</strong>

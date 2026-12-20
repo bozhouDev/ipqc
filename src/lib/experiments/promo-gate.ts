@@ -3,6 +3,7 @@
  */
 
 import type { IpReport } from '@/types/ipqc';
+import { toolIdToPromoPage } from '@/lib/promo/ipsteady-scenarios';
 import type { ExperimentArmParams, IpsteadyPromoArmParams } from './schema';
 
 export interface ScanPromoEligibilityInput {
@@ -18,17 +19,22 @@ export interface ScanPromoEligibilityInput {
   report: IpReport | null;
   error: string | null | undefined;
   reportFailure: string | null | undefined;
+  /** 允许首页指定 IP 查验完成后展示场景推广（默认 false，保持 AI 专页严禁 lookup 展示） */
+  allowLookup?: boolean;
 }
 
 /**
  * 首页与 AI 专页统一推广资格：
- * 仅当本次实时自检评分全部正常结束后返回 true；
- * 严格排除 SSR、10 分钟会话缓存恢复、指定 IP/域名查询、检测中/重测中、离线报错兜底、部分降级结果与空分。
+ * 仅当本次实时评分检测全部正常结束后返回 true；
+ * 严格排除 SSR、10 分钟会话缓存恢复、检测中/重测中、域名解析中、待跳转查 IP、离线报错兜底、部分降级结果与空分。
  */
 export function isScanEligibleForPromo(input: ScanPromoEligibilityInput): boolean {
   if (!input.mounted) return false;
   if (input.restoredFromCache) return false;
-  if (input.isLookup || input.initialLookupIp || input.pendingLookupIp || input.resolvingDomain) {
+  if (input.pendingLookupIp || input.resolvingDomain) {
+    return false;
+  }
+  if (!input.allowLookup && (input.isLookup || input.initialLookupIp)) {
     return false;
   }
   if (input.phase !== 'complete' || input.isScanning) return false;
@@ -50,17 +56,19 @@ export interface AddressToolPromoEligibilityInput {
   busy: boolean;
   error: string;
   report: IpReport | null | undefined;
+  /** 住宅页手动补查 RDAP 期间暂时隐藏，完成后按最新四关结论展示 */
+  checkingRdap?: boolean;
 }
 
 /**
- * 住宅 IP 专项页严格推广资格（P0-04）：
- * 仅允许 /residential-ip-check 本机自检当前轮次正常完成、未降级、非私网且评分有效。
+ * 中文地址工具页（住宅 / 黑名单 / 原生 / VPS）推广资格：
+ * 仅允许这 4 个中文专项页在当前查询轮次（含自检与指定 IP 验货）正常完成、未降级、非私网且评分有效时展示；
+ * 严格排除英文工具页、跨轮次旧结果、RDAP 补查中、加载/报错/降级与空分。
  */
 export function isAddressToolEligibleForPromo(input: AddressToolPromoEligibilityInput): boolean {
   if (!input.mounted) return false;
-  if (input.toolId !== 'residential-ip-check') return false;
-  if (input.target) return false;
-  if (input.busy || input.error) return false;
+  if (!toolIdToPromoPage(input.toolId)) return false;
+  if (input.busy || input.error || input.checkingRdap) return false;
   if (input.resultForTarget !== input.target || input.resultForRound !== input.round) return false;
   if (!input.report) return false;
   if (input.report.isPrivate) return false;

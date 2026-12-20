@@ -927,16 +927,16 @@ export function AiPageHome(props: AiPageHomeProps) {
         />
       ) : null}
 
-      {platform === 'claude' ? (
-        <IpsteadyPromo
-          page="claude"
-          compact
-          ready={Boolean(props.promoEligible)}
-          scanRoundKey={props.scanRoundKey}
-          score={report?.score.value ?? null}
-          placement="after_availability"
-        />
-      ) : null}
+      <IpsteadyPromo
+        page={platform}
+        compact
+        ready={Boolean(props.promoEligible)}
+        scanRoundKey={props.scanRoundKey}
+        score={report?.score.value ?? null}
+        report={report}
+        aiAssessment={assessment}
+        placement="after_availability"
+      />
 
       {/* ---- ④ 统一诊断与排查工作台（挂载后合并扣分、21项自检、深层证据、9维体检与进阶工具） ---- */}
       {showUnifiedWorkbench && checkupModel ? (
