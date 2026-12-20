@@ -124,8 +124,9 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
   const tier = getScoreTier(currentScore);
   const beforeTier = getScoreTier(beforeScore);
   const delta = retest ? retest.totalDelta : 0;
-  const isRetest = Boolean(retest);
-  const outcome = retest?.outcome ?? null;
+  const comparable = !retest?.basis || retest.basis === 'same';
+  const isRetest = Boolean(retest) && comparable;
+  const outcome = comparable ? retest?.outcome ?? null : null;
   const isImproved = outcome === 'improved' || outcome === 'partial';
   const isHealthy = activeReport.bottleneck === 'healthy' && activeReport.scenarioId === 'healthy';
 
@@ -382,7 +383,7 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
       Math.max(200, 916 - rightStartX),
     );
   } else {
-    const scoreStr = `${currentScore}`;
+    const scoreStr = activeReport.totalScore === null ? '—' : String(currentScore);
     txt(scoreStr, 112, 372, 114, 780, accent, 'left', 220, fontMono);
     const scoreW = Math.min(220, measure(scoreStr, 114, 780, fontMono));
     txt('/ 100 分', 112 + scoreW + 16, 368, 32, 600, soft, 'left', 170, fontMono);
@@ -500,7 +501,7 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
 
   // Row 3 inside Top Score Card: Headline
   txt(
-    isRetest && retest ? retest.headline : activeReport.headline,
+    retest ? retest.headline : activeReport.headline,
     112,
     516,
     34,
@@ -512,7 +513,7 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
 
   // Details Card (y: 572..1136, h: 564)
   rbox(66, 572, 948, 564, 30, card, stroke);
-  txt(isRetest ? '优化前后核心对比' : '5 项体检摘要', 110, 638, 34, 680, ink);
+  txt(isRetest ? '两次体检对比' : '5 项体检摘要', 110, 638, 34, 680, ink);
   txt(`透明加权 · ${basisLabel}`, 970, 636, 24, 540, isPrestige ? gold : soft, 'right', 420);
 
   let rowsData: Array<readonly [string, string]>;
@@ -526,10 +527,10 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
       [
         '验证结论',
         isImproved
-          ? '改动有效，建议保留'
+          ? '本次读数改善'
           : outcome === 'worse'
-            ? '分数下降，建议还原'
-            : '变化微弱，建议还原并深查',
+            ? '分数下降，建议同条件复测'
+            : '建议结合实际体验复核',
       ],
     ];
   } else {

@@ -15,10 +15,12 @@ import type {
   BoostEnvId,
   BoostOs,
   BoostRetestOutcome,
+  BoostRetestComparison,
   BoostSafetyCheckKey,
   BoostScoreTier,
   BoostSymptomId,
 } from '@/lib/tools/network-boost-types';
+import { deltaBand } from '@/lib/tools/network-boost-retest';
 import type { ShareCardSkin } from './share-canvas';
 
 export type BoostSafetySimOverride = 'auto' | 'ok' | 'warn' | 'risk';
@@ -116,11 +118,21 @@ export function trackBoostPromptCopy(params: {
 export function trackBoostRetestDone(params: {
   origin: 'live' | 'preset';
   outcome: BoostRetestOutcome;
+  comparison?: BoostRetestComparison;
   bottleneck: BoostBottleneckKind;
 }): void {
+  const cmp = params.comparison;
   trackEvent('boost_retest_done', {
     origin: params.origin,
     outcome: params.outcome,
+    ...(cmp && {
+      change: cmp.change,
+      basis: cmp.basis,
+      total_delta: cmp.basis === 'same' ? deltaBand(cmp.totalDelta) : 'unavailable',
+      primary_delta: cmp.basis === 'same' ? deltaBand(cmp.primaryDelta) : 'unavailable',
+      stayed_healthy: cmp.before.bottleneck === 'healthy' && cmp.after.bottleneck === 'healthy',
+      speed_test: cmp.after.includesSpeedTest,
+    }),
     bottleneck: params.bottleneck,
   });
 }

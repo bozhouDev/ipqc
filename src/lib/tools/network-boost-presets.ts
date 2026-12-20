@@ -20,6 +20,7 @@ import {
   getScoreTier,
   summarizeSafetyCounts,
 } from '@/lib/scoring/network-boost-rules';
+import { RETEST_LABELS } from './network-boost-retest';
 import type {
   BoostAdminNoteInput,
   BoostAiPromptInput,
@@ -977,7 +978,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 5.0 → 5.1 Mbps · 上传 2.3 Mbps',
           '满载上传时仅 +11 ms（32 → 43 ms）',
         ],
-        headline: '改动有效 · 换完 DNS，查网址少等了 382 毫秒',
+        headline: '复测改善 · 换完 DNS，查网址少等了 382 毫秒',
         summary: (inc, env) =>
           `网站首包从 560 ms 降到 179 ms，起手已明显变快；${
             inc
@@ -1019,9 +1020,9 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 5.0 Mbps · 上传 2.3 Mbps',
           '满载上传时仅 +11 ms（32 → 43 ms）',
         ],
-        headline: '这次改动没起作用：查网址仍要 414 ms',
+        headline: '复测未见明显改善，查网址仍要 414 ms',
         summary: () =>
-          '查网址仍为 414 ms，可能是网络拦截了 DNS 或上联拥堵。先还原设置，再交给 AI 深查。',
+          '查网址仍为 414 ms，可能是网络拦截了 DNS 或上联拥堵。可以在相同网络下复测，或交给 AI 深查。',
         chart: () =>
           makeCompareChart('复测核心指标几乎无变化', '变化微弱', [
             { label: '改前查网址', value: 420, unit: 'ms', tone: 'warn', percent: 100 },
@@ -1030,7 +1031,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         shareRows: () => [
           ['查网址耗时', '420 → 414 ms'],
           ['网页首包', '560 → 553 ms'],
-          ['复测结论', '变化微弱，建议还原'],
+          ['复测结论', '建议同条件复测'],
         ],
         metrics: makeMetrics({
           dnsMs: 414,
@@ -1053,9 +1054,9 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 5.0 Mbps · 上传 2.3 Mbps',
           '满载上传时 +11 ms',
         ],
-        headline: '改完反而更慢了，建议立刻还原',
+        headline: '本次分数低于上次',
         summary: () =>
-          '查网址从 420 ms 拖慢到 580 ms，说明新填的 DNS 在当前网络下不兼容或被限流。请先恢复原设置。',
+          '查网址从 420 ms 拖慢到 580 ms，可能受网络波动影响。请在相同网络条件下复测。',
         chart: () =>
           makeCompareChart('复测核心指标变慢了', '出现退化', [
             { label: '改前查网址', value: 420, unit: 'ms', tone: 'warn', percent: 72 },
@@ -1064,7 +1065,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         shareRows: () => [
           ['查网址耗时', '420 → 580 ms'],
           ['网页首包', '560 → 728 ms'],
-          ['建议动作', '立刻还原设置'],
+          ['建议动作', '同条件下再次复测'],
         ],
         metrics: makeMetrics({
           dnsMs: 580,
@@ -1160,7 +1161,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 28 → 112 Mbps · 上传 28 Mbps',
           '满载时额外延迟 +14 ms',
         ],
-        headline: '改动有效 · 国内延迟从 245 ms 降到 34 ms',
+        headline: '复测改善 · 国内延迟从 245 ms 降到 34 ms',
         summary: (inc) =>
           `国内站点出口已恢复本地直连，起手和稳定性同步拉回优秀区间。${
             inc ? '可用下载从 28 Mbps 提升至 112 Mbps。' : '本轮未开启自动测速。'
@@ -1198,9 +1199,9 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 28 Mbps · 上传 12 Mbps',
           '满载时额外延迟 +65 ms',
         ],
-        headline: '这次改动没起作用：国内站点仍在绕行（238 ms）',
+        headline: '复测未见明显改善，国内站点仍在绕行（238 ms）',
         summary: () =>
-          '国内延迟仍为 238 ms，可能是代理全流量接管或扩展叠加了旧代理。先还原再交 AI 深查。',
+          '国内延迟仍为 238 ms，可能是代理全流量接管或扩展叠加了旧代理。建议在相同网络下复测。',
         chart: () =>
           makeCompareChart('复测核心指标几乎无变化', '变化微弱', [
             { label: '改前国内延迟', value: 245, unit: 'ms', tone: 'warn', percent: 100 },
@@ -1209,7 +1210,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         shareRows: () => [
           ['国内延迟', '245 → 238 ms'],
           ['出口路径', '仍在海外绕行'],
-          ['复测结论', '变化微弱，建议还原'],
+          ['复测结论', '建议同条件复测'],
         ],
         metrics: makeMetrics({
           dnsMs: 106,
@@ -1234,9 +1235,9 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 16 Mbps · 上传 8 Mbps',
           '满载时额外延迟 +112 ms',
         ],
-        headline: '改完反而更慢了，建议立刻还原',
+        headline: '本次分数低于上次',
         summary: () =>
-          '国内延迟进一步升至 320 ms 且波动加剧，可能是误切到了更慢的远程节点。请立刻切回原配置。',
+          '国内延迟进一步升至 320 ms 且波动加剧，可能是误切到了更慢的远程节点。建议在相同网络条件下复测。',
         chart: () =>
           makeCompareChart('复测核心指标变慢了', '出现退化', [
             { label: '改前国内延迟', value: 245, unit: 'ms', tone: 'warn', percent: 77 },
@@ -1245,7 +1246,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         shareRows: () => [
           ['国内延迟', '245 → 320 ms'],
           ['网页首包', '310 → 410 ms'],
-          ['建议动作', '立刻还原设置'],
+          ['建议动作', '同条件下再次复测'],
         ],
         metrics: makeMetrics({
           dnsMs: 150,
@@ -1343,7 +1344,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 96 Mbps · 上传 24 Mbps',
           '满载时额外延迟 +15 ms',
         ],
-        headline: '改动有效 · 2.1 秒起手卡顿已经消除',
+        headline: '复测改善 · 2.1 秒起手卡顿已经消除',
         summary: () => '新网站不再等待 IPv6 超时回退，直接走 35 ms 的健康 IPv4 通道，点开即响应。',
         chart: () =>
           makeCompareChart('复测核心指标变化（越短越好）', '改善明显', [
@@ -1378,9 +1379,9 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 95 Mbps · 上传 24 Mbps',
           '满载时额外延迟 +16 ms',
         ],
-        headline: '这次改动没起作用：打开网页仍先卡近 2 秒',
+        headline: '复测未见明显改善，打开网页仍先卡近 2 秒',
         summary: () =>
-          '首包仍需等待约 1960 ms，可能是光猫或路由器仍在广播异常前缀。先还原设置，再交给 AI 排查双栈连通性。',
+          '首包仍需等待约 1960 ms，可能是光猫或路由器仍在广播异常前缀。可复测后再排查双栈连通性。',
         chart: () =>
           makeCompareChart('复测核心指标几乎无变化', '变化微弱', [
             { label: '改前首包等待', value: 2100, unit: 'ms', tone: 'bad', percent: 100 },
@@ -1389,7 +1390,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         shareRows: () => [
           ['起手等待', '2100 → 1960 ms'],
           ['双栈状态', '仍有回退'],
-          ['复测结论', '变化微弱，建议还原'],
+          ['复测结论', '建议同条件复测'],
         ],
         metrics: makeMetrics({
           ttfbMs: 1960,
@@ -1413,9 +1414,9 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 80 Mbps · 上传 20 Mbps',
           '满载时额外延迟 +28 ms',
         ],
-        headline: '改完反而更慢了，建议立刻还原',
+        headline: '本次分数低于上次',
         summary: () =>
-          '调整后首包等待进一步拉长且日常延迟升高，说明改动触发了连接异常。请立刻把 IPv6 改回「自动」。',
+          '调整后首包等待进一步拉长且日常延迟升高，请在相同网络下复测并检查双栈连通性。',
         chart: () =>
           makeCompareChart('复测核心指标变慢了', '出现退化', [
             { label: '改前首包等待', value: 2100, unit: 'ms', tone: 'warn', percent: 81 },
@@ -1424,7 +1425,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         shareRows: () => [
           ['起手回退', '2100 → 2600 ms'],
           ['日常延迟', '35 → 64 ms'],
-          ['建议动作', '立刻还原设置'],
+          ['建议动作', '同条件下再次复测'],
         ],
         metrics: makeMetrics({
           ttfbMs: 2600,
@@ -1526,7 +1527,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 82 Mbps · 上传 3.2 → 9.5 Mbps',
           '满载上传额外延迟 +434 → +58 ms',
         ],
-        headline: '改动有效 · 延迟从 186 ms 降到 46 ms',
+        headline: '复测改善 · 延迟从 186 ms 降到 46 ms',
         summary: (inc) =>
           `连续采样突增从 14 次降到 2 次，通道恢复平稳。${
             inc
@@ -1566,7 +1567,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 75 Mbps · 上传 3.4 Mbps',
           '满载上传仍额外增加 +410 ms',
         ],
-        headline: '这次改动没起作用：延迟仍在 174 ms 上下波动',
+        headline: '复测未见明显改善，延迟仍在 174 ms 上下波动',
         summary: () =>
           '暂停本机同步后仍有 12 次突增，占网源可能在局域网其他设备，或无线信号干扰。建议恢复同步，交给 AI 查网关延迟。',
         chart: () =>
@@ -1600,9 +1601,9 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           '下载 62 Mbps · 上传仅 1.8 Mbps',
           '满载上传额外增加 +540 ms',
         ],
-        headline: '改完反而更慢了，建议立刻还原',
+        headline: '本次分数低于上次',
         summary: () =>
-          '日常延迟升至 240 ms 且突增更频繁。请恢复原设置，再交给 AI 排查高占网进程与无线信道。',
+          '日常延迟升至 240 ms 且突增更频繁。请同条件复测，再排查高占网进程与无线信道。',
         chart: () =>
           makeCompareChart('复测核心指标变慢了', '出现退化', [
             { label: '改前日常延迟', value: 186, unit: 'ms', tone: 'warn', percent: 78 },
@@ -1611,7 +1612,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
         shareRows: () => [
           ['日常延迟', '186 → 240 ms'],
           ['突增次数', '14 → 19 次'],
-          ['建议动作', '立刻还原设置'],
+          ['建议动作', '同条件下再次复测'],
         ],
         metrics: makeMetrics({
           dnsMs: 28,
@@ -1962,7 +1963,7 @@ export function getPresetRetestComparison(
     spec.meta.id === 'healthy'
       ? '复测确认 · 全部健康'
       : outcome === 'improved' || outcome === 'partial'
-        ? `改动有效 · ${guide.shortAction}`
+        ? `复测改善 · ${guide.shortAction}`
         : outcome === 'worse'
           ? '复测结果 · 分数下降'
           : '复测结果 · 无明显改善';
@@ -2156,7 +2157,7 @@ ${blindSpotLines}
 1. 只读优先，绝不先改配置：第一轮只运行 100% 只读命令，依次核查 Wi-Fi 加密协议、系统与浏览器代理及 DNS、默认网关与局域网硬件地址映射异常（看是否有不同地址共用同一硬件地址）、对外监听所有网卡的本地开放端口、以及用户或管理员额外安装的根证书；未汇报完整证据前严禁修改任何配置或删除证书。
 2. 严防误删正常与受管组件：遇到未知根证书、代理或端口时，先核对来源与用途（公司或学校受管电脑严禁私删 IT 受管证书或覆盖受管策略；开发机先区分常用本地开发工具与陌生进程），用通俗中文说明风险高低并征得我同意后再处理。
 3. 隐私脱敏与可还原改动：总结与回复中严禁外传或明文复述公网地址、Wi-Fi 名称、账号密码或密钥；每次只改一项、改前备份原值并给出对应的一键回滚命令；酒店或公共 Wi-Fi 须确保不破坏网页登录认证。
-4. 改后验证并回 IPQC 复测：改完先确认加密网页与常规访问正常，再提醒我回到 https://ipqc.cc/network-boost 点击「改完了，复测」确认风险是否消除。${envRule}
+4. 改后验证并回 IPQC 复测：改完先确认加密网页与常规访问正常，再提醒我回到 https://ipqc.cc/network-boost 点击「开始复测」确认风险是否消除。${envRule}
 
 现在请先执行第 1 步（本机只读安全核查），给我一份通俗清晰的风险清单与证据汇总。`,
     );
@@ -2179,7 +2180,7 @@ ${blindSpotLines}
 1. 用 2–3 句大白话说明上面网页测出的情况以及这 3 项盲区分别意味着什么，尽量少用术语。
 2. 按我的 ${os} 系统，给我最安全、1 分钟能做完的图形界面加固步骤，写清「设置」里的准确入口，并提醒切勿安装陌生证书或描述文件。
 3. 如果需要我贴本机自查命令的输出给你看，请先提醒我隐去 Wi-Fi 名称和公网地址，绝不索要账号密码。
-4. 不要假装你能直接修改我的电脑或手机设置；提醒我改前记下原值与还原方法，加固完我去 https://ipqc.cc/network-boost 点击「改完了，复测」把最新结果发给你确认。${envRule}`,
+4. 不要假装你能直接修改我的电脑或手机设置；提醒我改前记下原值与还原方法，加固完我去 https://ipqc.cc/network-boost 点击「开始复测」把最新结果发给你确认。${envRule}`,
   );
 }
 
@@ -2202,20 +2203,13 @@ export function buildAiPrompt(input: BoostAiPromptInput): string {
   let attemptText: string;
   if (cleanAlreadyTried) {
     attemptText = cleanAlreadyTried;
-  } else if (retest && activeReport.bottleneck !== 'healthy') {
-    const actionName = guide.shortAction || '首选优化操作';
-    if ((retest.outcome === 'improved' || retest.outcome === 'partial') && feedback === 'slow') {
-      attemptText = `已尝试「${actionName}」，复测总分从 ${beforeTotal} 分提升到 ${curTotal} 分（读数已恢复正常），但实际体感仍然偏慢${
-        cleanSlowTarget ? `，主要卡在「${cleanSlowTarget}」` : ''
-      }，请重点定向排查该应用或网站。`;
-    } else if (retest.outcome === 'improved' || retest.outcome === 'partial') {
-      const delta = retest.totalDelta >= 0 ? `+${retest.totalDelta}` : `${retest.totalDelta}`;
-      attemptText = `已尝试「${actionName}」，复测总分从 ${beforeTotal} 分提升到 ${curTotal} 分（${delta} 分）。`;
-    } else if (retest.outcome === 'worse') {
-      attemptText = `已尝试「${actionName}」，但复测分数反而下降（${beforeTotal} → ${curTotal} 分）。请优先协助安全还原，再重新排查。`;
-    } else {
-      attemptText = `已尝试「${actionName}」，但复测无明显改善（${beforeTotal} → ${curTotal} 分，${retest.headline}）。请先确认安全还原，再深查其他根因。`;
-    }
+  } else if (retest) {
+    const change = RETEST_LABELS[retest.change ?? 'unknown'];
+    const comparison = retest.basis && retest.basis !== 'same'
+      ? '两次条件不同或测量不完整，不能直接对比。'
+      : `复测总分 ${beforeTotal} → ${curTotal}。单次读数可能受网络波动影响。`;
+    attemptText = `与上次相比：${change}。${comparison}请先核实实际变化，不要假定我已执行建议。` +
+      (feedback === 'slow' ? `实际体感仍然偏慢，请重点排查${cleanSlowTarget || '使用中的应用'}。` : '');
   } else if (activeReport.bottleneck === 'healthy') {
     attemptText = cleanSlowTarget
       ? `当前网络各项基础指标健康，尚未修改系统设置；主要觉得「${cleanSlowTarget}」偏慢，请帮我定向排查。`
@@ -2225,9 +2219,9 @@ export function buildAiPrompt(input: BoostAiPromptInput): string {
   }
 
   const isDesktop = os === 'macOS' || os === 'Windows';
-  const scoreSummary = retest
+  const scoreSummary = retest && (!retest.basis || retest.basis === 'same')
     ? `${beforeTotal} → ${curTotal} 分（${tierLabel}，按已测 ${activeReport.measuredCount}/5 项折算）`
-    : `${curTotal} 分（${tierLabel}，按已测 ${activeReport.measuredCount}/5 项折算）`;
+    : `${activeReport.totalScore ?? "—"} 分（${tierLabel}，按已测 ${activeReport.measuredCount}/5 项折算）`;
   const { envLine, envRule } = resolvePromptEnvContext(input.env, activeReport);
   const symLine = symObj ? symObj.aiContext : '未单独指定（按主瓶颈优先排查）';
   const dimLines = formatDimensionsForPrompt(activeReport);
@@ -2266,7 +2260,7 @@ ${dimLines}${safetyBriefLine}
 1. 只读优先，绝不直接改配置：第一轮只运行安全的只读命令，检查无线信号与频段、默认网关延迟、当前系统 DNS、路由与代理分流状态以及当前高占网进程；看到完整证据前不改任何配置。
 2. 先解释并征得我同意：用通俗中文总结发现，列出最可能的 1–2 个原因、建议改动内容与潜在风险（如影响公司内网或酒店网页登录认证），等我明确同意后再改。
 3. 备份原值 + 每次只改一项 + 给一键回滚命令：修改前先打印并保存原始配置值；一次只改一项；执行修改的同时必须给出对应的一键回滚命令。
-4. 改后验证连通并提醒回 IPQC 复测：改完先验证基础连通性与域名解析，确认正常后提醒我回到 https://ipqc.cc/network-boost 点击「改完了，复测」对比提分；如无改善，立即带我回滚原值再看下一项。${envRule}
+4. 改后验证连通并提醒回 IPQC 复测：改完先验证基础连通性与域名解析，确认正常后提醒我回到 https://ipqc.cc/network-boost 点击「开始复测」核对变化。请先确认网络条件和测量波动，不能仅凭单次降分要求还原设置。${envRule}
 
 现在请先执行第 1 步（只读诊断），给我一份简明汇总。`,
     );
@@ -2290,7 +2284,7 @@ ${dimLines}${safetyBriefLine}
 1. 先用 2–3 句话解释为什么会慢，尽量少用术语。
 2. 按我的 ${os} 系统，给我当前收益最大、风险最低的第一步操作，写清「设置」里的具体入口名称。
 3. 提醒我改前怎么记下原值，以及万一没变快、打不开酒店登录页或公司内网时怎么一键恢复。
-4. 不要假装你能直接修改我的电脑或手机设置；每次只让我改一件事，改完我去 https://ipqc.cc/network-boost 点击「改完了，复测」把新分数发给你，再决定保留、回滚还是下一步。${envRule}`,
+4. 不要假装你能直接修改我的电脑或手机设置；每次只让我改一件事，改完我去 https://ipqc.cc/network-boost 点击「开始复测」把新分数发给你，再决定保留、回滚还是下一步。${envRule}`,
   );
 }
 

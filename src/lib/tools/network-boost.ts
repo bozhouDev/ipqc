@@ -9,6 +9,7 @@
  * - 隐私隔离：不把任何公网 IP 写入返回报告或 localStorage（独立键 ipqc:network-boost:v1）。
  */
 
+import { retestBasis } from './network-boost-retest';
 import { containsIpLiteral } from '@/lib/analytics/payload';
 import {
   deduplicateResolvers,
@@ -50,7 +51,6 @@ import { currentAddress, publicAddress } from '@/lib/tools/address';
 import {
   BOTTLENECK_TO_SCENARIO,
   getEnvOption,
-  getGuideForReport,
   sanitizeBoostText,
 } from '@/lib/tools/network-boost-presets';
 import type {
@@ -67,6 +67,7 @@ import type {
   BoostReport,
   BoostReportChart,
   BoostRetestComparison,
+  RetestChange,
   BoostSafetyApiResponse,
   BoostSafetyReport,
   BoostScanMetrics,
@@ -3124,36 +3125,36 @@ export function applySafetyEnv(
 
 function pickPrimaryMetricMs(report: BoostReport, key: BoostDimensionKey): {
   label: string;
-  value: number;
+  value: number | null;
 } {
   if (key === 'page_start') {
     if (report.metrics.dnsExactTiming && report.metrics.dnsMs !== null) {
       return { label: '查网址', value: report.metrics.dnsMs };
     }
-    return { label: '首包响应', value: report.metrics.ttfbMs ?? 120 };
+    return { label: '首包响应', value: report.metrics.ttfbMs };
   }
   if (key === 'stability') {
-    return { label: '日常延迟', value: report.metrics.pingMedianMs ?? 50 };
+    return { label: '日常延迟', value: report.metrics.pingMedianMs };
   }
   if (key === 'route_health') {
     if (report.bottleneck === 'ipv6') {
       return {
         label: '起手等待',
-        value: report.metrics.ipv6TimeoutMs ?? report.metrics.ttfbMs ?? 120,
+        value: report.metrics.ipv6TimeoutMs,
       };
     }
     return {
       label: '国内延迟',
-      value: report.metrics.domesticLatencyMs ?? report.metrics.pingMedianMs ?? 45,
+      value: report.metrics.domesticLatencyMs,
     };
   }
   if (key === 'bufferbloat') {
     return {
       label: '满载额外延迟',
-      value: report.metrics.uploadDeltaMs ?? report.metrics.loadDeltaMs ?? 0,
+      value: report.metrics.uploadDeltaMs ?? report.metrics.loadDeltaMs,
     };
   }
-  return { label: '核心响应', value: report.metrics.pingMedianMs ?? 50 };
+  return { label: '核心响应', value: null };
 }
 
 function resolveReportPercentile(report: BoostReport): number | null {
@@ -3167,8 +3168,10 @@ function resolveReportPercentile(report: BoostReport): number | null {
 export function buildRetestComparison(
   before: BoostReport,
   after: BoostReport,
-  options: { env?: BoostEnvId | '' } = {},
+  options: { env?: BoostEnvId | ''; change?: RetestChange } = {},
 ): BoostRetestComparison {
+  const change = options.change ?? 'unknown';
+  const basis = retestBasis(before, after, change);
   const primaryKey = before.primaryKey;
   const outcome = classifyRetestOutcome(before, after, primaryKey);
   const beforeTotal = before.totalScore ?? 0;
@@ -3181,113 +3184,57 @@ export function buildRetestComparison(
   const afterPrimaryScore = after.dimensions.find((d) => d.key === primaryKey)?.score ?? 0;
   const primaryDelta = afterPrimaryScore - beforePrimaryScore;
 
-  const guide = getGuideForReport(before);
-  const beforeMetric = pickPrimaryMetricMs(before, primaryKey);
-  const afterMetric = pickPrimaryMetricMs(after, primaryKey);
-  const maxVal = Math.max(beforeMetric.value, afterMetric.value, 1);
-
-  const safetyDelta =
-    before.safety && after.safety
-      ? buildSafetyRetestSummary(before.safety, after.safety)
-      : null;
-
+  const safetyDelta = before.safety && after.safety
+    ? buildSafetyRetestSummary(before.safety, after.safety)
+    : null;
+  const common = { before, after, basis, change, totalDelta, primaryDelta, beforePercentile,
+    afterPercentile, safetyDelta, hasExternalLimit: false };
+  if (basis !== 'same') {
+    return {
+      ...common, outcome,
+      kicker: '复测结果 · 单独查看',
+      headline: basis === 'incomplete' ? '部分数据缺失，暂不比较' : '两次测试条件不同',
+      summary: '下方展示本次测量。要判断变化，请在同一网络下使用相同测试项目再测一次。',
+      chart: after.chart,
+      shareRows: [['对比条件', basis === 'incomplete' ? '数据不完整' : '测试条件不同']],
+    };
+  }
   if (before.bottleneck === 'healthy' && after.bottleneck === 'healthy') {
     return {
-      before,
-      after,
-      outcome: 'improved',
-      totalDelta,
-      primaryDelta,
-      beforePercentile,
-      afterPercentile,
-      kicker: '复测确认 · 全部健康',
-      headline: '复测确认 · 网络依然保持流畅优秀',
-      summary: '各项核心指标与刚才一致，链路持续平稳。如果仅某个网站或软件慢，通常是对端服务或该应用自身设置问题。',
+      ...common, outcome: 'no_change',
+      kicker: '复测结果 · 保持健康',
+      headline: '两次网络体检均表现良好',
+      summary: '如果只有某个网站或软件慢，可以单独检查该服务的状态和连接。',
       chart: after.chart,
-      shareRows: after.shareRows,
-      hasExternalLimit: false,
-      safetyDelta,
+      shareRows: [['复测结论', '两次均健康']],
     };
   }
 
-  let kicker: string;
-  let headline: string;
-  let summary: string;
-  let chartTitle: string;
-  let chartHighlight: string;
-  let afterTone: 'ok' | 'warn' | 'bad';
-
-  if (outcome === 'improved' || outcome === 'partial') {
-    kicker = `改动有效 · ${guide.shortAction || '主要瓶颈已改善'}`;
-    headline = `改动有效 · 综合分从 ${beforeTotal} 提升到 ${afterTotal}（+${totalDelta}）`;
-    const envName =
-      options.env === 'corp' ? '办公网限速' : options.env === 'home' ? '宽带上限' : '当前网络外部限速';
-    summary =
-      outcome === 'partial'
-        ? `${beforeMetric.label}从 ${beforeMetric.value} ms 改善至 ${afterMetric.value} ms；其余低分维度受${envName}等外部条件制约，网页这边改不了。`
-        : `${beforeMetric.label}从 ${beforeMetric.value} ms 降至 ${afterMetric.value} ms，主瓶颈已明显缓解。`;
-    chartTitle = '复测核心指标变化（越短越好）';
-    chartHighlight = '改善明显';
-    afterTone = 'ok';
-  } else if (outcome === 'worse') {
-    kicker = '复测结果 · 分数下降';
-    headline = '改完反而更慢了，建议立刻还原';
-    summary = `综合分从 ${beforeTotal} 降至 ${afterTotal}（${totalDelta}），${beforeMetric.label}变为 ${afterMetric.value} ms。建议立即恢复原设置再继续排查。`;
-    chartTitle = '复测核心指标变慢了';
-    chartHighlight = '出现退化';
-    afterTone = 'bad';
-  } else {
-    kicker = '复测结果 · 无明显改善';
-    headline = `这次改动没起作用：${beforeMetric.label}仍为 ${afterMetric.value} ms`;
-    summary = `综合分变化微弱（${beforeTotal} → ${afterTotal}），可能是上联拥堵、网络拦截或其他环节导致。建议先还原刚才的改动，再交给 AI 深查。`;
-    chartTitle = '复测核心指标几乎无变化';
-    chartHighlight = '变化微弱';
-    afterTone = 'warn';
-  }
-
-  const chart: BoostReportChart = {
+  const improved = outcome === 'improved' || outcome === 'partial';
+  const kicker = '复测结果';
+  const headline = outcome === 'worse' ? '本次分数低于上次' :
+    improved ? '本次网络评分有所提升' : '主瓶颈暂未明显改善';
+  const summary = `综合分 ${beforeTotal} → ${afterTotal}。` + (improved
+    ? '请结合实际使用体验，在相同网络条件下再次确认。'
+    : '单次读数可能受网络波动影响，建议在相同条件下再测一次。');
+  const first = pickPrimaryMetricMs(before, primaryKey);
+  const next = pickPrimaryMetricMs(after, primaryKey);
+  const comparable = first.value !== null && next.value !== null && first.label === next.label;
+  const chart: BoostReportChart = comparable ? {
     kind: 'compare',
-    title: chartTitle,
-    highlight: chartHighlight,
+    title: first.label + '对比（越短越好）',
+    highlight: '实测',
     bars: [
-      {
-        label: `改前${beforeMetric.label}`,
-        value: beforeMetric.value,
-        unit: 'ms',
-        tone: 'warn',
-        percent: Math.max(8, Math.round((beforeMetric.value / maxVal) * 100)),
-      },
-      {
-        label: `改后${afterMetric.label}`,
-        value: afterMetric.value,
-        unit: 'ms',
-        tone: afterTone,
-        percent: Math.max(8, Math.round((afterMetric.value / maxVal) * 100)),
-      },
+      { label: '上次', value: first.value!, unit: 'ms', tone: 'warn' },
+      { label: '本次', value: next.value!, unit: 'ms', tone: next.value! > first.value! ? 'warn' : 'ok' },
     ],
-  };
-
-  const shareRows: ReadonlyArray<readonly [string, string]> = [
-    [beforeMetric.label, `${beforeMetric.value} → ${afterMetric.value} ms`],
-    ['综合体检分', `${beforeTotal} → ${afterTotal} 分`],
-    [
-      '复测结论',
-      outcome === 'worse'
-        ? '建议立刻还原'
-        : outcome === 'no_change'
-          ? '变化微弱，建议还原'
-          : '改善明显',
-    ],
-  ];
+  } : after.chart;
+  const shareRows: Array<readonly [string, string]> = [];
+  if (comparable) shareRows.push([first.label, `${first.value} → ${next.value} ms`]);
+  shareRows.push(['复测结论', headline]);
 
   return {
-    before,
-    after,
-    outcome,
-    totalDelta,
-    primaryDelta,
-    beforePercentile,
-    afterPercentile,
+    ...common, outcome,
     kicker: sanitizeBoostText(kicker),
     headline: sanitizeBoostText(headline),
     summary: sanitizeBoostText(summary),

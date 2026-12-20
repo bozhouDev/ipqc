@@ -4164,3 +4164,36 @@
     display: none !important;
   }
 }
+
+.retestChoice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--nb-ink);
+}
+.retestChoice small {
+  margin-left: 4px;
+  color: var(--nb-sub);
+  font-weight: 400;
+}
+.retestChoice select {
+  border-radius: 9px;
+  padding: 8px 12px;
+  min-height: 40px;
+  background: var(--nb-paper);
+  color: var(--nb-ink);
+  font: inherit;
+  font-weight: 500;
+  border: 1px solid var(--nb-edge-strong);
+}
+.retestChoice select:focus-visible {
+  outline: 2px solid var(--nb-brand);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .retestChoice { width: 100%; justify-content: space-between; }
+  .retestChoice select { font-size: 16px; max-width: 100%; }
+}

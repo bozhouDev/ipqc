@@ -22,6 +22,8 @@ import type {
   BoostStepItem,
 } from '@/lib/tools/network-boost-types';
 import { copyToClipboard, SAFE_DOM_SAFETY_ID } from './client-utils';
+import { RetestControls } from './RetestControls';
+import type { RetestChange } from '@/lib/tools/network-boost-types';
 import s from './network-boost.module.css';
 
 interface SecurityCheckCardProps {
@@ -39,7 +41,7 @@ interface SecurityCheckCardProps {
   onSelectOs: (nextOs: BoostOs) => void;
   onCopiedAction: () => void;
   onOpenSecurityDrawer: () => void;
-  onRunRetest: () => void;
+  onRunRetest: (change: RetestChange) => void;
 }
 
 function safetyBadgeClass(level: BoostSafetyLevel): string {
@@ -576,13 +578,7 @@ export function SecurityCheckCard({
         {/* 仅当无 ActionPlanCard 且非复测态且安全非 ok 时补位唯一复测条 */}
         {showFallbackRetestBar ? (
           <div ref={retestBarRef} id="security-retest-bar" className={s.secRetestBar}>
-            <div className={s.retestStickyMsg}>
-              <b>加固完了吗？</b>
-              <span>再测一次确认风险是否消除</span>
-            </div>
-            <button type="button" className={`${s.btnPrimary} ${s.btnSm}`} onClick={onRunRetest}>
-              加固完了，复测
-            </button>
+            <RetestControls example={report.origin === 'preset'} onRun={onRunRetest} />
           </div>
         ) : null}
       </section>

@@ -243,7 +243,8 @@ export function ReportCard({
   const activeReport = retest ? retest.after : report;
   const targetScore = activeReport.totalScore ?? 0;
   const beforeScore = retest?.before.totalScore ?? 0;
-  const outcome = retest?.outcome ?? null;
+  const comparable = !retest?.basis || retest.basis === 'same';
+  const outcome = comparable ? retest?.outcome ?? null : null;
   const isRetest = Boolean(retest);
   const isImproved = outcome === 'improved' || outcome === 'partial';
   const isHealthy = activeReport.bottleneck === 'healthy' && activeReport.scenarioId === 'healthy';
@@ -268,7 +269,8 @@ export function ReportCard({
   const dotCls =
     outcome === 'no_change' ? s.isNeu : outcome === 'worse' ? s.isBad : tierVars.dotCls;
 
-  const finalTierLabel = outcome === 'no_change' ? '无明显变化' : tierInfo.label;
+  const finalTierLabel = activeReport.totalScore === null ? '未完整评分' :
+    isHealthy ? '网络健康' : outcome === 'no_change' ? '无明显变化' : tierInfo.label;
   const delta = retest?.totalDelta ?? 0;
 
   const isCelebration = isHighScoreCelebration({
@@ -294,7 +296,7 @@ export function ReportCard({
   const [revealing, setRevealing] = useState(false);
   const [barsReady, setBarsReady] = useState(true);
   const [celebrationSeq, setCelebrationSeq] = useState(0);
-  const [retestRollbackOpen, setRetestRollbackOpen] = useState(outcome === 'worse');
+  const [retestRollbackOpen, setRetestRollbackOpen] = useState(false);
   const [hotelTipOpen, setHotelTipOpen] = useState(false);
 
   const prevScoreRef = useRef(targetScore);
@@ -304,7 +306,7 @@ export function ReportCard({
   const slowInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setRetestRollbackOpen(outcome === 'worse');
+    setRetestRollbackOpen(false);
     setHotelTipOpen(false);
   }, [outcome, retest?.after.id]);
 
@@ -425,7 +427,7 @@ export function ReportCard({
   };
 
   const showRetestPercentileJump =
-    isRetest && !isHealthy && beforePct !== null && afterPct !== null && beforePct !== afterPct;
+    isRetest && comparable && !isHealthy && beforePct !== null && afterPct !== null && beforePct !== afterPct;
   const showTrophy = isCelebration && outcome !== 'no_change' && outcome !== 'worse';
   const showOptimizeHint = !isRetest && targetScore < 75 && currentPct !== null;
   const percentileVariantCls =
@@ -566,7 +568,7 @@ export function ReportCard({
         return (
           <div className={s.cardFoot}>
             <div className={s.footMsg}>
-              <b>网速持续流畅，但仍检测到网络高风险。</b>
+              <b>本次网速流畅，但仍检测到网络高风险。</b>
               <span>建议先完成安全加固。</span>
             </div>
             <div className={s.footActions}>
@@ -594,7 +596,7 @@ export function ReportCard({
       return (
         <div className={s.cardFoot}>
           <div className={s.footMsg}>
-            <b>网络持续健康。</b>
+            <b>本次网络表现良好。</b>
             <span>只是某个网站或软件慢？</span>
           </div>
           <div className={s.footActions}>
@@ -637,7 +639,7 @@ export function ReportCard({
           <div key="fb-slow">
             <div className={`${s.cardFoot} ${s.cardFootSwap}`}>
               <div className={s.footMsg}>
-                <span>读数已经正常，慢可能出在具体网站或软件上。哪个最慢？</span>
+                <span>哪个网站或软件用起来仍然较慢？</span>
                 <input
                   ref={slowInputRef}
                   type="text"
@@ -692,7 +694,7 @@ export function ReportCard({
       return (
         <div className={s.cardFoot} key="fb-ask">
           <div className={s.footMsg}>
-            <b>建议保留这次改动。</b>
+            <b>实际使用也更流畅了吗？</b>
             <span>实际用起来也快了吗？</span>
           </div>
           <div className={s.footActions}>
@@ -719,84 +721,34 @@ export function ReportCard({
       );
     }
 
-    // 复测分支：无改善（中性灰两步流）
-    if (outcome === 'no_change') {
-      return (
-        <div key="fb-flat">
-          <div className={s.cardFoot}>
-            <div className={s.footMsg}>
-              <span>
-                <b>① 先还原刚才的改动</b>
-              </span>
-              <button
-                type="button"
-                className={`${s.btnLink} ${s.btnLinkEm}`}
-                aria-expanded={retestRollbackOpen}
-                aria-controls="retest-rb-panel"
-                onClick={() => setRetestRollbackOpen((v) => !v)}
-              >
-                {retestRollbackOpen ? '收起还原步骤' : '展开还原步骤'}
-              </button>
-              <span className={s.muted}>→&nbsp;&nbsp;② 已写入「{guide.shortAction}无效」</span>
-            </div>
-            <div className={`${s.footActions} ${s.footActionsSingle}`}>
-              <button type="button" className={`${s.btnOutline} ${s.btnSm}`} onClick={onOpenDrawer}>
-                <Sparkles size={15} className={s.icSpark} aria-hidden="true" />
-                交给 AI 深查
-              </button>
-            </div>
-          </div>
-          <div
-            id="retest-rb-panel"
-            className={`${s.accPanel}${retestRollbackOpen ? ` ${s.isOpen}` : ''}`}
-            aria-hidden={!retestRollbackOpen}
-          >
-            <div className={s.accInner}>
-              <div className={s.retestRollbackDrawer}>
-                <b>还原步骤：</b>
-                {guide.rollback}
-              </div>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    // 复测分支：变差（告警书脊，主按钮切还原）
+    const canUndo = retest?.change === 'adjusted';
     return (
-      <div key="fb-worse">
+      <div key="recheck">
         <div className={s.cardFoot}>
           <div className={s.footMsg}>
-            <b>分数下降了，请立刻恢复原设置</b>
+            <b>建议在同一网络下再测一次</b>
+            {canUndo && (
+              <button type="button" className={s.btnLink} aria-expanded={retestRollbackOpen}
+                aria-controls="retest-rb-panel" onClick={() => setRetestRollbackOpen(v => !v)}>
+                {retestRollbackOpen ? '收起还原步骤' : '如需还原，查看步骤'}
+              </button>
+            )}
           </div>
           <div className={s.footActions}>
-            <button
-              type="button"
-              className={`${s.btnPrimary} ${s.btnSm}`}
-              aria-expanded={retestRollbackOpen}
-              aria-controls="retest-rb-panel"
-              onClick={() => setRetestRollbackOpen((v) => !v)}
-            >
-              {retestRollbackOpen ? '收起还原步骤' : '查看还原步骤'}
-            </button>
             <button type="button" className={`${s.btnOutline} ${s.btnSm}`} onClick={onOpenDrawer}>
               <Sparkles size={15} className={s.icSpark} aria-hidden="true" />
               交给 AI 深查
             </button>
+            <button type="button" className={`${s.btnPrimary} ${s.btnSm}`} onClick={onBackToInitial}>
+              返回首次报告
+            </button>
           </div>
         </div>
-        <div
-          id="retest-rb-panel"
-          className={`${s.accPanel}${retestRollbackOpen ? ` ${s.isOpen}` : ''}`}
-          aria-hidden={!retestRollbackOpen}
-        >
-          <div className={s.accInner}>
-            <div className={s.retestRollbackDrawer}>
-              <b>立即还原：</b>
-              {guide.rollback}
-            </div>
+        {canUndo && retestRollbackOpen && (
+          <div id="retest-rb-panel" className={s.retestRollbackDrawer}>
+            <b>仅在确实做过对应调整时使用。</b> {guide.rollback}
           </div>
-        </div>
+        )}
       </div>
     );
   };
@@ -809,7 +761,7 @@ export function ReportCard({
           <span>
             <b>{isRetest ? '复测完成' : '体检完成'}</b>
             {' · '}
-            {isRetest ? '与刚才同一网络' : envDisplayLabel}
+            {isRetest ? (comparable ? '相同测试项目' : '仅看本次') : envDisplayLabel}
             {' · '}
             {os} · {browser}
             {symObj && !isRetest ? ` · 关注 ${symObj.label}` : ''}
@@ -829,7 +781,7 @@ export function ReportCard({
             </button>
           )}
           <button type="button" className={s.textBtn} onClick={onOpenShare}>
-            {isRetest ? '分享成绩' : '分享'}
+            {isRetest ? '分享结果' : '分享'}
           </button>
         </div>
       </div>
@@ -893,7 +845,7 @@ export function ReportCard({
                   />
                 </svg>
                 <div className={s.ringCenter}>
-                  <span className={s.ringNum}>{displayScore}</span>
+                  <span className={s.ringNum}>{activeReport.totalScore === null ? '—' : displayScore}</span>
                   <span className={`${s.ringSub}${tinted && !reduced ? ` ${s.ringSubPop}` : ''}`}>
                     {shownTierLabel}
                   </span>
@@ -920,7 +872,7 @@ export function ReportCard({
                   />
                 </svg>
                 <div className={s.ringCenter}>
-                  <span className={s.ringNum}>{displayScore}</span>
+                  <span className={s.ringNum}>{activeReport.totalScore === null ? '—' : displayScore}</span>
                   <span className={`${s.ringSub}${tinted && !reduced ? ` ${s.ringSubPop}` : ''}`}>
                     {shownTierLabel}
                   </span>
@@ -929,7 +881,7 @@ export function ReportCard({
             )}
 
             <div className={s.spineMeta}>
-              {isRetest && !isHealthy ? (
+              {isRetest && comparable && !isHealthy ? (
                 <div className={s.retestJump}>
                   <span className={s.retestOld}>{beforeScore}</span>
                   <span>→ {targetScore}</span>
@@ -986,7 +938,7 @@ export function ReportCard({
             const beforeDim = retest?.before.dimensions.find((d) => d.key === dim.key);
             const tone = getDimensionTone(dim.score);
             const changed =
-              isRetest &&
+              isRetest && comparable &&
               dim.measured &&
               beforeDim?.measured &&
               dim.score !== null &&
@@ -1008,7 +960,7 @@ export function ReportCard({
                 : dim.shortReadout;
 
             const barWidth =
-              isRetest && !barsReady && beforeDim?.measured && beforeDim.score !== null
+              isRetest && comparable && !barsReady && beforeDim?.measured && beforeDim.score !== null
                 ? beforeDim.score
                 : (dim.score ?? 0);
 

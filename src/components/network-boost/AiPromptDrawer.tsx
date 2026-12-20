@@ -166,8 +166,10 @@ export function AiPromptDrawer({
     if (safety.overall === 'risk' || safety.overall === 'warn') {
       tags.push(`附带：${safetyBadge}`);
     }
-    if (outcome === 'no_change') tags.push('已写入：首次改动无效');
-    else if (outcome === 'worse') tags.push('已写入：改后变慢');
+    if (retest?.basis && retest.basis !== 'same') tags.push('暂不比较');
+    else if (retest?.before.bottleneck === 'healthy' && activeReport.bottleneck === 'healthy') tags.push('两次均健康');
+    else if (outcome === 'no_change') tags.push('复测未见明显改善');
+    else if (outcome === 'worse') tags.push('复测分数下降');
     else if ((outcome === 'improved' || outcome === 'partial') && feedback === 'slow') {
       tags.push(slowTarget.trim() ? `定向：${slowTarget.trim()}` : '已写入：读数正常但体感仍慢');
     }
@@ -285,6 +287,9 @@ export function AiPromptDrawer({
             ))}
           </div>
 
+          {!symptom && focus === 'speed' && (
+            <p className={s.retestStickyMsg}>可在下方补充使用场景和具体症状，例如「家里开视频会议时卡顿」。</p>
+          )}
           <textarea
             ref={textareaRef}
             className={s.drawerTa}

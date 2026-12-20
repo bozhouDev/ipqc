@@ -35,6 +35,7 @@ import type {
   BoostOs,
   BoostReport,
   BoostRetestComparison,
+  RetestChange,
   BoostRetestFeedback,
   BoostScanProgress,
   BoostScanStepKey,
@@ -477,7 +478,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
 
   // Real live scan / live retest
   const startLiveScan = useCallback(
-    async (isRetest: boolean, speedOverride?: boolean) => {
+    async (isRetest: boolean, speedOverride?: boolean, change: RetestChange = 'unknown') => {
       abortRef.current?.abort();
       statsAbortRef.current?.abort();
       clearPresetTimers();
@@ -537,7 +538,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
             : envSyncedResult;
 
         if (isRetest && baselineBefore) {
-          const cmp = buildRetestComparison(baselineBefore, finalResult, { env: latestEnv });
+          const cmp = buildRetestComparison(baselineBefore, finalResult, { env: latestEnv, change });
           setRetest(cmp);
           setFeedback('');
           setSlowTarget('');
@@ -546,6 +547,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
           trackBoostRetestDone({
             origin: 'live',
             outcome: cmp.outcome,
+            comparison: cmp,
             bottleneck: baselineBefore.bottleneck,
           });
 
@@ -781,12 +783,12 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
     [clearPresetTimers, env, symptom, os, presetIncludesSpeed, reduced, finishPresetRetest],
   );
 
-  const handleRunRetest = useCallback(() => {
+  const handleRunRetest = useCallback((change: RetestChange) => {
     if (!report) return;
     if (report.origin === 'preset') {
       startPresetRetest(report.scenarioId, simRetest);
     } else {
-      void startLiveScan(true);
+      void startLiveScan(true, undefined, change);
     }
   }, [report, simRetest, startPresetRetest, startLiveScan]);
 
@@ -815,7 +817,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
             }),
           );
         } else {
-          setRetest(buildRetestComparison(updatedBefore, updatedAfter, { env }));
+          setRetest(buildRetestComparison(updatedBefore, updatedAfter, { env, change: retest.change }));
         }
       }
       clearAiDrafts();
@@ -840,7 +842,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
           }),
         );
       } else {
-        setRetest(buildRetestComparison(updatedBefore, updatedAfter, { env }));
+        setRetest(buildRetestComparison(updatedBefore, updatedAfter, { env, change: retest.change }));
       }
     }
     clearAiDrafts();
@@ -926,7 +928,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
         wakeTimerRef.current = window.setTimeout(() => setRetestWake(false), 1800);
       }
     } else if (retest || effectiveReport) {
-      handleRunRetest();
+      handleRunRetest('unknown');
     }
   }, [reduced, retest, effectiveReport, handleRunRetest]);
 

@@ -14,6 +14,8 @@ import type {
   BoostStepItem,
 } from '@/lib/tools/network-boost-types';
 import { copyToClipboard } from './client-utils';
+import { RetestControls } from './RetestControls';
+import type { RetestChange } from '@/lib/tools/network-boost-types';
 import s from './network-boost.module.css';
 
 interface ActionPlanCardProps {
@@ -28,7 +30,7 @@ interface ActionPlanCardProps {
   onSelectOs: (nextOs: BoostOs) => void;
   onCopiedAction: () => void;
   onOpenDrawer: () => void;
-  onRunRetest: () => void;
+  onRunRetest: (change: RetestChange) => void;
 }
 
 function CopyCapsule({
@@ -382,21 +384,7 @@ export function ActionPlanCard({
           id="retest-sticky"
           className={`${s.retestSticky}${stickyActive ? ` ${s.retestStickyActive}` : ''}${retestWake ? ` ${s.retestStickyWake}` : ''}`}
         >
-          <div className={s.retestStickyMsg}>
-            {retestWake ? (
-              <>
-                <b>回来了？测一下效果</b> <span>— 在同一网络下看提了多少分</span>
-              </>
-            ) : (
-              <>
-                <b>改好了吗？</b>
-                <span>在同一网络下再测一次，看提了多少分</span>
-              </>
-            )}
-          </div>
-          <button type="button" className={`${s.btnPrimary} ${s.btnSm}`} onClick={onRunRetest}>
-            改完了，复测
-          </button>
+          <RetestControls example={report.origin === 'preset'} onRun={onRunRetest} />
         </div>
       </section>
     </>

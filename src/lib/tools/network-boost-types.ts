@@ -407,7 +407,12 @@ export interface BoostReport {
   safety: BoostSafetyReport;
 }
 
+export type RetestChange = 'unchanged' | 'adjusted' | 'switched' | 'unknown';
+export type RetestBasis = 'same' | 'different' | 'incomplete';
+
 export interface BoostRetestComparison {
+  change?: RetestChange;
+  basis?: RetestBasis;
   before: BoostReport;
   after: BoostReport;
   outcome: BoostRetestOutcome;

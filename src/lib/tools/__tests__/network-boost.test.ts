@@ -607,10 +607,10 @@ describe('network-boost presets, 4 OS guides, AI prompts and sanitization', () =
             expect(prompt).toContain('只读优先');
             expect(prompt).toContain('征得我同意');
             expect(prompt).toContain('一键回滚命令');
-            expect(prompt).toContain('改完了，复测');
+            expect(prompt).toContain('开始复测');
           } else {
             expect(prompt).toContain('通俗大白话');
-            expect(prompt).toContain('改完了，复测');
+            expect(prompt).toContain('开始复测');
           }
         }
       }
@@ -2515,12 +2515,12 @@ describe('network-boost safety & privacy audit (rules, anti-false-positives, pre
             expect(prompt).toContain('只读优先');
             expect(prompt).toContain('网页测不到的 3 项盲区');
             expect(prompt).toContain('严防误删正常与受管组件');
-            expect(prompt).toContain('改完了，复测');
+            expect(prompt).toContain('开始复测');
           }
           if (focus === 'security' && mode === 'chat') {
             expect(prompt).toContain('通俗大白话');
             expect(prompt).toContain('切勿安装陌生证书');
-            expect(prompt).toContain('改完了，复测');
+            expect(prompt).toContain('开始复测');
           }
           if (focus === 'speed' && (retest.after.safety.overall === 'warn' || retest.after.safety.overall === 'risk')) {
             expect(prompt).toContain('安全体检顺带发现');
