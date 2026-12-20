@@ -124,8 +124,9 @@ export function trackBoostRetestDone(params: {
   const cmp = params.comparison;
   trackEvent('boost_retest_done', {
     origin: params.origin,
-    outcome: params.outcome,
+    outcome: cmp?.basis && cmp.basis !== 'same' ? 'not_comparable' : params.outcome,
     ...(cmp && {
+      raw_outcome: params.outcome,
       change: cmp.change,
       basis: cmp.basis,
       total_delta: cmp.basis === 'same' ? deltaBand(cmp.totalDelta) : 'unavailable',

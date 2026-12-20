@@ -3219,14 +3219,16 @@ export function buildRetestComparison(
     : '单次读数可能受网络波动影响，建议在相同条件下再测一次。');
   const first = pickPrimaryMetricMs(before, primaryKey);
   const next = pickPrimaryMetricMs(after, primaryKey);
-  const comparable = first.value !== null && next.value !== null && first.label === next.label;
+  const previousMs = first.value;
+  const currentMs = next.value;
+  const comparable = previousMs !== null && currentMs !== null && first.label === next.label;
   const chart: BoostReportChart = comparable ? {
     kind: 'compare',
     title: first.label + '对比（越短越好）',
     highlight: '实测',
     bars: [
-      { label: '上次', value: first.value!, unit: 'ms', tone: 'warn' },
-      { label: '本次', value: next.value!, unit: 'ms', tone: next.value! > first.value! ? 'warn' : 'ok' },
+      { label: '上次', value: previousMs, unit: 'ms', tone: 'warn' },
+      { label: '本次', value: currentMs, unit: 'ms', tone: currentMs > previousMs ? 'warn' : 'ok' },
     ],
   } : after.chart;
   const shareRows: Array<readonly [string, string]> = [];
@@ -3296,6 +3298,8 @@ export function saveBoostRecord(
   }
 
   const envObj = getEnvOption(options.env);
+  const comparable = options.retest && (!options.retest.basis || options.retest.basis === 'same')
+    ? options.retest : null;
   const record: BoostHistoryRecord = {
     id: options.retest ? `${active.id}-retest` : active.id,
     createdAt: active.createdAt,
@@ -3310,8 +3314,8 @@ export function saveBoostRecord(
     measuredCount: active.measuredCount,
     headline: sanitizeBoostText(options.retest ? options.retest.headline : active.headline),
     isRetest: Boolean(options.retest),
-    previousScore: options.retest ? options.retest.before.totalScore : null,
-    retestOutcome: options.retest ? options.retest.outcome : null,
+    previousScore: comparable?.before.totalScore ?? null,
+    retestOutcome: comparable?.outcome ?? null,
     ...(active.safety ? { safetyLevel: active.safety.overall } : {}),
   };
 

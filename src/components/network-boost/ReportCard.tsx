@@ -44,6 +44,7 @@ interface ReportCardProps {
   onRescan: () => void;
   onRescanWithSpeed: () => void;
   onBackToInitial: () => void;
+  onRepeatComparison: () => void;
   onOpenShare: () => void;
   onOpenMethod: () => void;
   onOpenDrawer: () => void;
@@ -228,6 +229,7 @@ export function ReportCard({
   onRescan,
   onRescanWithSpeed,
   onBackToInitial,
+  onRepeatComparison,
   onOpenShare,
   onOpenMethod,
   onOpenDrawer,
@@ -563,7 +565,7 @@ export function ReportCard({
     }
 
     // 健康场景复测
-    if (isHealthy) {
+    if (isHealthy && comparable) {
       if (isHealthyWithRisk) {
         return (
           <div className={s.cardFoot}>
@@ -659,20 +661,22 @@ export function ReportCard({
                   <Sparkles size={15} className={s.icSpark} aria-hidden="true" />
                   交给 AI 定向排查
                 </button>
-                <button
-                  type="button"
-                  className={s.btnLink}
-                  aria-expanded={retestRollbackOpen}
-                  aria-controls="retest-rb-panel"
-                  onClick={() => setRetestRollbackOpen((v) => !v)}
-                >
-                  想撤回这次改动
-                  <ChevronDown
-                    size={14}
-                    className={`${s.accChev}${retestRollbackOpen ? ` ${s.isExpandedChev}` : ''}`}
-                    aria-hidden="true"
-                  />
-                </button>
+                {retest?.change === 'adjusted' && (
+                  <button
+                    type="button"
+                    className={s.btnLink}
+                    aria-expanded={retestRollbackOpen}
+                    aria-controls="retest-rb-panel"
+                    onClick={() => setRetestRollbackOpen((v) => !v)}
+                  >
+                    想撤回这次改动
+                    <ChevronDown
+                      size={14}
+                      className={`${s.accChev}${retestRollbackOpen ? ` ${s.isExpandedChev}` : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
               </div>
             </div>
             <div
@@ -695,7 +699,6 @@ export function ReportCard({
         <div className={s.cardFoot} key="fb-ask">
           <div className={s.footMsg}>
             <b>实际使用也更流畅了吗？</b>
-            <span>实际用起来也快了吗？</span>
           </div>
           <div className={s.footActions}>
             <button
@@ -726,7 +729,7 @@ export function ReportCard({
       <div key="recheck">
         <div className={s.cardFoot}>
           <div className={s.footMsg}>
-            <b>建议在同一网络下再测一次</b>
+            <b>{activeReport.origin === 'preset' ? '示例数据，仅用于了解复测流程' : '再次测量将与首次报告对比'}</b>
             {canUndo && (
               <button type="button" className={s.btnLink} aria-expanded={retestRollbackOpen}
                 aria-controls="retest-rb-panel" onClick={() => setRetestRollbackOpen(v => !v)}>
@@ -739,8 +742,8 @@ export function ReportCard({
               <Sparkles size={15} className={s.icSpark} aria-hidden="true" />
               交给 AI 深查
             </button>
-            <button type="button" className={`${s.btnPrimary} ${s.btnSm}`} onClick={onBackToInitial}>
-              返回首次报告
+            <button type="button" className={`${s.btnPrimary} ${s.btnSm}`} onClick={onRepeatComparison}>
+              {activeReport.origin === 'preset' ? '重播示例' : '再测一次'}
             </button>
           </div>
         </div>

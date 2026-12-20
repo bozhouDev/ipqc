@@ -1085,6 +1085,7 @@ export function NetworkBoostWorkbench({ reviewParamEnabled }: NetworkBoostWorkbe
             animateStage={animateStage}
             onRescan={() => void startLiveScan(false)}
             onRescanWithSpeed={handleRescanWithSpeed}
+            onRepeatComparison={() => handleRunRetest('unknown')}
             onBackToInitial={() => {
               setRetest(null);
               setFeedback('');
