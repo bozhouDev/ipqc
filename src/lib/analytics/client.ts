@@ -9,6 +9,7 @@ import {
   type CaptureExceptionOptions,
   type ClientErrorTracker,
 } from './error-tracker';
+import { trialFields } from './entry-trial';
 import { getFirstTouchAttributes } from './first-touch';
 import {
   UMAMI_ERROR_INGEST_ENABLED,
@@ -336,6 +337,9 @@ export function trackEvent(
     for (const [k, v] of Object.entries(data)) {
       if (v === null || v === undefined) continue;
       merged[k] = v;
+    }
+    if (Object.keys(merged).length <= 10 && isAnalyticsEnabledOnClient()) {
+      Object.assign(merged, trialFields(name));
     }
     if (options.includeFirstTouch) {
       for (const [k, v] of Object.entries(getFirstTouchAttributes())) {

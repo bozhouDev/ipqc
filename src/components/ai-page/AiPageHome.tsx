@@ -71,6 +71,7 @@ import type {
 } from '@/types/ipqc';
 import { AiIdentityCard, type AiIdentityPhase } from './AiIdentityCard';
 import { ClaudeAvailabilityPanel } from './ClaudeAvailabilityPanel';
+import { useEntryTrial } from '@/lib/analytics/use-entry-trial';
 import { ClaudeTasks } from './ClaudeTasks';
 import { ClaudeToolWorkbench, type WorkbenchTabId } from './ClaudeToolWorkbench';
 
@@ -143,6 +144,7 @@ export function AiPageHome(props: AiPageHomeProps) {
     maskIp,
   } = props;
   const ui = useOptionalUi();
+  const explainTerminal = useEntryTrial('claude_desktop', platform === 'claude' && state.mode === 'self');
 
   // 统一工作台状态（仅 /claude 挂载后使用；SSR 保持空初始值避免水合不一致）
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('check');
@@ -170,7 +172,7 @@ export function AiPageHome(props: AiPageHomeProps) {
   }, [mounted, platform]);
 
   const handleTabChange = useCallback(
-    (nextTab: WorkbenchTabId, source: 'click' | 'jump' = 'click') => {
+    (nextTab: WorkbenchTabId, source: 'click' | 'jump' | 'hash' = 'click') => {
       setActiveTab(nextTab);
       if (platform === 'claude') {
         trackEvent('workbench_tab_switch', {
@@ -633,7 +635,7 @@ export function AiPageHome(props: AiPageHomeProps) {
           setErrorText(preset.sampleText);
         }
         const deps = hashDepsRef.current;
-        deps.onTabChange('err', 'jump');
+        deps.onTabChange('err', 'hash');
         const result = buildTriage({
           symptom,
           phase: deps.phase,
@@ -653,7 +655,7 @@ export function AiPageHome(props: AiPageHomeProps) {
       if (hash === 'terminal') {
         if (!fromChange && hashHandledRef.current === hash) return;
         hashHandledRef.current = hash;
-        hashDepsRef.current.onTabChange('paths', 'jump');
+        hashDepsRef.current.onTabChange('paths', 'hash');
         jumpTo('qc-term-box', { waitMs: 260, block: 'center' });
       }
     };
@@ -855,6 +857,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         quickTasks={
           platform === 'claude' && mounted && phase === 'ready' ? (
             <ClaudeTasks
+              explainTerminal={explainTerminal}
               purity={report?.score.value ?? null}
               environment={view.score}
               scanning={isScanning}

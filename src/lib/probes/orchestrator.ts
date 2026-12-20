@@ -485,6 +485,13 @@ export function createScanOrchestrator(
     }
   };
 
+  function failureFor(res: { status: number | null; timedOutOrAborted: boolean }): FullScanState['reportFailure'] {
+    if (res.status === 429) return 'rate_limited';
+    if (res.timedOutOrAborted) return 'timeout';
+    if (res.status === null) return 'network';
+    return res.status >= 400 ? 'http' : 'invalid_response';
+  }
+
   const fetchJsonApi = async <T>(
     path: string,
     signal: AbortSignal,
@@ -601,6 +608,7 @@ export function createScanOrchestrator(
         progress: 0,
         startedAt: nowIso(),
         completedAt: nowIso(),
+        reportFailure: 'invalid_input',
         headline: 'IP 地址格式不正确',
         error: '请输入合法的公网 IPv4 或 IPv6 地址（例如 1.1.1.1 或 2606:4700:4700::1111）。',
       };
@@ -770,6 +778,7 @@ export function createScanOrchestrator(
         phase: 'error',
         progress: 100,
         completedAt: nowIso(),
+        reportFailure: failureFor(res),
         headline: `无法获取 ${parsedCanonicalTarget} 的检测结果`,
         error:
           res.status === 429
@@ -818,6 +827,7 @@ export function createScanOrchestrator(
           }
         : null;
     }
+    let reportFailure: FullScanState['reportFailure'] = 'no_exit';
     let reportArrivedMs: number | null = null;
     const unitDoneAt = new Map<ScanUnitId, number>();
     const markUnitDone = (unit: ScanUnitId) => {
@@ -1585,12 +1595,13 @@ export function createScanOrchestrator(
         });
       });
 
-      const fullTask = fetchJsonApi<IpReport>(
+      const fullTask = fetchJsonApiWithMeta<IpReport>(
         `/api/ip/${encoded}${selfFullSuffix}`,
         controller.signal,
       )
-        .then(async (rep) => {
+        .then(async (res) => {
           if (runId !== activeRunId) return;
+          const rep = res.data;
           if (rep && !rep.isPrivate && isPublicIp(rep.ip)) {
             fullReportArrived = true;
             if (reportArrivedMs === null) {
@@ -1605,6 +1616,7 @@ export function createScanOrchestrator(
             });
             return;
           }
+          reportFailure = failureFor(res);
           // 仅在 whoami 已确认公网时才允许兼容回退 /api/ip（绝不在本地 127.0.0.1 时调用裸 /api/ip！）
           if (allowBareFallback) {
             const bareRep = await fetchJsonApi<IpReport>(
@@ -1915,6 +1927,7 @@ export function createScanOrchestrator(
         platformStability: {},
         aiAssessments: {},
         suggestions: [],
+        reportFailure,
         headline: '暂时未能识别公网出口 IP',
         error: '暂时未能识别公网出口 IP，请检查网络连接或直接输入指定 IP 查询。',
         completedAt: nowIso(),

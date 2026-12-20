@@ -58,6 +58,8 @@ import {
 } from '@/components/ui/theme-tokens';
 import { formatCompletedAgeZh } from '@/lib/probes/cache-freshness';
 import type { ExtendedFullScanState } from '@/lib/probes/orchestrator';
+import { useScanObservation } from '@/lib/analytics/use-scan-observation';
+import { useEntryTrial } from '@/lib/analytics/use-entry-trial';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { extractConciseScoreTags } from '@/lib/scoring/engine';
 import type {
@@ -286,6 +288,11 @@ export function InspectionWorkbench({
   }, [state.phase, completedAtMs]);
 
   const isLookup = state.mode === 'lookup';
+  const showClaude = useEntryTrial(
+    'home_mobile',
+    analyticsPage === 'home' && !isLookup && !initialLookupIp && !pendingLookupIp,
+  );
+  const markRetest = useScanObservation(analyticsPage, state, restoredFromCache);
   // 专页用身份页布局：只在自查时生效，查指定 IP 仍走旧卡片
   const isIdentityDedicated = Boolean(renderDedicatedBody) && dedicatedLayout === 'identity' && !isLookup;
   const isScanning =
@@ -409,6 +416,7 @@ export function InspectionWorkbench({
       page: analyticsPage,
       mode: state.mode,
       stage: !report ? 'ip_report' : 'probes',
+      reason: state.reportFailure,
     });
   }, [state.phase, state.startedAt, state.mode, report, analyticsPage]);
 
@@ -780,6 +788,7 @@ export function InspectionWorkbench({
   };
 
   const handleRetest = () => {
+    markRetest();
     trackEvent('retest_click', { page: analyticsPage, mode: state.mode });
     void rescan({ ...scanOptions, refresh: true });
     showToast('已重新发起检测', 'info');
@@ -1261,7 +1270,7 @@ export function InspectionWorkbench({
             onBackToSelf={handleBackToSelf}
             onLookupIp={handleLookupExitIp}
             onOpenSearch={openSearch}
-            taskSlot={mounted && report ? <HomeTasks state={state} /> : null}
+            taskSlot={mounted && report ? <HomeTasks state={state} showClaude={showClaude} /> : null}
             searchSlot={searchArea}
             aiLinksSlot={aiLinksNav}
             exportSlot={homeExportSlot}
