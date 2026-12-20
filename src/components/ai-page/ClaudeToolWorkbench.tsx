@@ -40,6 +40,7 @@ import { jumpTo } from '@/lib/ai-page/jump';
 import { generateQrCode } from '@/lib/ai-page/qr-svg';
 import { STABILITY_GUIDE_PATH } from '@/lib/ai-page/triage';
 import type { AiPageView, AiTone } from '@/lib/ai-page/view-model';
+import { usePanelVisibility } from '@/lib/analytics/panel-visibility';
 import { trackEvent } from '@/lib/analytics/client';
 import {
   buildErrorMatcherPayload,
@@ -154,6 +155,7 @@ export function ClaudeToolWorkbench({
   envSlot,
   advancedFooter,
 }: ClaudeToolWorkbenchProps) {
+  const header = usePanelVisibility('workbench', true);
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [openEvidenceId, setOpenEvidenceId] = useState<string | null>(null);
   const [os, setOs] = useState<TerminalOs>('unix');
@@ -499,7 +501,7 @@ export function ClaudeToolWorkbench({
     const emit = () => {
       if (lastErrorMatchSigRef.current === sig) return;
       lastErrorMatchSigRef.current = sig;
-      trackEvent('error_matcher_run', payload);
+      trackEvent('error_matcher_run', { ...payload, input_kind: matchedPreset ? 'preset' : 'manual' });
     };
 
     if (matchedPreset) {
@@ -579,7 +581,7 @@ export function ClaudeToolWorkbench({
       data-replay-block=""
     >
       {/* ---- 顶栏：轻量下划线 4 标签 ---- */}
-      <div className="qc-wb-bar" role="tablist" aria-label="诊断与排查页签">
+      <div ref={header} className="qc-wb-bar" role="tablist" aria-label="诊断与排查页签">
         {tabs.map((t) => {
           const isOn = activeTab === t.id;
           return (
@@ -1419,7 +1421,7 @@ export function ClaudeToolWorkbench({
         ) : null}
       </div>
 
-      {/* ---- 轻量化单行快捷排障条（非 Tab 3 时展示，保留 #triage-* 锚点） ---- */}
+      {/* ---- 快捷排障条（非 Tab 3 时展示，保留 #triage-* 锚点） ---- */}
       {activeTab !== 'err' ? (
         <div className="qc-wb-quick">
           <span className="qc-tri-h">遇到问题了？</span>

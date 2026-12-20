@@ -327,7 +327,7 @@ export function EgressComparisonPanel({
 
       {mounted && egressEndpoints.length > 0 ? (
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-[12px]">
+          <table className="qc-egress-table w-full border-collapse text-[12px]">
             <thead>
               <tr
                 className="border-b text-left text-[11px]"

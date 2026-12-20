@@ -23,6 +23,7 @@ import {
 } from 'react';
 import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { countryCodeToFlag, formatDisplayIp } from '@/components/ui/theme-tokens';
+import { usePanelVisibility } from '@/lib/analytics/panel-visibility';
 import { trackEvent } from '@/lib/analytics/client';
 import {
   appendConnectivitySample,
@@ -84,6 +85,7 @@ export function ConnectivityPanel({
   const [prefs, setPrefs] = useState<ConnectivityPrefs>({ skipFirstHandshake: false });
   const [states, setStates] = useState<Record<string, ConnectivitySiteState>>({});
   const [testingAll, setTestingAll] = useState(false);
+  const header = usePanelVisibility('connectivity', mounted);
   const [modalOpen, setModalOpen] = useState(false);
 
   const hydratedRef = useRef(false);
@@ -193,7 +195,8 @@ export function ConnectivityPanel({
   );
 
   // 单站重测（清空旧条并重新跑满 10 格）
-  const probeOne = useCallback(async (site: ConnectivitySiteConfig) => {
+  const probeOne = useCallback(async (site: ConnectivitySiteConfig, manual = false) => {
+    if (manual) trackEvent('connectivity_action', { action: 'retest' });
     singleAbortMapRef.current.get(site.id)?.abort();
     const controller = new AbortController();
     singleAbortMapRef.current.set(site.id, controller);
@@ -216,6 +219,9 @@ export function ConnectivityPanel({
         signal: controller.signal,
         onSample({ sample, errorNote }, meta) {
           if (controller.signal.aborted) return;
+          if (manual && meta.finished) {
+            trackEvent('connectivity_result', { state: sample.ok ? 'reachable' : 'unreachable' });
+          }
           setStates((prev) => ({
             ...prev,
             [site.id]: appendConnectivitySample(
@@ -411,6 +417,7 @@ export function ConnectivityPanel({
         ui?.showToast('至少保留 1 个测试站点', 'info');
         return;
       }
+      trackEvent('connectivity_action', { action: 'remove' });
       singleAbortMapRef.current.get(id)?.abort();
       singleAbortMapRef.current.delete(id);
       const next = sitesRef.current.filter((s) => s.id !== id);
@@ -464,7 +471,7 @@ export function ConnectivityPanel({
       data-nosnippet
       data-replay-block=""
     >
-      <div className="qc-panel-h qc-conn-h">
+      <div ref={header} className="qc-panel-h qc-conn-h">
         <div className="qc-conn-hl">
           <h2>网络连通性</h2>
           {mounted && summary.tested > 0 ? (
@@ -502,7 +509,10 @@ export function ConnectivityPanel({
             <button
               type="button"
               className="qc-mini qc-conn-act"
-              onClick={() => setModalOpen(true)}
+              onClick={() => {
+                trackEvent('connectivity_action', { action: 'manage' });
+                setModalOpen(true);
+              }}
             >
               <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
               <span>导入 / 管理</span>
@@ -598,6 +608,12 @@ export function ConnectivityPanel({
                   {site.deepLinkHref ? (
                     <Link
                       href={site.deepLinkHref}
+                      onClick={() => {
+                        const to = site.deepLinkHref?.slice(1);
+                        if (to === 'claude' || to === 'chatgpt' || to === 'gemini') {
+                          trackEvent('ai_nav_click', { from: 'home', to, source: 'connectivity' });
+                        }
+                      }}
                       className="qc-conn-deep"
                       title={`前往 ${site.name} 深度环境检测`}
                       aria-label={`前往 ${site.name} 深度环境检测`}
@@ -613,7 +629,7 @@ export function ConnectivityPanel({
                       type="button"
                       className="qc-conn-ibtn"
                       disabled={status === 'testing' || isBursting}
-                      onClick={() => void probeOne(site)}
+                      onClick={() => void probeOne(site, true)}
                       title={`重测 ${site.name}（连续 10 次采样）`}
                       aria-label={`重测 ${site.name}`}
                     >
@@ -705,7 +721,10 @@ export function ConnectivityPanel({
           <button
             type="button"
             className="qc-conn-add"
-            onClick={() => setModalOpen(true)}
+            onClick={() => {
+              trackEvent('connectivity_action', { action: 'add' });
+              setModalOpen(true);
+            }}
             aria-label="添加或导入更多测试网站"
           >
             <span className="qc-conn-add-icons" aria-hidden="true">

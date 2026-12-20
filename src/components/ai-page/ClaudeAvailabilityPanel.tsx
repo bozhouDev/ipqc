@@ -19,6 +19,7 @@ import {
 } from 'react';
 import type { DerivedClaudeStatusView } from '@/components/inspector/ClaudeStatusCard';
 import { countryCodeToFlag } from '@/components/ui/theme-tokens';
+import { usePanelVisibility } from '@/lib/analytics/panel-visibility';
 import { trackEvent } from '@/lib/analytics/client';
 import { buildEndpointRows, type AiEndpointRow } from '@/lib/ai-page/view-model';
 import { evaluateClaudeVerdict, probeClaudeRaw } from '@/lib/probes/ai-platforms';
@@ -44,6 +45,17 @@ const CLAUDE_SKELETON_HOSTS = [
   { id: 'claude-console', role: 'Console 控制台', host: 'console.anthropic.com' },
 ];
 
+// Poll timestamps and response ordering must not undo an explicit choice.
+export function availabilityKey(view: DerivedClaudeStatusView | null | undefined): string {
+  if (!view?.autoExpand) return 'normal';
+  return JSON.stringify([
+    view.badgeLabel,
+    view.displayComponents.filter(c => c.status !== 'operational').map(c => [c.id, c.status]).sort(),
+    view.incidents.map(i => [i.id, i.impact]).sort(),
+    view.maintenances.map(m => m.id).sort(),
+  ]);
+}
+
 export function ClaudeAvailabilityPanel({
   platform,
   platformName,
@@ -55,9 +67,10 @@ export function ClaudeAvailabilityPanel({
   statusLoading = false,
   onRefreshStatus,
 }: ClaudeAvailabilityPanelProps) {
+  const header = usePanelVisibility('availability', mounted);
   const [liveRows, setLiveRows] = useState<AiEndpointRow[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [choice, setChoice] = useState<{ key: string; open: boolean } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // 主扫描重跑时自动复位局部刷新覆盖
@@ -87,9 +100,12 @@ export function ClaudeAvailabilityPanel({
       const verdict = evaluateClaudeVerdict(raw);
       if (verdict.endpoints && verdict.endpoints.length > 0) {
         setLiveRows(buildEndpointRows(verdict.endpoints));
+        trackEvent('availability_result', { state: 'measured' });
+      } else {
+        trackEvent('availability_result', { state: 'empty' });
       }
     } catch {
-      // 忽略单次手动刷新异常，保留上次展示
+      if (!ctrl.signal.aborted) trackEvent('availability_result', { state: 'error' });
     } finally {
       if (abortRef.current === ctrl) {
         setRefreshing(false);
@@ -142,7 +158,24 @@ export function ClaudeAvailabilityPanel({
         statusView.maintenances.length > 0),
   );
   const autoExpand = Boolean(statusView?.autoExpand);
-  const isExpanded = detailsOpen || autoExpand;
+  const statusKey = availabilityKey(statusView);
+  const isExpanded = choice?.key === statusKey ? choice.open : autoExpand;
+  const lastAutoOpen = useRef<string | null>(null);
+  useEffect(() => {
+    if (!mounted || statusLoading || !statusView || statusView.isUnavailable) return;
+    if (choice && choice.key !== statusKey) setChoice(null);
+    if (autoExpand && lastAutoOpen.current !== statusKey && isExpanded) {
+      trackEvent('availability_details', { page: platform, action: 'auto_open' });
+    }
+    lastAutoOpen.current = statusKey;
+  }, [autoExpand, choice, isExpanded, mounted, platform, statusKey, statusLoading, statusView]);
+
+  function toggleDetails(source: 'status' | 'footer') {
+    setChoice({ key: statusKey, open: !isExpanded });
+    trackEvent('availability_details', {
+      page: platform, source, action: isExpanded ? 'close' : 'open',
+    });
+  }
   const showOfficialInHeader = mounted && platform === 'claude' && Boolean(statusView || statusLoading);
 
   return (
@@ -152,7 +185,7 @@ export function ClaudeAvailabilityPanel({
       style={{ '--dl': '210ms' } as CSSProperties}
       aria-label={`${platformName} 可用性与域名实测`}
     >
-      <div className="qc-panel-h qc-avail-h">
+      <div ref={header} className="qc-panel-h qc-avail-h">
         <div className="qc-avail-hl">
           <h2>{platformName} 服务可用性</h2>
           <span className="qc-avail-cnt">
@@ -183,7 +216,7 @@ export function ClaudeAvailabilityPanel({
               id="qc-status-anchor"
               className={`qc-avail-st-pill qc-jump is-${statusTone}`}
               aria-expanded={isExpanded}
-              onClick={() => setDetailsOpen((prev) => !prev)}
+              onClick={() => toggleDetails('status')}
               title="查看 Claude 官方服务组件与各域名连接详情"
               data-nosnippet
               data-replay-block=""
@@ -261,18 +294,19 @@ export function ClaudeAvailabilityPanel({
       {/* 底部轻量抽屉入口：边缘节点、HTTP 回显与官方组件明细 */}
       {mounted && (hasNodeDetails || statusHasComponents || platform === 'claude') ? (
         <div className="qc-avail-foot" data-nosnippet data-replay-block="">
+          {autoExpand && !isExpanded && statusView && (
+            <span className="qc-avail-summary">{statusView.headline}</span>
+          )}
           <button
             type="button"
             className="qc-avail-toggle"
             aria-expanded={isExpanded}
-            onClick={() => setDetailsOpen((prev) => !prev)}
+            onClick={() => toggleDetails('footer')}
           >
             <span>
               {isExpanded
                 ? '收起连接详情与官方组件'
-                : statusView && statusView.tone !== 'ok' && !statusView.isUnavailable
-                  ? `官方状态异常：${statusView.headline}`
-                  : '查看边缘节点与官方组件明细'}
+                : autoExpand ? '展开连接详情与官方组件' : '查看边缘节点与官方组件明细'}
             </span>
             <ChevronDown
               className={`h-3.5 w-3.5 transition-transform duration-150${

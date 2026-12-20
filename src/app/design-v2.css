@@ -3812,3 +3812,110 @@ html.qc-theme-reveal body {
   .qc-hit-c:first-child { border-left: 0; }
   .qc-wt { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.3fr); }
 }
+
+.qc-avail-summary {
+  flex-basis: 100%;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.qc-avail-toggle {
+  min-height: 32px;
+  color: var(--ink-secondary);
+}
+.qc-avail-drawer, .qc-avail-meta-list, .qc-avail-meta-row, .qc-avail-meta-v {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.qc-avail-drawer { grid-template-columns: minmax(0, 1fr); }
+
+@media (max-width: 767px) {
+  .qc-wb-bar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 0 8px;
+    overflow: visible;
+    gap: 0;
+  }
+  .qc-wb-utab {
+    justify-content: center;
+    min-height: 44px;
+    padding: 10px 2px;
+    flex-wrap: wrap;
+    gap: 4px;
+    white-space: normal;
+    font-size: 13px;
+  }
+  .qc-wb-quick {
+    display: block;
+    padding: 12px 16px 10px;
+  }
+  .qc-wb-quick .qc-tri-track {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+    gap: 6px;
+    padding: 8px 0 0;
+  }
+  .qc-wb-quick .qc-chip {
+    justify-content: center;
+    min-height: 38px;
+    height: auto;
+    padding: 6px 4px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .qc-wb-quick .qc-tri-more {
+    grid-column: 1 / -1;
+    justify-self: start;
+    margin: 0;
+    padding: 0;
+    min-height: 36px;
+    font-size: 13px;
+    color: var(--tone-tier4);
+  }
+
+  /* Preserve the full comparison, including the DNS and WebRTC channel labels. */
+  .qc-egress-table, .qc-egress-table tbody { display: block; }
+  .qc-egress-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .qc-egress-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    row-gap: 4px;
+    column-gap: 6px;
+    padding: 10px 12px;
+  }
+  .qc-egress-table td {
+    padding: 0;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .qc-egress-table td[colspan], .qc-egress-table td:nth-child(2) {
+    grid-column: 1 / -1;
+  }
+  .qc-egress-table td:nth-child(3) {
+    grid-column: 2;
+    grid-row: 1;
+    max-width: 38vw;
+  }
+  .qc-egress-table td:nth-child(3) > span { text-align: center; }
+  .qc-egress-table td:first-child > div { flex-wrap: wrap; }
+  .qc-egress-table td:nth-child(2) { color: var(--ink-secondary); }
+  .qc-egress-table td:nth-child(2) span { min-width: 0; }
+}
+@media (max-width: 479px) {
+  .qc-wb-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 6px; gap: 2px; }
+  .qc-wb-utab { border: 0; margin: 0; border-radius: 8px; }
+  .qc-wb-utab.is-on { background: var(--bg-subtle); color: var(--ink-primary); }
+}
