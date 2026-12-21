@@ -2,11 +2,14 @@
  * 稳稳 IP 通用场景推荐引擎（纯本机判定，绝不向服务端上传任何检测明文）。
  *
  * 分层职责：
- * 1. 本模块是默认常驻的产品能力：根据页面意图与本机检测结果，命中唯一最具转化力的场景并生成对应买点文案；
- * 2. 运行时 AB 控制层（/api/experiments）只负责开关、价格/折扣锚点（priceAnchor）、样式、曝光阈值或按需覆写，
- *    彻底取代旧的单一通用文案。
+ * 1. 本模块是默认常驻的产品能力：根据页面意图与本机检测结果，经统一决策返回唯一命中场景、
+ *    低基数触发原因（trigger）、问题资格（isIssueScenario）与对应买点文案；
+ * 2. 运行时 AB 控制层（/api/experiments）只负责开关、批次 runId、价格锚点（priceAnchor）、
+ *    样式、版位、曝光阈值或按需覆写；
+ * 3. 跨站外链先经精确白名单校验基础 URL，再仅追加非隐私通用批次/样式 UTM，绝不外泄检测结论。
  */
 
+import { hasConfirmedBlacklistHit } from '@/lib/purity/blacklist-fact';
 import type {
   AiEnvironmentAssessment,
   IpReport,
@@ -33,13 +36,14 @@ export const IPSTEADY_SCENARIO_IDS = [
   'broadcast_geo',
   'retest_hopping',
   'vps_clean',
+  'general_risk',
   'res_pass_price',
   'clean_price',
 ] as const;
 
 export type IpsteadyScenarioId = (typeof IPSTEADY_SCENARIO_IDS)[number];
 
-/** 存在明确网络/风险/非住宅痛点的 6 个场景（区别于高分纯净场景 clean_price / res_pass_price） */
+/** 存在明确网络/风险/非住宅/低分痛点的 7 个问题场景（区别于高分纯净场景 clean_price / res_pass_price） */
 export const IPSTEADY_ISSUE_SCENARIO_IDS = [
   'ai_risk',
   'res_fail',
@@ -47,19 +51,45 @@ export const IPSTEADY_ISSUE_SCENARIO_IDS = [
   'broadcast_geo',
   'retest_hopping',
   'vps_clean',
+  'general_risk',
 ] as const;
 
-/** 判断是否命中问题/低分触发门槛（90+ 分干净住宅/骨干出口返回 false，不打扰纯净用户） */
-export function isIpsteadyIssueScenario(
-  scenarioId: IpsteadyScenarioId,
-  score?: number | null,
-): boolean {
-  if ((IPSTEADY_ISSUE_SCENARIO_IDS as readonly string[]).includes(scenarioId)) {
-    return true;
-  }
-  return typeof score === 'number' && Number.isFinite(score) && score < 80;
-}
+export const IPSTEADY_PROMO_TRIGGERS = [
+  'res_sublease',
+  'res_not_res',
+  'res_unconfirmed',
+  'blacklist_confirmed',
+  'manual_retest',
+  'exit_changed',
+  'geo_country',
+  'broadcast_low_score',
+  'broadcast_native_page',
+  'datacenter',
+  'risk_score',
+  'ai_network',
+  'ai_other',
+  'res_pass',
+  'clean_default',
+] as const;
 
+export type IpsteadyPromoTrigger = (typeof IPSTEADY_PROMO_TRIGGERS)[number];
+
+export const IPSTEADY_PROMO_DESTINATIONS = [
+  'home',
+  'pricing',
+  'static_residential',
+  'use_cases_ai',
+  'us_static',
+  'verify_res',
+  'static_vs_rotating',
+  'social',
+  'ecommerce',
+  'tiktok',
+] as const;
+
+export type IpsteadyPromoDestination = (typeof IPSTEADY_PROMO_DESTINATIONS)[number];
+
+export const DEFAULT_IPSTEADY_CREATIVE = 'v2' as const;
 export const DEFAULT_IPSTEADY_PRICE_ANCHOR = '$3.9/月起';
 
 export const ALLOWED_IPSTEADY_HREFS = [
@@ -79,8 +109,54 @@ export type AllowedIpsteadyHref = (typeof ALLOWED_IPSTEADY_HREFS)[number];
 
 const ALLOWED_IPSTEADY_HREF_SET = new Set<string>(ALLOWED_IPSTEADY_HREFS);
 
+const HREF_TO_DESTINATION: Record<AllowedIpsteadyHref, IpsteadyPromoDestination> = {
+  'https://ipsteady.com/?c=ipqc': 'home',
+  'https://ipsteady.com/pricing?c=ipqc': 'pricing',
+  'https://ipsteady.com/static-residential?c=ipqc': 'static_residential',
+  'https://ipsteady.com/use-cases/ai?c=ipqc': 'use_cases_ai',
+  'https://ipsteady.com/us-static-residential-proxy?c=ipqc': 'us_static',
+  'https://ipsteady.com/verify-residential-ip?c=ipqc': 'verify_res',
+  'https://ipsteady.com/static-vs-rotating-proxies?c=ipqc': 'static_vs_rotating',
+  'https://ipsteady.com/use-cases/social?c=ipqc': 'social',
+  'https://ipsteady.com/use-cases/ecommerce?c=ipqc': 'ecommerce',
+  'https://ipsteady.com/use-cases/tiktok?c=ipqc': 'tiktok',
+};
+
 export function isAllowedIpsteadyHref(raw: unknown): raw is AllowedIpsteadyHref {
   return typeof raw === 'string' && ALLOWED_IPSTEADY_HREF_SET.has(raw);
+}
+
+export function resolveIpsteadyDestination(href: AllowedIpsteadyHref): IpsteadyPromoDestination {
+  return HREF_TO_DESTINATION[href] ?? 'home';
+}
+
+const SAFE_UTM_TOKEN_RE = /^[a-zA-Z0-9_-]{1,24}$/;
+
+/**
+ * 在已通过精确白名单校验的基础 URL 上，仅追加非隐私、低基数的通用批次/素材 UTM。
+ * 严格禁止拼入 scenario、trigger、评分、IP 或任意查询串，遵守隐私页第 6 节承诺。
+ */
+export function appendSafePromoUtm(
+  baseHref: AllowedIpsteadyHref,
+  opts: { runId?: string; style?: 'card' | 'compact'; creative?: string } = {},
+): string {
+  const safeBase: AllowedIpsteadyHref = isAllowedIpsteadyHref(baseHref)
+    ? baseHref
+    : 'https://ipsteady.com/?c=ipqc';
+  const url = new URL(safeBase);
+  const rawRun = (opts.runId ?? '').trim();
+  const cleanRun = SAFE_UTM_TOKEN_RE.test(rawRun) ? rawRun : 'default';
+  const cleanStyle = opts.style === 'card' ? 'card' : 'compact';
+  const rawCreative = (opts.creative ?? DEFAULT_IPSTEADY_CREATIVE).trim();
+  const cleanCreative = SAFE_UTM_TOKEN_RE.test(rawCreative)
+    ? rawCreative
+    : DEFAULT_IPSTEADY_CREATIVE;
+
+  url.searchParams.set('utm_source', 'ipqc');
+  url.searchParams.set('utm_medium', 'referral');
+  url.searchParams.set('utm_campaign', `promo_${cleanRun}`);
+  url.searchParams.set('utm_content', `${cleanStyle}_${cleanCreative}`);
+  return url.toString();
 }
 
 export interface IpsteadyScenarioContext {
@@ -91,6 +167,10 @@ export interface IpsteadyScenarioContext {
   aiAssessment?: AiEnvironmentAssessment | null;
   /** 首页本机检测到本次会话主动重测，或最近两次自检出口 IP 发生变化 */
   hasRetestOrExitChange?: boolean;
+  /** 细分：本次会话主动点击重测 */
+  hasManualRetest?: boolean;
+  /** 细分：最近两次本机自检出口 IP 发生变化 */
+  hasExitChange?: boolean;
 }
 
 export interface IpsteadyScenarioCopy {
@@ -101,6 +181,13 @@ export interface IpsteadyScenarioCopy {
   compactBody: string;
   cta: string;
   compactCta: string;
+}
+
+export interface IpsteadyPromoDecision extends IpsteadyScenarioCopy {
+  trigger: IpsteadyPromoTrigger;
+  isIssueScenario: boolean;
+  destination: IpsteadyPromoDestination;
+  creative: typeof DEFAULT_IPSTEADY_CREATIVE;
 }
 
 export interface IpsteadyScenarioOverride {
@@ -138,6 +225,11 @@ function aiPlatformDisplayName(page: 'claude' | 'chatgpt' | 'gemini'): string {
   return 'Gemini';
 }
 
+function getFiniteScore(report: IpReport | null | undefined): number | null {
+  const s = report?.score?.value;
+  return typeof s === 'number' && Number.isFinite(s) ? s : null;
+}
+
 function hasSubleasedOrFakeResSignal(report: IpReport | null | undefined): boolean {
   if (!report) return false;
   return (
@@ -151,128 +243,214 @@ function isDatacenterSignal(report: IpReport | null | undefined): boolean {
   return report.ipType === 'datacenter' || Boolean(report.flags?.isDatacenter);
 }
 
-function hasBlacklistOrAbuseSignal(report: IpReport | null | undefined): boolean {
-  if (!report) return false;
-  const dnsblSubstantiveListed = (report.dnsblResults ?? []).some(
-    (z) => z.status === 'listed' && z.category !== 'policy_info',
-  );
-  const f = report.flags;
-  const offlineHit = Boolean(
-    (f?.ipsumHits ?? 0) > 0 ||
-      f?.inBitwire ||
-      f?.inSpamhausDrop ||
-      f?.inAsnDrop ||
-      (f?.blacklistHitCount ?? 0) > 0,
-  );
-  const abuserHit = (report.externalConsensus?.abuserVotes ?? 0) > 0;
-  const lowScore = typeof report.score?.value === 'number' && report.score.value < 70;
-  return dnsblSubstantiveListed || offlineHit || abuserHit || lowScore;
+function isLowScore(report: IpReport | null | undefined, threshold = 80): boolean {
+  const score = getFiniteScore(report);
+  return score !== null && score < threshold;
 }
 
-function hasBroadcastOrGeoSplitSignal(report: IpReport | null | undefined): boolean {
-  if (!report) return false;
-  return (
-    report.nativeCheck?.status === 'broadcast' || report.geo?.discrepancyLevel === 'country'
-  );
+function hasGeoCountrySplit(report: IpReport | null | undefined): boolean {
+  return report?.geo?.discrepancyLevel === 'country';
 }
 
-function hasAiRiskSignal(
-  report: IpReport | null | undefined,
-  aiAssessment: AiEnvironmentAssessment | null | undefined,
-): boolean {
-  if (aiAssessment) {
-    const hasIpOrStabilityDeduction = aiAssessment.factors.some(
-      (f) => f.impact < 0 && (f.category === 'ip' || f.category === 'stability'),
-    );
-    const hasAnyDeduction = aiAssessment.factors.some((f) => f.impact < 0);
-    if (
-      hasIpOrStabilityDeduction ||
-      (aiAssessment.tier !== 'minimal' && aiAssessment.tier !== 'low') ||
-      (aiAssessment.tier === 'low' && aiAssessment.score < 85 && hasAnyDeduction)
-    ) {
-      return true;
-    }
-  }
-  if (!report) return false;
-  const f = report.flags;
-  const score = report.score?.value;
-  return (
-    isDatacenterSignal(report) ||
-    hasSubleasedOrFakeResSignal(report) ||
-    Boolean(f?.isProxy || f?.isVpn || f?.isBotProxy || f?.isTor) ||
-    hasBlacklistOrAbuseSignal(report) ||
-    (typeof score === 'number' && score < 80)
-  );
+function hasBroadcastStatus(report: IpReport | null | undefined): boolean {
+  return report?.nativeCheck?.status === 'broadcast';
 }
 
 /**
- * 根据当前页面与本机检测结论，判定唯一命中的高意图场景 ID。
+ * AI 专页风险细分（独立于首页黑名单事实判断）：
+ * - 'ai_network'：明确的出口 IP / 机房 / 代理 / 正式黑名单 / 稳定性网络扣分；
+ * - 'ai_other'：仅存在其他非网络环境扣分或低分，文案保持中性不臆断“共享出口”。
  */
-export function resolveIpsteadyScenario(ctx: IpsteadyScenarioContext): IpsteadyScenarioId {
-  const { page, report, residentialResult, aiAssessment, hasRetestOrExitChange } = ctx;
+function resolveAiRiskTrigger(
+  report: IpReport | null | undefined,
+  aiAssessment: AiEnvironmentAssessment | null | undefined,
+): 'ai_network' | 'ai_other' | null {
+  const f = report?.flags;
+  const hasReportNetworkRisk = Boolean(
+    isDatacenterSignal(report) ||
+      hasSubleasedOrFakeResSignal(report) ||
+      hasConfirmedBlacklistHit(report) ||
+      f?.isProxy ||
+      f?.isVpn ||
+      f?.isBotProxy ||
+      f?.isTor,
+  );
+
+  if (aiAssessment) {
+    const hasIpOrStabilityDeduction = aiAssessment.factors.some(
+      (factor) => factor.impact < 0 && (factor.category === 'ip' || factor.category === 'stability'),
+    );
+    const hasAnyDeduction = aiAssessment.factors.some((factor) => factor.impact < 0);
+    if (hasIpOrStabilityDeduction || hasReportNetworkRisk) {
+      return 'ai_network';
+    }
+    if (
+      (aiAssessment.tier !== 'minimal' && aiAssessment.tier !== 'low') ||
+      (aiAssessment.tier === 'low' && aiAssessment.score < 85 && hasAnyDeduction)
+    ) {
+      return 'ai_other';
+    }
+  }
+
+  if (!report) return null;
+  if (hasReportNetworkRisk) return 'ai_network';
+  if ((report.externalConsensus?.abuserVotes ?? 0) > 0 || isLowScore(report, 80)) {
+    return 'ai_other';
+  }
+  return null;
+}
+
+function resolveRetestTrigger(ctx: IpsteadyScenarioContext): 'manual_retest' | 'exit_changed' | null {
+  if (ctx.mode === 'lookup') return null;
+  if (ctx.hasManualRetest) return 'manual_retest';
+  if (ctx.hasExitChange) return 'exit_changed';
+  if (ctx.hasRetestOrExitChange) return 'manual_retest';
+  return null;
+}
+
+/**
+ * 判定唯一命中的场景与低基数触发原因（单次决策，供父组件、渲染组件与埋点共同消费）。
+ */
+function resolveScenarioAndTrigger(
+  ctx: IpsteadyScenarioContext,
+): { scenarioId: IpsteadyScenarioId; trigger: IpsteadyPromoTrigger } {
+  const { page, report, residentialResult, aiAssessment } = ctx;
 
   // 1. AI 专页（/claude /chatgpt /gemini）
   if (isAiPage(page)) {
-    return hasAiRiskSignal(report, aiAssessment) ? 'ai_risk' : 'clean_price';
+    const aiTrigger = resolveAiRiskTrigger(report, aiAssessment);
+    if (aiTrigger) return { scenarioId: 'ai_risk', trigger: aiTrigger };
+    return { scenarioId: 'clean_price', trigger: 'clean_default' };
   }
 
   // 2. 住宅 IP 检测页（/residential-ip-check）
   if (page === 'residential_ip_check') {
-    if (
-      residentialResult?.verdict === '不是住宅' ||
-      residentialResult?.verdict === '无法确认' ||
-      hasSubleasedOrFakeResSignal(report) ||
-      isDatacenterSignal(report)
-    ) {
-      return 'res_fail';
+    if (hasSubleasedOrFakeResSignal(report)) {
+      return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+    }
+    if (isDatacenterSignal(report)) {
+      return { scenarioId: 'res_fail', trigger: 'datacenter' };
+    }
+    if (residentialResult?.verdict === '不是住宅') {
+      return { scenarioId: 'res_fail', trigger: 'res_not_res' };
+    }
+    if (residentialResult?.verdict === '无法确认') {
+      return { scenarioId: 'res_fail', trigger: 'res_unconfirmed' };
     }
     if (residentialResult?.verdict === '真住宅' || report?.ipType === 'residential') {
-      return 'res_pass_price';
+      return { scenarioId: 'res_pass_price', trigger: 'res_pass' };
     }
-    return 'res_fail';
+    return { scenarioId: 'res_fail', trigger: 'res_unconfirmed' };
   }
 
-  // 3. 黑名单检测页（/ip-blacklist-check）
+  // 3. 黑名单检测页（/ip-blacklist-check）：仅正式黑名单命中才宣称黑名单
   if (page === 'ip_blacklist_check') {
-    if (hasBlacklistOrAbuseSignal(report)) return 'blacklist_hit';
-    if (isDatacenterSignal(report) || hasSubleasedOrFakeResSignal(report)) return 'vps_clean';
-    return 'clean_price';
+    if (hasConfirmedBlacklistHit(report)) {
+      return { scenarioId: 'blacklist_hit', trigger: 'blacklist_confirmed' };
+    }
+    if (hasSubleasedOrFakeResSignal(report)) {
+      return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+    }
+    if (isDatacenterSignal(report)) {
+      return { scenarioId: 'vps_clean', trigger: 'datacenter' };
+    }
+    if (isLowScore(report, 80)) {
+      return { scenarioId: 'general_risk', trigger: 'risk_score' };
+    }
+    return { scenarioId: 'clean_price', trigger: 'clean_default' };
   }
 
-  // 4. 原生 IP 检测页（/native-ip-check）
+  // 4. 原生 IP 检测页（/native-ip-check）：专项页保留广播段与国家分歧触发
   if (page === 'native_ip_check') {
-    if (hasBroadcastOrGeoSplitSignal(report)) return 'broadcast_geo';
-    if (hasSubleasedOrFakeResSignal(report)) return 'res_fail';
-    if (isDatacenterSignal(report)) return 'vps_clean';
-    return 'clean_price';
+    if (hasGeoCountrySplit(report)) {
+      return { scenarioId: 'broadcast_geo', trigger: 'geo_country' };
+    }
+    if (hasBroadcastStatus(report)) {
+      return { scenarioId: 'broadcast_geo', trigger: 'broadcast_native_page' };
+    }
+    if (hasSubleasedOrFakeResSignal(report)) {
+      return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+    }
+    if (isDatacenterSignal(report)) {
+      return { scenarioId: 'vps_clean', trigger: 'datacenter' };
+    }
+    if (isLowScore(report, 80)) {
+      return { scenarioId: 'general_risk', trigger: 'risk_score' };
+    }
+    return { scenarioId: 'clean_price', trigger: 'clean_default' };
   }
 
   // 5. VPS IP 检测页（/vps-ip-check）
   if (page === 'vps_ip_check') {
-    if (hasBlacklistOrAbuseSignal(report)) return 'blacklist_hit';
-    if (isDatacenterSignal(report) || hasSubleasedOrFakeResSignal(report)) return 'vps_clean';
-    return 'clean_price';
+    if (hasConfirmedBlacklistHit(report)) {
+      return { scenarioId: 'blacklist_hit', trigger: 'blacklist_confirmed' };
+    }
+    if (isDatacenterSignal(report)) {
+      return { scenarioId: 'vps_clean', trigger: 'datacenter' };
+    }
+    if (hasSubleasedOrFakeResSignal(report)) {
+      return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+    }
+    if (isLowScore(report, 80)) {
+      return { scenarioId: 'general_risk', trigger: 'risk_score' };
+    }
+    return { scenarioId: 'clean_price', trigger: 'clean_default' };
   }
 
-  // 6. 首页（/）：按最痛到最轻的场景优先级裁决
-  if (hasSubleasedOrFakeResSignal(report)) return 'res_fail';
-  if (hasBlacklistOrAbuseSignal(report)) return 'blacklist_hit';
-  if (hasBroadcastOrGeoSplitSignal(report)) return 'broadcast_geo';
-  if (hasRetestOrExitChange) return 'retest_hopping';
-  if (isDatacenterSignal(report)) return 'vps_clean';
+  // 6. 首页（/）：r002 新优先级
+  // 1) 外租/假住宅 -> 2) 主卡正式黑名单命中 -> 3) 主动重测/出口变化 -> 4) 国家分歧或低分广播 -> 5) 机房 -> 6) 低分兜底
+  if (hasSubleasedOrFakeResSignal(report)) {
+    return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+  }
+  if (hasConfirmedBlacklistHit(report)) {
+    return { scenarioId: 'blacklist_hit', trigger: 'blacklist_confirmed' };
+  }
+  const retestTrigger = resolveRetestTrigger(ctx);
+  if (retestTrigger) {
+    return { scenarioId: 'retest_hopping', trigger: retestTrigger };
+  }
+  if (hasGeoCountrySplit(report)) {
+    return { scenarioId: 'broadcast_geo', trigger: 'geo_country' };
+  }
+  if (hasBroadcastStatus(report) && isLowScore(report, 80)) {
+    return { scenarioId: 'broadcast_geo', trigger: 'broadcast_low_score' };
+  }
+  if (isDatacenterSignal(report)) {
+    return { scenarioId: 'vps_clean', trigger: 'datacenter' };
+  }
+  if (isLowScore(report, 80)) {
+    return { scenarioId: 'general_risk', trigger: 'risk_score' };
+  }
   if (
     ctx.mode === 'lookup' &&
     report?.ipType === 'residential' &&
     report.geo?.primary?.countryCode &&
     report.geo.primary.countryCode !== 'CN'
   ) {
-    return 'res_pass_price';
+    return { scenarioId: 'res_pass_price', trigger: 'res_pass' };
   }
-  return 'clean_price';
+  return { scenarioId: 'clean_price', trigger: 'clean_default' };
+}
+
+/** 判断是否命中问题/低分触发门槛（90+ 分纯净或仅高分广播段返回 false，不打扰纯净用户） */
+export function isIpsteadyIssueScenario(
+  scenarioId: IpsteadyScenarioId,
+  score?: number | null,
+): boolean {
+  if ((IPSTEADY_ISSUE_SCENARIO_IDS as readonly string[]).includes(scenarioId)) {
+    return true;
+  }
+  return typeof score === 'number' && Number.isFinite(score) && score < 80;
+}
+
+/** 根据当前页面与本机检测结论，判定唯一命中的高意图场景 ID。 */
+export function resolveIpsteadyScenario(ctx: IpsteadyScenarioContext): IpsteadyScenarioId {
+  return resolveScenarioAndTrigger(ctx).scenarioId;
 }
 
 function buildDefaultCopyForScenario(
   scenarioId: IpsteadyScenarioId,
+  trigger: IpsteadyPromoTrigger,
   ctx: IpsteadyScenarioContext,
   priceAnchor: string,
 ): IpsteadyScenarioCopy {
@@ -281,6 +459,17 @@ function buildDefaultCopyForScenario(
   switch (scenarioId) {
     case 'ai_risk': {
       const platform = isAiPage(ctx.page) ? aiPlatformDisplayName(ctx.page) : 'AI';
+      if (trigger === 'ai_other') {
+        return {
+          scenarioId,
+          href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
+          headline: `想给常用 ${platform} 账号配一条长期固定出口？`,
+          body: `稳稳 IP 提供美区独享静态住宅 IP ${price}，一人独享、续费保留原 IP，支持通过常用代理客户端接入网页或终端（需自备境外网络）。`,
+          compactBody: `想给常用 ${platform} 账号配一条固定出口？稳稳 IP 美区独享静态家宽 ${price}，续费不换 IP，支持网页与终端接入（需自备境外网络）。`,
+          cta: '了解独享家宽',
+          compactCta: '了解独享家宽',
+        };
+      }
       return {
         scenarioId,
         href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
@@ -293,16 +482,8 @@ function buildDefaultCopyForScenario(
     }
 
     case 'res_fail': {
-      const isUnconfirmedOnly =
-        ctx.page === 'residential_ip_check' &&
-        ctx.residentialResult?.verdict === '无法确认' &&
-        !hasSubleasedOrFakeResSignal(ctx.report) &&
-        !isDatacenterSignal(ctx.report);
-      const isNonHostingNonRes =
-        ctx.page === 'residential_ip_check' &&
-        ctx.residentialResult?.verdict === '不是住宅' &&
-        !hasSubleasedOrFakeResSignal(ctx.report) &&
-        !isDatacenterSignal(ctx.report);
+      const isUnconfirmedOnly = trigger === 'res_unconfirmed';
+      const isNonHostingNonRes = trigger === 'res_not_res';
 
       const headline = isUnconfirmedOnly
         ? '住宅属性还无法确认？买住宅 IP 别再开盲盒'
@@ -325,9 +506,9 @@ function buildDefaultCopyForScenario(
       return {
         scenarioId,
         href: 'https://ipsteady.com/static-residential?c=ipqc',
-        headline: '出口已有黑名单记录，换共享节点也容易踩前人的坑',
-        body: `稳稳 IP 租期内一人独享、不设免费试用防池子被薅脏，开通前自动验风险分、续费不换 IP。美区独享家宽 ${price}（需自备境外网络）。`,
-        compactBody: `出口已有黑名单记录？稳稳 IP 租期内一人独享防连坐，交付前自动验风险分，美区 ${price}（需自备境外网络）。`,
+        headline: '这条 IP 命中了风险名单？换一条长期固定独享出口',
+        body: `如果需要长期固定出口，可以了解稳稳 IP 独享静态家宽：租期内一人独享、交付前自动核验风险分、续费保留原 IP。美区 ${price}（需自备境外网络）。`,
+        compactBody: `这条 IP 命中了风险名单？如果需要长期固定出口，可以了解稳稳 IP 独享静态家宽，美区 ${price}（需自备境外网络）。`,
         cta: '换干净独享家宽',
         compactCta: '换独享家宽',
       };
@@ -336,9 +517,9 @@ function buildDefaultCopyForScenario(
       return {
         scenarioId,
         href: 'https://ipsteady.com/pricing?c=ipqc',
-        headline: '测出广播段或定位漂移？直接按地区选原生住宅段',
-        body: `稳稳 IP 支持 26 国及主流运营商自选，交付前自动核验多库地区一致率，按月固定不乱飘。美区 ${price}（需自备境外网络）。`,
-        compactBody: `测出广播段或定位漂移？稳稳 IP 支持 26 国运营商自选，交付前核验地区一致率，美区 ${price}（需自备境外网络）。`,
+        headline: '希望不同平台识别出的地区更一致？按国家选固定家宽',
+        body: `稳稳 IP 支持按国家和运营商选择固定住宅 IP，交付前核验多库地区信息，按月续费保留原 IP。美区 ${price}（需自备境外网络）。`,
+        compactBody: `希望不同平台识别出的地区更一致？可以按国家和运营商选择固定住宅 IP，交付前核验地区信息，美区 ${price}（需自备境外网络）。`,
         cta: '按地区挑选家宽',
         compactCta: '按地区挑选',
       };
@@ -355,14 +536,36 @@ function buildDefaultCopyForScenario(
       };
 
     case 'vps_clean':
+      if (ctx.page === 'vps_ip_check') {
+        return {
+          scenarioId,
+          href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
+          headline: '已有境外 VPS？可以通过 SOCKS5 接入独享静态住宅 IP',
+          body: `不用推倒重搭现有线路——稳稳 IP 提供 SOCKS5 独享静态住宅 IP，可保留现有 VPS 线路并叠加住宅出口，美区 ${price}。`,
+          compactBody: `已有境外 VPS？可以通过 SOCKS5 接入稳稳 IP 独享静态住宅 IP，保留现有线路并增加住宅出口，美区 ${price}。`,
+          cta: '了解链式家宽落地',
+          compactCta: '了解家宽落地',
+        };
+      }
       return {
         scenarioId,
         href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
-        headline: '自建机房出口很干净，只差最后一步“住宅属性”？',
-        body: `不用推倒重搭现有线路——稳稳 IP 提供 SOCKS5 独享静态家宽，可直接叠在你现有境外节点后面做家宽落地，美区 ${price}。`,
-        compactBody: `自建机房出口想叠加住宅属性？稳稳 IP 提供 SOCKS5 独享静态家宽做链式落地，美区 ${price}。`,
-        cta: '了解链式家宽落地',
-        compactCta: '了解家宽落地',
+        headline: '想给常用账号固定一个独享出口？',
+        body: `当前识别为数据中心/机房段。稳稳 IP 提供美区独享静态住宅 IP，${price}，续费保留原 IP，可接入现有境外网络。`,
+        compactBody: `想给常用账号固定一个独享出口？稳稳 IP 提供美区静态住宅 IP，${price}，可接入现有境外网络。`,
+        cta: '了解美区静态家宽',
+        compactCta: '了解静态家宽',
+      };
+
+    case 'general_risk':
+      return {
+        scenarioId,
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        headline: '当前出口风险分偏低？给重要账号备一条独享出口',
+        body: `稳稳 IP 提供美区独享静态住宅 IP，租期内一人独享、续费保留原 IP，交付前自动核验类型与地区信息，${price}（需自备境外网络）。`,
+        compactBody: `当前出口风险分偏低？如果想换一条长期固定的独享出口，可以看看稳稳 IP 静态住宅 IP，美区 ${price}（需自备境外网络）。`,
+        cta: '了解独享静态家宽',
+        compactCta: '了解静态家宽',
       };
 
     case 'res_pass_price':
@@ -391,30 +594,56 @@ function buildDefaultCopyForScenario(
 }
 
 /**
- * 解析最终场景文案：
- * 1. 先按本机上下文算出默认场景与强营销文案（自动注入 priceAnchor）；
- * 2. 如运行时 AB 配置为该场景提供了 scenarioOverrides，则按字段精确覆写。
+ * 统一场景决策（单次计算，返回完整展示与埋点元数据）：
+ * 1. 先按本机上下文算出默认场景、触发原因与文案（自动注入 priceAnchor）；
+ * 2. 如运行时 AB 配置为该场景提供了 scenarioOverrides，则按字段精确覆写；
+ * 3. `isIssueScenario` 与最终 `scenarioId` 严格一致，消除父组件/子组件重复判断。
+ */
+export function resolveIpsteadyPromoDecision(
+  ctx: IpsteadyScenarioContext,
+  options: ResolveIpsteadyCopyOptions = {},
+): IpsteadyPromoDecision {
+  const { scenarioId, trigger } = resolveScenarioAndTrigger(ctx);
+  const priceAnchor = options.priceAnchor?.trim() || DEFAULT_IPSTEADY_PRICE_ANCHOR;
+  const base = buildDefaultCopyForScenario(scenarioId, trigger, ctx, priceAnchor);
+  const override = options.scenarioOverrides?.[scenarioId];
+
+  const pick = (candidate: string | undefined, fallback: string) =>
+    typeof candidate === 'string' && candidate.trim() ? candidate.trim() : fallback;
+
+  const finalHref: AllowedIpsteadyHref =
+    override && isAllowedIpsteadyHref(override.href) ? override.href : base.href;
+
+  return {
+    scenarioId,
+    trigger,
+    isIssueScenario: (IPSTEADY_ISSUE_SCENARIO_IDS as readonly string[]).includes(scenarioId),
+    destination: resolveIpsteadyDestination(finalHref),
+    creative: DEFAULT_IPSTEADY_CREATIVE,
+    href: finalHref,
+    headline: pick(override?.headline, base.headline),
+    body: pick(override?.body, base.body),
+    compactBody: pick(override?.compactBody, base.compactBody),
+    cta: pick(override?.cta, base.cta),
+    compactCta: pick(override?.compactCta, base.compactCta),
+  };
+}
+
+/**
+ * 兼容旧导出：返回场景文案字段。
  */
 export function resolveIpsteadyScenarioCopy(
   ctx: IpsteadyScenarioContext,
   options: ResolveIpsteadyCopyOptions = {},
 ): IpsteadyScenarioCopy {
-  const scenarioId = resolveIpsteadyScenario(ctx);
-  const priceAnchor = options.priceAnchor?.trim() || DEFAULT_IPSTEADY_PRICE_ANCHOR;
-  const base = buildDefaultCopyForScenario(scenarioId, ctx, priceAnchor);
-  const override = options.scenarioOverrides?.[scenarioId];
-  if (!override) return base;
-
-  const pick = (candidate: string | undefined, fallback: string) =>
-    typeof candidate === 'string' && candidate.trim() ? candidate.trim() : fallback;
-
+  const d = resolveIpsteadyPromoDecision(ctx, options);
   return {
-    scenarioId,
-    href: isAllowedIpsteadyHref(override.href) ? override.href : base.href,
-    headline: pick(override.headline, base.headline),
-    body: pick(override.body, base.body),
-    compactBody: pick(override.compactBody, base.compactBody),
-    cta: pick(override.cta, base.cta),
-    compactCta: pick(override.compactCta, base.compactCta),
+    scenarioId: d.scenarioId,
+    href: d.href,
+    headline: d.headline,
+    body: d.body,
+    compactBody: d.compactBody,
+    cta: d.cta,
+    compactCta: d.compactCta,
   };
 }

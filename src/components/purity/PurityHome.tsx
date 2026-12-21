@@ -12,10 +12,7 @@ import { useMemo, type CSSProperties, type ReactNode } from 'react';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { countryCodeToFlag, maskIpsInText } from '@/components/ui/theme-tokens';
 import { useExperiment } from '@/lib/analytics/use-entry-trial';
-import {
-  isIpsteadyIssueScenario,
-  resolveIpsteadyScenario,
-} from '@/lib/promo/ipsteady-scenarios';
+import { resolveIpsteadyPromoDecision } from '@/lib/promo/ipsteady-scenarios';
 import { buildPurityView, type PurityEnvCell, type PurityExit } from '@/lib/purity/view-model';
 import type { FixSuggestion, FullScanState, IpReport } from '@/types/ipqc';
 import { ConnectivityPanel } from './ConnectivityPanel';
@@ -63,6 +60,8 @@ export interface PurityHomeProps {
   scanRoundKey?: string;
   /** 本机检测到本次会话重测或最近两次自检出口 IP 发生变化（仅用于本机场景匹配，绝不上传） */
   hasRetestOrExitChange?: boolean;
+  hasManualRetest?: boolean;
+  hasExitChange?: boolean;
 }
 
 /** 环境格状态 → 图标字符 */
@@ -127,15 +126,16 @@ export function PurityHome(props: PurityHomeProps) {
   const showSelfPanels = !isLookup && phase !== 'error';
   const promoScore = report?.score.value ?? null;
   const homePromoReady = Boolean(props.promoEligible) && typeof promoScore === 'number' && Number.isFinite(promoScore);
-  const homeScenarioId = resolveIpsteadyScenario({
+  const homePromoDecisionState = resolveIpsteadyPromoDecision({
     page: 'home',
     mode: isLookup ? 'lookup' : 'self',
     report,
     hasRetestOrExitChange: Boolean(props.hasRetestOrExitChange),
+    hasManualRetest: Boolean(props.hasManualRetest),
+    hasExitChange: Boolean(props.hasExitChange),
   });
-  const homeIsIssueScenario = isIpsteadyIssueScenario(homeScenarioId, promoScore);
   const homePromoDecision = useExperiment('ipsteady_promo', homePromoReady, {
-    isIssueScenario: homeIsIssueScenario,
+    isIssueScenario: homePromoDecisionState.isIssueScenario,
   });
   const homePromoPlacement =
     homePromoDecision.params.placement === 'after_todos' ? 'after_todos' : 'after_card';
@@ -197,6 +197,8 @@ export function PurityHome(props: PurityHomeProps) {
           mode={isLookup ? 'lookup' : 'self'}
           report={report}
           hasRetestOrExitChange={Boolean(props.hasRetestOrExitChange)}
+          hasManualRetest={Boolean(props.hasManualRetest)}
+          hasExitChange={Boolean(props.hasExitChange)}
           placement="after_card"
           decisionOverride={homePromoDecision}
         />
@@ -297,6 +299,8 @@ export function PurityHome(props: PurityHomeProps) {
           mode={isLookup ? 'lookup' : 'self'}
           report={report}
           hasRetestOrExitChange={Boolean(props.hasRetestOrExitChange)}
+          hasManualRetest={Boolean(props.hasManualRetest)}
+          hasExitChange={Boolean(props.hasExitChange)}
           placement="after_todos"
           decisionOverride={homePromoDecision}
         />

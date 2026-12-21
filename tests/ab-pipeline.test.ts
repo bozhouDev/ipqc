@@ -1244,10 +1244,10 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(r20Conf.decisionState).toBe('READY_TO_SHIP');
   });
 
-  it('#23 / 第五节预算：全量 16 事件 24 小时在单轮 150 预算下多轮断点续拉完整补齐；2 入口实验拉 14 事件，含推广实验共拉 16 事件', async () => {
-    expect(REQUIRED_EXPERIMENT_EVENTS.length).toBe(16);
+  it('#23 / 第五节预算：全量 17 事件 24 小时在单轮 150 预算下多轮断点续拉完整补齐；2 入口实验拉 14 事件，含推广实验共拉 17 事件', async () => {
+    expect(REQUIRED_EXPERIMENT_EVENTS.length).toBe(17);
     expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS.slice(0, 2)).length).toBe(14);
-    expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS).length).toBe(16);
+    expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS).length).toBe(17);
 
     const t0 = Date.parse('2026-12-19T00:00:00+08:00');
     const W = t0 + 24 * 3_600_000;
@@ -2270,6 +2270,9 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
       {
         eventName: 'scan_result',
         urlPath: '/',
+        armScope: 'both',
+        controlMustBeZero: false,
+        controlViolations: 0,
         eligible: 200,
         matched: 194,
         rate: 0.97,
@@ -2484,5 +2487,173 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     );
     const contested = acquireAtomicLock(lockPath, { staleTtlMs: 60_000, nowFn: () => 20_000 });
     expect(contested.acquired).toBe(false);
+  });
+
+  it('r002 严格归因隔离、单臂+对照组归零门禁、孤立点击匹配与 retest_click 排除 back_to_self', () => {
+    const t0 = Date.parse('2026-12-21T16:15:00+08:00');
+    const windows = computeWindows(t0 + 4 * 3_600_000, t0, 5);
+    const r002Spec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+    expect(r002Spec.runId).toBe('r002');
+    expect(r002Spec.attributionMode).toBe('strict');
+
+    const r001LegacySpec = {
+      ...structuredClone(r002Spec),
+      runId: 'r001',
+      experimentKey: 'ipsteady_promo_ab_r001',
+      attributionMode: undefined,
+      attachmentChecks: [{ eventName: 'scan_result' }],
+    };
+
+    const eventsByName: Record<string, any[]> = {
+      experiment_enter: [],
+      scan_result: [],
+      home_task_click: [],
+      ai_nav_click: [],
+      retest_click: [],
+      tool_result: [],
+      scan_error: [],
+      promo_view: [],
+      promo_click: [],
+    };
+
+    // 构造 40 对照 + 40 实验成熟会话（均在 t0 + 10m ~ 50m 内）
+    for (let i = 0; i < 40; i += 1) {
+      const ts = t0 + (10 + i) * 60_000;
+      const cSk = `c-${i}`;
+      const vSk = `v-${i}`;
+      eventsByName.experiment_enter.push(
+        { eventId: `ec-${i}`, sessionKey: cSk, eventName: 'experiment_enter', urlPath: '/', ts, props: { experiment: 'ipsteady_promo_ab_r002', arm: 'control' } },
+        { eventId: `ev-${i}`, sessionKey: vSk, eventName: 'experiment_enter', urlPath: '/', ts, props: { experiment: 'ipsteady_promo_ab_r002', arm: 'variant' } },
+        { eventId: `ec1-${i}`, sessionKey: cSk, eventName: 'experiment_enter', urlPath: '/', ts, props: { experiment: 'ipsteady_promo_ab_r001', arm: 'control' } },
+        { eventId: `ev1-${i}`, sessionKey: vSk, eventName: 'experiment_enter', urlPath: '/', ts, props: { experiment: 'ipsteady_promo_ab_r001', arm: 'variant' } },
+      );
+      eventsByName.scan_result.push(
+        { eventId: `sc-${i}`, sessionKey: cSk, eventName: 'scan_result', urlPath: '/', ts: ts + 1000, props: { page: 'home', mode: 'self', experiment: 'ipsteady_promo_ab_r002', arm: 'control' } },
+        { eventId: `sv-${i}`, sessionKey: vSk, eventName: 'scan_result', urlPath: '/', ts: ts + 1000, props: { page: 'home', mode: 'self', experiment: 'ipsteady_promo_ab_r002', arm: 'variant' } },
+      );
+      eventsByName.promo_view.push({
+        eventId: `pv-${i}`,
+        sessionKey: vSk,
+        eventName: 'promo_view',
+        urlPath: '/',
+        ts: ts + 3000,
+        props: {
+          page: 'home',
+          placement: 'after_card',
+          promo: 'ipsteady',
+          style: 'compact',
+          scenario: 'retest_hopping',
+          mode: 'self',
+          trigger: 'manual_retest',
+          creative: 'v2',
+          destination: 'us_static',
+          experiment: 'ipsteady_promo_ab_r002',
+          arm: 'variant',
+        },
+      });
+    }
+
+    // 1) 实验组 2 次点击：1 次同上下文有先行 promo_view，1 次上下文不匹配（孤立点击）
+    eventsByName.promo_click.push(
+      {
+        eventId: 'pc-matched',
+        sessionKey: 'v-0',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 10 * 60_000 + 8000,
+        props: {
+          page: 'home',
+          placement: 'after_card',
+          promo: 'ipsteady',
+          style: 'compact',
+          scenario: 'retest_hopping',
+          mode: 'self',
+          trigger: 'manual_retest',
+          creative: 'v2',
+          destination: 'us_static',
+          after_view: true,
+          experiment: 'ipsteady_promo_ab_r002',
+          arm: 'variant',
+        },
+      },
+      {
+        eventId: 'pc-orphan',
+        sessionKey: 'v-1',
+        eventName: 'promo_click',
+        urlPath: '/claude',
+        ts: t0 + 11 * 60_000 + 8000,
+        props: {
+          page: 'claude',
+          placement: 'after_availability',
+          promo: 'ipsteady',
+          style: 'compact',
+          scenario: 'ai_risk',
+          mode: 'self',
+          trigger: 'ai_network',
+          creative: 'v2',
+          destination: 'use_cases_ai',
+          after_view: true,
+          experiment: 'ipsteady_promo_ab_r002',
+          arm: 'variant',
+        },
+      },
+    );
+
+    // 2) 口碑护栏：v-2 有缺失实验标签的 home_task_click（r002 strict 应拒绝但 looseSensitivity 计入；r001 legacy 仍宽松计入）
+    eventsByName.home_task_click.push(
+      { eventId: 'ht-strict', sessionKey: 'v-0', eventName: 'home_task_click', urlPath: '/', ts: t0 + 10 * 60_000 + 5000, props: { tool: 'outbound', experiment: 'ipsteady_promo_ab_r002', arm: 'variant' } },
+      { eventId: 'ht-missing', sessionKey: 'v-2', eventName: 'home_task_click', urlPath: '/', ts: t0 + 12 * 60_000 + 5000, props: { tool: 'outbound' } },
+      { eventId: 'ht-wrong-arm', sessionKey: 'v-3', eventName: 'home_task_click', urlPath: '/', ts: t0 + 13 * 60_000 + 5000, props: { tool: 'outbound', experiment: 'ipsteady_promo_ab_r002', arm: 'control' } },
+    );
+
+    // 3) retest_click：self 计入，back_to_self 排除
+    eventsByName.retest_click.push(
+      { eventId: 'rt-self', sessionKey: 'v-0', eventName: 'retest_click', urlPath: '/', ts: t0 + 10 * 60_000 + 6000, props: { page: 'home', mode: 'self', experiment: 'ipsteady_promo_ab_r002', arm: 'variant' } },
+      { eventId: 'rt-back', sessionKey: 'v-1', eventName: 'retest_click', urlPath: '/', ts: t0 + 11 * 60_000 + 6000, props: { page: 'home', mode: 'back_to_self', experiment: 'ipsteady_promo_ab_r002', arm: 'variant' } },
+    );
+
+    const resR002 = evaluateExperiment(r002Spec, eventsByName, windows);
+    const guardR002 = resR002.guardrails.find((g: any) => g.id === 'promo_post_tool_engagement')!;
+    expect(guardR002.variant.hits).toBe(1);
+    expect((guardR002 as any).looseSensitivity.variantHits).toBe(3);
+
+    const retestDiag = resR002.diagnostics.find((d: any) => d.id === 'promo_post_retest')!;
+    expect(retestDiag.variant.hits).toBe(1);
+
+    // 单臂 promo_view 附着率：variant=40/40 PASS，对照组 0 违规
+    const pvAtt = resR002.gate0.attachmentByEvent.find((a: any) => a.eventName === 'promo_view') as any;
+    expect(pvAtt.armScope).toBe('variant_only');
+    expect(pvAtt.controlMustBeZero).toBe(true);
+    expect(pvAtt.controlViolations).toBe(0);
+    expect(pvAtt.status).toBe('PASS');
+
+    // 孤立点击精确检测
+    expect((resR002.gate0 as any).promoDiagnostics).toEqual({
+      totalPromoClicksInVariant: 2,
+      orphanPromoClickCount: 1,
+    });
+
+    // 历史 r001 探索批次保持宽松口径，且不被强加 r002 单臂检查
+    const resR001 = evaluateExperiment(r001LegacySpec, eventsByName, windows);
+    const guardR001 = resR001.guardrails.find((g: any) => g.id === 'promo_post_tool_engagement')!;
+    expect(guardR001.variant.hits).toBe(1); // ht-missing 被计入，ht-strict 与 ht-wrong-arm 属于 r002 被排除
+    expect(resR001.gate0.attachmentByEvent.some((a: any) => a.eventName === 'promo_view')).toBe(false);
+
+    // 对照组一旦出现违规 promo_view（哪怕带 11 个自有字段），单臂+归零门禁立刻判 FAIL
+    const eventsWithLeak = structuredClone(eventsByName);
+    eventsWithLeak.promo_view.push({
+      eventId: 'pv-ctrl-leak',
+      sessionKey: 'c-0',
+      eventName: 'promo_view',
+      urlPath: '/',
+      ts: t0 + 10 * 60_000 + 3000,
+      rawOwnKeyCount: 11,
+      props: { promo: 'ipsteady' },
+    });
+    const resLeak = evaluateExperiment(r002Spec, eventsWithLeak, windows);
+    const leakAtt = resLeak.gate0.attachmentByEvent.find((a: any) => a.eventName === 'promo_view') as any;
+    expect(leakAtt.controlViolations).toBe(1);
+    expect(leakAtt.status).toBe('FAIL');
+    expect(resLeak.gate0.status).toBe('GATE_FAIL');
   });
 });

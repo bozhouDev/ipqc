@@ -9,11 +9,13 @@ import { useExperiment, type ExperimentDecision } from '@/lib/analytics/use-entr
 import { evaluatePromoPresentation } from '@/lib/experiments/promo-gate';
 import { DEFAULT_IPSTEADY_HREF } from '@/lib/experiments/schema';
 import {
+  appendSafePromoUtm,
+  DEFAULT_IPSTEADY_CREATIVE,
   DEFAULT_IPSTEADY_PRICE_ANCHOR,
   isAllowedIpsteadyHref,
-  isIpsteadyIssueScenario,
-  resolveIpsteadyScenario,
-  resolveIpsteadyScenarioCopy,
+  resolveIpsteadyDestination,
+  resolveIpsteadyPromoDecision,
+  type AllowedIpsteadyHref,
   type IpsteadyPromoPage,
   type IpsteadyScenarioId,
   type IpsteadyScenarioOverride,
@@ -48,6 +50,10 @@ export interface IpsteadyPromoProps {
   aiAssessment?: AiEnvironmentAssessment | null;
   /** 首页本机检测到本次重测或换网出口变化（仅用于本机场景匹配，绝不上传） */
   hasRetestOrExitChange?: boolean;
+  /** 细分：本次会话主动重测（仅用于本机场景匹配，绝不上传） */
+  hasManualRetest?: boolean;
+  /** 细分：最近两次本机自检出口 IP 变化（仅用于本机场景匹配，绝不上传） */
+  hasExitChange?: boolean;
   /** 可选：由父容器统一调用一次 useExperiment 后透传决策，避免单页多版位重复入组 */
   decisionOverride?: ExperimentDecision;
 }
@@ -101,20 +107,25 @@ export function IpsteadyPromo({
   residentialResult = null,
   aiAssessment = null,
   hasRetestOrExitChange = false,
+  hasManualRetest = false,
+  hasExitChange = false,
   decisionOverride,
 }: IpsteadyPromoProps) {
   const effectiveScore = score ?? report?.score?.value ?? null;
   const hasFiniteScore = typeof effectiveScore === 'number' && Number.isFinite(effectiveScore);
   const eligible = ready && hasFiniteScore;
-  const resolvedScenarioId = resolveIpsteadyScenario({
+  const scenarioCtx = {
     page,
     mode,
     report,
     residentialResult,
     aiAssessment,
     hasRetestOrExitChange,
-  });
-  const isIssueScenario = isIpsteadyIssueScenario(resolvedScenarioId, effectiveScore);
+    hasManualRetest,
+    hasExitChange,
+  };
+  const preDecision = resolveIpsteadyPromoDecision(scenarioCtx);
+  const isIssueScenario = preDecision.isIssueScenario;
 
   const ownExp = useExperiment('ipsteady_promo', decisionOverride ? false : eligible, {
     isIssueScenario,
@@ -146,33 +157,30 @@ export function IpsteadyPromo({
       ? (params.scenarioOverrides as Partial<Record<IpsteadyScenarioId, IpsteadyScenarioOverride>>)
       : undefined;
 
-  const contextual = resolveIpsteadyScenarioCopy(
-    {
-      page,
-      mode,
-      report,
-      residentialResult,
-      aiAssessment,
-      hasRetestOrExitChange,
-    },
-    {
-      priceAnchor,
-      scenarioOverrides,
-    },
-  );
+  const contextual = resolveIpsteadyPromoDecision(scenarioCtx, {
+    priceAnchor,
+    scenarioOverrides,
+  });
 
   const hasScenarioHrefOverride = Boolean(
     scenarioOverrides?.[contextual.scenarioId]?.href &&
       isAllowedIpsteadyHref(scenarioOverrides[contextual.scenarioId]?.href),
   );
   const armHref = isAllowedIpsteadyHref(params.href) ? params.href : null;
-  const resolvedHref = forceStatic
+  const resolvedBaseHref: AllowedIpsteadyHref = forceStatic
     ? (armHref ?? DEFAULT_IPSTEADY_HREF)
     : hasScenarioHrefOverride
       ? contextual.href
       : armHref && armHref !== DEFAULT_IPSTEADY_HREF
         ? armHref
         : contextual.href;
+  const resolvedDestination = resolveIpsteadyDestination(resolvedBaseHref);
+  const resolvedCreative = DEFAULT_IPSTEADY_CREATIVE;
+  const resolvedHref = appendSafePromoUtm(resolvedBaseHref, {
+    runId: spec.runId,
+    style: effectiveStyle,
+    creative: resolvedCreative,
+  });
 
   const headline = pickParamOverride(params.headline, contextual.headline, forceStatic);
   const body = pickParamOverride(params.body, contextual.body, forceStatic);
@@ -180,7 +188,7 @@ export function IpsteadyPromo({
   const cta = pickParamOverride(params.cta, contextual.cta, forceStatic);
   const compactCta = pickParamOverride(params.compactCta, contextual.compactCta, forceStatic);
 
-  const viewDedupKey = `${page}|${scanRoundKey || 'none'}|${placement}|${exp.experimentKey ?? 'default'}|${exp.arm}`;
+  const viewDedupKey = `${page}|${mode}|${scanRoundKey || 'none'}|${placement}|${contextual.scenarioId}|${resolvedCreative}|${exp.experimentKey ?? 'default'}|${exp.arm}`;
 
   useEffect(() => {
     const el = rootRef.current;
@@ -203,12 +211,17 @@ export function IpsteadyPromo({
         }
         rememberViewedKey(viewDedupKey);
         observer.disconnect();
+        // 严格 9 自有键（+ 2 实验字段 = 11 键 <= 12 键上限）
         trackEvent('promo_view', {
           page,
           placement,
           promo: 'ipsteady',
           style: effectiveStyle,
           scenario: contextual.scenarioId,
+          mode,
+          trigger: contextual.trigger,
+          creative: resolvedCreative,
+          destination: resolvedDestination,
         });
       }, 1000);
     };
@@ -226,7 +239,18 @@ export function IpsteadyPromo({
       observer.disconnect();
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [shouldRender, viewDedupKey, page, placement, effectiveStyle, contextual.scenarioId]);
+  }, [
+    shouldRender,
+    viewDedupKey,
+    page,
+    placement,
+    effectiveStyle,
+    contextual.scenarioId,
+    mode,
+    contextual.trigger,
+    resolvedCreative,
+    resolvedDestination,
+  ]);
 
   if (!shouldRender) return null;
 
@@ -283,12 +307,17 @@ export function IpsteadyPromo({
         target="_blank"
         rel="sponsored noopener noreferrer"
         onClick={() =>
+          // 严格 10 自有键（+ 2 实验字段 = 12 键上限，严禁再增第 11 个自有键）
           trackEvent('promo_click', {
             page,
             placement,
             promo: 'ipsteady',
             style: effectiveStyle,
             scenario: contextual.scenarioId,
+            mode,
+            trigger: contextual.trigger,
+            creative: resolvedCreative,
+            destination: resolvedDestination,
             // P1-05：区分“确认有效曝光（>=1s 可见）后的点击”与“1 秒内快速点击”，避免误算无约束 CTR
             after_view: viewedPromoKeys.has(viewDedupKey),
           })

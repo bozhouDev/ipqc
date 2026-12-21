@@ -689,24 +689,48 @@ function baseExperimentPrefix(spec) {
 function resolveAttachmentChecks(spec) {
   const checks = [];
   const seen = new Set();
-  const add = (eventName, urlPath) => {
+  const add = (checkObj) => {
+    const eventName = checkObj?.eventName;
     if (!eventName) return;
+    const urlPath = checkObj.urlPath ?? null;
     const key = `${eventName}|${urlPath ?? ''}`;
     if (seen.has(key)) return;
     seen.add(key);
-    checks.push({ eventName, urlPath: urlPath ?? null });
+    checks.push({
+      eventName,
+      urlPath,
+      armScope: checkObj.armScope === 'variant_only' ? 'variant_only' : 'both',
+      controlMustBeZero: Boolean(checkObj.controlMustBeZero),
+    });
   };
 
   if (Array.isArray(spec.attachmentChecks) && spec.attachmentChecks.length > 0) {
-    for (const c of spec.attachmentChecks) add(c.eventName, c.urlPath ?? spec.entryPath ?? null);
+    for (const c of spec.attachmentChecks) {
+      add({
+        eventName: c.eventName,
+        urlPath: c.urlPath ?? (spec.entryPath || null),
+        armScope: c.armScope,
+        controlMustBeZero: c.controlMustBeZero,
+      });
+    }
   } else {
-    for (const evName of spec.expectedCoreEvents ?? []) add(evName, spec.entryPath ?? null);
+    for (const evName of spec.expectedCoreEvents ?? []) {
+      add({ eventName: evName, urlPath: spec.entryPath || null });
+    }
   }
 
-  // 若已知实验的默认规范包含额外必需附着项（如 claude_desktop 的 cli_linkage_result），自动纳入防旧注册表绕过
-  const canonical = DEFAULT_EXPERIMENT_SPECS.find((d) => d.id === spec.id);
+  // 若已知实验的默认规范包含额外必需附着项（如 claude_desktop 的 cli_linkage_result），自动纳入防旧注册表绕过；
+  // 推广实验按 (id, runId) 匹配，绝不把 r002 的新检查强加给历史 r001 批次。
+  const canonical = DEFAULT_EXPERIMENT_SPECS.find(
+    (d) => d.id === spec.id && (d.id !== 'ipsteady_promo' || d.runId === spec.runId),
+  );
   for (const reqChk of canonical?.attachmentChecks ?? []) {
-    add(reqChk.eventName, reqChk.urlPath ?? spec.entryPath ?? null);
+    add({
+      eventName: reqChk.eventName,
+      urlPath: reqChk.urlPath ?? (spec.entryPath || null),
+      armScope: reqChk.armScope,
+      controlMustBeZero: reqChk.controlMustBeZero,
+    });
   }
 
   return checks;
@@ -763,10 +787,14 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     }
   }
 
+  const allowedEntryPathSet =
+    Array.isArray(spec.entryPaths) && spec.entryPaths.length > 0 ? new Set(spec.entryPaths) : null;
   const targetEnters = allEnterInCum.filter(
     (ev) =>
       ev.props?.experiment === spec.experimentKey &&
-      (!spec.entryPath || ev.urlPath === spec.entryPath) &&
+      (allowedEntryPathSet
+        ? allowedEntryPathSet.has(ev.urlPath)
+        : !spec.entryPath || ev.urlPath === spec.entryPath) &&
       ev.sessionKey,
   );
 
@@ -841,9 +869,13 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   }
   const enterWithoutFollowupCount = cleanSessions.size - enteredWithAnyFollowup.size;
 
-  const targetPageResults = (clippedEvents.scan_result ?? []).filter(
-    (ev) => ev.urlPath === spec.entryPath && ev.props?.mode === 'self',
-  );
+  // issue_only 推广实验下，高分纯净用户本就不应入组，不能把全部未入组扫描算作漏采
+  const targetPageResults =
+    spec.triggerMode === 'issue_only'
+      ? []
+      : (clippedEvents.scan_result ?? []).filter(
+          (ev) => ev.urlPath === spec.entryPath && ev.props?.mode === 'self',
+        );
   const targetPageResultSessions = new Set(
     targetPageResults.map((ev) => ev.sessionKey).filter(Boolean),
   );
@@ -889,15 +921,24 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   for (const check of attachmentChecks) {
     const evName = check.eventName;
     const targetPath = check.urlPath;
+    const armScope = check.armScope === 'variant_only' ? 'variant_only' : 'both';
+    const controlMustBeZero = Boolean(check.controlMustBeZero);
     const perArm = {
       control: { eligible: 0, matched: 0 },
       variant: { eligible: 0, matched: 0 },
     };
+    let controlViolations = 0;
+
     for (const ev of clippedEvents[evName] ?? []) {
       if (targetPath && ev.urlPath !== targetPath) continue;
       const rec = cleanSessions.get(ev.sessionKey);
       if (!rec) continue;
       if (ev.ts < rec.firstTs || ev.ts >= rec.firstTs + attWindowMs) continue;
+
+      // 对照组必须恒为 0 的违规事件无条件计入（不被 >10 键过滤掩盖）
+      if (controlMustBeZero && rec.arm === 'control') {
+        controlViolations += 1;
+      }
       if (getOwnKeyCount(ev) > 10) continue;
 
       perArm[rec.arm].eligible += 1;
@@ -907,21 +948,44 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
       }
     }
 
-    const totalEligible = perArm.control.eligible + perArm.variant.eligible;
-    const totalMatched = perArm.control.matched + perArm.variant.matched;
+    const totalEligible =
+      armScope === 'variant_only'
+        ? perArm.variant.eligible
+        : perArm.control.eligible + perArm.variant.eligible;
+    const totalMatched =
+      armScope === 'variant_only'
+        ? perArm.variant.matched
+        : perArm.control.matched + perArm.variant.matched;
     const rate = totalEligible > 0 ? totalMatched / totalEligible : 0;
     const cRate = perArm.control.eligible > 0 ? perArm.control.matched / perArm.control.eligible : 0;
     const vRate = perArm.variant.eligible > 0 ? perArm.variant.matched / perArm.variant.eligible : 0;
-    const armDiffTest = twoProportionTest(
-      perArm.control.matched,
-      perArm.control.eligible,
-      perArm.variant.matched,
-      perArm.variant.eligible,
-    );
+    const armDiffTest =
+      armScope === 'variant_only'
+        ? { pValue: 1 }
+        : twoProportionTest(
+            perArm.control.matched,
+            perArm.control.eligible,
+            perArm.variant.matched,
+            perArm.variant.eligible,
+          );
 
     const tag = `${evName}${targetPath ? `(${targetPath})` : ''}`;
     let status = 'PASS';
-    if (perArm.control.eligible < 30 || perArm.variant.eligible < 30) {
+    if (controlMustBeZero && controlViolations > 0) {
+      status = 'FAIL';
+      attachmentFailures.push(`${tag} 对照组违规出现 ${controlViolations} 条事件（要求恒为 0）`);
+      publicAttachmentFailures.push(`${tag} 对照组违规出现事件`);
+    } else if (armScope === 'variant_only') {
+      if (perArm.variant.eligible < 30) {
+        status = 'INSUFFICIENT_SAMPLE';
+        attachmentPending.push(`${tag} 实验组附着分母不足 30（实验 ${perArm.variant.eligible}）`);
+        publicAttachmentPending.push(`${tag} 实验组附着分母不足 30`);
+      } else if (vRate < 0.9) {
+        status = 'FAIL';
+        attachmentFailures.push(`${tag} 实验组附着率 < 90%（${(vRate * 100).toFixed(1)}%）`);
+        publicAttachmentFailures.push(`${tag} 实验组附着率低于 90% 门禁`);
+      }
+    } else if (perArm.control.eligible < 30 || perArm.variant.eligible < 30) {
       status = 'INSUFFICIENT_SAMPLE';
       attachmentPending.push(
         `${tag} 分臂附着分母不足 30（对照 ${perArm.control.eligible} / 实验 ${perArm.variant.eligible}）`,
@@ -944,6 +1008,9 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     attachmentByEvent.push({
       eventName: evName,
       urlPath: targetPath,
+      armScope,
+      controlMustBeZero,
+      controlViolations,
       eligible: totalEligible,
       matched: totalMatched,
       rate,
@@ -954,12 +1021,16 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     });
   }
 
+  const strictMatching = isConfirmatory || spec.attributionMode === 'strict';
+
   function evalMetricOnCohort(metricSpec, cohort, { trackDecisionContamination = false } = {}) {
     const pred = metricSpec.successPredicate;
     const subPreds = Array.isArray(pred.anyOf) ? pred.anyOf : [pred];
     const eventNames = [...new Set(subPreds.map((p) => p.eventName).filter(Boolean))];
     const cHits = new Set();
     const vHits = new Set();
+    const looseCHits = new Set();
+    const looseVHits = new Set();
     let rejectedBatchMismatch = 0;
 
     for (const evName of eventNames) {
@@ -976,7 +1047,15 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
           arm === 'control' ? cohort.control.get(ev.sessionKey) : cohort.variant.get(ev.sessionKey);
         if (ev.ts < enterTs || ev.ts >= enterTs + attWindowMs) continue;
 
-        if (isConfirmatory && isWhitelisted) {
+        // 独立宽松敏感性口径（仅排除显式其他实验事件，不重复计入污染、不参与统计决策）
+        const isExplicitOtherExp =
+          Boolean(ev.props?.experiment) && ev.props.experiment !== spec.experimentKey;
+        if (strictMatching && isWhitelisted && !isExplicitOtherExp) {
+          if (arm === 'control') looseCHits.add(ev.sessionKey);
+          else looseVHits.add(ev.sessionKey);
+        }
+
+        if (strictMatching && isWhitelisted) {
           if (ev.props?.experiment !== spec.experimentKey || ev.props?.arm !== arm) {
             rejectedBatchMismatch += 1;
             if (trackDecisionContamination) {
@@ -984,7 +1063,7 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
             }
             continue;
           }
-        } else if (ev.props?.experiment && ev.props.experiment !== spec.experimentKey) {
+        } else if (isExplicitOtherExp) {
           rejectedBatchMismatch += 1;
           if (trackDecisionContamination) {
             recordContamination(ev, arm, { isDecisionMetric: true });
@@ -997,6 +1076,9 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
       }
     }
 
+    const looseControlRate = cohort.control.size > 0 ? looseCHits.size / cohort.control.size : 0;
+    const looseVariantRate = cohort.variant.size > 0 ? looseVHits.size / cohort.variant.size : 0;
+
     return {
       id: metricSpec.id,
       label: metricSpec.label,
@@ -1005,11 +1087,63 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
       nonInferiorityMargin: metricSpec.nonInferiorityMargin ?? null,
       minimumBusinessLift: metricSpec.minimumBusinessLift ?? null,
       rejectedBatchMismatch,
+      ...(strictMatching
+        ? {
+            looseSensitivity: {
+              controlHits: looseCHits.size,
+              variantHits: looseVHits.size,
+              controlRate: looseControlRate,
+              variantRate: looseVariantRate,
+              diff: looseVariantRate - looseControlRate,
+            },
+          }
+        : {}),
       ...twoProportionTest(cHits.size, cohort.control.size, vHits.size, cohort.variant.size, {
         direction: metricSpec.direction,
         nonInferiorityMargin: metricSpec.nonInferiorityMargin ?? 0,
       }),
     };
+  }
+
+  // 孤立推广点击检测：核查实验组 promo_click 是否在同一归因窗口内存在同上下文先行 promo_view
+  let totalPromoClicksInVariant = 0;
+  let orphanPromoClickCount = 0;
+  const viewsBySession = new Map();
+  for (const pv of clippedEvents.promo_view ?? []) {
+    if (!pv.sessionKey) continue;
+    let list = viewsBySession.get(pv.sessionKey);
+    if (!list) {
+      list = [];
+      viewsBySession.set(pv.sessionKey, list);
+    }
+    list.push(pv);
+  }
+  for (const click of clippedEvents.promo_click ?? []) {
+    const rec = cleanSessions.get(click.sessionKey);
+    if (!rec || rec.arm !== 'variant') continue;
+    if (click.ts < rec.firstTs || click.ts >= rec.firstTs + attWindowMs) continue;
+    if (strictMatching) {
+      if (click.props?.experiment !== spec.experimentKey || click.props?.arm !== 'variant') continue;
+    } else if (click.props?.experiment && click.props.experiment !== spec.experimentKey) {
+      continue;
+    }
+    totalPromoClicksInVariant += 1;
+    const candidates = viewsBySession.get(click.sessionKey) ?? [];
+    const hasPrecedingView = candidates.some((pv) => {
+      if (pv.ts < rec.firstTs || pv.ts > click.ts) return false;
+      if (strictMatching && (pv.props?.experiment !== spec.experimentKey || pv.props?.arm !== 'variant')) {
+        return false;
+      }
+      const sameField = (k) => (click.props?.[k] ?? null) === (pv.props?.[k] ?? null);
+      return (
+        sameField('page') &&
+        sameField('placement') &&
+        sameField('scenario') &&
+        sameField('mode') &&
+        sameField('creative')
+      );
+    });
+    if (!hasPrecedingView) orphanPromoClickCount += 1;
   }
 
   const fastSignals = (spec.fastSignals ?? []).map((m) => evalMetricOnCohort(m, cumAllCohort));
@@ -1387,6 +1521,10 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
       publicFailReasons: publicGateFailReasons,
       publicPendingReasons: publicGatePendingReasons,
       attachmentByEvent,
+      promoDiagnostics: {
+        totalPromoClicksInVariant,
+        orphanPromoClickCount,
+      },
       batchContamination: {
         legacyBatchEnterCount,
         legacyBatchResultCount,

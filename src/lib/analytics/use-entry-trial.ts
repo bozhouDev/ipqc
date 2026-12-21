@@ -234,13 +234,18 @@ export function createExperimentController(
           return;
         }
         const liveSpec = getActiveExperimentSpec(test);
-        if (!value || value.arm === 'excluded') {
+        if (
+          !value ||
+          value.arm === 'excluded' ||
+          value.runId !== liveSpec.runId ||
+          value.mode !== liveSpec.mode
+        ) {
           commit(myEvalSeq, {
             ready: true,
             failed: false,
             enrolled: false,
             isVariant: false,
-            arm: value ? 'excluded' : 'off',
+            arm: value && value.arm === 'excluded' && value.runId === liveSpec.runId ? 'excluded' : 'off',
             experimentKey: null,
             params: liveSpec.control,
           });

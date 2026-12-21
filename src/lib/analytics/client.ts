@@ -9,7 +9,13 @@ import {
   type CaptureExceptionOptions,
   type ClientErrorTracker,
 } from './error-tracker';
-import { RELATED_EVENTS, trialFields } from './entry-trial';
+import {
+  formatExperimentKey,
+  getPinnedDocumentAssignment,
+  isRuntimeConfigFailed,
+  RELATED_EVENTS,
+  trialFields,
+} from './entry-trial';
 import { getFirstTouchAttributes } from './first-touch';
 import {
   UMAMI_ERROR_INGEST_ENABLED,
@@ -455,28 +461,45 @@ export function trackEvent(
       url: cleanPath(window.location.pathname) + cleanQuery(window.location.search),
     };
 
-    // P0-R2-04：experiment_enter 立即发送；仅当收到 HTTP 200 且未超时才标记 confirmedEnterKeys；
-    // 若失败（503/网络错误）、超时（>1.2s）或 pagehide 强制清队，下游事件绝不附着未确认实验字段
+    // P0-R2-04 / r002：experiment_enter 立即发送，并将“1.2s 队列放行”与“HTTP 200 入组确认”解耦：
+    // - 1.2s 超时仅放行等待队列（不阻塞业务事件，且排队中的事件绝不附着未确认实验字段）；
+    // - 迟到的有效 HTTP 200 响应在核对当前文档仍属同实验同臂后仍补记 confirmedEnterKeys，避免整页后续永久漏标；
+    // - 已确认同组重复入组不再先清除确认；失败（503/204/断网）或切换 runId 绝不错误确认。
     if (name === 'experiment_enter') {
       ensureQueueFlushListeners();
-      const key = enterPairKey(ownData.experiment, ownData.arm);
+      const expStr = String(ownData.experiment ?? '');
+      const armStr = String(ownData.arm ?? '');
+      const key = enterPairKey(expStr, armStr);
       initiatedEnterKeys.add(key);
-      confirmedEnterKeys.delete(key);
       pendingEnterCount += 1;
-      let settled = false;
-      const done = (confirmed: boolean) => {
-        if (settled) return;
-        settled = true;
-        if (confirmed) {
-          confirmedEnterKeys.add(key);
-        }
+      let queueReleased = false;
+      const releaseQueue = () => {
+        if (queueReleased) return;
+        queueReleased = true;
         pendingEnterCount = Math.max(0, pendingEnterCount - 1);
         flushPendingTrackEvents();
       };
-      const capTimer = globalThis.setTimeout(() => done(false), ENTER_SETTLE_CAP_MS);
+      const confirmIfStillActive = () => {
+        if (isRuntimeConfigFailed()) return;
+        const pinned = getPinnedDocumentAssignment();
+        if (pinned) {
+          if (pinned.arm === 'excluded') return;
+          const activeKey = formatExperimentKey(pinned.test, pinned.mode, pinned.runId);
+          if (activeKey !== expStr || pinned.arm !== armStr) return;
+          confirmedEnterKeys.add(key);
+          return;
+        }
+        const tf = trialFields('scan_result');
+        if (tf && (tf.experiment !== expStr || tf.arm !== armStr)) return;
+        confirmedEnterKeys.add(key);
+      };
+      const capTimer = globalThis.setTimeout(() => releaseQueue(), ENTER_SETTLE_CAP_MS);
       void dispatchTrackEventNow(item).then((ok) => {
         globalThis.clearTimeout(capTimer);
-        done(ok);
+        if (ok) {
+          confirmIfStillActive();
+        }
+        releaseQueue();
       });
       return;
     }

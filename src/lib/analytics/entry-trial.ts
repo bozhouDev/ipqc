@@ -281,6 +281,7 @@ export const RELATED_EVENTS = new Set([
   'panel_view',
   'promo_view',
   'promo_click',
+  'retest_click',
 ]);
 
 export function trialFields(name: string): { experiment: string; arm: string } | null {

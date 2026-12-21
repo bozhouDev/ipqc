@@ -4,7 +4,7 @@
  */
 
 export const SCHEMA_VERSION = 'ab-v5.1';
-export const QUERY_VERSION = 'umami-3.5.1-eq-v2';
+export const QUERY_VERSION = 'umami-3.5.1-eq-v3';
 
 /** 已知核心实验必须保留的全部必要保护项 ID（防止注册表删除保护项绕过非劣检验，回应 P0-R2-07） */
 export const CANONICAL_REQUIRED_GUARDRAILS_BY_EXPERIMENT = {
@@ -43,6 +43,7 @@ export const RELATED_EVENTS = [
   'panel_view',
   'promo_view',
   'promo_click',
+  'retest_click',
 ];
 
 /** 全部可采集实验事件全集（16 个 = experiment_enter + 15 个自动附着事件） */
@@ -513,10 +514,12 @@ export const DEFAULT_EXPERIMENT_SPECS = [
   {
     id: 'ipsteady_promo',
     name: '家宽广告防反感对照（50% 无广告 vs 50% 主卡下 1 行轻量条·仅问题场景）',
-    experimentKey: 'ipsteady_promo_ab_r001',
-    runId: 'r001',
+    experimentKey: 'ipsteady_promo_ab_r002',
+    runId: 'r002',
     runType: 'exploratory',
-    cohortScope: '2026-12-promo-r001',
+    attributionMode: 'strict',
+    triggerMode: 'issue_only',
+    cohortScope: '2026-12-promo-r002',
     identityStatus: 'UNVERIFIED',
     aaGatePassed: false,
     variantRatio: 0.5,
@@ -524,10 +527,20 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     decisionEnabled: false,
     canShip: false,
     canStatisticalKill: false,
-    surface: '8 个中文高意图页（问题/低分场景触发，避开 90+ 分纯净用户）',
+    surface: '8 个中文高意图页（问题/低分场景触发，避开 90+ 分纯净与高分纯广播用户）',
     entryPath: '',
-    t0Iso: '2026-12-21T01:00:00+08:00',
-    earliestAssignmentAtIso: '2026-12-21T01:00:00+08:00',
+    entryPaths: [
+      '/',
+      '/claude',
+      '/chatgpt',
+      '/gemini',
+      '/residential-ip-check',
+      '/ip-blacklist-check',
+      '/native-ip-check',
+      '/vps-ip-check',
+    ],
+    t0Iso: '2026-12-21T16:05:00+08:00',
+    earliestAssignmentAtIso: '2026-12-21T16:05:00+08:00',
     assignmentTtlHours: 672,
     cacheRetentionDays: 35,
     minDurationHours: 168,
@@ -535,7 +548,11 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     targetSamplePerArm: 1500,
     attributionWindowMs: 3_600_000,
     expectedCoreEvents: ['scan_result'],
-    attachmentChecks: [{ eventName: 'scan_result' }],
+    attachmentChecks: [
+      { eventName: 'scan_result' },
+      { eventName: 'promo_view', armScope: 'variant_only', controlMustBeZero: true },
+      { eventName: 'promo_click', armScope: 'variant_only', controlMustBeZero: true },
+    ],
     fastSignals: [
       {
         id: 'promo_view_ipsteady',
@@ -581,19 +598,18 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     guardrails: [
       {
         id: 'promo_post_tool_engagement',
-        label: '口碑护栏：入组后站内工具/AI 专页继续探索率（防广告引起反感流失）',
+        label: '口碑护栏：入组后主动点击站内工具/AI 专页探索率（防广告引起反感流失）',
         direction: 'higher_is_better',
         denominator: 'matured_entered_sessions',
         nonInferiorityMargin: 0.015,
         minimumSamplePerArm: 1500,
         minimumExposureHours: 168,
-        baselineRate: 0.12,
+        baselineRate: 0.15,
         decisionRole: 'required_guardrail',
         successPredicate: {
           anyOf: [
             { eventName: 'home_task_click' },
             { eventName: 'ai_nav_click' },
-            { eventName: 'tool_result' },
           ],
         },
       },
@@ -614,14 +630,58 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     ],
     diagnostics: [
       {
-        id: 'promo_click_vps_clean',
-        label: '分场景点击：机房/VPS 落地（vps_clean）',
+        id: 'promo_post_retest',
+        label: '体验诊断：60m 内主动点击重测率（不含返回本机）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'retest_click',
+          where: { mode: ['self', 'lookup'] },
+        },
+      },
+      {
+        id: 'promo_post_tool_error',
+        label: '工程诊断：60m 内地址工具报错率（tool_result state=error）',
+        direction: 'lower_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'tool_result',
+          where: { state: 'error' },
+        },
+      },
+      {
+        id: 'promo_click_self',
+        label: '分模式点击：自检模式（mode=self）',
         direction: 'higher_is_better',
         denominator: 'matured_entered_sessions',
         decisionRole: 'diagnostic',
         successPredicate: {
           eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'vps_clean' },
+          where: { promo: 'ipsteady', mode: 'self' },
+        },
+      },
+      {
+        id: 'promo_click_lookup',
+        label: '分模式点击：指定 IP 验货（mode=lookup）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', mode: 'lookup' },
+        },
+      },
+      {
+        id: 'promo_click_ai_risk',
+        label: '分场景点击：AI 专页高风险（ai_risk）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', scenario: 'ai_risk' },
         },
       },
       {
@@ -637,7 +697,7 @@ export const DEFAULT_EXPERIMENT_SPECS = [
       },
       {
         id: 'promo_click_blacklist_hit',
-        label: '分场景点击：黑名单/低分（blacklist_hit）',
+        label: '分场景点击：正式黑名单命中（blacklist_hit）',
         direction: 'higher_is_better',
         denominator: 'matured_entered_sessions',
         decisionRole: 'diagnostic',
@@ -647,31 +707,66 @@ export const DEFAULT_EXPERIMENT_SPECS = [
         },
       },
       {
-        id: 'promo_click_ai_risk',
-        label: '分场景点击：AI 专页高风险（ai_risk）',
+        id: 'promo_click_retest_hopping',
+        label: '分场景点击：反复换网重测（retest_hopping）',
         direction: 'higher_is_better',
         denominator: 'matured_entered_sessions',
         decisionRole: 'diagnostic',
         successPredicate: {
           eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'ai_risk' },
+          where: { promo: 'ipsteady', scenario: 'retest_hopping' },
+        },
+      },
+      {
+        id: 'promo_click_broadcast_geo',
+        label: '分场景点击：定位分歧/低分广播（broadcast_geo）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', scenario: 'broadcast_geo' },
+        },
+      },
+      {
+        id: 'promo_click_vps_clean',
+        label: '分场景点击：机房/VPS 落地（vps_clean）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', scenario: 'vps_clean' },
+        },
+      },
+      {
+        id: 'promo_click_general_risk',
+        label: '分场景点击：低分中性风险（general_risk）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', scenario: 'general_risk' },
         },
       },
     ],
     manualGates: [
-      '口碑核查：90+ 分干净 IP 绝不展示，主卡下 1 行紧凑条视觉克制无遮挡',
-      '护栏复核：对比无广告对照组，确认站内工具探索率未下降',
+      '口碑核查：90+ 分干净 IP 与高分纯广播段绝不展示，主卡黑名单 0 命中绝不宣称黑名单',
+      '护栏复核：对比无广告对照组，确认主动跨工具探索率与重测率无显著下滑',
     ],
   },
 ];
 
 /**
  * 校验并自动补齐旧版 registry 中缺失的只读体检元数据（绝不篡改已有预注册时间/样本/runId，回应 P0-R2-05）：
- * 返回 { spec, registryIntegrityWarnings }。
+ * 推广实验按 (id, runId) 匹配规范，避免把 r002 的新检查强加给历史 r001 批次。
  */
 export function ensureSpecCheckMetadata(spec) {
   const warnings = [];
-  const defaultMatch = DEFAULT_EXPERIMENT_SPECS.find((d) => d.id === spec?.id);
+  const defaultMatch = DEFAULT_EXPERIMENT_SPECS.find(
+    (d) => d.id === spec?.id && (d.id !== 'ipsteady_promo' || d.runId === spec?.runId),
+  );
   const out = structuredClone(spec);
   if (!Array.isArray(out.attachmentChecks) || out.attachmentChecks.length === 0) {
     if (defaultMatch?.attachmentChecks) {

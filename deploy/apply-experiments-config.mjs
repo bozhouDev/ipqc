@@ -40,6 +40,7 @@ const ALLOWED_SCENARIO_IDS = [
   'broadcast_geo',
   'retest_hopping',
   'vps_clean',
+  'general_risk',
   'res_pass_price',
   'clean_price',
 ];

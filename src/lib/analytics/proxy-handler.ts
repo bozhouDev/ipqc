@@ -147,7 +147,7 @@ export async function handleUmamiProxyRequest(
     });
     const upstream = (await res.json().catch(() => null)) as { cache?: unknown } | null;
     const nextCache = pickCache(upstream);
-    if (nextCache) {
+    if (res.ok && nextCache) {
       return NextResponse.json({ ok: true, cache: nextCache });
     }
     if (isErrorType && res.ok) {

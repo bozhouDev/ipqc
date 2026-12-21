@@ -582,3 +582,147 @@ it('#18：10 个事件自身字段经真实 trackEvent -> trialFields -> cleanDa
   expect(cleaned!.experiment).toBe('home_mobile_ab_r002');
   expect(cleaned!.arm).toBe('variant');
 });
+
+it('r002 迟到入组恢复与中继校验：1.2s 超时放行队列不错绑，1.4s 有效 200 返回后恢复附着；迟到 503/切 runId 不确认；重复入组不清空已有确认；proxy-handler 需 res.ok && cache', async () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+
+  // 1) proxy-handler 必须同时校验 res.ok 与合法 cache（上游 500 哪怕带 cache 也必须降级 204）
+  const badRes = await handleUmamiProxyRequest(
+    new Request('https://ipqc.cc/api/e', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'promo_view', url: '/' }),
+    }),
+    { base: 'https://stats.bozhouai.com', website: 'site-1' },
+    async () => new Response(JSON.stringify({ cache: 'fake-cache-on-500' }), { status: 500 }),
+  );
+  expect(badRes.status).toBe(204);
+
+  // 2) 迟到 1.4s 返回 HTTP 200：1.21s 排队事件不附着，1.5s 后续 promo_click（10 自有键 + 2 实验键 = 12 键）恢复附着
+  resetEntryTrialStateForTests();
+  resetAnalyticsEventQueueForTests();
+  resetRuntimeExperimentsLoaderForTests();
+  const db = memory();
+  const cfg = buildDefaultRuntimeConfig();
+  cfg.experiments.ipsteady_promo.enabled = true;
+  cfg.experiments.ipsteady_promo.mode = 'ab';
+  cfg.experiments.ipsteady_promo.runId = 'r002';
+
+  const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
+  let enterResolveMode: 'ok' | 'fail' = 'ok';
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    if (url === '/api/experiments') {
+      return Promise.resolve(
+        new Response(JSON.stringify(cfg), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }
+    if (url === '/api/e' && typeof init?.body === 'string') {
+      const body = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+      sent.push({ name: body.name, data: body.data });
+      if (body.name === 'experiment_enter') {
+        const modeSnap = enterResolveMode;
+        return new Promise<Response>((resolve) => {
+          globalThis.setTimeout(
+            () =>
+              resolve(
+                modeSnap === 'ok'
+                  ? new Response(JSON.stringify({ ok: true, cache: 'late-ok' }), { status: 200 })
+                  : new Response('err', { status: 503 }),
+              ),
+            1400,
+          );
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'ok' }), { status: 200 }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  });
+
+  vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+  vi.stubGlobal('document', {
+    cookie: '',
+    hidden: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  vi.stubGlobal('window', {
+    location: { hostname: 'ipqc.cc', pathname: '/', search: '', href: 'https://ipqc.cc/', host: 'ipqc.cc' },
+    screen: { width: 1440, height: 900 },
+    localStorage: db,
+    sessionStorage: memory(),
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    addEventListener: vi.fn(),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  await preloadRuntimeExperiments();
+  vi.spyOn(Math, 'random').mockReturnValueOnce(0.8);
+  const choice = assignEntry('ipsteady_promo', db)!;
+  expect(choice.arm).toBe('variant');
+
+  vi.useFakeTimers();
+  try {
+    trackEvent('experiment_enter', { experiment: 'ipsteady_promo_ab_r002', arm: 'variant' });
+    trackEvent('promo_view', {
+      page: 'home',
+      placement: 'after_card',
+      promo: 'ipsteady',
+      style: 'compact',
+      scenario: 'retest_hopping',
+      mode: 'self',
+      trigger: 'manual_retest',
+      creative: 'v2',
+      destination: 'us_static',
+    });
+    // 1.21s：排队中的 promo_view 被放行，此时绝不附着未确认实验字段
+    await vi.advanceTimersByTimeAsync(1210);
+    const earlyView = sent.find((e) => e.name === 'promo_view');
+    expect(earlyView?.data?.experiment).toBeUndefined();
+
+    // 1.45s：迟到的 experiment_enter 200 返回，补记确认；随后发 10 键 promo_click 恢复附着为完整 12 键
+    await vi.advanceTimersByTimeAsync(250);
+    trackEvent('promo_click', {
+      page: 'home',
+      placement: 'after_card',
+      promo: 'ipsteady',
+      style: 'compact',
+      scenario: 'retest_hopping',
+      mode: 'self',
+      trigger: 'manual_retest',
+      creative: 'v2',
+      destination: 'us_static',
+      after_view: true,
+    });
+    const clickEv = sent.find((e) => e.name === 'promo_click');
+    expect(clickEv?.data).toMatchObject({
+      experiment: 'ipsteady_promo_ab_r002',
+      arm: 'variant',
+      mode: 'self',
+      trigger: 'manual_retest',
+      creative: 'v2',
+      destination: 'us_static',
+      after_view: true,
+    });
+    const cleanedClick = cleanData(clickEv?.data);
+    expect(Object.keys(cleanedClick!)).toHaveLength(12);
+
+    // 同组重复入组（即便失败）绝不清空既有确认
+    enterResolveMode = 'fail';
+    trackEvent('experiment_enter', { experiment: 'ipsteady_promo_ab_r002', arm: 'variant' });
+    await vi.advanceTimersByTimeAsync(1500);
+    trackEvent('retest_click', { page: 'home', mode: 'self' });
+    const retestEv = sent.find((e) => e.name === 'retest_click');
+    expect(retestEv?.data).toMatchObject({
+      experiment: 'ipsteady_promo_ab_r002',
+      arm: 'variant',
+      mode: 'self',
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});

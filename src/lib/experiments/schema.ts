@@ -62,6 +62,7 @@ const ipsteadyScenarioOverridesMapSchema = z
     broadcast_geo: ipsteadyScenarioOverrideSchema.optional(),
     retest_hopping: ipsteadyScenarioOverrideSchema.optional(),
     vps_clean: ipsteadyScenarioOverrideSchema.optional(),
+    general_risk: ipsteadyScenarioOverrideSchema.optional(),
     res_pass_price: ipsteadyScenarioOverrideSchema.optional(),
     clean_price: ipsteadyScenarioOverrideSchema.optional(),
   })
@@ -194,7 +195,7 @@ export function buildDefaultRuntimeConfig(): RuntimeExperimentsConfig {
       ipsteady_promo: {
         id: 'ipsteady_promo',
         enabled: true,
-        runId: 'r001',
+        runId: 'r002',
         mode: 'ab',
         triggerMode: 'issue_only',
         trafficPercent: 100,

@@ -12,6 +12,7 @@
  */
 import { assessSplitRouting, type SplitRoutingAssessment } from '@/lib/probes/split-routing';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
+import { getConfirmedBlacklistHitCount } from '@/lib/purity/blacklist-fact';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -216,7 +217,7 @@ function nativeFact(report: IpReport): PurityFact {
 /** 黑名单事实：带"查了几家" */
 function blacklistFact(report: IpReport): PurityFact {
   const f = report.flags;
-  const hits = f.blacklistHitCount ?? 0;
+  const hits = getConfirmedBlacklistHitCount(report);
   const stats = report.dnsblStats;
   const checked = stats?.succeeded ?? 0;
   if (f.isTor) {

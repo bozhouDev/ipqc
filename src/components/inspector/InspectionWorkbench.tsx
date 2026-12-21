@@ -1154,7 +1154,9 @@ export function InspectionWorkbench({
     Boolean(history[0]?.ip) &&
     Boolean(history[1]?.ip) &&
     history[0].ip !== history[1].ip;
-  const hasRetestOrExitChange = !isLookup && (sessionRetestCount >= 1 || latestHistoryChangedIp);
+  const hasManualRetest = !isLookup && sessionRetestCount >= 1;
+  const hasExitChange = latestHistoryChangedIp;
+  const hasRetestOrExitChange = hasManualRetest || hasExitChange;
 
   // 专页主体的上下文：旧卡片和身份页两种布局共用
   const dedicatedCtx: DedicatedRenderContext = {
@@ -1324,6 +1326,8 @@ export function InspectionWorkbench({
             promoEligible={promoEligible}
             scanRoundKey={promoScanRoundKey}
             hasRetestOrExitChange={hasRetestOrExitChange}
+            hasManualRetest={hasManualRetest}
+            hasExitChange={hasExitChange}
           />
         ) : isIdentityDedicated && renderDedicatedBody ? (
           <div className="qc-scope">{renderDedicatedBody(dedicatedCtx)}</div>
