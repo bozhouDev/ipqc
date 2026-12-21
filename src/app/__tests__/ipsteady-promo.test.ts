@@ -207,12 +207,12 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     const lowScoreUrl = new URL(
       lowScoreHtml.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'),
     );
-    expect(lowScoreUrl.origin + lowScoreUrl.pathname).toBe('https://ipsteady.com/us-static-residential-proxy');
+    expect(lowScoreUrl.origin + lowScoreUrl.pathname).toBe('https://ipsteady.com/static-residential');
     expect(lowScoreUrl.searchParams.get('c')).toBe('ipqc');
     expect(lowScoreUrl.searchParams.get('utm_source')).toBe('ipqc');
     expect(lowScoreUrl.searchParams.get('utm_medium')).toBe('referral');
-    expect(lowScoreUrl.searchParams.get('utm_campaign')).toBe('promo_r002');
-    expect(lowScoreUrl.searchParams.get('utm_content')).toBe('card_v2');
+    expect(lowScoreUrl.searchParams.get('utm_campaign')).toBe('promo_r003');
+    expect(lowScoreUrl.searchParams.get('utm_content')).toBe('card_v3');
     expect(lowScoreHtml).toContain('rel="sponsored noopener noreferrer"');
     expect(lowScoreHtml).toContain('data-nosnippet');
     expect(lowScoreHtml).toContain('src="/ipsteady/home.webp"');
@@ -245,9 +245,9 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     const compactUrl = new URL(
       compactHtml.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'),
     );
-    expect(compactUrl.origin + compactUrl.pathname).toBe('https://ipsteady.com/us-static-residential-proxy');
+    expect(compactUrl.origin + compactUrl.pathname).toBe('https://ipsteady.com/static-residential');
     expect(compactUrl.searchParams.get('c')).toBe('ipqc');
-    expect(compactUrl.searchParams.get('utm_content')).toBe('compact_v2');
+    expect(compactUrl.searchParams.get('utm_content')).toBe('compact_v3');
     expect(compactHtml).not.toContain('src="/ipsteady/home.webp"');
     expect(compactHtml).toContain('src="/ipsteady/mark.svg"');
 
@@ -805,16 +805,17 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       }),
     ).toBe('retest_hopping');
 
-    // 5) 反复换网重测 vs 机房 VPS（首页去极客黑话，VPS 专页保留 SOCKS5 链式文案）
-    expect(resolveIpsteadyScenarioCopy({ page: 'home', report: cleanResReport, hasRetestOrExitChange: true }).href).toBe(
-      'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
-    );
+    // 5) 反复换网重测 vs 机房 VPS（统一切到高转化产品页 /static-residential?c=ipqc，且带首单95折钩子）
+    const retestCopy = resolveIpsteadyScenarioCopy({ page: 'home', report: cleanResReport, hasRetestOrExitChange: true });
+    expect(retestCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
+    expect(retestCopy.compactBody).toContain('首单95折');
     const homeVpsCopy = resolveIpsteadyScenarioCopy({ page: 'home', report: dcReport });
     expect(homeVpsCopy.scenarioId).toBe('vps_clean');
+    expect(homeVpsCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
     expect(homeVpsCopy.headline).toContain('独享出口');
     expect(homeVpsCopy.compactBody).not.toContain('SOCKS5');
     const vpsPageCopy = resolveIpsteadyScenarioCopy({ page: 'vps_ip_check', report: dcReport });
-    expect(vpsPageCopy.href).toBe('https://ipsteady.com/us-static-residential-proxy?c=ipqc');
+    expect(vpsPageCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
     expect(vpsPageCopy.compactBody).toContain('SOCKS5');
     expect(resolveIpsteadyScenario({ page: 'home', report: subleasedReport })).toBe('res_fail');
 
@@ -874,8 +875,8 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     const vpsUrl = new URL(vpsHtml.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'));
     expect(vpsUrl.origin + vpsUrl.pathname).toBe('https://ipsteady.com/pricing');
     expect(vpsUrl.searchParams.get('c')).toBe('ipqc');
-    expect(vpsUrl.searchParams.get('utm_campaign')).toBe('promo_r002');
-    expect(vpsUrl.searchParams.get('utm_content')).toBe('card_v2');
+    expect(vpsUrl.searchParams.get('utm_campaign')).toBe('promo_r003');
+    expect(vpsUrl.searchParams.get('utm_content')).toBe('card_v3');
     // 隐私红线：外链绝不泄露 scenario 或 trigger
     expect(vpsUrl.toString()).not.toContain('vps_clean');
     expect(vpsUrl.toString()).not.toContain('datacenter');
@@ -893,11 +894,12 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     try {
       const cfg = buildDefaultRuntimeConfig();
       expect(cfg.experiments.ipsteady_promo.mode).toBe('ab');
-      expect(cfg.experiments.ipsteady_promo.runId).toBe('r002');
+      expect(cfg.experiments.ipsteady_promo.runId).toBe('r003');
       expect(cfg.experiments.ipsteady_promo.triggerMode).toBe('issue_only');
-      expect(cfg.experiments.ipsteady_promo.control.visible).toBe(false);
+      expect(cfg.experiments.ipsteady_promo.control.visible).toBe(true);
+      expect(cfg.experiments.ipsteady_promo.control.style).toBe('compact');
       expect(cfg.experiments.ipsteady_promo.variant.visible).toBe(true);
-      expect(cfg.experiments.ipsteady_promo.variant.style).toBe('compact');
+      expect(cfg.experiments.ipsteady_promo.variant.style).toBe('card');
       expect(cfg.experiments.ipsteady_promo.variant.placement).toBe('after_card');
 
       // 1) 94 分干净住宅/骨干出口 -> 命中 clean_price，非问题场景
@@ -958,7 +960,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       expect(fetchMock.mock.calls.filter(([u]) => u === '/api/e')).toHaveLength(0);
       cleanCtrl.dispose();
 
-      // 3) 问题场景用户进入实验组（variant）-> 落入 ipsteady_promo_ab_r002，渲染主卡下 1 行紧凑条（无大图）
+      // 3) 问题场景用户进入实验组（variant）-> 落入 ipsteady_promo_ab_r003，渲染主卡下图文卡片样式（含大图与 card_v3 UTM）
       vi.spyOn(Math, 'random').mockReturnValue(0.8);
       const issueCtrl = useEntryTrialMod.createExperimentController('ipsteady_promo', true, {
         isIssueScenario: true,
@@ -967,16 +969,16 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       const issueDec = issueCtrl.getDecision();
       expect(issueDec.enrolled).toBe(true);
       expect(issueDec.arm).toBe('variant');
-      expect(issueDec.experimentKey).toBe('ipsteady_promo_ab_r002');
+      expect(issueDec.experimentKey).toBe('ipsteady_promo_ab_r003');
       expect(issueDec.params.placement).toBe('after_card');
-      expect(issueDec.params.style).toBe('compact');
+      expect(issueDec.params.style).toBe('card');
 
       const dcReport = makeReport({
         ipType: 'datacenter',
         flags: { ...makeReport().flags, isDatacenter: true },
         score: { ...makeReport().score, value: 78 },
       });
-      const stripHtml = renderToStaticMarkup(
+      const cardHtml = renderToStaticMarkup(
         createElement(IpsteadyPromo, {
           page: 'home',
           compact: true,
@@ -988,17 +990,18 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
           decisionOverride: issueDec,
         }),
       );
-      expect(stripHtml).toContain('data-promo-placement="after_card"');
-      expect(stripHtml).toContain('data-promo-scenario="vps_clean"');
-      const stripUrl = new URL(stripHtml.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'));
-      expect(stripUrl.origin + stripUrl.pathname).toBe('https://ipsteady.com/us-static-residential-proxy');
-      expect(stripUrl.searchParams.get('c')).toBe('ipqc');
-      expect(stripUrl.searchParams.get('utm_campaign')).toBe('promo_r002');
-      expect(stripUrl.searchParams.get('utm_content')).toBe('compact_v2');
-      expect(stripHtml).not.toContain('src="/ipsteady/home.webp"');
-      expect(stripHtml).toContain('src="/ipsteady/mark.svg"');
+      expect(cardHtml).toContain('data-promo-placement="after_card"');
+      expect(cardHtml).toContain('data-promo-scenario="vps_clean"');
+      const cardUrl = new URL(cardHtml.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'));
+      expect(cardUrl.origin + cardUrl.pathname).toBe('https://ipsteady.com/static-residential');
+      expect(cardUrl.searchParams.get('c')).toBe('ipqc');
+      expect(cardUrl.searchParams.get('utm_campaign')).toBe('promo_r003');
+      expect(cardUrl.searchParams.get('utm_content')).toBe('card_v3');
+      expect(cardHtml).toContain('src="/ipsteady/home.webp"');
+      expect(cardHtml).toContain('src="/ipsteady/mark.svg"');
+      expect(cardHtml).toContain('首单95折');
 
-      // 4) 同样的机房报告在对照组（control）-> 彻底不渲染（纯净无广告基线）
+      // 4) 同样的机房报告在对照组（control）-> 渲染单行紧凑条（无大图，compact_v3 UTM）
       const controlHtml = renderToStaticMarkup(
         createElement(IpsteadyPromo, {
           page: 'home',
@@ -1014,12 +1017,16 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
             enrolled: true,
             isVariant: false,
             arm: 'control',
-            experimentKey: 'ipsteady_promo_ab_r001',
+            experimentKey: 'ipsteady_promo_ab_r003',
             params: cfg.experiments.ipsteady_promo.control,
           },
         }),
       );
-      expect(controlHtml).toBe('');
+      const ctrlUrl = new URL(controlHtml.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'));
+      expect(ctrlUrl.origin + ctrlUrl.pathname).toBe('https://ipsteady.com/static-residential');
+      expect(ctrlUrl.searchParams.get('utm_content')).toBe('compact_v3');
+      expect(controlHtml).not.toContain('src="/ipsteady/home.webp"');
+      expect(controlHtml).toContain('src="/ipsteady/mark.svg"');
       issueCtrl.dispose();
     } finally {
       vi.unstubAllEnvs();

@@ -195,14 +195,14 @@ export function buildDefaultRuntimeConfig(): RuntimeExperimentsConfig {
       ipsteady_promo: {
         id: 'ipsteady_promo',
         enabled: true,
-        runId: 'r002',
+        runId: 'r003',
         mode: 'ab',
         triggerMode: 'issue_only',
         trafficPercent: 100,
         variantRatio: 0.5,
         ttlDays: 28,
         control: {
-          visible: false,
+          visible: true,
           href: DEFAULT_IPSTEADY_HREF,
           style: 'compact',
           placement: 'after_card',
@@ -218,7 +218,7 @@ export function buildDefaultRuntimeConfig(): RuntimeExperimentsConfig {
         variant: {
           visible: true,
           href: DEFAULT_IPSTEADY_HREF,
-          style: 'compact',
+          style: 'card',
           placement: 'after_card',
           copyMode: 'contextual',
           priceAnchor: DEFAULT_IPSTEADY_PRICE_ANCHOR,

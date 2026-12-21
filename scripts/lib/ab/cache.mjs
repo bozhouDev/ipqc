@@ -181,7 +181,7 @@ const CLOSED_ENUM_BY_KEY = {
     'res_pass',
     'clean_default',
   ]),
-  creative: new Set(['v1', 'v2']),
+  creative: new Set(['v1', 'v2', 'v3']),
   destination: new Set([
     'home',
     'pricing',

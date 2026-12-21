@@ -2489,12 +2489,25 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(contested.acquired).toBe(false);
   });
 
-  it('r002 严格归因隔离、单臂+对照组归零门禁、孤立点击匹配与 retest_click 排除 back_to_self', () => {
+  it('r002/r003 严格归因隔离、单臂+对照组归零门禁、双臂样式对照孤立点击匹配与 retest_click 排除 back_to_self', () => {
     const t0 = Date.parse('2026-12-21T16:15:00+08:00');
     const windows = computeWindows(t0 + 4 * 3_600_000, t0, 5);
-    const r002Spec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
-    expect(r002Spec.runId).toBe('r002');
-    expect(r002Spec.attributionMode).toBe('strict');
+    const r003DefaultSpec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+    expect(r003DefaultSpec.runId).toBe('r003');
+    expect(r003DefaultSpec.attributionMode).toBe('strict');
+    expect((r003DefaultSpec.attachmentChecks.find((c: any) => c.eventName === 'promo_view') as any)?.controlMustBeZero).toBe(false);
+
+    // 显式保留 r002（无广告对照）规格用于测试单臂+对照组归零门禁
+    const r002Spec = {
+      ...structuredClone(r003DefaultSpec),
+      runId: 'r002',
+      experimentKey: 'ipsteady_promo_ab_r002',
+      attachmentChecks: [
+        { eventName: 'scan_result' },
+        { eventName: 'promo_view', armScope: 'variant_only', controlMustBeZero: true },
+        { eventName: 'promo_click', armScope: 'variant_only', controlMustBeZero: true },
+      ],
+    };
 
     const r001LegacySpec = {
       ...structuredClone(r002Spec),
@@ -2627,8 +2640,9 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(pvAtt.controlViolations).toBe(0);
     expect(pvAtt.status).toBe('PASS');
 
-    // 孤立点击精确检测
+    // 孤立点击精确检测（支持两臂对照）
     expect((resR002.gate0 as any).promoDiagnostics).toEqual({
+      totalPromoClicksInControl: 0,
       totalPromoClicksInVariant: 2,
       orphanPromoClickCount: 1,
     });

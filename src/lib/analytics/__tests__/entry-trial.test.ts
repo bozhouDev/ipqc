@@ -726,3 +726,76 @@ it('r002 迟到入组恢复与中继校验：1.2s 超时放行队列不错绑，
     vi.useRealTimers();
   }
 });
+
+it('r003 同会话 20 分钟已确认入组去重：刷新/切页重建控制器不再重复发 experiment_enter，也不阻塞 scan_result', async () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+
+  resetEntryTrialStateForTests();
+  resetAnalyticsEventQueueForTests();
+  resetRuntimeExperimentsLoaderForTests();
+
+  const db = memory();
+  const sessDb = memory();
+  const cfg = buildDefaultRuntimeConfig();
+  cfg.experiments.ipsteady_promo.enabled = true;
+  cfg.experiments.ipsteady_promo.mode = 'ab';
+  cfg.experiments.ipsteady_promo.runId = 'r003';
+
+  const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    if (url === '/api/experiments') {
+      return Promise.resolve(
+        new Response(JSON.stringify(cfg), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }
+    if (url === '/api/e' && typeof init?.body === 'string') {
+      const body = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+      sent.push({ name: body.name, data: body.data });
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-r003' }), { status: 200 }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  });
+
+  vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+  vi.stubGlobal('document', {
+    cookie: '',
+    hidden: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  vi.stubGlobal('window', {
+    location: { hostname: 'ipqc.cc', pathname: '/', search: '', href: 'https://ipqc.cc/', host: 'ipqc.cc' },
+    screen: { width: 1440, height: 900 },
+    localStorage: db,
+    sessionStorage: sessDb,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    addEventListener: vi.fn(),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  const { createExperimentController } = await import('@/lib/analytics/use-entry-trial');
+  vi.spyOn(Math, 'random').mockReturnValue(0.8);
+
+  // 第 1 次入组：发送 1 次 experiment_enter 并写 sessionStorage 确认
+  const ctrl1 = createExperimentController('ipsteady_promo', true, { isIssueScenario: true });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(1);
+  ctrl1.dispose();
+
+  // 第 2 次（模拟切页/刷新重建控制器）：20 分钟内绝不重复发 experiment_enter，且 scan_result 立刻带完整实验标签
+  const ctrl2 = createExperimentController('ipsteady_promo', true, { isIssueScenario: true });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(1);
+  trackEvent('scan_result', { page: 'home', mode: 'self', source: 'live', result: 'complete' });
+  const scanEv = sent.find((e) => e.name === 'scan_result');
+  expect(scanEv?.data).toMatchObject({
+    experiment: 'ipsteady_promo_ab_r003',
+    arm: 'variant',
+  });
+  ctrl2.dispose();
+});

@@ -89,8 +89,8 @@ export const IPSTEADY_PROMO_DESTINATIONS = [
 
 export type IpsteadyPromoDestination = (typeof IPSTEADY_PROMO_DESTINATIONS)[number];
 
-export const DEFAULT_IPSTEADY_CREATIVE = 'v2' as const;
-export const DEFAULT_IPSTEADY_PRICE_ANCHOR = '$3.9/月起';
+export const DEFAULT_IPSTEADY_CREATIVE = 'v3' as const;
+export const DEFAULT_IPSTEADY_PRICE_ANCHOR = '$3.9/月起·首单95折';
 
 export const ALLOWED_IPSTEADY_HREFS = [
   'https://ipsteady.com/?c=ipqc',
@@ -527,7 +527,7 @@ function buildDefaultCopyForScenario(
     case 'retest_hopping':
       return {
         scenarioId,
-        href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
         headline: '还在反复切节点、每次换网都要重新测？',
         body: `与其每周花精力赌干净节点，不如固定一条一人独享、续费保留原 IP 的静态家宽，美区 ${price}，省心用到期（需自备境外网络）。`,
         compactBody: `还在反复切节点重测？不如固定一条一人独享、续费保留原 IP 的静态家宽，美区 ${price}（需自备境外网络）。`,
@@ -539,7 +539,7 @@ function buildDefaultCopyForScenario(
       if (ctx.page === 'vps_ip_check') {
         return {
           scenarioId,
-          href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
+          href: 'https://ipsteady.com/static-residential?c=ipqc',
           headline: '已有境外 VPS？可以通过 SOCKS5 接入独享静态住宅 IP',
           body: `不用推倒重搭现有线路——稳稳 IP 提供 SOCKS5 独享静态住宅 IP，可保留现有 VPS 线路并叠加住宅出口，美区 ${price}。`,
           compactBody: `已有境外 VPS？可以通过 SOCKS5 接入稳稳 IP 独享静态住宅 IP，保留现有线路并增加住宅出口，美区 ${price}。`,
@@ -549,7 +549,7 @@ function buildDefaultCopyForScenario(
       }
       return {
         scenarioId,
-        href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
         headline: '想给常用账号固定一个独享出口？',
         body: `当前识别为数据中心/机房段。稳稳 IP 提供美区独享静态住宅 IP，${price}，续费保留原 IP，可接入现有境外网络。`,
         compactBody: `想给常用账号固定一个独享出口？稳稳 IP 提供美区静态住宅 IP，${price}，可接入现有境外网络。`,
@@ -583,12 +583,12 @@ function buildDefaultCopyForScenario(
     default:
       return {
         scenarioId: 'clean_price',
-        href: 'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
         headline: `美国独享静态住宅 IP 只要 ${price}，给重要账号备一条独立固定出口`,
         body: `不必等现有线路出问题或多账号关联才临时找——一人独享、续费保留原 IP，支持多国运营商自选与指纹浏览器导出（需自备境外网络）。`,
         compactBody: `美国独享静态家宽只要 ${price}，一人独享、续费保留原 IP，适合给重要账号备一条独立固定出口（需自备境外网络）。`,
         cta: `看看 ${price} 家宽`,
-        compactCta: price === DEFAULT_IPSTEADY_PRICE_ANCHOR ? '看 $3.9 家宽' : `看 ${price}`,
+        compactCta: price === DEFAULT_IPSTEADY_PRICE_ANCHOR ? '看 $3.9·95折' : `看 ${price}`,
       };
   }
 }

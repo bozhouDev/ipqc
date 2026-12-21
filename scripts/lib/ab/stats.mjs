@@ -1105,8 +1105,9 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     };
   }
 
-  // 孤立推广点击检测：核查实验组 promo_click 是否在同一归因窗口内存在同上下文先行 promo_view
+  // 孤立推广点击检测：核查入组两臂的 promo_click 是否在同一归因窗口内存在同上下文先行 promo_view
   let totalPromoClicksInVariant = 0;
+  let totalPromoClicksInControl = 0;
   let orphanPromoClickCount = 0;
   const viewsBySession = new Map();
   for (const pv of clippedEvents.promo_view ?? []) {
@@ -1120,18 +1121,19 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   }
   for (const click of clippedEvents.promo_click ?? []) {
     const rec = cleanSessions.get(click.sessionKey);
-    if (!rec || rec.arm !== 'variant') continue;
+    if (!rec) continue;
     if (click.ts < rec.firstTs || click.ts >= rec.firstTs + attWindowMs) continue;
     if (strictMatching) {
-      if (click.props?.experiment !== spec.experimentKey || click.props?.arm !== 'variant') continue;
+      if (click.props?.experiment !== spec.experimentKey || click.props?.arm !== rec.arm) continue;
     } else if (click.props?.experiment && click.props.experiment !== spec.experimentKey) {
       continue;
     }
-    totalPromoClicksInVariant += 1;
+    if (rec.arm === 'variant') totalPromoClicksInVariant += 1;
+    else totalPromoClicksInControl += 1;
     const candidates = viewsBySession.get(click.sessionKey) ?? [];
     const hasPrecedingView = candidates.some((pv) => {
       if (pv.ts < rec.firstTs || pv.ts > click.ts) return false;
-      if (strictMatching && (pv.props?.experiment !== spec.experimentKey || pv.props?.arm !== 'variant')) {
+      if (strictMatching && (pv.props?.experiment !== spec.experimentKey || pv.props?.arm !== rec.arm)) {
         return false;
       }
       const sameField = (k) => (click.props?.[k] ?? null) === (pv.props?.[k] ?? null);
@@ -1522,6 +1524,7 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
       publicPendingReasons: publicGatePendingReasons,
       attachmentByEvent,
       promoDiagnostics: {
+        totalPromoClicksInControl,
         totalPromoClicksInVariant,
         orphanPromoClickCount,
       },

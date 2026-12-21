@@ -2,7 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import type { ExperimentArmParams } from '@/lib/experiments/schema';
-import { isAnalyticsEnabledOnClient, trackEvent } from './client';
+import {
+  hasRecentConfirmedEnterInSession,
+  isAnalyticsEnabledOnClient,
+  trackEvent,
+} from './client';
 import {
   assignEntry,
   formatExperimentKey,
@@ -253,7 +257,9 @@ export function createExperimentController(
         }
         const expKey = formatExperimentKey(value.test, value.mode, value.runId);
         if (enteredKey !== expKey) {
-          trackEvent('experiment_enter', { experiment: expKey, arm: value.arm });
+          if (!hasRecentConfirmedEnterInSession(expKey, value.arm)) {
+            trackEvent('experiment_enter', { experiment: expKey, arm: value.arm });
+          }
           enteredKey = expKey;
         }
         const showVariant = value.mode === 'ab' && value.arm === 'variant';

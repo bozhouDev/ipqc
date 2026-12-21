@@ -51,11 +51,12 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     expect(body.experiments.claude_desktop.mode).toBe('ab');
     expect(body.experiments.ipsteady_promo.enabled).toBe(true);
     expect(body.experiments.ipsteady_promo.mode).toBe('ab');
-    expect(body.experiments.ipsteady_promo.runId).toBe('r002');
+    expect(body.experiments.ipsteady_promo.runId).toBe('r003');
     expect(body.experiments.ipsteady_promo.triggerMode).toBe('issue_only');
-    expect(body.experiments.ipsteady_promo.control.visible).toBe(false);
+    expect(body.experiments.ipsteady_promo.control.visible).toBe(true);
+    expect(body.experiments.ipsteady_promo.control.style).toBe('compact');
     expect(body.experiments.ipsteady_promo.variant.visible).toBe(true);
-    expect(body.experiments.ipsteady_promo.variant.style).toBe('compact');
+    expect(body.experiments.ipsteady_promo.variant.style).toBe('card');
     expect(body.experiments.ipsteady_promo.variant.placement).toBe('after_card');
     expect(body.experiments.ipsteady_promo.control.href).toBe('https://ipsteady.com/?c=ipqc');
   });

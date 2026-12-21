@@ -344,6 +344,8 @@ interface QueuedTrackEvent {
 
 const MAX_QUEUED_RELATED_EVENTS = 24;
 const ENTER_SETTLE_CAP_MS = 1_200;
+export const ENTER_CONFIRMED_SESSION_KEY = 'ipqc:entered-exp:v1';
+const ENTER_CONFIRMED_SESSION_TTL_MS = 20 * 60_000;
 const queuedRelatedEvents: QueuedTrackEvent[] = [];
 let queueFlushListenersInstalled = false;
 let queueSafetyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -354,6 +356,51 @@ const confirmedEnterKeys = new Set<string>();
 
 function enterPairKey(experiment: unknown, arm: unknown): string {
   return `${String(experiment ?? '')}|${String(arm ?? '')}`;
+}
+
+function readSessionConfirmedEnter(now = Date.now()): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage?.getItem(ENTER_CONFIRMED_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { k?: unknown; t?: unknown };
+    if (
+      typeof parsed?.k !== 'string' ||
+      typeof parsed?.t !== 'number' ||
+      !Number.isFinite(parsed.t)
+    ) {
+      return null;
+    }
+    if (now - parsed.t < 0 || now - parsed.t > ENTER_CONFIRMED_SESSION_TTL_MS) {
+      return null;
+    }
+    return parsed.k;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionConfirmedEnter(key: string, now = Date.now()): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage?.setItem(
+      ENTER_CONFIRMED_SESSION_KEY,
+      JSON.stringify({ k: key, t: now }),
+    );
+  } catch {
+    // 忽略无痕模式或受限存储
+  }
+}
+
+/** 查询当前标签页会话在最近 20 分钟内是否已收到同实验同臂的 HTTP 200 入组确认（防刷新/重测重复入组阻塞 scan_result） */
+export function hasRecentConfirmedEnterInSession(
+  experiment: string,
+  arm: string,
+  now = Date.now(),
+): boolean {
+  const key = enterPairKey(experiment, arm);
+  if (confirmedEnterKeys.has(key)) return true;
+  return readSessionConfirmedEnter(now) === key;
 }
 
 function dispatchTrackEventNow(item: QueuedTrackEvent): Promise<boolean> {
@@ -428,6 +475,13 @@ export function resetAnalyticsEventQueueForTests(): void {
   pendingEnterCount = 0;
   initiatedEnterKeys.clear();
   confirmedEnterKeys.clear();
+  try {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage?.removeItem(ENTER_CONFIRMED_SESSION_KEY);
+    }
+  } catch {
+    // ignore
+  }
   queueFlushListenersInstalled = false;
   if (queueSafetyTimer !== null) {
     globalThis.clearTimeout(queueSafetyTimer);
@@ -487,11 +541,13 @@ export function trackEvent(
           const activeKey = formatExperimentKey(pinned.test, pinned.mode, pinned.runId);
           if (activeKey !== expStr || pinned.arm !== armStr) return;
           confirmedEnterKeys.add(key);
+          writeSessionConfirmedEnter(key);
           return;
         }
         const tf = trialFields('scan_result');
         if (tf && (tf.experiment !== expStr || tf.arm !== armStr)) return;
         confirmedEnterKeys.add(key);
+        writeSessionConfirmedEnter(key);
       };
       const capTimer = globalThis.setTimeout(() => releaseQueue(), ENTER_SETTLE_CAP_MS);
       void dispatchTrackEventNow(item).then((ok) => {
