@@ -99,14 +99,28 @@ export function parseBudgetArg(raw) {
 }
 
 /**
+ * 判断一条历史快照是否已“数据完整归档”（可推进连续水位并跳过自动重跑）：
+ * - runStatus === 'OK'：已完成；
+ * - runStatus === 'GATE_FAIL' 且显式记录 dataIntegrityOk === true：数据对账已 100% 完整，只是实验本身命中历史 SRM/附着告警，
+ *   继续原地重跑不会改变历史结果，必须推进水位避免卡死并耗尽后续窗口预算；
+ * - BACKFILL_PENDING 或 dataIntegrityOk !== true 的 GATE_FAIL：数据未完整，仍需补跑。
+ */
+export function isArchivedCompleteSnapshot(s) {
+  if (!s || typeof s !== 'object') return false;
+  if (s.runStatus === 'OK') return true;
+  return s.runStatus === 'GATE_FAIL' && s.dataIntegrityOk === true;
+}
+
+/**
  * 计算真正的连续完成水位（回应 P1-R2-02）：
- * - 绝不跳过中途失败窗口（如 18:55 失败、21:55 成功时，水位停留在 18:55 之前）
+ * - 绝不跳过数据未完整的失败窗口（如 BACKFILL_PENDING 或对账失败）
+ * - 数据已 100% 完整但实验自身为历史 GATE_FAIL（dataIntegrityOk === true）的窗口正常推进水位，不原地死循环重跑
  * - 绝不因手工修订较早历史窗口成功而导致水位回退
  */
 export function computeContiguousWatermarkMs(registry, t0Ms) {
   const okSlots = new Set(
     (registry?.snapshots ?? [])
-      .filter((s) => s && s.runStatus === 'OK' && Number.isFinite(Number(s.scheduledRunMs)))
+      .filter((s) => isArchivedCompleteSnapshot(s) && Number.isFinite(Number(s.scheduledRunMs)))
       .map((s) => Number(s.scheduledRunMs)),
   );
   const rawStored = registry?.contiguousCompletedWatermarkMs;

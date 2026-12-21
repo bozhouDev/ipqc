@@ -47,6 +47,7 @@ import {
   createRunMemoizedClient,
   floorToScheduledSlotUtc8,
   formatWindowKeyUtc8,
+  isArchivedCompleteSnapshot,
   listScheduledWindowsToRun,
   MAX_REQUEST_BUDGET,
   nextRevisionNumber,
@@ -479,7 +480,7 @@ async function main() {
     const watermarkMs = computeContiguousWatermarkMs(registry, earliestT0Ms);
     const completedWindowKeys = new Set(
       (registry.snapshots ?? [])
-        .filter((s) => s && s.runStatus === 'OK' && typeof s.scheduledWindowKey === 'string')
+        .filter((s) => isArchivedCompleteSnapshot(s) && typeof s.scheduledWindowKey === 'string')
         .map((s) => s.scheduledWindowKey),
     );
 
@@ -586,6 +587,11 @@ async function main() {
         });
       });
 
+      const allScopesDataIntegrityOk =
+        !anyBackfillPending &&
+        scopeSyncResults.size === specsByScope.size &&
+        [...scopeSyncResults.values()].every((s) => s?.dataIntegrityOk === true);
+
       const runStatus = anyBackfillPending
         ? 'BACKFILL_PENDING'
         : experiments.some((e) => e.decisionState === 'GATE_FAIL')
@@ -597,6 +603,7 @@ async function main() {
         demo: false,
         mode: args.mode,
         runStatus,
+        dataIntegrityOk: allScopesDataIntegrityOk,
         scheduledWindowKey: windowKey,
         revision,
         scheduledRunMs,
@@ -622,6 +629,7 @@ async function main() {
             scheduledRunMs,
             actualRunMs,
             runStatus,
+            dataIntegrityOk: allScopesDataIntegrityOk,
             experiments: publicReport.experiments.map((e) => ({
               id: e.id,
               runId: e.runId,

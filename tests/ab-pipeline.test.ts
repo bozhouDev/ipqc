@@ -2408,7 +2408,7 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
       ),
     ).toBe(slot2);
 
-    // 18:55 失败，21:55 成功 -> 连续水位停留在 null，但自动补跑排除已 OK 的 21:55，只重跑 18:55！
+    // 18:55 对账失败（未标记 dataIntegrityOk:true），21:55 成功 -> 连续水位停留在 null，自动补跑只重跑 18:55
     const wmGap = computeContiguousWatermarkMs(
       {
         contiguousCompletedWatermarkMs: null,
@@ -2424,6 +2424,20 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
       completedWindowKeys: new Set([formatWindowKeyUtc8(slot2)]),
     });
     expect(catchupSlots.map(formatWindowKeyUtc8)).toEqual(['2026-12-20-1855']);
+
+    // 数据本身 100% 完整对账通过的历史 GATE_FAIL（如历史 SRM 失衡，dataIntegrityOk: true）正常推进水位，绝不原地死循环重跑
+    const wmCompleteGateFail = computeContiguousWatermarkMs(
+      {
+        contiguousCompletedWatermarkMs: null,
+        snapshots: [
+          { scheduledRunMs: slot1, runStatus: 'GATE_FAIL', dataIntegrityOk: true },
+          { scheduledRunMs: slot2, runStatus: 'GATE_FAIL', dataIntegrityOk: true },
+        ],
+      },
+      slot0,
+    );
+    expect(wmCompleteGateFail).toBe(slot2);
+    expect(listScheduledWindowsToRun(wmCompleteGateFail, slot2, slot0)).toEqual([]);
 
     // 修订较早窗口不回退连续水位
     const wmNoRegress = computeContiguousWatermarkMs(
