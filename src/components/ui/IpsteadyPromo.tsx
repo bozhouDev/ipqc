@@ -180,6 +180,7 @@ export function IpsteadyPromo({
     runId: spec.runId,
     style: effectiveStyle,
     creative: resolvedCreative,
+    arm: exp.enrolled ? exp.arm : 'off',
   });
 
   const headline = pickParamOverride(params.headline, contextual.headline, forceStatic);

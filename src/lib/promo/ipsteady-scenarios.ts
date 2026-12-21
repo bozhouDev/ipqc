@@ -133,12 +133,17 @@ export function resolveIpsteadyDestination(href: AllowedIpsteadyHref): IpsteadyP
 const SAFE_UTM_TOKEN_RE = /^[a-zA-Z0-9_-]{1,24}$/;
 
 /**
- * 在已通过精确白名单校验的基础 URL 上，仅追加非隐私、低基数的通用批次/素材 UTM。
+ * 在已通过精确白名单校验的基础 URL 上，仅追加非隐私、低基数的通用批次/素材/实验臂 UTM。
  * 严格禁止拼入 scenario、trigger、评分、IP 或任意查询串，遵守隐私页第 6 节承诺。
  */
 export function appendSafePromoUtm(
   baseHref: AllowedIpsteadyHref,
-  opts: { runId?: string; style?: 'card' | 'compact'; creative?: string } = {},
+  opts: {
+    runId?: string;
+    style?: 'card' | 'compact';
+    creative?: string;
+    arm?: 'control' | 'variant' | 'excluded' | 'off';
+  } = {},
 ): string {
   const safeBase: AllowedIpsteadyHref = isAllowedIpsteadyHref(baseHref)
     ? baseHref
@@ -151,11 +156,13 @@ export function appendSafePromoUtm(
   const cleanCreative = SAFE_UTM_TOKEN_RE.test(rawCreative)
     ? rawCreative
     : DEFAULT_IPSTEADY_CREATIVE;
+  const armSuffix =
+    opts.arm === 'control' ? '_a' : opts.arm === 'variant' ? '_b' : '';
 
   url.searchParams.set('utm_source', 'ipqc');
   url.searchParams.set('utm_medium', 'referral');
   url.searchParams.set('utm_campaign', `promo_${cleanRun}`);
-  url.searchParams.set('utm_content', `${cleanStyle}_${cleanCreative}`);
+  url.searchParams.set('utm_content', `${cleanStyle}_${cleanCreative}${armSuffix}`);
   return url.toString();
 }
 

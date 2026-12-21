@@ -59,6 +59,19 @@ export interface ExperimentController {
   dispose: () => void;
 }
 
+function resolveExperimentViewport(): 'mobile' | 'desktop' {
+  if (typeof window === 'undefined') return 'desktop';
+  if (typeof window.matchMedia === 'function') {
+    try {
+      return window.matchMedia('(max-width: 767px)').matches ? 'mobile' : 'desktop';
+    } catch {
+      // ignore
+    }
+  }
+  const w = window.screen?.width;
+  return typeof w === 'number' && Number.isFinite(w) && w > 0 && w <= 767 ? 'mobile' : 'desktop';
+}
+
 /**
  * 真实的实验决策状态机控制器（由 useExperiment 直接驱动，同时支持离线全链路异步时序测试）：
  * - 精确处理 eligible: false -> true（重测/首帧未完成前绝不闪出旧 control 决策，P0-05）
@@ -258,7 +271,11 @@ export function createExperimentController(
         const expKey = formatExperimentKey(value.test, value.mode, value.runId);
         if (enteredKey !== expKey) {
           if (!hasRecentConfirmedEnterInSession(expKey, value.arm)) {
-            trackEvent('experiment_enter', { experiment: expKey, arm: value.arm });
+            trackEvent('experiment_enter', {
+              experiment: expKey,
+              arm: value.arm,
+              viewport: resolveExperimentViewport(),
+            });
           }
           enteredKey = expKey;
         }

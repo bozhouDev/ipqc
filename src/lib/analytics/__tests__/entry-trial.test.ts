@@ -781,10 +781,12 @@ it('r003 同会话 20 分钟已确认入组去重：刷新/切页重建控制器
   const { createExperimentController } = await import('@/lib/analytics/use-entry-trial');
   vi.spyOn(Math, 'random').mockReturnValue(0.8);
 
-  // 第 1 次入组：发送 1 次 experiment_enter 并写 sessionStorage 确认
+  // 第 1 次入组：发送 1 次 experiment_enter（附带 viewport）并写 sessionStorage 确认
   const ctrl1 = createExperimentController('ipsteady_promo', true, { isIssueScenario: true });
   await new Promise((r) => setTimeout(r, 30));
-  expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(1);
+  const enterEvents = sent.filter((e) => e.name === 'experiment_enter');
+  expect(enterEvents).toHaveLength(1);
+  expect(enterEvents[0].data?.viewport).toBe('desktop');
   ctrl1.dispose();
 
   // 第 2 次（模拟切页/刷新重建控制器）：20 分钟内绝不重复发 experiment_enter，且 scan_result 立刻带完整实验标签
