@@ -78,6 +78,10 @@ export const IPSTEADY_PROMO_DESTINATIONS = [
   'home',
   'pricing',
   'static_residential',
+  'static_residential_fixed_exit',
+  'quality',
+  'quality_delivery_checks',
+  'quality_risk',
   'use_cases_ai',
   'us_static',
   'verify_res',
@@ -96,6 +100,10 @@ export const ALLOWED_IPSTEADY_HREFS = [
   'https://ipsteady.com/?c=ipqc',
   'https://ipsteady.com/pricing?c=ipqc',
   'https://ipsteady.com/static-residential?c=ipqc',
+  'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
+  'https://ipsteady.com/quality?c=ipqc',
+  'https://ipsteady.com/quality?c=ipqc#delivery-checks',
+  'https://ipsteady.com/quality?c=ipqc#risk',
   'https://ipsteady.com/use-cases/ai?c=ipqc',
   'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
   'https://ipsteady.com/verify-residential-ip?c=ipqc',
@@ -113,6 +121,10 @@ const HREF_TO_DESTINATION: Record<AllowedIpsteadyHref, IpsteadyPromoDestination>
   'https://ipsteady.com/?c=ipqc': 'home',
   'https://ipsteady.com/pricing?c=ipqc': 'pricing',
   'https://ipsteady.com/static-residential?c=ipqc': 'static_residential',
+  'https://ipsteady.com/static-residential?c=ipqc#fixed-exit': 'static_residential_fixed_exit',
+  'https://ipsteady.com/quality?c=ipqc': 'quality',
+  'https://ipsteady.com/quality?c=ipqc#delivery-checks': 'quality_delivery_checks',
+  'https://ipsteady.com/quality?c=ipqc#risk': 'quality_risk',
   'https://ipsteady.com/use-cases/ai?c=ipqc': 'use_cases_ai',
   'https://ipsteady.com/us-static-residential-proxy?c=ipqc': 'us_static',
   'https://ipsteady.com/verify-residential-ip?c=ipqc': 'verify_res',
@@ -500,7 +512,7 @@ function buildDefaultCopyForScenario(
 
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        href: 'https://ipsteady.com/quality?c=ipqc#delivery-checks',
         headline,
         body: `与其买完再回来踩坑验货，稳稳 IP 交付前自动体检类型、地区一致率与风险分，不达标自动换。美区真实原生家宽 ${price}（需自备境外网络）。`,
         compactBody: `${headline} 稳稳 IP 交付前自动体检类型、地区与风险分，不达标自动换，美区 ${price}（需自备境外网络）。`,
@@ -512,7 +524,7 @@ function buildDefaultCopyForScenario(
     case 'blacklist_hit':
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        href: 'https://ipsteady.com/quality?c=ipqc#risk',
         headline: '这条 IP 命中了风险名单？换一条长期固定独享出口',
         body: `如果需要长期固定出口，可以了解稳稳 IP 独享静态家宽：租期内一人独享、交付前自动核验风险分、续费保留原 IP。美区 ${price}（需自备境外网络）。`,
         compactBody: `这条 IP 命中了风险名单？如果需要长期固定出口，可以了解稳稳 IP 独享静态家宽，美区 ${price}（需自备境外网络）。`,
@@ -534,7 +546,7 @@ function buildDefaultCopyForScenario(
     case 'retest_hopping':
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        href: 'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
         headline: '还在反复切节点、每次换网都要重新测？',
         body: `与其每周花精力赌干净节点，不如固定一条一人独享、续费保留原 IP 的静态家宽，美区 ${price}，省心用到期（需自备境外网络）。`,
         compactBody: `还在反复切节点重测？不如固定一条一人独享、续费保留原 IP 的静态家宽，美区 ${price}（需自备境外网络）。`,
@@ -546,7 +558,7 @@ function buildDefaultCopyForScenario(
       if (ctx.page === 'vps_ip_check') {
         return {
           scenarioId,
-          href: 'https://ipsteady.com/static-residential?c=ipqc',
+          href: 'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
           headline: '已有境外 VPS？可以通过 SOCKS5 接入独享静态住宅 IP',
           body: `不用推倒重搭现有线路——稳稳 IP 提供 SOCKS5 独享静态住宅 IP，可保留现有 VPS 线路并叠加住宅出口，美区 ${price}。`,
           compactBody: `已有境外 VPS？可以通过 SOCKS5 接入稳稳 IP 独享静态住宅 IP，保留现有线路并增加住宅出口，美区 ${price}。`,
@@ -556,7 +568,7 @@ function buildDefaultCopyForScenario(
       }
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        href: 'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
         headline: '想给常用账号固定一个独享出口？',
         body: `当前识别为数据中心/机房段。稳稳 IP 提供美区独享静态住宅 IP，${price}，续费保留原 IP，可接入现有境外网络。`,
         compactBody: `想给常用账号固定一个独享出口？稳稳 IP 提供美区静态住宅 IP，${price}，可接入现有境外网络。`,

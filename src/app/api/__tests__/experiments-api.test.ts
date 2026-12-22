@@ -400,6 +400,15 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
         headline: '主力 AI 账号，给它配一条独享静态家宽',
         cta: '限时体验',
       },
+      res_fail: {
+        href: 'https://ipsteady.com/quality?c=ipqc#delivery-checks',
+      },
+      blacklist_hit: {
+        href: 'https://ipsteady.com/quality?c=ipqc#risk',
+      },
+      retest_hopping: {
+        href: 'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
+      },
     };
 
     expect(runtimeExperimentsConfigSchema.safeParse(v2).success).toBe(true);

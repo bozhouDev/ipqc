@@ -31,7 +31,9 @@ import {
 } from '@/lib/experiments/promo-gate';
 import { buildDefaultRuntimeConfig } from '@/lib/experiments/schema';
 import {
+  appendSafePromoUtm,
   isIpsteadyIssueScenario,
+  resolveIpsteadyDestination,
   resolveIpsteadyScenario,
   resolveIpsteadyScenarioCopy,
 } from '@/lib/promo/ipsteady-scenarios';
@@ -764,14 +766,15 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     expect(resolveIpsteadyScenarioCopy({ page: 'gemini', report: dcReport }).headline).toContain('主力 Gemini 账号');
     expect(resolveIpsteadyScenario({ page: 'claude', report: cleanResReport, aiAssessment: naturalAi })).toBe('clean_price');
 
-    // 2) 住宅核验页：不是住宅 / 无法确认 -> /static-residential?c=ipqc；真住宅 -> /pricing?c=ipqc
+    // 2) 住宅核验页：不是住宅 / 无法确认 -> /quality?c=ipqc#delivery-checks；真住宅 -> /pricing?c=ipqc
     const resFailCopy = resolveIpsteadyScenarioCopy({
       page: 'residential_ip_check',
       report: dcReport,
       residentialResult: resFail,
     });
     expect(resFailCopy.headline).toContain('测出机房或外租段');
-    expect(resFailCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
+    expect(resFailCopy.href).toBe('https://ipsteady.com/quality?c=ipqc#delivery-checks');
+    expect(resolveIpsteadyDestination(resFailCopy.href)).toBe('quality_delivery_checks');
     expect(resolveIpsteadyScenarioCopy({ page: 'residential_ip_check', report: cleanResReport, residentialResult: resUnknown }).headline).toContain('住宅属性还无法确认');
     const resPassCopy = resolveIpsteadyScenarioCopy({
       page: 'residential_ip_check',
@@ -781,12 +784,15 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     expect(resPassCopy.scenarioId).toBe('res_pass_price');
     expect(resPassCopy.href).toBe('https://ipsteady.com/pricing?c=ipqc');
 
-    // 3) 黑名单 -> 仅正式 blacklistHitCount>0 命中 blacklist_hit，低分 0 黑名单落 general_risk，高分单票滥用不穿帮
-    expect(resolveIpsteadyScenarioCopy({ page: 'ip_blacklist_check', report: blacklistedReport }).href).toBe(
-      'https://ipsteady.com/static-residential?c=ipqc',
-    );
+    // 3) 黑名单 -> 仅正式 blacklistHitCount>0 命中 blacklist_hit 落 /quality?c=ipqc#risk，低分 0 黑名单落 general_risk -> /static-residential?c=ipqc，高分单票滥用不穿帮
+    const blacklistCopy = resolveIpsteadyScenarioCopy({ page: 'ip_blacklist_check', report: blacklistedReport });
+    expect(blacklistCopy.href).toBe('https://ipsteady.com/quality?c=ipqc#risk');
+    expect(resolveIpsteadyDestination(blacklistCopy.href)).toBe('quality_risk');
     expect(resolveIpsteadyScenario({ page: 'home', report: blacklistedReport })).toBe('blacklist_hit');
-    expect(resolveIpsteadyScenario({ page: 'home', report: lowScoreNoBlacklistReport })).toBe('general_risk');
+    const generalRiskCopy = resolveIpsteadyScenarioCopy({ page: 'home', report: lowScoreNoBlacklistReport });
+    expect(generalRiskCopy.scenarioId).toBe('general_risk');
+    expect(generalRiskCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
+    expect(resolveIpsteadyDestination(generalRiskCopy.href)).toBe('static_residential');
     expect(resolveIpsteadyScenario({ page: 'home', report: highScoreAbuserOnlyReport })).toBe('clean_price');
     expect(resolveIpsteadyScenario({ page: 'home', report: pblOnlyReport })).toBe('clean_price');
 
@@ -805,19 +811,34 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       }),
     ).toBe('retest_hopping');
 
-    // 5) 反复换网重测 vs 机房 VPS（统一切到高转化产品页 /static-residential?c=ipqc，且带首单95折钩子）
+    // 5) 反复换网重测 & 机房 VPS -> /static-residential?c=ipqc#fixed-exit，且带首单95折钩子并保留锚点
     const retestCopy = resolveIpsteadyScenarioCopy({ page: 'home', report: cleanResReport, hasRetestOrExitChange: true });
-    expect(retestCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
+    expect(retestCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc#fixed-exit');
+    expect(resolveIpsteadyDestination(retestCopy.href)).toBe('static_residential_fixed_exit');
     expect(retestCopy.compactBody).toContain('首单95折');
     const homeVpsCopy = resolveIpsteadyScenarioCopy({ page: 'home', report: dcReport });
     expect(homeVpsCopy.scenarioId).toBe('vps_clean');
-    expect(homeVpsCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
+    expect(homeVpsCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc#fixed-exit');
     expect(homeVpsCopy.headline).toContain('独享出口');
     expect(homeVpsCopy.compactBody).not.toContain('SOCKS5');
     const vpsPageCopy = resolveIpsteadyScenarioCopy({ page: 'vps_ip_check', report: dcReport });
-    expect(vpsPageCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
+    expect(vpsPageCopy.href).toBe('https://ipsteady.com/static-residential?c=ipqc#fixed-exit');
     expect(vpsPageCopy.compactBody).toContain('SOCKS5');
     expect(resolveIpsteadyScenario({ page: 'home', report: subleasedReport })).toBe('res_fail');
+
+    // 5a) appendSafePromoUtm 追加通用 UTM 参数后仍完整保留锚点（hash 位于查询参数之后）
+    const anchoredUtmUrl = new URL(
+      appendSafePromoUtm('https://ipsteady.com/quality?c=ipqc#delivery-checks', {
+        runId: 'r003',
+        style: 'card',
+        arm: 'variant',
+      }),
+    );
+    expect(anchoredUtmUrl.origin + anchoredUtmUrl.pathname).toBe('https://ipsteady.com/quality');
+    expect(anchoredUtmUrl.searchParams.get('c')).toBe('ipqc');
+    expect(anchoredUtmUrl.searchParams.get('utm_campaign')).toBe('promo_r003');
+    expect(anchoredUtmUrl.searchParams.get('utm_content')).toBe('card_v3_b');
+    expect(anchoredUtmUrl.hash).toBe('#delivery-checks');
 
     // 5b) AI 专页区分网络因素（ai_network）与其他环境因素（ai_other）
     const nonNetworkAi = {
@@ -994,6 +1015,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       expect(cardHtml).toContain('data-promo-scenario="vps_clean"');
       const cardUrl = new URL(cardHtml.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'));
       expect(cardUrl.origin + cardUrl.pathname).toBe('https://ipsteady.com/static-residential');
+      expect(cardUrl.hash).toBe('#fixed-exit');
       expect(cardUrl.searchParams.get('c')).toBe('ipqc');
       expect(cardUrl.searchParams.get('utm_campaign')).toBe('promo_r003');
       expect(cardUrl.searchParams.get('utm_content')).toBe('card_v3_b');
@@ -1024,6 +1046,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       );
       const ctrlUrl = new URL(controlHtml.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'));
       expect(ctrlUrl.origin + ctrlUrl.pathname).toBe('https://ipsteady.com/static-residential');
+      expect(ctrlUrl.hash).toBe('#fixed-exit');
       expect(ctrlUrl.searchParams.get('utm_content')).toBe('compact_v3_a');
       expect(controlHtml).not.toContain('src="/ipsteady/home.webp"');
       expect(controlHtml).toContain('src="/ipsteady/mark.svg"');
