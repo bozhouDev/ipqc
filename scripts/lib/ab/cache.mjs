@@ -45,6 +45,8 @@ const ALLOWED_EVENT_PROP_KEYS = new Set([
   'same_egress',
   'term_state',
   'viewport',
+  'scenario_group',
+  'region_group',
   'lang',
   'input_kind',
   'has_match',
@@ -181,7 +183,7 @@ const CLOSED_ENUM_BY_KEY = {
     'res_pass',
     'clean_default',
   ]),
-  creative: new Set(['v1', 'v2', 'v3']),
+  creative: new Set(['v1', 'v2', 'v3', 'v4']),
   destination: new Set([
     'home',
     'pricing',
@@ -212,6 +214,8 @@ const CLOSED_ENUM_BY_KEY = {
   ]),
   platform: new Set(['claude', 'chatgpt', 'gemini', 'general']),
   viewport: new Set(['mobile', 'desktop', 'tablet']),
+  scenario_group: new Set(['issue', 'clean']),
+  region_group: new Set(['cn', 'non_cn', 'unknown']),
   term_state: new Set(['matched', 'mismatch', 'pending', 'unknown', 'unchecked']),
   last_unit: new Set(['ip_report', 'report', 'dns', 'webrtc', 'ipv6', 'connectivity', 'geo', 'rdap', 'latency', 'blacklist', 'unknown']),
 };

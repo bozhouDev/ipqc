@@ -6,6 +6,8 @@
  * - 自动排除 `navigator.webdriver === true` 自动化浏览器会话
  */
 
+import { clearLocalExitObservationState } from './exit-observation-store';
+
 export const OPT_OUT_STORAGE_KEY = 'umami.disabled';
 export const OPT_OUT_COOKIE = 'aoff';
 export const OPT_OUT_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
@@ -105,6 +107,7 @@ export function applyOptOutQueryParam(): 'enabled' | 'disabled' | 'unchanged' {
     const shouldOptOut = param === '1';
     documentOptedOut = shouldOptOut;
     if (shouldOptOut) {
+      clearLocalExitObservationState();
       try {
         window.localStorage.setItem(OPT_OUT_STORAGE_KEY, '1');
       } catch {

@@ -1,12 +1,11 @@
 /**
- * 稳稳 IP 通用场景推荐引擎（纯本机判定，绝不向服务端上传任何检测明文）。
+ * ipsteady 通用场景推荐引擎（纯本机判定，绝不向服务端上传任何检测明文）。
  *
  * 分层职责：
  * 1. 本模块是默认常驻的产品能力：根据页面意图与本机检测结果，经统一决策返回唯一命中场景、
- *    低基数触发原因（trigger）、问题资格（isIssueScenario）与对应买点文案；
- * 2. 运行时 AB 控制层（/api/experiments）只负责开关、批次 runId、价格锚点（priceAnchor）、
- *    样式、版位、曝光阈值或按需覆写；
- * 3. 跨站外链先经精确白名单校验基础 URL，再仅追加非隐私通用批次/样式 UTM，绝不外泄检测结论。
+ *    严格互斥的三态资格（issue / clean_eligible / excluded_or_unknown）、低基数触发原因（trigger）与合规文案；
+ * 2. 运行时 AB 控制层（/api/experiments）负责总开关、批次 runId、触发模式、价格锚点、样式、高分角度（cleanAngle）或按需覆写；
+ * 3. 跨站外链先经精确白名单校验基础 URL，再仅追加通用批次/样式/匿名实验臂 UTM，绝不外泄 IP、分数或明细检测结论。
  */
 
 import { hasConfirmedBlacklistHit } from '@/lib/purity/blacklist-fact';
@@ -43,7 +42,7 @@ export const IPSTEADY_SCENARIO_IDS = [
 
 export type IpsteadyScenarioId = (typeof IPSTEADY_SCENARIO_IDS)[number];
 
-/** 存在明确网络/风险/非住宅/低分痛点的 7 个问题场景（区别于高分纯净场景 clean_price / res_pass_price） */
+/** 存在明确网络/风险/非住宅/低分痛点的 7 个问题场景 */
 export const IPSTEADY_ISSUE_SCENARIO_IDS = [
   'ai_risk',
   'res_fail',
@@ -53,6 +52,17 @@ export const IPSTEADY_ISSUE_SCENARIO_IDS = [
   'vps_clean',
   'general_risk',
 ] as const;
+
+export const IPSTEADY_CLEAN_SCENARIO_IDS = ['res_pass_price', 'clean_price'] as const;
+
+/** 严格互斥三态资格：问题常驻基线 / 明确合格高分 / 未知或不符合 */
+export type IpsteadyEligibilityGroup = 'issue' | 'clean_eligible' | 'excluded_or_unknown';
+
+/** 高分合格人群策略包角度：价格锚点比价 vs 主力号独享备线 */
+export type IpsteadyCleanAngle = 'price' | 'dedicated';
+
+/** 自检被测出口归属（低基数枚举；lookup 模式或缺失国家码一律记 unknown） */
+export type IpsteadyTargetRegionGroup = 'cn' | 'non_cn' | 'unknown';
 
 export const IPSTEADY_PROMO_TRIGGERS = [
   'res_sublease',
@@ -93,8 +103,84 @@ export const IPSTEADY_PROMO_DESTINATIONS = [
 
 export type IpsteadyPromoDestination = (typeof IPSTEADY_PROMO_DESTINATIONS)[number];
 
-export const DEFAULT_IPSTEADY_CREATIVE = 'v3' as const;
-export const DEFAULT_IPSTEADY_PRICE_ANCHOR = '$3.9/月起·首单95折';
+export const DEFAULT_IPSTEADY_CREATIVE = 'v4' as const;
+export const DEFAULT_IPSTEADY_MONTHLY_PRICE = '$3.90' as const;
+export const DEFAULT_IPSTEADY_DISCOUNT_CLAUSE = '本渠道注册新客首单月付首条可享95折' as const;
+export const DEFAULT_IPSTEADY_PRICE_ANCHOR =
+  `${DEFAULT_IPSTEADY_MONTHLY_PRICE}/月起·${DEFAULT_IPSTEADY_DISCOUNT_CLAUSE}` as const;
+
+/** 经合规审核允许的渠道优惠白名单枚举（禁止热配注入任意未审核促销文案绕过新客/渠道/首条条件） */
+export const APPROVED_IPSTEADY_DISCOUNT_CLAUSES = [
+  DEFAULT_IPSTEADY_DISCOUNT_CLAUSE,
+] as const;
+
+const APPROVED_IPSTEADY_DISCOUNT_CLAUSE_SET = new Set<string>(APPROVED_IPSTEADY_DISCOUNT_CLAUSES);
+
+/** 结构化价格锚点格式：正数金额 `$X.XX/月起` 或 `$X.XX/月起·<经审核优惠白名单枚举>` */
+export const STRUCTURED_IPSTEADY_PRICE_ANCHOR_RE =
+  /^\$(\d{1,3}(?:\.\d{1,2})?)\/月起(?:·([^<>]{1,40}))?$/;
+
+const MIN_VALID_MONTHLY_PRICE_USD = 0.5;
+const MAX_VALID_MONTHLY_PRICE_USD = 999;
+
+export interface ParsedIpsteadyPriceAnchor {
+  monthlyPrice: string;
+  monthlyRateLabel: string;
+  discountClause: string;
+  isValidInput: boolean;
+}
+
+export function isValidIpsteadyPriceAnchor(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const match = STRUCTURED_IPSTEADY_PRICE_ANCHOR_RE.exec(trimmed);
+  if (!match) return false;
+  const num = Number(match[1]);
+  if (!Number.isFinite(num) || num < MIN_VALID_MONTHLY_PRICE_USD || num > MAX_VALID_MONTHLY_PRICE_USD) {
+    return false;
+  }
+  const clause = (match[2] ?? '').trim();
+  if (clause && !APPROVED_IPSTEADY_DISCOUNT_CLAUSE_SET.has(clause)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 结构化解析价格与渠道优惠（回应 Codex R2 §3.1 & R3 P0-5）：
+ * - 金额严格要求正数（>= $0.50 且 <= $999），优惠短句仅允许经审核枚举；
+ * - 统一生成 headline、body、compactBody 与 compactCta，杜绝 $4.50 正文配 $3.90 按钮或任意促销文案绕过条件；
+ * - 遇到历史旧锚点或非法值时，金额无效则回退默认金额，优惠短句一律规范为标准渠道新客限定条款。
+ */
+export function parseIpsteadyPriceAnchor(raw?: string): ParsedIpsteadyPriceAnchor {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  const match = STRUCTURED_IPSTEADY_PRICE_ANCHOR_RE.exec(trimmed);
+  if (!match) {
+    return {
+      monthlyPrice: DEFAULT_IPSTEADY_MONTHLY_PRICE,
+      monthlyRateLabel: `${DEFAULT_IPSTEADY_MONTHLY_PRICE}/月起`,
+      discountClause: DEFAULT_IPSTEADY_DISCOUNT_CLAUSE,
+      isValidInput: trimmed === '',
+    };
+  }
+  const num = Number(match[1]);
+  const validNum =
+    Number.isFinite(num) && num >= MIN_VALID_MONTHLY_PRICE_USD && num <= MAX_VALID_MONTHLY_PRICE_USD;
+  const monthlyPrice = validNum ? `$${match[1]}` : DEFAULT_IPSTEADY_MONTHLY_PRICE;
+  const rawClause = (match[2] ?? '').trim();
+  const validClause = !rawClause || APPROVED_IPSTEADY_DISCOUNT_CLAUSE_SET.has(rawClause);
+  const discountClause =
+    rawClause && APPROVED_IPSTEADY_DISCOUNT_CLAUSE_SET.has(rawClause)
+      ? rawClause
+      : DEFAULT_IPSTEADY_DISCOUNT_CLAUSE;
+  return {
+    monthlyPrice,
+    monthlyRateLabel: `${monthlyPrice}/月起`,
+    discountClause,
+    isValidInput: validNum && validClause,
+  };
+}
 
 export const ALLOWED_IPSTEADY_HREFS = [
   'https://ipsteady.com/?c=ipqc',
@@ -142,11 +228,42 @@ export function resolveIpsteadyDestination(href: AllowedIpsteadyHref): IpsteadyP
   return HREF_TO_DESTINATION[href] ?? 'home';
 }
 
+/** 未知/保留哨兵地区码（严禁把 XX/ZZ/T1/A1 等归类为 non_cn 境外出口） */
+const UNKNOWN_REGION_SENTINEL_CODES = new Set([
+  'XX',
+  'ZZ',
+  'T1',
+  'A1',
+  'A2',
+  'O1',
+  'EU',
+  'AP',
+  'UN',
+]);
+
+/**
+ * 派生自检被测出口归属枚举（绝不上传真实 IP 或城市）：
+ * - 仅在自检模式（mode === 'self'）且存在有效非哨兵 2 字母国家码时区分 cn / non_cn；
+ * - lookup 模式（查询他人 IP）、国家码缺失或哨兵值（XX/ZZ/T1/A1 等）一律返回 unknown。
+ */
+export function resolveTargetRegionGroup(
+  report: IpReport | null | undefined,
+  mode: 'self' | 'lookup' = 'self',
+): IpsteadyTargetRegionGroup {
+  if (mode === 'lookup' || !report || report.isPrivate) return 'unknown';
+  const raw = report.geo?.primary?.countryCode;
+  if (typeof raw !== 'string') return 'unknown';
+  const code = raw.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code) || UNKNOWN_REGION_SENTINEL_CODES.has(code)) return 'unknown';
+  return code === 'CN' ? 'cn' : 'non_cn';
+}
+
 const SAFE_UTM_TOKEN_RE = /^[a-zA-Z0-9_-]{1,24}$/;
 
 /**
- * 在已通过精确白名单校验的基础 URL 上，仅追加非隐私、低基数的通用批次/素材/实验臂 UTM。
- * 严格禁止拼入 scenario、trigger、评分、IP 或任意查询串，遵守隐私页第 6 节承诺。
+ * 在已通过精确白名单校验的基础 URL 上，仅追加通用批次、物理样式与匿名实验臂 UTM。
+ * 问题基线与高分实验共用同一 utm_campaign，高分实验位附通用 _a/_b 后缀；
+ * 严格禁止拼入 scenario、trigger、评分、地区、IP 或任何明细查询串（见隐私页第 6 节）。
  */
 export function appendSafePromoUtm(
   baseHref: AllowedIpsteadyHref,
@@ -181,12 +298,14 @@ export function appendSafePromoUtm(
 export interface IpsteadyScenarioContext {
   page: IpsteadyPromoPage;
   mode?: 'self' | 'lookup';
+  /** 兼容测试：当未传完整 report 时可显式传分数（无 report 时绝不判 clean_eligible） */
+  score?: number | null;
   report?: IpReport | null;
   residentialResult?: ResidentialEvaluationResult | null;
   aiAssessment?: AiEnvironmentAssessment | null;
-  /** 首页本机检测到本次会话主动重测，或最近两次自检出口 IP 发生变化 */
+  /** 首页本机检测到本次主动重测，或最近两次自检出口 IP 发生变化 */
   hasRetestOrExitChange?: boolean;
-  /** 细分：本次会话主动点击重测 */
+  /** 细分：本轮为本机主动点击重测 */
   hasManualRetest?: boolean;
   /** 细分：最近两次本机自检出口 IP 发生变化 */
   hasExitChange?: boolean;
@@ -204,7 +323,10 @@ export interface IpsteadyScenarioCopy {
 
 export interface IpsteadyPromoDecision extends IpsteadyScenarioCopy {
   trigger: IpsteadyPromoTrigger;
+  eligibilityGroup: IpsteadyEligibilityGroup;
   isIssueScenario: boolean;
+  isCleanEligible: boolean;
+  regionGroup: IpsteadyTargetRegionGroup;
   destination: IpsteadyPromoDestination;
   creative: typeof DEFAULT_IPSTEADY_CREATIVE;
 }
@@ -220,6 +342,7 @@ export interface IpsteadyScenarioOverride {
 
 export interface ResolveIpsteadyCopyOptions {
   priceAnchor?: string;
+  cleanAngle?: IpsteadyCleanAngle;
   scenarioOverrides?: Partial<Record<IpsteadyScenarioId, IpsteadyScenarioOverride>>;
 }
 
@@ -247,6 +370,13 @@ function aiPlatformDisplayName(page: 'claude' | 'chatgpt' | 'gemini'): string {
 function getFiniteScore(report: IpReport | null | undefined): number | null {
   const s = report?.score?.value;
   return typeof s === 'number' && Number.isFinite(s) ? s : null;
+}
+
+function isEligibleReport(report: IpReport | null | undefined): report is IpReport {
+  if (!report) return false;
+  if (report.isPrivate) return false;
+  if (report.dataFreshness?.degraded) return false;
+  return getFiniteScore(report) !== null;
 }
 
 function hasSubleasedOrFakeResSignal(report: IpReport | null | undefined): boolean {
@@ -278,7 +408,7 @@ function hasBroadcastStatus(report: IpReport | null | undefined): boolean {
 /**
  * AI 专页风险细分（独立于首页黑名单事实判断）：
  * - 'ai_network'：明确的出口 IP / 机房 / 代理 / 正式黑名单 / 稳定性网络扣分；
- * - 'ai_other'：仅存在其他非网络环境扣分或低分，文案保持中性不臆断“共享出口”。
+ * - 'ai_other'：仅存在其他非网络环境扣分或低分，文案保持中性不臆断出口属性。
  */
 function resolveAiRiskTrigger(
   report: IpReport | null | undefined,
@@ -327,131 +457,209 @@ function resolveRetestTrigger(ctx: IpsteadyScenarioContext): 'manual_retest' | '
   return null;
 }
 
+interface ScenarioAndEligibility {
+  scenarioId: IpsteadyScenarioId;
+  trigger: IpsteadyPromoTrigger;
+  eligibilityGroup: IpsteadyEligibilityGroup;
+}
+
 /**
- * 判定唯一命中的场景与低基数触发原因（单次决策，供父组件、渲染组件与埋点共同消费）。
+ * 判定唯一命中的场景、低基数触发原因与严格互斥三态资格（单次决策，供父组件、渲染组件与埋点共用）。
  */
-function resolveScenarioAndTrigger(
-  ctx: IpsteadyScenarioContext,
-): { scenarioId: IpsteadyScenarioId; trigger: IpsteadyPromoTrigger } {
+function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEligibility {
   const { page, report, residentialResult, aiAssessment } = ctx;
+
+  // 无有效非降级非私网完整报告时：一律 excluded_or_unknown，严禁仅凭裸分数兜底放行（回应 Codex R2 §3.2）
+  if (!isEligibleReport(report)) {
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'excluded_or_unknown',
+    };
+  }
 
   // 1. AI 专页（/claude /chatgpt /gemini）
   if (isAiPage(page)) {
     const aiTrigger = resolveAiRiskTrigger(report, aiAssessment);
-    if (aiTrigger) return { scenarioId: 'ai_risk', trigger: aiTrigger };
-    return { scenarioId: 'clean_price', trigger: 'clean_default' };
+    if (aiTrigger) {
+      return { scenarioId: 'ai_risk', trigger: aiTrigger, eligibilityGroup: 'issue' };
+    }
+    if (isLowScore(report, 80)) {
+      return { scenarioId: 'general_risk', trigger: 'risk_score', eligibilityGroup: 'issue' };
+    }
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'clean_eligible',
+    };
   }
 
-  // 2. 住宅 IP 检测页（/residential-ip-check）
+  // 2. 住宅 IP 检测页（/residential-ip-check）：仅四关明确判「真住宅」且分数 >= 80 且无正式黑名单才进入 clean_eligible
   if (page === 'residential_ip_check') {
     if (hasSubleasedOrFakeResSignal(report)) {
-      return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+      return { scenarioId: 'res_fail', trigger: 'res_sublease', eligibilityGroup: 'issue' };
     }
     if (isDatacenterSignal(report)) {
-      return { scenarioId: 'res_fail', trigger: 'datacenter' };
+      return { scenarioId: 'res_fail', trigger: 'datacenter', eligibilityGroup: 'issue' };
     }
     if (residentialResult?.verdict === '不是住宅') {
-      return { scenarioId: 'res_fail', trigger: 'res_not_res' };
+      return { scenarioId: 'res_fail', trigger: 'res_not_res', eligibilityGroup: 'issue' };
     }
     if (residentialResult?.verdict === '无法确认') {
-      return { scenarioId: 'res_fail', trigger: 'res_unconfirmed' };
+      return { scenarioId: 'res_fail', trigger: 'res_unconfirmed', eligibilityGroup: 'issue' };
     }
-    if (residentialResult?.verdict === '真住宅' || report?.ipType === 'residential') {
-      return { scenarioId: 'res_pass_price', trigger: 'res_pass' };
+    if (residentialResult?.verdict === '真住宅') {
+      if (hasConfirmedBlacklistHit(report)) {
+        return {
+          scenarioId: 'blacklist_hit',
+          trigger: 'blacklist_confirmed',
+          eligibilityGroup: 'issue',
+        };
+      }
+      if (isLowScore(report, 80)) {
+        return { scenarioId: 'general_risk', trigger: 'risk_score', eligibilityGroup: 'issue' };
+      }
+      return {
+        scenarioId: 'res_pass_price',
+        trigger: 'res_pass',
+        eligibilityGroup: 'clean_eligible',
+      };
     }
-    return { scenarioId: 'res_fail', trigger: 'res_unconfirmed' };
+    // 缺少四关住宅核验结论时不臆断真住宅，标记未知阻止误入高分实验
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'excluded_or_unknown',
+    };
   }
 
   // 3. 黑名单检测页（/ip-blacklist-check）：仅正式黑名单命中才宣称黑名单
   if (page === 'ip_blacklist_check') {
     if (hasConfirmedBlacklistHit(report)) {
-      return { scenarioId: 'blacklist_hit', trigger: 'blacklist_confirmed' };
+      return {
+        scenarioId: 'blacklist_hit',
+        trigger: 'blacklist_confirmed',
+        eligibilityGroup: 'issue',
+      };
     }
     if (hasSubleasedOrFakeResSignal(report)) {
-      return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+      return { scenarioId: 'res_fail', trigger: 'res_sublease', eligibilityGroup: 'issue' };
     }
     if (isDatacenterSignal(report)) {
-      return { scenarioId: 'vps_clean', trigger: 'datacenter' };
+      return { scenarioId: 'vps_clean', trigger: 'datacenter', eligibilityGroup: 'issue' };
     }
     if (isLowScore(report, 80)) {
-      return { scenarioId: 'general_risk', trigger: 'risk_score' };
+      return { scenarioId: 'general_risk', trigger: 'risk_score', eligibilityGroup: 'issue' };
     }
-    return { scenarioId: 'clean_price', trigger: 'clean_default' };
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'clean_eligible',
+    };
   }
 
-  // 4. 原生 IP 检测页（/native-ip-check）：专项页保留广播段与国家分歧触发
+  // 4. 原生 IP 检测页（/native-ip-check）：专项页保留广播段与国家分歧触发，同时统一拦住正式黑名单命中
   if (page === 'native_ip_check') {
+    if (hasConfirmedBlacklistHit(report)) {
+      return {
+        scenarioId: 'blacklist_hit',
+        trigger: 'blacklist_confirmed',
+        eligibilityGroup: 'issue',
+      };
+    }
     if (hasGeoCountrySplit(report)) {
-      return { scenarioId: 'broadcast_geo', trigger: 'geo_country' };
+      return { scenarioId: 'broadcast_geo', trigger: 'geo_country', eligibilityGroup: 'issue' };
     }
     if (hasBroadcastStatus(report)) {
-      return { scenarioId: 'broadcast_geo', trigger: 'broadcast_native_page' };
+      return {
+        scenarioId: 'broadcast_geo',
+        trigger: 'broadcast_native_page',
+        eligibilityGroup: 'issue',
+      };
     }
     if (hasSubleasedOrFakeResSignal(report)) {
-      return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+      return { scenarioId: 'res_fail', trigger: 'res_sublease', eligibilityGroup: 'issue' };
     }
     if (isDatacenterSignal(report)) {
-      return { scenarioId: 'vps_clean', trigger: 'datacenter' };
+      return { scenarioId: 'vps_clean', trigger: 'datacenter', eligibilityGroup: 'issue' };
     }
     if (isLowScore(report, 80)) {
-      return { scenarioId: 'general_risk', trigger: 'risk_score' };
+      return { scenarioId: 'general_risk', trigger: 'risk_score', eligibilityGroup: 'issue' };
     }
-    return { scenarioId: 'clean_price', trigger: 'clean_default' };
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'clean_eligible',
+    };
   }
 
   // 5. VPS IP 检测页（/vps-ip-check）
   if (page === 'vps_ip_check') {
     if (hasConfirmedBlacklistHit(report)) {
-      return { scenarioId: 'blacklist_hit', trigger: 'blacklist_confirmed' };
+      return {
+        scenarioId: 'blacklist_hit',
+        trigger: 'blacklist_confirmed',
+        eligibilityGroup: 'issue',
+      };
     }
     if (isDatacenterSignal(report)) {
-      return { scenarioId: 'vps_clean', trigger: 'datacenter' };
+      return { scenarioId: 'vps_clean', trigger: 'datacenter', eligibilityGroup: 'issue' };
     }
     if (hasSubleasedOrFakeResSignal(report)) {
-      return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+      return { scenarioId: 'res_fail', trigger: 'res_sublease', eligibilityGroup: 'issue' };
     }
     if (isLowScore(report, 80)) {
-      return { scenarioId: 'general_risk', trigger: 'risk_score' };
+      return { scenarioId: 'general_risk', trigger: 'risk_score', eligibilityGroup: 'issue' };
     }
-    return { scenarioId: 'clean_price', trigger: 'clean_default' };
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'clean_eligible',
+    };
   }
 
-  // 6. 首页（/）：r002 新优先级
-  // 1) 外租/假住宅 -> 2) 主卡正式黑名单命中 -> 3) 主动重测/出口变化 -> 4) 国家分歧或低分广播 -> 5) 机房 -> 6) 低分兜底
+  // 6. 首页（/）：问题优先级
+  // 1) 外租/假住宅 -> 2) 主卡正式黑名单命中 -> 3) 本轮主动重测/出口变化 -> 4) 国家分歧或低分广播 -> 5) 机房 -> 6) 低分兜底
   if (hasSubleasedOrFakeResSignal(report)) {
-    return { scenarioId: 'res_fail', trigger: 'res_sublease' };
+    return { scenarioId: 'res_fail', trigger: 'res_sublease', eligibilityGroup: 'issue' };
   }
   if (hasConfirmedBlacklistHit(report)) {
-    return { scenarioId: 'blacklist_hit', trigger: 'blacklist_confirmed' };
+    return {
+      scenarioId: 'blacklist_hit',
+      trigger: 'blacklist_confirmed',
+      eligibilityGroup: 'issue',
+    };
   }
   const retestTrigger = resolveRetestTrigger(ctx);
   if (retestTrigger) {
-    return { scenarioId: 'retest_hopping', trigger: retestTrigger };
+    return { scenarioId: 'retest_hopping', trigger: retestTrigger, eligibilityGroup: 'issue' };
   }
   if (hasGeoCountrySplit(report)) {
-    return { scenarioId: 'broadcast_geo', trigger: 'geo_country' };
+    return { scenarioId: 'broadcast_geo', trigger: 'geo_country', eligibilityGroup: 'issue' };
   }
   if (hasBroadcastStatus(report) && isLowScore(report, 80)) {
-    return { scenarioId: 'broadcast_geo', trigger: 'broadcast_low_score' };
+    return {
+      scenarioId: 'broadcast_geo',
+      trigger: 'broadcast_low_score',
+      eligibilityGroup: 'issue',
+    };
   }
   if (isDatacenterSignal(report)) {
-    return { scenarioId: 'vps_clean', trigger: 'datacenter' };
+    return { scenarioId: 'vps_clean', trigger: 'datacenter', eligibilityGroup: 'issue' };
   }
   if (isLowScore(report, 80)) {
-    return { scenarioId: 'general_risk', trigger: 'risk_score' };
+    return { scenarioId: 'general_risk', trigger: 'risk_score', eligibilityGroup: 'issue' };
   }
-  if (
-    ctx.mode === 'lookup' &&
-    report?.ipType === 'residential' &&
-    report.geo?.primary?.countryCode &&
-    report.geo.primary.countryCode !== 'CN'
-  ) {
-    return { scenarioId: 'res_pass_price', trigger: 'res_pass' };
-  }
-  return { scenarioId: 'clean_price', trigger: 'clean_default' };
+
+  // 首页高分合格（含 lookup 查境外住宅，不再未经四关就归为 res_pass_price）
+  return {
+    scenarioId: 'clean_price',
+    trigger: 'clean_default',
+    eligibilityGroup: 'clean_eligible',
+  };
 }
 
-/** 判断是否命中问题/低分触发门槛（90+ 分纯净或仅高分广播段返回 false，不打扰纯净用户） */
+/** 兼容辅助：判断是否命中问题/低分场景 */
 export function isIpsteadyIssueScenario(
   scenarioId: IpsteadyScenarioId,
   score?: number | null,
@@ -462,7 +670,7 @@ export function isIpsteadyIssueScenario(
   return typeof score === 'number' && Number.isFinite(score) && score < 80;
 }
 
-/** 根据当前页面与本机检测结论，判定唯一命中的高意图场景 ID。 */
+/** 根据当前页面与本机检测结论，判定唯一命中的场景 ID。 */
 export function resolveIpsteadyScenario(ctx: IpsteadyScenarioContext): IpsteadyScenarioId {
   return resolveScenarioAndTrigger(ctx).scenarioId;
 }
@@ -472,31 +680,45 @@ function buildDefaultCopyForScenario(
   trigger: IpsteadyPromoTrigger,
   ctx: IpsteadyScenarioContext,
   priceAnchor: string,
+  cleanAngle: IpsteadyCleanAngle,
 ): IpsteadyScenarioCopy {
-  const price = priceAnchor.trim() || DEFAULT_IPSTEADY_PRICE_ANCHOR;
+  const parsedPrice = parseIpsteadyPriceAnchor(priceAnchor);
+  const priceNum = parsedPrice.monthlyPrice;
+  const rate = parsedPrice.monthlyRateLabel;
+  const discount = parsedPrice.discountClause;
+  const priceWithTerms = `${rate}，${discount}（以结算为准）`;
+  const isLookup = ctx.mode === 'lookup';
+  const subject = isLookup ? '所查 IP' : '当前出口';
+  const cleanSubject = isLookup ? '所查 IP' : '当前检测';
 
   switch (scenarioId) {
     case 'ai_risk': {
       const platform = isAiPage(ctx.page) ? aiPlatformDisplayName(ctx.page) : 'AI';
-      if (trigger === 'ai_other') {
+      const hasExplicitAiNetworkDeduction = Boolean(
+        ctx.aiAssessment?.factors.some(
+          (factor) =>
+            factor.impact < 0 && (factor.category === 'ip' || factor.category === 'stability'),
+        ),
+      );
+      if (trigger === 'ai_network' && hasExplicitAiNetworkDeduction) {
         return {
           scenarioId,
           href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
-          headline: `想给常用 ${platform} 账号配一条长期固定出口？`,
-          body: `稳稳 IP 提供美区独享静态住宅 IP ${price}，一人独享、续费保留原 IP，支持通过常用代理客户端接入网页或终端（需自备境外网络）。`,
-          compactBody: `想给常用 ${platform} 账号配一条固定出口？稳稳 IP 美区独享静态家宽 ${price}，续费不换 IP，支持网页与终端接入（需自备境外网络）。`,
-          cta: '了解独享家宽',
-          compactCta: '了解独享家宽',
+          headline: `当前检测到网络或稳定性扣分，主力 ${platform} 可配独享家宽`,
+          body: `ipsteady 美区原生静态住宅 IP，${priceWithTerms}；租期内一人独享、按时续费保留原 IP，含小火箭/Clash 教程，需自备境外网络。`,
+          compactBody: `检测到网络或稳定性扣分：ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+          cta: '查看 AI 独享方案',
+          compactCta: '看 AI 独享',
         };
       }
       return {
         scenarioId,
         href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
-        headline: `主力 ${platform} 账号，还在用共享/机房出口凑合？`,
-        body: `别拿几十美金的订阅和工作流去赌公共节点。稳稳 IP 美区独享静态家宽 ${price}，一人独享、续费保留原 IP，支持通过常用代理客户端接入网页或终端（需自备境外网络）。`,
-        compactBody: `主力 ${platform} 账号别拿共享出口凑合：稳稳 IP 美区独享静态家宽 ${price}，续费不换 IP，支持网页与终端链式接入（需自备境外网络）。`,
-        cta: '配一条独享家宽',
-        compactCta: '配独享家宽',
+        headline: `想给常用 ${platform} 账号配一条固定独享出口？`,
+        body: `ipsteady 美区原生静态住宅 IP，${priceWithTerms}；租期内一人独享、按时续费保留原 IP，含小火箭/Clash 教程，需自备境外网络。`,
+        compactBody: `想给常用 ${platform} 配固定独享出口？ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+        cta: '了解 AI 独享方案',
+        compactCta: '了解 AI 独享',
       };
     }
 
@@ -505,73 +727,73 @@ function buildDefaultCopyForScenario(
       const isNonHostingNonRes = trigger === 'res_not_res';
 
       const headline = isUnconfirmedOnly
-        ? '住宅属性还无法确认？买住宅 IP 别再开盲盒'
+        ? `${subject}住宅属性尚无法确认？了解原生静态住宅 IP`
         : isNonHostingNonRes
-          ? '未通过住宅核验？买住宅 IP 别再开盲盒'
-          : '测出机房或外租段？买住宅 IP 别再开盲盒';
+          ? `${subject}未通过本次住宅核验？了解原生静态住宅 IP`
+          : `${subject}测出机房或外租段？了解原生静态住宅 IP`;
 
       return {
         scenarioId,
-        href: 'https://ipsteady.com/quality?c=ipqc#delivery-checks',
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
         headline,
-        body: `与其买完再回来踩坑验货，稳稳 IP 交付前自动体检类型、地区一致率与风险分，不达标自动换。美区真实原生家宽 ${price}（需自备境外网络）。`,
-        compactBody: `${headline} 稳稳 IP 交付前自动体检类型、地区与风险分，不达标自动换，美区 ${price}（需自备境外网络）。`,
-        cta: '看先验再交的家宽',
-        compactCta: '看先验家宽',
+        body: `ipsteady 多国原生静态住宅 IP，交付核对订单、数量、凭据与租期，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`,
+        compactBody: `${headline}：美区 ${priceWithTerms}，上游明确拒单或开通失败退回平台钱包，需自备境外网络。`,
+        cta: '查看价格与可选地区',
+        compactCta: '看价格与地区',
       };
     }
 
     case 'blacklist_hit':
       return {
         scenarioId,
-        href: 'https://ipsteady.com/quality?c=ipqc#risk',
-        headline: '这条 IP 命中了风险名单？换一条长期固定独享出口',
-        body: `如果需要长期固定出口，可以了解稳稳 IP 独享静态家宽：租期内一人独享、交付前自动核验风险分、续费保留原 IP。美区 ${price}（需自备境外网络）。`,
-        compactBody: `这条 IP 命中了风险名单？如果需要长期固定出口，可以了解稳稳 IP 独享静态家宽，美区 ${price}（需自备境外网络）。`,
-        cta: '换干净独享家宽',
-        compactCta: '换独享家宽',
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        headline: `${subject}命中公开风险名单？可了解固定独享静态家宽`,
+        body: `如需固定出口，可了解 ipsteady 原生静态住宅 IP：租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
+        compactBody: `${subject}命中公开风险名单？ipsteady 静态家宽美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+        cta: '了解独享静态家宽',
+        compactCta: '了解独享家宽',
       };
 
     case 'broadcast_geo':
       return {
         scenarioId,
         href: 'https://ipsteady.com/pricing?c=ipqc',
-        headline: '希望不同平台识别出的地区更一致？按国家选固定家宽',
-        body: `稳稳 IP 支持按国家和运营商选择固定住宅 IP，交付前核验多库地区信息，按月续费保留原 IP。美区 ${price}（需自备境外网络）。`,
-        compactBody: `希望不同平台识别出的地区更一致？可以按国家和运营商选择固定住宅 IP，交付前核验地区信息，美区 ${price}（需自备境外网络）。`,
-        cta: '按地区挑选家宽',
-        compactCta: '按地区挑选',
+        headline: '希望按地区自选固定家宽？多国及地区 10 Mbps 不限流量',
+        body: `ipsteady 支持多国及地区按需选配原生静态住宅 IP，一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
+        compactBody: `按地区自选固定家宽：ipsteady 多国 10 Mbps 不限流量，美区 ${priceWithTerms}，需自备境外网络。`,
+        cta: '查看价格与可选地区',
+        compactCta: '按地区看报价',
       };
 
     case 'retest_hopping':
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
-        headline: '还在反复切节点、每次换网都要重新测？',
-        body: `与其每周花精力赌干净节点，不如固定一条一人独享、续费保留原 IP 的静态家宽，美区 ${price}，省心用到期（需自备境外网络）。`,
-        compactBody: `还在反复切节点重测？不如固定一条一人独享、续费保留原 IP 的静态家宽，美区 ${price}（需自备境外网络）。`,
-        cta: '固定一条省心出口',
-        compactCta: '固定独享出口',
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        headline: '需要经常换节点重测？可固定一条独享静态家宽',
+        body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，10 Mbps 不限流量，支付后通常约 2 分钟开通；美区 ${priceWithTerms}，需自备境外网络。`,
+        compactBody: `需要经常换节点重测？ipsteady 独享静态家宽美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+        cta: '了解固定独享家宽',
+        compactCta: '了解固定家宽',
       };
 
     case 'vps_clean':
-      if (ctx.page === 'vps_ip_check') {
+      if (ctx.page === 'vps_ip_check' && !isLookup) {
         return {
           scenarioId,
-          href: 'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
-          headline: '已有境外 VPS？可以通过 SOCKS5 接入独享静态住宅 IP',
-          body: `不用推倒重搭现有线路——稳稳 IP 提供 SOCKS5 独享静态住宅 IP，可保留现有 VPS 线路并叠加住宅出口，美区 ${price}。`,
-          compactBody: `已有境外 VPS？可以通过 SOCKS5 接入稳稳 IP 独享静态住宅 IP，保留现有线路并增加住宅出口，美区 ${price}。`,
-          cta: '了解链式家宽落地',
-          compactCta: '了解家宽落地',
+          href: 'https://ipsteady.com/static-residential?c=ipqc',
+          headline: '已有境外 VPS？可通过 SOCKS5 链式接入静态住宅 IP',
+          body: `保留现有境外 VPS 即可通过 SOCKS5 叠加 ipsteady 独享静态住宅 IP，按时续费保留原 IP，10 Mbps 不限流量；美区 ${priceWithTerms}。`,
+          compactBody: `已有境外 VPS？可经 SOCKS5 接入 ipsteady 独享静态住宅 IP，按时续费保留原 IP，美区 ${priceWithTerms}。`,
+          cta: '了解链式家宽接入',
+          compactCta: '了解家宽接入',
         };
       }
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
-        headline: '想给常用账号固定一个独享出口？',
-        body: `当前识别为数据中心/机房段。稳稳 IP 提供美区独享静态住宅 IP，${price}，续费保留原 IP，可接入现有境外网络。`,
-        compactBody: `想给常用账号固定一个独享出口？稳稳 IP 提供美区静态住宅 IP，${price}，可接入现有境外网络。`,
+        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        headline: `${subject}识别为机房段，想配固定独享静态住宅出口？`,
+        body: `ipsteady 提供美区原生静态住宅 IP，${priceWithTerms}；一人独享、按时续费保留原 IP，支持 SOCKS5 接入，需自备境外网络。`,
+        compactBody: `${subject}为机房段，想配固定独享出口？ipsteady 美区静态家宽 ${priceWithTerms}，需自备境外网络。`,
         cta: '了解美区静态家宽',
         compactCta: '了解静态家宽',
       };
@@ -580,51 +802,89 @@ function buildDefaultCopyForScenario(
       return {
         scenarioId,
         href: 'https://ipsteady.com/static-residential?c=ipqc',
-        headline: '当前出口风险分偏低？给重要账号备一条独享出口',
-        body: `稳稳 IP 提供美区独享静态住宅 IP，租期内一人独享、续费保留原 IP，交付前自动核验类型与地区信息，${price}（需自备境外网络）。`,
-        compactBody: `当前出口风险分偏低？如果想换一条长期固定的独享出口，可以看看稳稳 IP 静态住宅 IP，美区 ${price}（需自备境外网络）。`,
+        headline: `${subject}纯净度偏低？可给重要账号备一条独享出口`,
+        body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，交付核对订单、数量、凭据与租期；美区 ${priceWithTerms}，需自备境外网络。`,
+        compactBody: `${subject}纯净度偏低？ipsteady 原生静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
         cta: '了解独享静态家宽',
         compactCta: '了解静态家宽',
       };
 
-    case 'res_pass_price':
+    case 'res_pass_price': {
+      const passPrefix = isLookup ? '所查 IP 本次住宅核验通过' : '本次住宅核验通过';
+      if (cleanAngle === 'dedicated') {
+        return {
+          scenarioId,
+          href: 'https://ipsteady.com/static-residential?c=ipqc',
+          headline: `${passPrefix}，新号或备线可固定一条独享家宽`,
+          body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，含小火箭/Clash 及 AdsPower/比特配置文本；美区 ${priceWithTerms}，需自备境外网络。`,
+          compactBody: `${passPrefix}，备线可配 ipsteady 固定家宽：按时续费保留原 IP，美区 ${priceWithTerms}，需自备境外网络。`,
+          cta: '了解固定独享家宽',
+          compactCta: '了解独享家宽',
+        };
+      }
       return {
         scenarioId,
         href: 'https://ipsteady.com/pricing?c=ipqc',
-        headline: `美国独享静态住宅 IP 只要 ${price}，比价或批量维护可以直接对照`,
-        body: `交付前自动体检、一人独享、续费不换原 IP；3 条起享阶梯折扣，支持自定义备注与 AdsPower / 比特浏览器一键导出，微信/支付宝 2 分钟开通（需自备境外网络）。`,
-        compactBody: `美国独享静态家宽只要 ${price}，交付前自动体检、3 条起阶梯折扣，支持指纹浏览器一键导出（需自备境外网络）。`,
-        cta: '查看价格与阶梯折扣',
-        compactCta: '看价格与折扣',
+        headline: `${passPrefix}，美区原生静态家宽 ${rate}`,
+        body: `ipsteady 多国可选、10 Mbps 不限流量，${discount}，单笔 3–5 条 98 折（实际优惠以结算为准，不叠加时择优），需自备境外网络。`,
+        compactBody: `${passPrefix}，美区独享家宽 ${rate}，${discount}；3–5 条 98 折（实际优惠以结算为准，不叠加时择优），需自备境外网络。`,
+        cta: '查看价格与可选地区',
+        compactCta: `看 ${priceNum} 报价`,
       };
+    }
 
     case 'clean_price':
-    default:
+    default: {
+      if (cleanAngle === 'dedicated') {
+        if (isAiPage(ctx.page)) {
+          const platform = aiPlatformDisplayName(ctx.page);
+          return {
+            scenarioId: 'clean_price',
+            href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
+            headline: `单次高分不等于长期独享，主力 ${platform} 可备固定出口`,
+            body: `ipsteady 美区原生静态住宅 IP 单账户独享、按时续费保留原 IP，含小火箭与 Clash 教程，${priceWithTerms}，需自备境外网络。`,
+            compactBody: `单次高分不等于长期独享：主力 ${platform} 可备 ipsteady 固定家宽，${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+            cta: '了解 AI 独享方案',
+            compactCta: '了解 AI 独享',
+          };
+        }
+        return {
+          scenarioId: 'clean_price',
+          href: 'https://ipsteady.com/static-residential?c=ipqc',
+          headline: `${isLookup ? '所查 IP 得分达标，' : ''}单次高分不等于长期独享，主力号可备固定家宽`,
+          body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，含小火箭/Clash 及 AdsPower/比特配置文本；美区 ${priceWithTerms}，需自备境外网络。`,
+          compactBody: `${isLookup ? '所查 IP 得分达标，' : ''}单次高分不等于长期独享：备线可配 ipsteady 固定家宽，美区 ${priceWithTerms}，需自备境外网络。`,
+          cta: '了解固定独享家宽',
+          compactCta: '了解独享家宽',
+        };
+      }
       return {
         scenarioId: 'clean_price',
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
-        headline: `美国独享静态住宅 IP 只要 ${price}，给重要账号备一条独立固定出口`,
-        body: `不必等现有线路出问题或多账号关联才临时找——一人独享、续费保留原 IP，支持多国运营商自选与指纹浏览器导出（需自备境外网络）。`,
-        compactBody: `美国独享静态家宽只要 ${price}，一人独享、续费保留原 IP，适合给重要账号备一条独立固定出口（需自备境外网络）。`,
-        cta: `看看 ${price} 家宽`,
-        compactCta: price === DEFAULT_IPSTEADY_PRICE_ANCHOR ? '看 $3.9·95折' : `看 ${price}`,
+        href: 'https://ipsteady.com/pricing?c=ipqc',
+        headline: `${cleanSubject}得分达标，美区原生静态家宽 ${rate}`,
+        body: `ipsteady 多国及地区可选、10 Mbps 不限流量，单账户独享、按时续费保留原 IP；${discount}（以结算为准），需自备境外网络。`,
+        compactBody: `${cleanSubject}得分达标，美区独享家宽 ${priceWithTerms}，多国可选 10 Mbps 不限流量，需自备境外网络。`,
+        cta: '查看价格与可选地区',
+        compactCta: `看 ${priceNum} 报价`,
       };
+    }
   }
 }
 
 /**
- * 统一场景决策（单次计算，返回完整展示与埋点元数据）：
- * 1. 先按本机上下文算出默认场景、触发原因与文案（自动注入 priceAnchor）；
+ * 统一场景决策（单次计算，返回完整资格、展示与埋点元数据）：
+ * 1. 先按本机上下文算出唯一场景、触发原因、严格互斥三态资格与出口归属；
  * 2. 如运行时 AB 配置为该场景提供了 scenarioOverrides，则按字段精确覆写；
- * 3. `isIssueScenario` 与最终 `scenarioId` 严格一致，消除父组件/子组件重复判断。
+ * 3. `eligibilityGroup` / `isIssueScenario` / `isCleanEligible` 严格一致，消除父子重复判断。
  */
 export function resolveIpsteadyPromoDecision(
   ctx: IpsteadyScenarioContext,
   options: ResolveIpsteadyCopyOptions = {},
 ): IpsteadyPromoDecision {
-  const { scenarioId, trigger } = resolveScenarioAndTrigger(ctx);
+  const { scenarioId, trigger, eligibilityGroup } = resolveScenarioAndTrigger(ctx);
   const priceAnchor = options.priceAnchor?.trim() || DEFAULT_IPSTEADY_PRICE_ANCHOR;
-  const base = buildDefaultCopyForScenario(scenarioId, trigger, ctx, priceAnchor);
+  const cleanAngle: IpsteadyCleanAngle = options.cleanAngle === 'dedicated' ? 'dedicated' : 'price';
+  const base = buildDefaultCopyForScenario(scenarioId, trigger, ctx, priceAnchor, cleanAngle);
   const override = options.scenarioOverrides?.[scenarioId];
 
   const pick = (candidate: string | undefined, fallback: string) =>
@@ -636,7 +896,10 @@ export function resolveIpsteadyPromoDecision(
   return {
     scenarioId,
     trigger,
-    isIssueScenario: (IPSTEADY_ISSUE_SCENARIO_IDS as readonly string[]).includes(scenarioId),
+    eligibilityGroup,
+    isIssueScenario: eligibilityGroup === 'issue',
+    isCleanEligible: eligibilityGroup === 'clean_eligible',
+    regionGroup: resolveTargetRegionGroup(ctx.report, ctx.mode ?? 'self'),
     destination: resolveIpsteadyDestination(finalHref),
     creative: DEFAULT_IPSTEADY_CREATIVE,
     href: finalHref,

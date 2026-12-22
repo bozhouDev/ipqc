@@ -1,10 +1,19 @@
 /**
- * 稳稳 IP 推广位严格准入与展示判据（统一供首页、/claude、/residential-ip-check 与组件本体复用，回应 P0-04 / P0-05）。
+ * ipsteady 推广位严格准入与四态展示判据（统一供首页、AI 专页、中文工具页与组件本体复用，回应 P0-04 / P0-05 / r004 P0-5）。
  */
 
 import type { IpReport } from '@/types/ipqc';
-import { toolIdToPromoPage } from '@/lib/promo/ipsteady-scenarios';
-import type { ExperimentArmParams, IpsteadyPromoArmParams } from './schema';
+import {
+  toolIdToPromoPage,
+  type IpsteadyEligibilityGroup,
+} from '@/lib/promo/ipsteady-scenarios';
+import type {
+  ExperimentArmParams,
+  IpsteadyPromoArmParams,
+  IpsteadyTriggerMode,
+} from './schema';
+
+export type PromoPresentationMode = 'hidden' | 'baseline' | 'experiment' | 'preview';
 
 export interface ScanPromoEligibilityInput {
   mounted: boolean;
@@ -81,19 +90,26 @@ export interface PromoPresentationInput {
   ready: boolean;
   score: number | null;
   compact: boolean;
+  /** 当前视口是否为移动端（<768px），供 style='responsive' 解析真实物理样式 */
+  isMobileViewport?: boolean;
   expReady: boolean;
   expFailed: boolean;
   specEnabled: boolean;
-  triggerMode?: 'issue_only' | 'all';
+  /** 显式四态呈现模式：hidden 强制阻断渲染（防未入组/拒绝统计/excluded 漏展 A 臂） */
+  presentationMode?: PromoPresentationMode;
+  triggerMode?: IpsteadyTriggerMode;
+  eligibilityGroup?: IpsteadyEligibilityGroup;
   isIssueScenario?: boolean;
   params: ExperimentArmParams | IpsteadyPromoArmParams;
 }
 
 /**
  * 推广位最终渲染决策（fail-closed）：
- * - 运行时实验配置未就绪或请求失败时一律不渲染，杜绝先闪默认文案再异步隐藏（P0-05）
+ * - 运行时实验配置未就绪、请求失败或 presentationMode === 'hidden' 时一律不渲染（P0-05 / r004 P0-5）
  * - 严格布尔校验 specEnabled === true 且 params.visible === true（拒绝字符串 "false"）
+ * - excluded_or_unknown 资格强制不渲染
  * - 当 triggerMode === 'issue_only' 且未命中问题/低分场景时，不打扰高分纯净用户
+ * - style === 'responsive' 按视口宽度解析为真实物理样式（移动端 compact / 桌面端 card）
  */
 export function evaluatePromoPresentation(input: PromoPresentationInput): {
   shouldRender: boolean;
@@ -108,14 +124,38 @@ export function evaluatePromoPresentation(input: PromoPresentationInput): {
       : 0;
   const passesScoreGate =
     scoreThreshold <= 0 || (hasFiniteScore && (input.score as number) < scoreThreshold);
+  const isUnknownEligibility = input.eligibilityGroup === 'excluded_or_unknown';
   const passesTriggerGate =
-    input.triggerMode !== 'issue_only' || input.isIssueScenario !== false;
+    !isUnknownEligibility &&
+    (input.triggerMode !== 'issue_only' || input.isIssueScenario !== false);
+
+  // r004 P1 §3.2：在 all_clean_ab 下拒绝缺失 presentationMode、baseline 配非 issue、或 experiment 配非 clean_eligible 等非法组合
+  let passesPresentationMode = input.presentationMode !== 'hidden';
+  if (passesPresentationMode && input.triggerMode === 'all_clean_ab') {
+    if (!input.presentationMode) {
+      passesPresentationMode = false;
+    } else if (
+      input.presentationMode === 'baseline' &&
+      input.eligibilityGroup !== 'issue'
+    ) {
+      passesPresentationMode = false;
+    } else if (
+      input.presentationMode === 'experiment' &&
+      input.eligibilityGroup !== 'clean_eligible'
+    ) {
+      passesPresentationMode = false;
+    }
+  }
+
   const effectiveCompact =
-    input.params.style === 'compact'
-      ? true
-      : input.params.style === 'card'
-        ? false
-        : input.compact;
+    input.params.style === 'responsive'
+      ? Boolean(input.isMobileViewport)
+      : input.params.style === 'compact'
+        ? true
+        : input.params.style === 'card'
+          ? false
+          : input.compact;
+
   const shouldRender =
     input.ready &&
     hasFiniteScore &&
@@ -124,7 +164,9 @@ export function evaluatePromoPresentation(input: PromoPresentationInput): {
     input.specEnabled === true &&
     input.params.visible === true &&
     passesScoreGate &&
-    passesTriggerGate;
+    passesTriggerGate &&
+    passesPresentationMode;
+
   return {
     shouldRender,
     effectiveCompact,

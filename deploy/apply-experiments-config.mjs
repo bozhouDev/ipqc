@@ -33,10 +33,28 @@ const ALLOWED_HREFS = new Set([
 ]);
 const SAFE_TEXT_RE = /^[^<>]{0,120}$/;
 const SAFE_RUN_ID_RE = /^(?:|[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})$/;
-const ALLOWED_STYLES = new Set(['card', 'compact']);
+const STRUCTURED_PRICE_ANCHOR_RE = /^\$(\d{1,3}(?:\.\d{1,2})?)\/月起(?:·([^<>]{1,40}))?$/;
+const APPROVED_DISCOUNT_CLAUSES = new Set(['本渠道注册新客首单月付首条可享95折']);
+const LEGACY_PROMO_RUN_IDS = new Set(['', 'r001', 'r002', 'r003']);
+const DEFAULT_IPSTEADY_HREF = 'https://ipsteady.com/?c=ipqc';
+
+function isValidStrictPriceAnchor(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const match = STRUCTURED_PRICE_ANCHOR_RE.exec(trimmed);
+  if (!match) return false;
+  const num = Number(match[1]);
+  if (!Number.isFinite(num) || num < 0.5 || num > 999) return false;
+  const clause = (match[2] ?? '').trim();
+  if (clause && !APPROVED_DISCOUNT_CLAUSES.has(clause)) return false;
+  return true;
+}
+const ALLOWED_STYLES = new Set(['card', 'compact', 'responsive']);
 const ALLOWED_PLACEMENTS = new Set(['after_card', 'after_todos']);
-const ALLOWED_TRIGGER_MODES = new Set(['issue_only', 'all']);
+const ALLOWED_TRIGGER_MODES = new Set(['issue_only', 'all', 'all_clean_ab']);
 const ALLOWED_COPY_MODES = new Set(['contextual', 'static']);
+const ALLOWED_CLEAN_ANGLES = new Set(['price', 'dedicated']);
 const ALLOWED_SCENARIO_IDS = [
   'ai_risk',
   'res_fail',
@@ -101,7 +119,7 @@ function assertArmShape(id, arm, label) {
   assertExactKeys(
     arm,
     ['visible', 'href', 'headline', 'body', 'compactBody', 'cta', 'compactCta', 'onlyWhenScoreBelow'],
-    ['style', 'placement', 'copyMode', 'priceAnchor', 'scenarioOverrides'],
+    ['style', 'placement', 'copyMode', 'cleanAngle', 'priceAnchor', 'scenarioOverrides'],
     label,
   );
   if (typeof arm.visible !== 'boolean') throw new Error(`${label}.visible 必须为布尔值`);
@@ -125,6 +143,12 @@ function assertArmShape(id, arm, label) {
     (typeof arm.copyMode !== 'string' || !ALLOWED_COPY_MODES.has(arm.copyMode))
   ) {
     throw new Error(`${label}.copyMode 不合法`);
+  }
+  if (
+    arm.cleanAngle !== undefined &&
+    (typeof arm.cleanAngle !== 'string' || !ALLOWED_CLEAN_ANGLES.has(arm.cleanAngle))
+  ) {
+    throw new Error(`${label}.cleanAngle 不合法`);
   }
   if (arm.priceAnchor !== undefined) {
     assertSafeText(arm.priceAnchor, `${label}.priceAnchor`);
@@ -217,6 +241,106 @@ function assertConfigShape(cfg) {
     }
     assertArmShape(id, s.control, `${id}.control`);
     assertArmShape(id, s.variant, `${id}.variant`);
+    if (isPromo && s.triggerMode === 'all_clean_ab' && s.mode === 'ab' && s.enabled) {
+      if (!s.control.visible || !s.variant.visible) {
+        throw new Error('ipsteady_promo all_clean_ab 开启 ab 时两臂 visible 均须为 true');
+      }
+      if (!s.control.cleanAngle || !s.variant.cleanAngle) {
+        throw new Error('ipsteady_promo all_clean_ab 开启 ab 时两臂均须声明 cleanAngle');
+      }
+      if (s.control.cleanAngle === s.variant.cleanAngle) {
+        throw new Error('ipsteady_promo all_clean_ab 开启 ab 时两臂 cleanAngle 必须互异');
+      }
+      if (!s.control.style || !s.variant.style || s.control.style !== s.variant.style) {
+        throw new Error('ipsteady_promo all_clean_ab 开启 ab 时两臂均须显式声明且保持一致的 style');
+      }
+      if ((s.control.placement ?? 'after_card') !== (s.variant.placement ?? 'after_card')) {
+        throw new Error('ipsteady_promo all_clean_ab 开启 ab 时两臂 placement 必须一致');
+      }
+      if (s.control.onlyWhenScoreBelow !== s.variant.onlyWhenScoreBelow) {
+        throw new Error('ipsteady_promo all_clean_ab 开启 ab 时两臂 onlyWhenScoreBelow 必须一致');
+      }
+      if (s.control.copyMode === 'static' || s.variant.copyMode === 'static') {
+        throw new Error('ipsteady_promo all_clean_ab 策略包对照禁止 copyMode=static');
+      }
+    }
+    if (
+      isPromo &&
+      s.enabled &&
+      s.mode === 'ab' &&
+      (s.triggerMode === 'all_clean_ab' || !LEGACY_PROMO_RUN_IDS.has(s.runId))
+    ) {
+      for (const armName of ['control', 'variant']) {
+        const pa = s[armName].priceAnchor;
+        if (pa !== undefined && pa.trim() !== '' && !isValidStrictPriceAnchor(pa)) {
+          throw new Error(
+            `ipsteady_promo.${armName}.priceAnchor 须为正数金额 $X.XX/月起（>= $0.50）或加经审核渠道优惠枚举`,
+          );
+        }
+      }
+    }
+    if (isPromo && s.runId === 'r004' && s.enabled) {
+      if (s.mode !== 'ab') {
+        throw new Error('活跃 r004 启用态必须为 mode=ab，禁止复用 r004 跑 aa 或 off 常驻');
+      }
+      if (s.triggerMode !== 'all_clean_ab') {
+        throw new Error('活跃 r004 必须使用 triggerMode=all_clean_ab');
+      }
+      if (s.trafficPercent !== 100 || Math.abs(s.variantRatio - 0.5) > 1e-9) {
+        throw new Error('活跃 r004 必须保持 trafficPercent=100 且 variantRatio=0.5');
+      }
+      if (s.ttlDays !== 28) {
+        throw new Error('活跃 r004 必须锁定 ttlDays=28（对齐预注册 672 小时）');
+      }
+      if (!s.control.visible || !s.variant.visible) {
+        throw new Error('活跃 r004 两臂 visible 均须为 true');
+      }
+      if (s.control.style !== 'responsive' || s.variant.style !== 'responsive') {
+        throw new Error('活跃 r004 两臂均须固定为 style=responsive');
+      }
+      if (
+        (s.control.placement ?? 'after_card') !== 'after_card' ||
+        (s.variant.placement ?? 'after_card') !== 'after_card'
+      ) {
+        throw new Error('活跃 r004 两臂 placement 均须固定为 after_card');
+      }
+      if (s.control.copyMode === 'static' || s.variant.copyMode === 'static') {
+        throw new Error('活跃 r004 禁止 copyMode=static');
+      }
+      if (s.control.cleanAngle !== 'price' || s.variant.cleanAngle !== 'dedicated') {
+        throw new Error('活跃 r004 锁定 A 臂 price、B 臂 dedicated，禁止反转');
+      }
+      if (s.control.onlyWhenScoreBelow !== 0 || s.variant.onlyWhenScoreBelow !== 0) {
+        throw new Error('活跃 r004 高分实验位 onlyWhenScoreBelow 必须为 0');
+      }
+      if (s.control.href !== DEFAULT_IPSTEADY_HREF || s.variant.href !== DEFAULT_IPSTEADY_HREF) {
+        throw new Error('活跃 r004 禁止臂级 href 覆盖 8 页策略包默认承接页');
+      }
+      for (const armName of ['control', 'variant']) {
+        const arm = s[armName];
+        for (const fk of ['headline', 'body', 'compactBody', 'cta', 'compactCta']) {
+          if (arm[fk].trim() !== '') {
+            throw new Error(`活跃 r004 禁止通过臂级静态文案 ${armName}.${fk} 覆盖策略包`);
+          }
+        }
+        if (
+          arm.scenarioOverrides &&
+          (arm.scenarioOverrides.clean_price !== undefined ||
+            arm.scenarioOverrides.res_pass_price !== undefined)
+        ) {
+          throw new Error(`活跃 r004 禁止通过 ${armName}.scenarioOverrides 覆写高分实验场景`);
+        }
+        const pa = (arm.priceAnchor ?? '').trim();
+        if (pa !== '' && !isValidStrictPriceAnchor(pa)) {
+          throw new Error(
+            `活跃 r004 ${armName}.priceAnchor 须为正数金额或加经审核渠道优惠枚举`,
+          );
+        }
+      }
+      if ((s.control.priceAnchor ?? '').trim() !== (s.variant.priceAnchor ?? '').trim()) {
+        throw new Error('活跃 r004 两臂 priceAnchor 必须一致');
+      }
+    }
   }
 }
 

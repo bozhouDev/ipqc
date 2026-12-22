@@ -8,6 +8,7 @@
  *   并产出 1–2 项真实可证的 dimensionChanges（旧记录缺失该字段时跳过，绝不臆测）。
  */
 
+import { clearLocalExitObservationState } from '@/lib/analytics/exit-observation-store';
 import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import type {
   FullScanState,
@@ -189,6 +190,7 @@ export function setBaseline(entry: HistoryEntry | null, storage: StorageLike | n
 }
 
 export function clearHistory(storage: StorageLike | null = getDefaultStorage()): boolean {
+  clearLocalExitObservationState();
   if (!storage) return false;
   try {
     storage.removeItem(HISTORY_STORAGE_KEY);

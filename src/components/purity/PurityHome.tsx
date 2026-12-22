@@ -129,13 +129,16 @@ export function PurityHome(props: PurityHomeProps) {
   const homePromoDecisionState = resolveIpsteadyPromoDecision({
     page: 'home',
     mode: isLookup ? 'lookup' : 'self',
+    score: promoScore,
     report,
     hasRetestOrExitChange: Boolean(props.hasRetestOrExitChange),
     hasManualRetest: Boolean(props.hasManualRetest),
     hasExitChange: Boolean(props.hasExitChange),
   });
   const homePromoDecision = useExperiment('ipsteady_promo', homePromoReady, {
+    eligibilityGroup: homePromoDecisionState.eligibilityGroup,
     isIssueScenario: homePromoDecisionState.isIssueScenario,
+    regionGroup: homePromoDecisionState.regionGroup,
   });
   const homePromoPlacement =
     homePromoDecision.params.placement === 'after_todos' ? 'after_todos' : 'after_card';

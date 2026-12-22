@@ -799,11 +799,32 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   );
 
   const sessionMap = new Map();
+  const allTargetEnteredSessions = new Set();
+  const invalidScenarioEnterSessionKeys = new Set();
   let repeatEnterEvents = 0;
+  let invalidScenarioGroupEnterCount = 0;
+  let missingScenarioGroupEnterCount = 0;
 
   for (const ev of targetEnters) {
     const arm = ev.props?.arm;
     if (arm !== 'control' && arm !== 'variant') continue;
+    allTargetEnteredSessions.add(ev.sessionKey);
+
+    // r004 P0-4：all_clean_ab 下高分实验入组仅允许 scenario_group === 'clean'，错误或缺失单列告警且绝不悄悄纳入有效分母
+    if (spec.id === 'ipsteady_promo' && spec.triggerMode === 'all_clean_ab') {
+      const sg = ev.props?.scenario_group;
+      if (sg === 'issue') {
+        invalidScenarioGroupEnterCount += 1;
+        invalidScenarioEnterSessionKeys.add(ev.sessionKey);
+        continue;
+      }
+      if (sg !== 'clean') {
+        missingScenarioGroupEnterCount += 1;
+        invalidScenarioEnterSessionKeys.add(ev.sessionKey);
+        continue;
+      }
+    }
+
     let rec = sessionMap.get(ev.sessionKey);
     if (!rec) {
       rec = { firstTs: ev.ts, firstArm: arm, arms: new Set([arm]), enterCount: 1 };
@@ -816,6 +837,7 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   }
 
   const cleanSessions = new Map();
+  const crossArmSessionKeys = new Set();
   let crossArmCount = 0;
   let crossExperimentCount = 0;
   let repeatEnterSessions = 0;
@@ -824,10 +846,15 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     if (rec.enterCount > 1) repeatEnterSessions += 1;
     if (rec.arms.size > 1) {
       crossArmCount += 1;
+      crossArmSessionKeys.add(sk);
       continue;
     }
     if (otherExpSessions.has(sk)) crossExperimentCount += 1;
     cleanSessions.set(sk, { firstTs: rec.firstTs, arm: rec.firstArm });
+  }
+  // 若会话已具备合法入组，不重复列入仅无效入组集合
+  for (const sk of sessionMap.keys()) {
+    invalidScenarioEnterSessionKeys.delete(sk);
   }
 
   function cohortSlice(startMs, endMs) {
@@ -869,9 +896,9 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   }
   const enterWithoutFollowupCount = cleanSessions.size - enteredWithAnyFollowup.size;
 
-  // issue_only 推广实验下，高分纯净用户本就不应入组，不能把全部未入组扫描算作漏采
+  // issue_only / all_clean_ab 推广实验下，未纳入实验分层的扫描本就不应入组，不能把全部未入组扫描算作漏采
   const targetPageResults =
-    spec.triggerMode === 'issue_only'
+    spec.triggerMode === 'issue_only' || spec.triggerMode === 'all_clean_ab'
       ? []
       : (clippedEvents.scan_result ?? []).filter(
           (ev) => ev.urlPath === spec.entryPath && ev.props?.mode === 'self',
@@ -1105,13 +1132,94 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     };
   }
 
-  // 孤立推广点击检测：核查入组两臂的 promo_click 是否在同一归因窗口内存在同上下文先行 promo_view
+  // 推广链路完整性诊断（回应 Codex R2 P0-4）：
+  // 严格按「无目标 enter / 跨臂剔除 / 无效入组剔除 / 早于入组 / 窗外 / 窗内」互斥分层，
+  // 区分正常 after_view=false 快点与异常 after_view=true 孤立点击，并暴露无标签高分事件可见性。
+  const CLEAN_SCENARIO_SET = new Set(['clean_price', 'res_pass_price']);
   let totalPromoClicksInVariant = 0;
   let totalPromoClicksInControl = 0;
   let orphanPromoClickCount = 0;
+  const labeledViewsWithoutEnterByArm = { control: 0, variant: 0 };
+  const labeledClicksWithoutEnterByArm = { control: 0, variant: 0 };
+  const crossArmExcludedViewsByArm = { control: 0, variant: 0 };
+  const crossArmExcludedClicksByArm = { control: 0, variant: 0 };
+  let invalidScenarioExcludedViews = 0;
+  let invalidScenarioExcludedClicks = 0;
+  const preEnterLabeledViewsByArm = { control: 0, variant: 0 };
+  const preEnterLabeledClicksByArm = { control: 0, variant: 0 };
+  const outOfWindowLabeledViewsByArm = { control: 0, variant: 0 };
+  const outOfWindowLabeledClicksByArm = { control: 0, variant: 0 };
+  const wrongArmViewsByArm = { control: 0, variant: 0 };
+  const wrongArmClicksByArm = { control: 0, variant: 0 };
+  const fastClicksWithoutViewByArm = { control: 0, variant: 0 };
+  const orphanAfterViewClicksByArm = { control: 0, variant: 0 };
+  const unknownAfterViewClicksWithoutViewByArm = { control: 0, variant: 0 };
+  let unlabeledCleanViewsWithoutEnter = 0;
+  let unlabeledCleanClicksWithoutEnter = 0;
+  let malformedLabelCleanViewsWithoutEnter = 0;
+  let malformedLabelCleanClicksWithoutEnter = 0;
+  const unlabeledCleanInWindowViewsByArm = { control: 0, variant: 0 };
+  const unlabeledCleanInWindowClicksByArm = { control: 0, variant: 0 };
+  const cleanScenarioViewAttachment = {
+    control: { eligible: 0, matched: 0 },
+    variant: { eligible: 0, matched: 0 },
+  };
+  const cleanScenarioClickAttachment = {
+    control: { eligible: 0, matched: 0 },
+    variant: { eligible: 0, matched: 0 },
+  };
   const viewsBySession = new Map();
   for (const pv of clippedEvents.promo_view ?? []) {
     if (!pv.sessionKey) continue;
+    const isTargetLabeled =
+      pv.props?.experiment === spec.experimentKey &&
+      (pv.props?.arm === 'control' || pv.props?.arm === 'variant');
+    const isCleanScenario = CLEAN_SCENARIO_SET.has(pv.props?.scenario);
+
+    if (!allTargetEnteredSessions.has(pv.sessionKey)) {
+      if (isTargetLabeled) {
+        labeledViewsWithoutEnterByArm[pv.props.arm] += 1;
+      } else if (isCleanScenario) {
+        if (!pv.props?.experiment && !pv.props?.arm) {
+          unlabeledCleanViewsWithoutEnter += 1;
+        } else if (
+          pv.props?.experiment === spec.experimentKey ||
+          (!pv.props?.experiment && Boolean(pv.props?.arm))
+        ) {
+          malformedLabelCleanViewsWithoutEnter += 1;
+        }
+      }
+    } else if (crossArmSessionKeys.has(pv.sessionKey)) {
+      if (isTargetLabeled) {
+        crossArmExcludedViewsByArm[pv.props.arm] += 1;
+      }
+    } else if (invalidScenarioEnterSessionKeys.has(pv.sessionKey)) {
+      if (isTargetLabeled) {
+        invalidScenarioExcludedViews += 1;
+      }
+    } else {
+      const rec = cleanSessions.get(pv.sessionKey);
+      if (rec) {
+        if (pv.ts < rec.firstTs) {
+          if (isTargetLabeled) preEnterLabeledViewsByArm[rec.arm] += 1;
+        } else if (pv.ts >= rec.firstTs + attWindowMs) {
+          if (isTargetLabeled) outOfWindowLabeledViewsByArm[rec.arm] += 1;
+        } else {
+          if (isTargetLabeled && pv.props.arm !== rec.arm) {
+            wrongArmViewsByArm[rec.arm] += 1;
+          }
+          if (isCleanScenario && (!pv.props?.experiment || !pv.props?.arm)) {
+            unlabeledCleanInWindowViewsByArm[rec.arm] += 1;
+          }
+          if (isCleanScenario && getOwnKeyCount(pv) <= 10) {
+            cleanScenarioViewAttachment[rec.arm].eligible += 1;
+            if (pv.props?.experiment === spec.experimentKey && pv.props?.arm === rec.arm) {
+              cleanScenarioViewAttachment[rec.arm].matched += 1;
+            }
+          }
+        }
+      }
+    }
     let list = viewsBySession.get(pv.sessionKey);
     if (!list) {
       list = [];
@@ -1120,9 +1228,61 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     list.push(pv);
   }
   for (const click of clippedEvents.promo_click ?? []) {
+    if (!click.sessionKey) continue;
+    const isTargetLabeled =
+      click.props?.experiment === spec.experimentKey &&
+      (click.props?.arm === 'control' || click.props?.arm === 'variant');
+    const isCleanScenario = CLEAN_SCENARIO_SET.has(click.props?.scenario);
+
+    if (!allTargetEnteredSessions.has(click.sessionKey)) {
+      if (isTargetLabeled) {
+        labeledClicksWithoutEnterByArm[click.props.arm] += 1;
+      } else if (isCleanScenario) {
+        if (!click.props?.experiment && !click.props?.arm) {
+          unlabeledCleanClicksWithoutEnter += 1;
+        } else if (
+          click.props?.experiment === spec.experimentKey ||
+          (!click.props?.experiment && Boolean(click.props?.arm))
+        ) {
+          malformedLabelCleanClicksWithoutEnter += 1;
+        }
+      }
+      continue;
+    }
+    if (crossArmSessionKeys.has(click.sessionKey)) {
+      if (isTargetLabeled) {
+        crossArmExcludedClicksByArm[click.props.arm] += 1;
+      }
+      continue;
+    }
+    if (invalidScenarioEnterSessionKeys.has(click.sessionKey)) {
+      if (isTargetLabeled) {
+        invalidScenarioExcludedClicks += 1;
+      }
+      continue;
+    }
     const rec = cleanSessions.get(click.sessionKey);
     if (!rec) continue;
-    if (click.ts < rec.firstTs || click.ts >= rec.firstTs + attWindowMs) continue;
+    if (click.ts < rec.firstTs) {
+      if (isTargetLabeled) preEnterLabeledClicksByArm[rec.arm] += 1;
+      continue;
+    }
+    if (click.ts >= rec.firstTs + attWindowMs) {
+      if (isTargetLabeled) outOfWindowLabeledClicksByArm[rec.arm] += 1;
+      continue;
+    }
+    if (isTargetLabeled && click.props.arm !== rec.arm) {
+      wrongArmClicksByArm[rec.arm] += 1;
+    }
+    if (isCleanScenario && (!click.props?.experiment || !click.props?.arm)) {
+      unlabeledCleanInWindowClicksByArm[rec.arm] += 1;
+    }
+    if (isCleanScenario && getOwnKeyCount(click) <= 10) {
+      cleanScenarioClickAttachment[rec.arm].eligible += 1;
+      if (click.props?.experiment === spec.experimentKey && click.props?.arm === rec.arm) {
+        cleanScenarioClickAttachment[rec.arm].matched += 1;
+      }
+    }
     if (strictMatching) {
       if (click.props?.experiment !== spec.experimentKey || click.props?.arm !== rec.arm) continue;
     } else if (click.props?.experiment && click.props.experiment !== spec.experimentKey) {
@@ -1145,7 +1305,16 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
         sameField('creative')
       );
     });
-    if (!hasPrecedingView) orphanPromoClickCount += 1;
+    if (!hasPrecedingView) {
+      if (click.props?.after_view === false) {
+        fastClicksWithoutViewByArm[rec.arm] += 1;
+      } else if (click.props?.after_view === true) {
+        orphanAfterViewClicksByArm[rec.arm] += 1;
+        orphanPromoClickCount += 1;
+      } else {
+        unknownAfterViewClicksWithoutViewByArm[rec.arm] += 1;
+      }
+    }
   }
 
   const fastSignals = (spec.fastSignals ?? []).map((m) => evalMetricOnCohort(m, cumAllCohort));
@@ -1195,8 +1364,25 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     publicGatePendingReasons.push('历史回填尚未完成（BACKFILL_PENDING）');
   }
 
-  // P0-R2-06：传入 runtimeConfig 时完整验证目标实验存在且 variantRatio / runId / ttlHours 与注册表一致
+  // P0-R2-06 / r004 P0-5 / R3 P0-5：三态区分（UNVERIFIED / VERIFIED / FAILED），与 schema.ts 及 apply-experiments-config.mjs 保持 100% 同步的策略包锁校验
+  const STRUCTURED_PRICE_ANCHOR_RE = /^\$(\d{1,3}(?:\.\d{1,2})?)\/月起(?:·([^<>]{1,40}))?$/;
+  const APPROVED_DISCOUNT_CLAUSES = new Set(['本渠道注册新客首单月付首条可享95折']);
+  const isValidStrictPriceAnchor = (raw) => {
+    if (typeof raw !== 'string') return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    const match = STRUCTURED_PRICE_ANCHOR_RE.exec(trimmed);
+    if (!match) return false;
+    const num = Number(match[1]);
+    if (!Number.isFinite(num) || num < 0.5 || num > 999) return false;
+    const clause = (match[2] ?? '').trim();
+    if (clause && !APPROVED_DISCOUNT_CLAUSES.has(clause)) return false;
+    return true;
+  };
+
+  let runtimeConfigVerificationStatus = 'UNVERIFIED';
   if (runtimeConfig !== null && runtimeConfig !== undefined) {
+    const rtFailStart = gateFailReasons.length;
     const runtimeSpec = runtimeConfig?.experiments?.[spec.id];
     if (!runtimeSpec) {
       gateFailReasons.push(`运行配置缺少目标实验定义：${spec.id}`);
@@ -1211,7 +1397,7 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
         );
         publicGateFailReasons.push('运行配置与注册表分配比例不一致');
       }
-      if (isConfirmatory && runtimeSpec.runId !== spec.runId) {
+      if (runtimeSpec.runId !== spec.runId) {
         gateFailReasons.push(
           `运行配置与注册表 runId 不一致：runtime=${runtimeSpec.runId} vs registry=${spec.runId}`,
         );
@@ -1227,6 +1413,151 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
         );
         publicGateFailReasons.push('运行配置分组有效期与注册表不一致');
       }
+      if (spec.id === 'ipsteady_promo' && typeof spec.triggerMode === 'string') {
+        if (runtimeSpec.triggerMode !== spec.triggerMode) {
+          gateFailReasons.push(
+            `运行配置 triggerMode(${String(runtimeSpec.triggerMode ?? 'undefined')}) 与注册表(${spec.triggerMode})不一致`,
+          );
+          publicGateFailReasons.push('运行配置触发模式与注册表不一致');
+        }
+      }
+      if (spec.id === 'ipsteady_promo' && spec.triggerMode === 'all_clean_ab') {
+        if (runtimeSpec.enabled !== true || runtimeSpec.mode !== 'ab') {
+          gateFailReasons.push(
+            `运行配置未处于活跃 ab 态：enabled=${String(runtimeSpec.enabled)}, mode=${String(runtimeSpec.mode)}`,
+          );
+          publicGateFailReasons.push('运行配置未处于活跃推广实验状态');
+        }
+        if (runtimeSpec.control?.visible !== true || runtimeSpec.variant?.visible !== true) {
+          gateFailReasons.push('运行配置 all_clean_ab 存在单臂 visible !== true');
+          publicGateFailReasons.push('运行配置存在实验臂不可见');
+        }
+        const cAngle = runtimeSpec.control?.cleanAngle;
+        const vAngle = runtimeSpec.variant?.cleanAngle;
+        if (!cAngle || !vAngle || cAngle === vAngle) {
+          gateFailReasons.push('运行配置 all_clean_ab 两臂 cleanAngle 缺失或重复');
+          publicGateFailReasons.push('运行配置两臂高分策略角度无效');
+        }
+        if (
+          !runtimeSpec.control?.style ||
+          runtimeSpec.control.style !== runtimeSpec.variant?.style
+        ) {
+          gateFailReasons.push('运行配置 all_clean_ab 两臂 style 缺失或不一致');
+          publicGateFailReasons.push('运行配置两臂呈现样式不一致');
+        }
+        if (
+          (runtimeSpec.control?.placement ?? 'after_card') !==
+          (runtimeSpec.variant?.placement ?? 'after_card')
+        ) {
+          gateFailReasons.push('运行配置 all_clean_ab 两臂 placement 不一致');
+          publicGateFailReasons.push('运行配置两臂版位不一致');
+        }
+        if (
+          (runtimeSpec.control?.onlyWhenScoreBelow ?? 0) !==
+          (runtimeSpec.variant?.onlyWhenScoreBelow ?? 0)
+        ) {
+          gateFailReasons.push('运行配置 all_clean_ab 两臂 onlyWhenScoreBelow 不一致');
+          publicGateFailReasons.push('运行配置两臂分数阈值不一致');
+        }
+        if (
+          runtimeSpec.control?.copyMode === 'static' ||
+          runtimeSpec.variant?.copyMode === 'static'
+        ) {
+          gateFailReasons.push('运行配置 all_clean_ab 存在 copyMode=static 覆盖策略包');
+          publicGateFailReasons.push('运行配置存在静态文案覆盖策略包');
+        }
+        if (spec.runId === 'r004') {
+          if (runtimeSpec.ttlDays !== 28) {
+            gateFailReasons.push(`r004 ttlDays=${String(runtimeSpec.ttlDays)} !== 28`);
+            publicGateFailReasons.push('r004 分组有效期非 28 天');
+          }
+          if (cAngle !== 'price' || vAngle !== 'dedicated') {
+            gateFailReasons.push(
+              `r004 策略角度映射错误：control=${String(cAngle)} vs variant=${String(vAngle)}（要求 price / dedicated）`,
+            );
+            publicGateFailReasons.push('r004 策略角度映射与预注册不一致');
+          }
+          if (
+            runtimeSpec.control?.style !== 'responsive' ||
+            runtimeSpec.variant?.style !== 'responsive'
+          ) {
+            gateFailReasons.push('r004 两臂 style 必须为 responsive');
+            publicGateFailReasons.push('r004 两臂样式非 responsive');
+          }
+          if (
+            (runtimeSpec.control?.placement ?? 'after_card') !== 'after_card' ||
+            (runtimeSpec.variant?.placement ?? 'after_card') !== 'after_card'
+          ) {
+            gateFailReasons.push('r004 两臂 placement 必须固定为 after_card');
+            publicGateFailReasons.push('r004 两臂版位与预注册不一致');
+          }
+          if (
+            (runtimeSpec.control?.onlyWhenScoreBelow ?? 0) !== 0 ||
+            (runtimeSpec.variant?.onlyWhenScoreBelow ?? 0) !== 0
+          ) {
+            gateFailReasons.push('r004 两臂 onlyWhenScoreBelow 必须为 0');
+            publicGateFailReasons.push('r004 存在非法分数阈值过滤');
+          }
+          if (runtimeSpec.trafficPercent !== 100) {
+            gateFailReasons.push(`r004 trafficPercent=${String(runtimeSpec.trafficPercent)} !== 100`);
+            publicGateFailReasons.push('r004 流量比例与预注册不一致');
+          }
+          const defaultRootHref = 'https://ipsteady.com/?c=ipqc';
+          if (
+            runtimeSpec.control?.href !== defaultRootHref ||
+            runtimeSpec.variant?.href !== defaultRootHref
+          ) {
+            gateFailReasons.push('r004 存在臂级 href 覆盖 8 页策略包承接页');
+            publicGateFailReasons.push('r004 臂级链接覆盖破坏策略包');
+          }
+          for (const armName of ['control', 'variant']) {
+            const armObj = runtimeSpec[armName] ?? {};
+            for (const fk of ['headline', 'body', 'compactBody', 'cta', 'compactCta']) {
+              if (typeof armObj[fk] === 'string' && armObj[fk].trim() !== '') {
+                gateFailReasons.push(`r004 禁止通过臂级静态文案 ${armName}.${fk} 覆盖策略包`);
+                publicGateFailReasons.push('r004 存在臂级静态文案覆盖策略包');
+              }
+            }
+            if (
+              armObj.scenarioOverrides &&
+              (armObj.scenarioOverrides.clean_price !== undefined ||
+                armObj.scenarioOverrides.res_pass_price !== undefined)
+            ) {
+              gateFailReasons.push(`r004 禁止通过 ${armName}.scenarioOverrides 覆写高分实验场景`);
+              publicGateFailReasons.push('r004 存在高分场景覆写破坏策略包');
+            }
+            const pa = typeof armObj.priceAnchor === 'string' ? armObj.priceAnchor.trim() : '';
+            if (pa !== '' && !isValidStrictPriceAnchor(pa)) {
+              gateFailReasons.push(`r004 ${armName}.priceAnchor 不符合正数金额与经审核优惠枚举`);
+              publicGateFailReasons.push('r004 价格锚点不符合合规枚举');
+            }
+          }
+          const cPrice = typeof runtimeSpec.control?.priceAnchor === 'string' ? runtimeSpec.control.priceAnchor.trim() : '';
+          const vPrice = typeof runtimeSpec.variant?.priceAnchor === 'string' ? runtimeSpec.variant.priceAnchor.trim() : '';
+          if (cPrice !== vPrice) {
+            gateFailReasons.push('r004 两臂 priceAnchor 不一致');
+            publicGateFailReasons.push('r004 两臂价格锚点不一致');
+          }
+        }
+      }
+    }
+    runtimeConfigVerificationStatus =
+      gateFailReasons.length === rtFailStart ? 'VERIFIED' : 'FAILED';
+  }
+  const runtimeConfigVerified = runtimeConfigVerificationStatus === 'VERIFIED';
+
+  if (spec.id === 'ipsteady_promo' && spec.triggerMode === 'all_clean_ab') {
+    if (invalidScenarioGroupEnterCount > 0) {
+      gateFailReasons.push(
+        `all_clean_ab 检出 ${invalidScenarioGroupEnterCount} 条 scenario_group=issue 非法入组（已剔除有效分母）`,
+      );
+      publicGateFailReasons.push('高分实验检出问题人群非法入组事件（已剔除有效分母）');
+    }
+    if (missingScenarioGroupEnterCount > 0) {
+      gateFailReasons.push(
+        `all_clean_ab 检出 ${missingScenarioGroupEnterCount} 条缺失或未知 scenario_group 入组（已剔除有效分母）`,
+      );
+      publicGateFailReasons.push('高分实验检出缺失场景分层标签的入组事件（已剔除有效分母）');
     }
   }
 
@@ -1493,6 +1824,37 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     !incidentTriggered &&
     !blockedKillStates.has(decisionState);
 
+  const promoIntegrityDiagnostics = {
+    totalPromoClicksInControl,
+    totalPromoClicksInVariant,
+    orphanPromoClickCount,
+    orphanAfterViewClicksByArm,
+    fastClicksWithoutViewByArm,
+    unknownAfterViewClicksWithoutViewByArm,
+    labeledViewsWithoutEnterByArm,
+    labeledClicksWithoutEnterByArm,
+    crossArmExcludedViewsByArm,
+    crossArmExcludedClicksByArm,
+    invalidScenarioGroupEnterCount,
+    missingScenarioGroupEnterCount,
+    invalidScenarioExcludedViews,
+    invalidScenarioExcludedClicks,
+    preEnterLabeledViewsByArm,
+    preEnterLabeledClicksByArm,
+    outOfWindowLabeledViewsByArm,
+    outOfWindowLabeledClicksByArm,
+    wrongArmViewsByArm,
+    wrongArmClicksByArm,
+    unlabeledCleanViewsWithoutEnter,
+    unlabeledCleanClicksWithoutEnter,
+    malformedLabelCleanViewsWithoutEnter,
+    malformedLabelCleanClicksWithoutEnter,
+    unlabeledCleanInWindowViewsByArm,
+    unlabeledCleanInWindowClicksByArm,
+    cleanScenarioViewAttachment,
+    cleanScenarioClickAttachment,
+  };
+
   return {
     id: spec.id,
     name: spec.name,
@@ -1515,6 +1877,8 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     },
     gate0: {
       status: gate0Status,
+      runtimeConfigVerificationStatus,
+      runtimeConfigVerified,
       srm,
       dataIntegrityOk,
       backfillPending,
@@ -1523,11 +1887,8 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
       publicFailReasons: publicGateFailReasons,
       publicPendingReasons: publicGatePendingReasons,
       attachmentByEvent,
-      promoDiagnostics: {
-        totalPromoClicksInControl,
-        totalPromoClicksInVariant,
-        orphanPromoClickCount,
-      },
+      promoIntegrityDiagnostics,
+      promoDiagnostics: promoIntegrityDiagnostics,
       batchContamination: {
         legacyBatchEnterCount,
         legacyBatchResultCount,
@@ -1690,8 +2051,127 @@ function redactPairedArmCounts(controlN, variantN, threshold = SMALL_CELL_THRESH
   };
 }
 
+function redactArmPairObject(pair, threshold = SMALL_CELL_THRESHOLD) {
+  const c = typeof pair?.control === 'number' && Number.isFinite(pair.control) ? pair.control : 0;
+  const v = typeof pair?.variant === 'number' && Number.isFinite(pair.variant) ? pair.variant : 0;
+  const redacted = redactPairedArmCounts(c, v, threshold);
+  return {
+    control: redacted.control,
+    variant: redacted.variant,
+    total: redacted.total,
+  };
+}
+
+function redactCleanAttachmentForPublic(att, threshold = SMALL_CELL_THRESHOLD) {
+  const cElig = att?.control?.eligible ?? 0;
+  const cMat = att?.control?.matched ?? 0;
+  const vElig = att?.variant?.eligible ?? 0;
+  const vMat = att?.variant?.matched ?? 0;
+  const totElig = cElig + vElig;
+  const totMat = cMat + vMat;
+  const small =
+    isSmallCellCount(totElig, threshold) ||
+    isSmallCellCount(totMat, threshold) ||
+    (totElig > 0 && isSmallCellCount(totElig - totMat, threshold)) ||
+    isSmallCellCount(cElig, threshold) ||
+    isSmallCellCount(vElig, threshold) ||
+    isSmallCellCount(cMat, threshold) ||
+    isSmallCellCount(vMat, threshold) ||
+    (cElig > 0 && isSmallCellCount(cElig - cMat, threshold)) ||
+    (vElig > 0 && isSmallCellCount(vElig - vMat, threshold));
+  if (!small) {
+    return {
+      suppressed: false,
+      control: { eligible: cElig, matched: cMat, rate: cElig > 0 ? cMat / cElig : null },
+      variant: { eligible: vElig, matched: vMat, rate: vElig > 0 ? vMat / vElig : null },
+    };
+  }
+  const eligPairSmall = isSmallCellCount(cElig, threshold) || isSmallCellCount(vElig, threshold);
+  return {
+    suppressed: true,
+    control: {
+      eligible: eligPairSmall ? (isSmallCellCount(cElig, threshold) ? `<${threshold}` : '已抑制') : cElig,
+      matched: eligPairSmall
+        ? (isSmallCellCount(cMat, threshold) ? `<${threshold}` : '已抑制')
+        : redactHitsWithComplementary(cMat, cElig, threshold),
+      rate: null,
+    },
+    variant: {
+      eligible: eligPairSmall ? (isSmallCellCount(vElig, threshold) ? `<${threshold}` : '已抑制') : vElig,
+      matched: eligPairSmall
+        ? (isSmallCellCount(vMat, threshold) ? `<${threshold}` : '已抑制')
+        : redactHitsWithComplementary(vMat, vElig, threshold),
+      rate: null,
+    },
+  };
+}
+
+function redactPromoIntegrityDiagnostics(diag, threshold = SMALL_CELL_THRESHOLD) {
+  if (!diag || typeof diag !== 'object') return null;
+  const orphanPair = redactArmPairObject(diag.orphanAfterViewClicksByArm, threshold);
+  // R3 P1-2：跨表互补抑制——若全场景窗内匹配点击减去高分场景匹配点击出现 <5 小差值（如 41 - 40 = 1），
+  // 同步抑制 inWindowMatchedClicks，防止外部通过两表相减反推出问题层单条点击
+  const totC = diag.totalPromoClicksInControl ?? 0;
+  const totV = diag.totalPromoClicksInVariant ?? 0;
+  const cleanMatC = diag.cleanScenarioClickAttachment?.control?.matched ?? 0;
+  const cleanMatV = diag.cleanScenarioClickAttachment?.variant?.matched ?? 0;
+  const diffC = Math.max(0, totC - cleanMatC);
+  const diffV = Math.max(0, totV - cleanMatV);
+  const crossTableSmallDiff =
+    isSmallCellCount(diffC, threshold) ||
+    isSmallCellCount(diffV, threshold) ||
+    isSmallCellCount(diffC + diffV, threshold);
+  const rawMatchedClicksPair = redactArmPairObject({ control: totC, variant: totV }, threshold);
+  const inWindowMatchedClicks = crossTableSmallDiff
+    ? {
+        control: isSmallCellCount(totC, threshold) ? `<${threshold}` : '已抑制',
+        variant: isSmallCellCount(totV, threshold) ? `<${threshold}` : '已抑制',
+        total: isSmallCellCount(totC + totV, threshold) ? `<${threshold}` : '已抑制',
+      }
+    : rawMatchedClicksPair;
+
+  return {
+    inWindowMatchedClicks,
+    orphanAfterViewClicks: orphanPair,
+    orphanPromoClickCount: orphanPair.total,
+    fastClicksWithoutView: redactArmPairObject(diag.fastClicksWithoutViewByArm, threshold),
+    unknownAfterViewClicksWithoutView: redactArmPairObject(
+      diag.unknownAfterViewClicksWithoutViewByArm,
+      threshold,
+    ),
+    labeledViewsWithoutEnter: redactArmPairObject(diag.labeledViewsWithoutEnterByArm, threshold),
+    labeledClicksWithoutEnter: redactArmPairObject(diag.labeledClicksWithoutEnterByArm, threshold),
+    crossArmExcludedViews: redactArmPairObject(diag.crossArmExcludedViewsByArm, threshold),
+    crossArmExcludedClicks: redactArmPairObject(diag.crossArmExcludedClicksByArm, threshold),
+    invalidScenarioGroupEnterCount: redactCount(diag.invalidScenarioGroupEnterCount ?? 0, threshold),
+    missingScenarioGroupEnterCount: redactCount(diag.missingScenarioGroupEnterCount ?? 0, threshold),
+    invalidScenarioExcludedViews: redactCount(diag.invalidScenarioExcludedViews ?? 0, threshold),
+    invalidScenarioExcludedClicks: redactCount(diag.invalidScenarioExcludedClicks ?? 0, threshold),
+    preEnterLabeledViews: redactArmPairObject(diag.preEnterLabeledViewsByArm, threshold),
+    preEnterLabeledClicks: redactArmPairObject(diag.preEnterLabeledClicksByArm, threshold),
+    outOfWindowLabeledViews: redactArmPairObject(diag.outOfWindowLabeledViewsByArm, threshold),
+    outOfWindowLabeledClicks: redactArmPairObject(diag.outOfWindowLabeledClicksByArm, threshold),
+    wrongArmViews: redactArmPairObject(diag.wrongArmViewsByArm, threshold),
+    wrongArmClicks: redactArmPairObject(diag.wrongArmClicksByArm, threshold),
+    unlabeledCleanViewsWithoutEnter: redactCount(diag.unlabeledCleanViewsWithoutEnter ?? 0, threshold),
+    unlabeledCleanClicksWithoutEnter: redactCount(diag.unlabeledCleanClicksWithoutEnter ?? 0, threshold),
+    malformedLabelCleanViewsWithoutEnter: redactCount(
+      diag.malformedLabelCleanViewsWithoutEnter ?? 0,
+      threshold,
+    ),
+    malformedLabelCleanClicksWithoutEnter: redactCount(
+      diag.malformedLabelCleanClicksWithoutEnter ?? 0,
+      threshold,
+    ),
+    unlabeledCleanInWindowViews: redactArmPairObject(diag.unlabeledCleanInWindowViewsByArm, threshold),
+    unlabeledCleanInWindowClicks: redactArmPairObject(diag.unlabeledCleanInWindowClicksByArm, threshold),
+    cleanScenarioViewAttachment: redactCleanAttachmentForPublic(diag.cleanScenarioViewAttachment, threshold),
+    cleanScenarioClickAttachment: redactCleanAttachmentForPublic(diag.cleanScenarioClickAttachment, threshold),
+  };
+}
+
 /**
- * 构建外部可读的严格白名单脱敏聚合报告（回应 P0-13 & P0-R2-11）：
+ * 构建外部可读的严格白名单脱敏聚合报告（回应 P0-13 & P0-R2-11 & r004 P0-4）：
  * - 绝不使用对象展开复制原始诊断字段
  * - 全部小样本正向/互补计数（含分臂附着率 99/100）、关联单元格二次抑制（防 11-10=1 相减还原）、
  *   SRM 派生值、身份诊断计数/比率、batchContamination、rejectedBatchMismatch、preRegistration 与自然语言说明均零泄露
@@ -1790,10 +2270,20 @@ export function buildSanitizedPublicReport(report, threshold = SMALL_CELL_THRESH
         },
         gate0: {
           status: exp.gate0.status,
+          runtimeConfigVerificationStatus:
+            exp.gate0.runtimeConfigVerificationStatus ??
+            (exp.gate0.runtimeConfigVerified ? 'VERIFIED' : 'UNVERIFIED'),
+          runtimeConfigVerified:
+            (exp.gate0.runtimeConfigVerificationStatus ??
+              (exp.gate0.runtimeConfigVerified ? 'VERIFIED' : 'UNVERIFIED')) === 'VERIFIED',
           dataIntegrityOk: exp.gate0.dataIntegrityOk,
           backfillPending: exp.gate0.backfillPending,
           failReasons: exp.gate0.publicFailReasons ?? [],
           pendingReasons: exp.gate0.publicPendingReasons ?? [],
+          promoIntegrityDiagnostics: redactPromoIntegrityDiagnostics(
+            exp.gate0.promoIntegrityDiagnostics ?? exp.gate0.promoDiagnostics,
+            threshold,
+          ),
           srm: (() => {
             const suppressSrm = srmPair.anySmall || immPair.anySmall;
             return {
@@ -2032,8 +2522,14 @@ export function renderExperimentMarkdownReport(rawReport) {
     lines.push(`- **决策状态**：\`${exp.decisionState}\` — ${exp.decisionReason}`);
     const srmPText =
       exp.gate0.srm.pValue == null ? '已抑制' : exp.gate0.srm.pValue.toFixed(3);
+    const rtStatusZh =
+      exp.gate0.runtimeConfigVerificationStatus === 'VERIFIED'
+        ? '已核验'
+        : exp.gate0.runtimeConfigVerificationStatus === 'FAILED'
+          ? '校验失败'
+          : '未核验';
     lines.push(
-      `- **Gate 0**：\`${exp.gate0.status}\` · SRM \`${exp.gate0.srm.status}\` (p=${srmPText}) · 跨臂串组 ${exp.gate0.identityDiagnostics.crossArmCount} · 跨实验 ${exp.gate0.identityDiagnostics.crossExperimentCount} · 重复入组 ${exp.gate0.identityDiagnostics.repeatEnterSessions}`,
+      `- **Gate 0**：\`${exp.gate0.status}\` · 运行配置核验 \`${rtStatusZh}\` · SRM \`${exp.gate0.srm.status}\` (p=${srmPText}) · 跨臂串组 ${exp.gate0.identityDiagnostics.crossArmCount} · 跨实验 ${exp.gate0.identityDiagnostics.crossExperimentCount} · 重复入组 ${exp.gate0.identityDiagnostics.repeatEnterSessions}`,
     );
     if (exp.gate0.failReasons.length > 0) {
       lines.push(`- **Gate 0 失败项**：${exp.gate0.failReasons.join('；')}`);
@@ -2086,6 +2582,48 @@ export function renderExperimentMarkdownReport(rawReport) {
             `- \`${label}\`：${att.matched}/${att.eligible} (${pct(att.rate, 1)}) · 对照 ${pct(att.control.rate, 1)} / 实验 ${pct(att.variant.rate, 1)} · \`${att.status}\``,
           );
         }
+      }
+      lines.push('');
+    }
+    if (exp.id === 'ipsteady_promo' && exp.gate0.promoIntegrityDiagnostics) {
+      const pd = exp.gate0.promoIntegrityDiagnostics;
+      const fmtPair = (p) => `对照 ${p.control} / 实验 ${p.variant}（合计 ${p.total}）`;
+      const fmtCleanAtt = (a) =>
+        a.suppressed
+          ? `对照 ${a.control.matched}/${a.control.eligible} · 实验 ${a.variant.matched}/${a.variant.eligible}（小样本 <${SMALL_CELL_THRESHOLD} 已抑制）`
+          : `对照 ${a.control.matched}/${a.control.eligible} (${pct(a.control.rate, 1)}) · 实验 ${a.variant.matched}/${a.variant.eligible} (${pct(a.variant.rate, 1)})`;
+      lines.push(`**推广链路完整性诊断（已按 <${SMALL_CELL_THRESHOLD} 脱敏）**：`);
+      lines.push(
+        `- 无入组带标签事件：曝光 ${fmtPair(pd.labeledViewsWithoutEnter)} · 点击 ${fmtPair(pd.labeledClicksWithoutEnter)}`,
+      );
+      lines.push(
+        `- 跨臂剔除带标签事件：曝光 ${fmtPair(pd.crossArmExcludedViews)} · 点击 ${fmtPair(pd.crossArmExcludedClicks)}`,
+      );
+      lines.push(
+        `- 早于入组 / 超窗带标签曝光：早于入组 ${fmtPair(pd.preEnterLabeledViews)} · 超窗 ${fmtPair(pd.outOfWindowLabeledViews)}`,
+      );
+      lines.push(
+        `- 早于入组 / 超窗带标签点击：早于入组 ${fmtPair(pd.preEnterLabeledClicks)} · 超窗 ${fmtPair(pd.outOfWindowLabeledClicks)}`,
+      );
+      lines.push(
+        `- 异臂冲突事件：曝光 ${fmtPair(pd.wrongArmViews)} · 点击 ${fmtPair(pd.wrongArmClicks)}`,
+      );
+      lines.push(
+        `- 点击先行曝光核查：\`after_view=true\` 孤立点击 ${fmtPair(pd.orphanAfterViewClicks)} · \`after_view=false\` 正常快点 ${fmtPair(pd.fastClicksWithoutView)} · \`after_view\` 未知/缺失 ${fmtPair(pd.unknownAfterViewClicksWithoutView)}`,
+      );
+      lines.push(
+        `- 无标签/残缺标签高分事件（无入组）：无标签曝光 ${pd.unlabeledCleanViewsWithoutEnter} / 点击 ${pd.unlabeledCleanClicksWithoutEnter} · 残缺标签曝光 ${pd.malformedLabelCleanViewsWithoutEnter} / 点击 ${pd.malformedLabelCleanClicksWithoutEnter}`,
+      );
+      lines.push(
+        `- 窗内无标签高分事件：曝光 ${fmtPair(pd.unlabeledCleanInWindowViews)} · 点击 ${fmtPair(pd.unlabeledCleanInWindowClicks)}`,
+      );
+      lines.push(
+        `- 高分场景专属附着：曝光 ${fmtCleanAtt(pd.cleanScenarioViewAttachment)} · 点击 ${fmtCleanAtt(pd.cleanScenarioClickAttachment)}`,
+      );
+      if (pd.invalidScenarioGroupEnterCount !== 0 || pd.missingScenarioGroupEnterCount !== 0) {
+        lines.push(
+          `- ⚠️ **入组场景分层异常（已剔除有效分母）**：\`scenario_group=issue\` ${pd.invalidScenarioGroupEnterCount} 条 · 缺失/未知 ${pd.missingScenarioGroupEnterCount} 条`,
+        );
       }
       lines.push('');
     }

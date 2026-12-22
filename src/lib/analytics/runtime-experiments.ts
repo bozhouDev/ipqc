@@ -8,10 +8,15 @@ import {
   type RuntimeExperimentsConfig,
 } from '@/lib/experiments/schema';
 import {
+  getActiveRuntimeConfig,
+  getResolvedConfigSeq,
   hasRuntimeConfigOverride,
   setActiveRuntimeConfig,
   setRuntimeConfigFailed,
 } from './entry-trial';
+
+export { getResolvedConfigSeq } from './entry-trial';
+import { clearLocalExitObservationState } from './exit-observation-store';
 import { isClientOptedOut } from './opt-out';
 
 export const RUNTIME_CONFIG_TTL_MS = 60_000;
@@ -34,6 +39,7 @@ export interface RuntimeExperimentsSnapshot {
 let status: RuntimeConfigLoadStatus = 'idle';
 let lastFetchedAt = 0;
 let lastLoadedConfig: RuntimeExperimentsConfig | null = null;
+let hasAttemptedOrResolvedConfig = false;
 let inFlight: Promise<RuntimeConfigLoadResult> | null = null;
 let pendingEnrollments = 0;
 let visibilityHookInstalled = false;
@@ -48,6 +54,30 @@ export function getRuntimeExperimentsSnapshot(): RuntimeExperimentsSnapshot {
     fetchedAt: lastFetchedAt,
     config: lastLoadedConfig,
   };
+}
+
+/**
+ * 计算当前运行时实验配置批次签名（回应 r004 P0-3 & R3 P1-1）：
+ * - 仅在从未完成过任何配置落地且尚未失败时返回 `'__loading__'`；
+ * - 配置加载/复检失败返回 `'__failed__'`；失败后重试返回 `'__reloading__'`（绝不再冒充首次加载）；
+ * - 就绪后编码各实验 enabled/mode/runId/triggerMode，热切批次或开关变化会立即改变签名。
+ */
+export function getRuntimeConfigSignature(): string {
+  if (status === 'failed') return '__failed__';
+  if (status !== 'ready' && !hasRuntimeConfigOverride()) {
+    return hasAttemptedOrResolvedConfig || getResolvedConfigSeq() > 0
+      ? '__reloading__'
+      : '__loading__';
+  }
+  const cfg = getActiveRuntimeConfig();
+  const hm = cfg.experiments.home_mobile;
+  const cd = cfg.experiments.claude_desktop;
+  const ip = cfg.experiments.ipsteady_promo;
+  return [
+    `hm:${hm.mode}:${hm.runId}`,
+    `cd:${cd.mode}:${cd.runId}`,
+    `ip:${ip.enabled ? 1 : 0}:${ip.mode}:${ip.runId}:${ip.triggerMode ?? ''}`,
+  ].join('|');
 }
 
 export function subscribeRuntimeExperimentsState(
@@ -211,10 +241,15 @@ export function loadRuntimeExperiments(options?: {
     .catch((): RuntimeConfigLoadResult => ({ ok: false, config: null }))
     .then((result) => {
       lastFetchedAt = Date.now();
+      hasAttemptedOrResolvedConfig = true;
       if (result.ok && result.config) {
         status = 'ready';
         lastLoadedConfig = result.config;
         setActiveRuntimeConfig(result.config);
+        // R4 P1-3：确认运行时配置处于推广关闭待机时，同步清理首载前可能写入的本地出口记录
+        if (!result.config.experiments.ipsteady_promo.enabled) {
+          clearLocalExitObservationState();
+        }
         scheduleNextRevalidation(RUNTIME_CONFIG_TTL_MS);
       } else {
         // P0-R2-02：复检失败必须立刻撤销旧活跃配置并广播，使已挂载推广立即隐藏且 trialFields 停止附着
@@ -253,6 +288,7 @@ export function resetRuntimeExperimentsLoaderForTests(): void {
   status = 'idle';
   lastFetchedAt = 0;
   lastLoadedConfig = null;
+  hasAttemptedOrResolvedConfig = false;
   inFlight = null;
   pendingEnrollments = 0;
   barrierListeners.clear();

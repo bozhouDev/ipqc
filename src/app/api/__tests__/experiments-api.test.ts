@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, PUT } from '@/app/api/experiments/route';
 import {
   buildDefaultRuntimeConfig,
+  buildR004ActivationConfig,
   MAX_EXPERIMENTS_CONFIG_BYTES,
   runtimeExperimentsConfigSchema,
+  validateActiveR004ReleaseConfig,
 } from '@/lib/experiments/schema';
 import {
   ConfigVersionConflictError,
@@ -49,16 +51,287 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     expect(parsed.success).toBe(true);
     expect(body.experiments.home_mobile.mode).toBe('ab');
     expect(body.experiments.claude_desktop.mode).toBe('ab');
-    expect(body.experiments.ipsteady_promo.enabled).toBe(true);
-    expect(body.experiments.ipsteady_promo.mode).toBe('ab');
-    expect(body.experiments.ipsteady_promo.runId).toBe('r003');
+    // r004 P0-5：内置默认配置将 ipsteady_promo 置于兼容关闭待机，禁止应用上线抢跑 r004；须由版本递增原子配置正式激活
+    expect(body.experiments.ipsteady_promo.enabled).toBe(false);
+    expect(body.experiments.ipsteady_promo.mode).toBe('off');
     expect(body.experiments.ipsteady_promo.triggerMode).toBe('issue_only');
-    expect(body.experiments.ipsteady_promo.control.visible).toBe(true);
+    expect(body.experiments.ipsteady_promo.control.visible).toBe(false);
     expect(body.experiments.ipsteady_promo.control.style).toBe('compact');
-    expect(body.experiments.ipsteady_promo.variant.visible).toBe(true);
-    expect(body.experiments.ipsteady_promo.variant.style).toBe('card');
-    expect(body.experiments.ipsteady_promo.variant.placement).toBe('after_card');
+    expect(body.experiments.ipsteady_promo.control.cleanAngle).toBeUndefined();
+    expect(body.experiments.ipsteady_promo.variant.visible).toBe(false);
     expect(body.experiments.ipsteady_promo.control.href).toBe('https://ipsteady.com/?c=ipqc');
+    expect(Date.parse(body.updatedAt)).toBeLessThanOrEqual(Date.parse('2026-12-22T12:00:00Z'));
+
+    // 激活工具 buildR004ActivationConfig 生成严格策略包锁定的活跃 r004 并通过全 8 页解析链接核对
+    const activated = buildR004ActivationConfig(body);
+    expect(activated.version).toBe(2);
+    expect(activated.experiments.ipsteady_promo.enabled).toBe(true);
+    expect(activated.experiments.ipsteady_promo.mode).toBe('ab');
+    expect(activated.experiments.ipsteady_promo.runId).toBe('r004');
+    expect(activated.experiments.ipsteady_promo.triggerMode).toBe('all_clean_ab');
+    expect(activated.experiments.ipsteady_promo.control.cleanAngle).toBe('price');
+    expect(activated.experiments.ipsteady_promo.variant.cleanAngle).toBe('dedicated');
+    expect(activated.experiments.ipsteady_promo.control.style).toBe('responsive');
+    expect(activated.experiments.ipsteady_promo.variant.style).toBe('responsive');
+    const releaseCheck = validateActiveR004ReleaseConfig(activated);
+    expect(releaseCheck.valid).toBe(true);
+    expect(releaseCheck.resolvedDestinations).toHaveLength(8);
+  });
+
+  it('r004 策略包锁与回滚兼容：Zod 与 apply-experiments-config.mjs 双端拒绝反转/隐藏单臂/静默覆盖/非法调价；--enable-r004 / --verify-r004 / --kill 全链路通过', () => {
+    const cacheDir = makeTempCache();
+    const valid = buildR004ActivationConfig(buildDefaultRuntimeConfig(), { incrementVersion: false });
+    expect(runtimeExperimentsConfigSchema.safeParse(valid).success).toBe(true);
+
+    const mutateCases: Array<{ name: string; mutate: (c: typeof valid) => void }> = [
+      {
+        name: '同 cleanAngle',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.variant.cleanAngle = 'price';
+        },
+      },
+      {
+        name: '反转 A/B cleanAngle',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.cleanAngle = 'dedicated';
+          c.experiments.ipsteady_promo.variant.cleanAngle = 'price';
+        },
+      },
+      {
+        name: '缺失 cleanAngle',
+        mutate: (c) => {
+          delete c.experiments.ipsteady_promo.control.cleanAngle;
+        },
+      },
+      {
+        name: '隐藏单臂 control.visible=false',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.visible = false;
+        },
+      },
+      {
+        name: '两臂 style 同为 undefined',
+        mutate: (c) => {
+          delete c.experiments.ipsteady_promo.control.style;
+          delete c.experiments.ipsteady_promo.variant.style;
+        },
+      },
+      {
+        name: '两臂 style 不一致',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.variant.style = 'compact';
+        },
+      },
+      {
+        name: 'copyMode=static 覆盖策略包',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.variant.copyMode = 'static';
+        },
+      },
+      {
+        name: '臂级 href 覆盖 8 页默认落地页',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.variant.href = 'https://ipsteady.com/pricing?c=ipqc';
+        },
+      },
+      {
+        name: '臂级静态文案覆盖策略包',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.cta = '随便改按钮';
+        },
+      },
+      {
+        name: 'scenarioOverrides 覆写高分实验场景',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.scenarioOverrides = {
+            clean_price: { href: 'https://ipsteady.com/static-residential?c=ipqc' },
+          };
+        },
+      },
+      {
+        name: 'ttlDays=1 违反 28 天预注册',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.ttlDays = 1;
+        },
+      },
+      {
+        name: '仅 B 臂 placement=after_todos',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.variant.placement = 'after_todos';
+        },
+      },
+      {
+        name: 'A 臂 onlyWhenScoreBelow=50',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.onlyWhenScoreBelow = 50;
+        },
+      },
+      {
+        name: '非结构化 priceAnchor',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.priceAnchor = '任意长文本没有标准价格';
+          c.experiments.ipsteady_promo.variant.priceAnchor = '任意长文本没有标准价格';
+        },
+      },
+      {
+        name: '历史未限定旧锚点 $3.9/月起·首单95折 禁止用于活跃 r004',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.priceAnchor = '$3.9/月起·首单95折';
+          c.experiments.ipsteady_promo.variant.priceAnchor = '$3.9/月起·首单95折';
+        },
+      },
+      {
+        name: '零元与越界承诺 $0/月起·老客全部包换 必须被拒绝',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.priceAnchor = '$0/月起·老客全部包换';
+          c.experiments.ipsteady_promo.variant.priceAnchor = '$0/月起·老客全部包换';
+        },
+      },
+      {
+        name: '跨臂不一致 priceAnchor',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.control.priceAnchor = '$4.50/月起';
+          c.experiments.ipsteady_promo.variant.priceAnchor = '$3.90/月起';
+        },
+      },
+      {
+        name: '活跃 r004 切为 mode=aa 必须拒绝（防价格页挂 B 臂 UTM）',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.mode = 'aa';
+        },
+      },
+      {
+        name: '活跃 r004 切为 mode=off + triggerMode=all 必须拒绝',
+        mutate: (c) => {
+          c.experiments.ipsteady_promo.mode = 'off';
+          c.experiments.ipsteady_promo.triggerMode = 'all';
+        },
+      },
+    ];
+
+    for (const tc of mutateCases) {
+      const bad = structuredClone(valid);
+      tc.mutate(bad);
+      expect(runtimeExperimentsConfigSchema.safeParse(bad).success, tc.name).toBe(false);
+      expect(validateActiveR004ReleaseConfig(bad).valid, `releaseCheck 应拒绝: ${tc.name}`).toBe(false);
+      bad.version = 2;
+      const badPath = path.join(cacheDir, 'bad-r004.json');
+      fs.writeFileSync(badPath, JSON.stringify(bad), 'utf8');
+      expect(
+        () =>
+          execFileSync(
+            process.execPath,
+            [
+              'deploy/apply-experiments-config.mjs',
+              '--file',
+              badPath,
+              '--expected-version',
+              '1',
+              '--target',
+              path.join(cacheDir, 'experiments.json'),
+            ],
+            { stdio: 'pipe' },
+          ),
+        `apply 应拒绝: ${tc.name}`,
+      ).toThrow();
+    }
+
+    // 历史 r003 携带旧锚点 $3.9/月起·首单95折 仍可正常读取、关停，并在 --enable-r004 时自动规范化为合规渠道锚点
+    const legacyR003 = buildDefaultRuntimeConfig();
+    legacyR003.experiments.ipsteady_promo.enabled = true;
+    legacyR003.experiments.ipsteady_promo.mode = 'ab';
+    legacyR003.experiments.ipsteady_promo.runId = 'r003';
+    legacyR003.experiments.ipsteady_promo.triggerMode = 'issue_only';
+    legacyR003.experiments.ipsteady_promo.control.visible = true;
+    legacyR003.experiments.ipsteady_promo.variant.visible = true;
+    legacyR003.experiments.ipsteady_promo.control.priceAnchor = '$3.9/月起·首单95折';
+    legacyR003.experiments.ipsteady_promo.variant.priceAnchor = '$3.9/月起·首单95折';
+    expect(runtimeExperimentsConfigSchema.safeParse(legacyR003).success).toBe(true);
+    const upgradedFromR003 = buildR004ActivationConfig(legacyR003);
+    expect(upgradedFromR003.experiments.ipsteady_promo.control.priceAnchor).toContain('本渠道注册新客首单月付首条可享95折');
+    expect(validateActiveR004ReleaseConfig(upgradedFromR003).valid).toBe(true);
+
+    // 统一结构化调价（如 $4.50/月起）两臂一致时允许通过
+    const repriced = structuredClone(valid);
+    repriced.experiments.ipsteady_promo.control.priceAnchor = '$4.50/月起';
+    repriced.experiments.ipsteady_promo.variant.priceAnchor = '$4.50/月起';
+    expect(runtimeExperimentsConfigSchema.safeParse(repriced).success).toBe(true);
+
+    // CLI 全链路：基线 -> --enable-r004 -> --verify-r004 -> --kill ipsteady_promo（旧版兼容关闭配置）
+    const baseCfg = buildDefaultRuntimeConfig();
+    baseCfg.experiments.home_mobile.mode = 'ab';
+    const basePath = path.join(cacheDir, 'base-standby.json');
+    const enabledPath = path.join(cacheDir, 'enabled-r004.json');
+    const killedPath = path.join(cacheDir, 'killed-r004.json');
+    fs.writeFileSync(basePath, JSON.stringify(baseCfg), 'utf8');
+
+    const enableOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--import',
+          'tsx',
+          'scripts/ab-config.mjs',
+          '--enable-r004',
+          '--base-file',
+          basePath,
+          '--out',
+          enabledPath,
+        ],
+        { encoding: 'utf8' },
+      ),
+    );
+    expect(enableOut.ok).toBe(true);
+    expect(enableOut.nextVersion).toBe(2);
+    expect(enableOut.resolvedDestinations).toHaveLength(8);
+
+    const verifyOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/ab-config.mjs', '--verify-r004', '--file', enabledPath],
+        { encoding: 'utf8' },
+      ),
+    );
+    expect(verifyOut.ok).toBe(true);
+    expect(verifyOut.resolvedDestinations.find((d: { page: string }) => d.page === 'claude')).toEqual({
+      page: 'claude',
+      controlHref: 'https://ipsteady.com/pricing?c=ipqc',
+      variantHref: 'https://ipsteady.com/use-cases/ai?c=ipqc',
+    });
+    expect(verifyOut.resolvedDestinations.find((d: { page: string }) => d.page === 'home')).toEqual({
+      page: 'home',
+      controlHref: 'https://ipsteady.com/pricing?c=ipqc',
+      variantHref: 'https://ipsteady.com/static-residential?c=ipqc',
+    });
+
+    execFileSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        'scripts/ab-config.mjs',
+        '--kill',
+        'ipsteady_promo',
+        '--base-file',
+        enabledPath,
+        '--out',
+        killedPath,
+      ],
+      { stdio: 'pipe' },
+    );
+    const killed = JSON.parse(fs.readFileSync(killedPath, 'utf8'));
+    expect(killed.version).toBe(3);
+    expect(killed.experiments.home_mobile.mode).toBe('ab');
+    expect(killed.experiments.ipsteady_promo.enabled).toBe(false);
+    expect(killed.experiments.ipsteady_promo.mode).toBe('off');
+    expect(killed.experiments.ipsteady_promo.triggerMode).toBe('issue_only');
+    expect(killed.experiments.ipsteady_promo.control.visible).toBe(false);
+    expect(killed.experiments.ipsteady_promo.variant.visible).toBe(false);
+    expect(killed.experiments.ipsteady_promo.control.style).toBe('compact');
+    expect(killed.experiments.ipsteady_promo.variant.style).toBe('compact');
+    expect(killed.experiments.ipsteady_promo.control.cleanAngle).toBeUndefined();
+    expect(killed.experiments.ipsteady_promo.variant.cleanAngle).toBeUndefined();
+    expect(runtimeExperimentsConfigSchema.safeParse(killed).success).toBe(true);
   });
 
   it('P0-01 / P0-02：PUT 永远返回 405 Method Not Allowed', async () => {
@@ -392,7 +665,7 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     v2.experiments.ipsteady_promo.mode = 'ab';
     v2.experiments.ipsteady_promo.runId = 'price01';
     v2.experiments.ipsteady_promo.variant.copyMode = 'contextual';
-    v2.experiments.ipsteady_promo.variant.priceAnchor = '首月 $1.99 起';
+    v2.experiments.ipsteady_promo.variant.priceAnchor = '$4.50/月起';
     v2.experiments.ipsteady_promo.variant.href = 'https://ipsteady.com/pricing?c=ipqc';
     v2.experiments.ipsteady_promo.variant.scenarioOverrides = {
       ai_risk: {
@@ -428,7 +701,7 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     );
     const applied = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
     expect(applied.experiments.ipsteady_promo.variant.href).toBe('https://ipsteady.com/pricing?c=ipqc');
-    expect(applied.experiments.ipsteady_promo.variant.priceAnchor).toBe('首月 $1.99 起');
+    expect(applied.experiments.ipsteady_promo.variant.priceAnchor).toBe('$4.50/月起');
     expect(applied.experiments.ipsteady_promo.variant.scenarioOverrides.ai_risk.href).toBe(
       'https://ipsteady.com/use-cases/ai?c=ipqc',
     );

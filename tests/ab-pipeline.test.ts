@@ -1244,10 +1244,10 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(r20Conf.decisionState).toBe('READY_TO_SHIP');
   });
 
-  it('#23 / 第五节预算：全量 17 事件 24 小时在单轮 150 预算下多轮断点续拉完整补齐；2 入口实验拉 14 事件，含推广实验共拉 17 事件', async () => {
-    expect(REQUIRED_EXPERIMENT_EVENTS.length).toBe(17);
+  it('#23 / 第五节预算：全量 18 事件 24 小时在单轮 150 预算下多轮断点续拉完整补齐；2 入口实验拉 14 事件，含推广实验共拉 18 事件', async () => {
+    expect(REQUIRED_EXPERIMENT_EVENTS.length).toBe(18);
     expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS.slice(0, 2)).length).toBe(14);
-    expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS).length).toBe(17);
+    expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS).length).toBe(18);
 
     const t0 = Date.parse('2026-12-19T00:00:00+08:00');
     const W = t0 + 24 * 3_600_000;
@@ -2492,10 +2492,111 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
   it('r002/r003 严格归因隔离、单臂+对照组归零门禁、双臂样式对照孤立点击匹配与 retest_click 排除 back_to_self', () => {
     const t0 = Date.parse('2026-12-21T16:15:00+08:00');
     const windows = computeWindows(t0 + 4 * 3_600_000, t0, 5);
-    const r003DefaultSpec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
-    expect(r003DefaultSpec.runId).toBe('r003');
-    expect(r003DefaultSpec.attributionMode).toBe('strict');
-    expect((r003DefaultSpec.attachmentChecks.find((c: any) => c.eventName === 'promo_view') as any)?.controlMustBeZero).toBe(false);
+    const activePromoSpec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+    expect(activePromoSpec.runId).toBe('r004');
+    expect(activePromoSpec.triggerMode).toBe('all_clean_ab');
+    expect(activePromoSpec.attributionMode).toBe('strict');
+    expect((activePromoSpec.attachmentChecks.find((c: any) => c.eventName === 'promo_view') as any)?.controlMustBeZero).toBe(false);
+
+    // 显式冻结独立历史 r003 / r002 fixture 核心字段，不再从当前 r004 浅展开继承（回应 Codex R3 P2）
+    const r003DefaultSpec = {
+      id: 'ipsteady_promo',
+      name: 'ipsteady 问题场景样式对照（r003 历史冻结）',
+      experimentKey: 'ipsteady_promo_ab_r003',
+      runId: 'r003',
+      runType: 'exploratory',
+      attributionMode: 'strict',
+      triggerMode: 'issue_only',
+      cohortScope: '2026-12-promo-r003',
+      identityStatus: 'UNVERIFIED',
+      aaGatePassed: false,
+      variantRatio: 0.5,
+      interimKillCalibrated: false,
+      decisionEnabled: false,
+      canShip: false,
+      canStatisticalKill: false,
+      surface: '8 个中文页问题场景（历史 r003 冻结）',
+      entryPath: '',
+      entryPaths: [
+        '/',
+        '/claude',
+        '/chatgpt',
+        '/gemini',
+        '/residential-ip-check',
+        '/ip-blacklist-check',
+        '/native-ip-check',
+        '/vps-ip-check',
+      ],
+      t0Iso: '2026-12-21T23:30:00+08:00',
+      earliestAssignmentAtIso: '2026-12-21T23:30:00+08:00',
+      assignmentTtlHours: 672,
+      cacheRetentionDays: 35,
+      minDurationHours: 168,
+      maxDurationHours: 336,
+      targetSamplePerArm: 1500,
+      attributionWindowMs: 3_600_000,
+      expectedCoreEvents: ['scan_result'],
+      attachmentChecks: [
+        { eventName: 'scan_result' },
+        { eventName: 'promo_view', armScope: 'both', controlMustBeZero: false },
+        { eventName: 'promo_click', armScope: 'both', controlMustBeZero: false },
+      ],
+      fastSignals: [],
+      primary: {
+        id: 'promo_click_after_view_60m',
+        label: '60m 内有效曝光后点击率',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        nonInferiorityMargin: null,
+        minimumBusinessLift: 0.005,
+        minimumSamplePerArm: 1500,
+        minimumExposureHours: 168,
+        baselineRate: 0.02,
+        decisionRole: 'primary',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', after_view: true },
+        },
+      },
+      secondary: [],
+      guardrails: [
+        {
+          id: 'promo_post_tool_engagement',
+          label: '口碑护栏',
+          direction: 'higher_is_better',
+          denominator: 'matured_entered_sessions',
+          nonInferiorityMargin: 0.015,
+          minimumSamplePerArm: 1500,
+          minimumExposureHours: 168,
+          baselineRate: 0.15,
+          decisionRole: 'required_guardrail',
+          successPredicate: { anyOf: [{ eventName: 'home_task_click' }, { eventName: 'ai_nav_click' }] },
+        },
+        {
+          id: 'promo_post_scan_error',
+          label: '工程护栏',
+          direction: 'lower_is_better',
+          denominator: 'matured_entered_sessions',
+          nonInferiorityMargin: 0.015,
+          minimumSamplePerArm: 1500,
+          minimumExposureHours: 168,
+          baselineRate: 0.015,
+          decisionRole: 'required_guardrail',
+          successPredicate: { eventName: 'scan_error' },
+        },
+      ],
+      diagnostics: [
+        {
+          id: 'promo_post_retest',
+          label: '主动重测率',
+          direction: 'higher_is_better',
+          denominator: 'matured_entered_sessions',
+          decisionRole: 'diagnostic',
+          successPredicate: { eventName: 'retest_click', where: { mode: ['self', 'lookup'] } },
+        },
+      ],
+      manualGates: [],
+    };
 
     // 显式保留 r002（无广告对照）规格用于测试单臂+对照组归零门禁
     const r002Spec = {
@@ -2641,7 +2742,7 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(pvAtt.status).toBe('PASS');
 
     // 孤立点击精确检测（支持两臂对照）
-    expect((resR002.gate0 as any).promoDiagnostics).toEqual({
+    expect((resR002.gate0 as any).promoDiagnostics).toMatchObject({
       totalPromoClicksInControl: 0,
       totalPromoClicksInVariant: 2,
       orphanPromoClickCount: 1,
@@ -2669,5 +2770,477 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(leakAtt.controlViolations).toBe(1);
     expect(leakAtt.status).toBe('FAIL');
     expect(resLeak.gate0.status).toBe('GATE_FAIL');
+  });
+
+  it('r004 缓存清洗往返 + all_clean_ab 真实管线：保留 scenario_group/region_group/v4，先高后低隔离主指标与 ITT，检出无 enter 带标签点击及 share_modal_open 严格附着', () => {
+    const hmacKey = 'c'.repeat(64);
+    const websiteId = 'caf6bfa6-55ae-4fb9-b425-40d06dad12b7';
+    const cohortScope = '2026-12-promo-r004';
+    const t0 = Date.parse('2026-12-22T17:00:00+08:00');
+    const windows = computeWindows(t0 + 4 * 3_600_000, t0, 5);
+    const r004Spec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+
+    // 1) cache.mjs 清洗往返：scenario_group、region_group 与 creative v4（及历史 v3）必须完整保留，不被置 [redacted]
+    const cleanEnter = sanitizeEventForCache(
+      {
+        eventId: 'e-1',
+        sessionKey: 'raw-sess-1',
+        eventName: 'experiment_enter',
+        urlPath: '/',
+        ts: t0 + 60_000,
+        props: {
+          experiment: 'ipsteady_promo_ab_r004',
+          arm: 'variant',
+          viewport: 'desktop',
+          scenario_group: 'clean',
+          region_group: 'non_cn',
+        },
+      },
+      hmacKey,
+      websiteId,
+      cohortScope,
+    );
+    expect(cleanEnter.props).toEqual({
+      experiment: 'ipsteady_promo_ab_r004',
+      arm: 'variant',
+      viewport: 'desktop',
+      scenario_group: 'clean',
+      region_group: 'non_cn',
+    });
+
+    const cleanClickV4 = sanitizeEventForCache(
+      {
+        eventId: 'c-1',
+        sessionKey: 'raw-sess-1',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 90_000,
+        props: {
+          page: 'home',
+          placement: 'after_card',
+          promo: 'ipsteady',
+          style: 'card',
+          scenario: 'clean_price',
+          mode: 'self',
+          trigger: 'clean_default',
+          creative: 'v4',
+          destination: 'static_residential',
+          after_view: true,
+          experiment: 'ipsteady_promo_ab_r004',
+          arm: 'variant',
+        },
+      },
+      hmacKey,
+      websiteId,
+      cohortScope,
+    );
+    expect(cleanClickV4.props.creative).toBe('v4');
+    expect(cleanClickV4.rawOwnKeyCount).toBe(10);
+
+    // 2) 真实统计管线：构造先高分入组后换网触发问题场景、无 enter 带标签点击、以及 share_modal_open
+    const eventsByName: Record<string, any[]> = {
+      experiment_enter: [],
+      scan_result: [],
+      promo_view: [],
+      promo_click: [],
+      home_task_click: [],
+      ai_nav_click: [],
+      scan_error: [],
+      retest_click: [],
+      share_modal_open: [],
+      tool_result: [],
+    };
+    for (let i = 0; i < 35; i += 1) {
+      const ts = t0 + (10 + i) * 60_000;
+      const cSk = `r4-c-${i}`;
+      const vSk = `r4-v-${i}`;
+      eventsByName.experiment_enter.push(
+        { eventId: `r4-ec-${i}`, sessionKey: cSk, eventName: 'experiment_enter', urlPath: '/', ts, props: { experiment: 'ipsteady_promo_ab_r004', arm: 'control', viewport: 'desktop', scenario_group: 'clean', region_group: 'non_cn' } },
+        { eventId: `r4-ev-${i}`, sessionKey: vSk, eventName: 'experiment_enter', urlPath: '/', ts, props: { experiment: 'ipsteady_promo_ab_r004', arm: 'variant', viewport: 'desktop', scenario_group: 'clean', region_group: 'non_cn' } },
+      );
+      eventsByName.scan_result.push(
+        { eventId: `r4-sc-${i}`, sessionKey: cSk, eventName: 'scan_result', urlPath: '/', ts: ts + 500, props: { page: 'home', mode: 'self', experiment: 'ipsteady_promo_ab_r004', arm: 'control' } },
+        { eventId: `r4-sv-${i}`, sessionKey: vSk, eventName: 'scan_result', urlPath: '/', ts: ts + 500, props: { page: 'home', mode: 'self', experiment: 'ipsteady_promo_ab_r004', arm: 'variant' } },
+      );
+      eventsByName.promo_view.push(
+        { eventId: `r4-pvc-${i}`, sessionKey: cSk, eventName: 'promo_view', urlPath: '/', ts: ts + 2000, props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', experiment: 'ipsteady_promo_ab_r004', arm: 'control' } },
+        { eventId: `r4-pvv-${i}`, sessionKey: vSk, eventName: 'promo_view', urlPath: '/', ts: ts + 2000, props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'static_residential', experiment: 'ipsteady_promo_ab_r004', arm: 'variant' } },
+      );
+    }
+
+    // variant 会话 r4-v-0 发生 1 次高分点击（计入主指标）；r4-v-1 先高分入组后换网变 blacklist_hit 点击（排除主指标、计入全场景 ITT 次指标）
+    eventsByName.promo_click.push(
+      {
+        eventId: 'r4-pc-clean',
+        sessionKey: 'r4-v-0',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 10 * 60_000 + 5000,
+        props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'static_residential', after_view: true, experiment: 'ipsteady_promo_ab_r004', arm: 'variant' },
+      },
+      {
+        eventId: 'r4-pc-later-issue',
+        sessionKey: 'r4-v-1',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 11 * 60_000 + 8000,
+        props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'blacklist_hit', mode: 'self', trigger: 'blacklist_confirmed', creative: 'v4', destination: 'static_residential', after_view: true, experiment: 'ipsteady_promo_ab_r004', arm: 'variant' },
+      },
+      // 模拟切 IP 无同键 experiment_enter 但带 r004 标签的点击 -> 必须被 promoDiagnostics 检出
+      {
+        eventId: 'r4-pc-no-enter',
+        sessionKey: 'unentered-ip-hop',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 12 * 60_000 + 5000,
+        props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'compact', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', after_view: true, experiment: 'ipsteady_promo_ab_r004', arm: 'control' },
+      },
+    );
+    // share_modal_open 严格附着：仅带 r004 正确臂计入，缺标签不计入
+    eventsByName.share_modal_open.push(
+      { eventId: 'sh-ok', sessionKey: 'r4-c-0', eventName: 'share_modal_open', urlPath: '/', ts: t0 + 10 * 60_000 + 4000, props: { page: 'home', experiment: 'ipsteady_promo_ab_r004', arm: 'control' } },
+      { eventId: 'sh-miss', sessionKey: 'r4-c-1', eventName: 'share_modal_open', urlPath: '/', ts: t0 + 11 * 60_000 + 4000, props: { page: 'home' } },
+    );
+
+    const resR004 = evaluateExperiment(r004Spec, eventsByName, windows);
+    expect(resR004.primary.variant.hits).toBe(1); // 仅高分 clean_price 计入主指标
+    const ittSec = resR004.secondary.find((m: any) => m.id === 'promo_click_any_60m')!;
+    expect(ittSec.variant.hits).toBe(2); // 全场景 ITT 保留先高后低
+    const shareDiag = resR004.diagnostics.find((d: any) => d.id === 'promo_post_share_open')!;
+    expect(shareDiag.control.hits).toBe(1); // 严格匹配剔除 sh-miss
+    expect((resR004.gate0 as any).promoIntegrityDiagnostics.labeledClicksWithoutEnterByArm).toEqual({
+      control: 1,
+      variant: 0,
+    });
+    expect((resR004.gate0 as any).promoIntegrityDiagnostics.cleanScenarioViewAttachment).toEqual({
+      control: { eligible: 35, matched: 35 },
+      variant: { eligible: 35, matched: 35 },
+    });
+    expect((resR004.gate0 as any).runtimeConfigVerified).toBe(false);
+  });
+
+  it('r004 P0-4/P0-5 推广诊断严格分层、跨臂/快点/早于入组分离、无效入组拒收、公开 JSON+Markdown 脱敏输出与探索期 runtimeConfig 强校验', () => {
+    const t0 = Date.parse('2026-12-22T17:00:00+08:00');
+    const windows = computeWindows(t0 + 4 * 3_600_000, t0, 5);
+    const r004Spec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+
+    const eventsByName: Record<string, any[]> = {
+      experiment_enter: [],
+      scan_result: [],
+      promo_view: [],
+      promo_click: [],
+      home_task_click: [],
+      ai_nav_click: [],
+      scan_error: [],
+      retest_click: [],
+      share_modal_open: [],
+      tool_result: [],
+    };
+
+    for (let i = 0; i < 40; i += 1) {
+      const ts = t0 + (10 + i) * 60_000;
+      for (const arm of ['control', 'variant'] as const) {
+        const sk = `${arm}-${i}`;
+        eventsByName.experiment_enter.push({
+          eventId: `e-${sk}`,
+          sessionKey: sk,
+          eventName: 'experiment_enter',
+          urlPath: '/',
+          ts,
+          props: { experiment: 'ipsteady_promo_ab_r004', arm, viewport: 'desktop', scenario_group: 'clean', region_group: 'non_cn' },
+        });
+        eventsByName.scan_result.push({
+          eventId: `s-${sk}`,
+          sessionKey: sk,
+          eventName: 'scan_result',
+          urlPath: '/',
+          ts: ts + 500,
+          props: { page: 'home', mode: 'self', experiment: 'ipsteady_promo_ab_r004', arm },
+        });
+        eventsByName.promo_view.push({
+          eventId: `v-${sk}`,
+          sessionKey: sk,
+          eventName: 'promo_view',
+          urlPath: '/',
+          ts: ts + 2000,
+          props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: arm === 'control' ? 'pricing' : 'static_residential', experiment: 'ipsteady_promo_ab_r004', arm },
+        });
+      }
+    }
+
+    // 1) 跨臂会话：带标签曝光与点击必须单列在 crossArmExcluded*，绝不混入 labeled*WithoutEnter
+    eventsByName.experiment_enter.push(
+      { eventId: 'xa-1', sessionKey: 'cross-arm-s', eventName: 'experiment_enter', urlPath: '/', ts: t0 + 15 * 60_000, props: { experiment: 'ipsteady_promo_ab_r004', arm: 'control', viewport: 'desktop', scenario_group: 'clean', region_group: 'non_cn' } },
+      { eventId: 'xa-2', sessionKey: 'cross-arm-s', eventName: 'experiment_enter', urlPath: '/', ts: t0 + 16 * 60_000, props: { experiment: 'ipsteady_promo_ab_r004', arm: 'variant', viewport: 'desktop', scenario_group: 'clean', region_group: 'non_cn' } },
+    );
+    eventsByName.promo_view.push({
+      eventId: 'xa-v',
+      sessionKey: 'cross-arm-s',
+      eventName: 'promo_view',
+      urlPath: '/',
+      ts: t0 + 16 * 60_000 + 2000,
+      props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', experiment: 'ipsteady_promo_ab_r004', arm: 'control' },
+    });
+    eventsByName.promo_click.push({
+      eventId: 'xa-c',
+      sessionKey: 'cross-arm-s',
+      eventName: 'promo_click',
+      urlPath: '/',
+      ts: t0 + 16 * 60_000 + 3000,
+      props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', after_view: true, experiment: 'ipsteady_promo_ab_r004', arm: 'control' },
+    });
+
+    // 2) 真实无目标 enter 的带标签曝光/点击（各 6 条对照 + 6 条实验，高于 <5 阈值便于公开报告直接断言精确值）
+    for (let i = 0; i < 6; i += 1) {
+      for (const arm of ['control', 'variant'] as const) {
+        eventsByName.promo_view.push({
+          eventId: `ne-v-${arm}-${i}`,
+          sessionKey: `no-enter-${arm}-${i}`,
+          eventName: 'promo_view',
+          urlPath: '/',
+          ts: t0 + 20 * 60_000 + i * 1000,
+          props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', experiment: 'ipsteady_promo_ab_r004', arm },
+        });
+        eventsByName.promo_click.push({
+          eventId: `ne-c-${arm}-${i}`,
+          sessionKey: `no-enter-${arm}-${i}`,
+          eventName: 'promo_click',
+          urlPath: '/',
+          ts: t0 + 20 * 60_000 + i * 1000 + 500,
+          props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', after_view: true, experiment: 'ipsteady_promo_ab_r004', arm },
+        });
+      }
+    }
+
+    // 3) 正常 after_view=false 快点（无先行曝光）-> 计入 fastClicksWithoutViewByArm，绝不算 orphanPromoClickCount；
+    //    早于入组的点击 -> 计入 preEnterLabeledClicksByArm；无标签无 enter 高分事件 -> 计入 unlabeledClean*
+    eventsByName.promo_click.push(
+      {
+        eventId: 'fast-click-ok',
+        sessionKey: 'control-0',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 10 * 60_000 + 500, // 早于 promo_view(ts+2000) 的 1 秒内快点
+        props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', after_view: false, experiment: 'ipsteady_promo_ab_r004', arm: 'control' },
+      },
+      {
+        eventId: 'pre-enter-click',
+        sessionKey: 'variant-0',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 10 * 60_000 - 1000, // 早于 firstTs
+        props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'static_residential', after_view: true, experiment: 'ipsteady_promo_ab_r004', arm: 'variant' },
+      },
+      {
+        eventId: 'unlabeled-clean-click',
+        sessionKey: 'ghost-unlabeled-sess',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 25 * 60_000,
+        props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', after_view: true },
+      },
+    );
+
+    const res = evaluateExperiment(r004Spec, eventsByName, windows);
+    const diag = (res.gate0 as any).promoIntegrityDiagnostics;
+    expect(diag.labeledViewsWithoutEnterByArm).toEqual({ control: 6, variant: 6 });
+    expect(diag.labeledClicksWithoutEnterByArm).toEqual({ control: 6, variant: 6 });
+    expect(diag.crossArmExcludedViewsByArm).toEqual({ control: 1, variant: 0 });
+    expect(diag.crossArmExcludedClicksByArm).toEqual({ control: 1, variant: 0 });
+    expect(diag.fastClicksWithoutViewByArm).toEqual({ control: 1, variant: 0 });
+    expect(diag.orphanPromoClickCount).toBe(0);
+    expect(diag.orphanAfterViewClicksByArm).toEqual({ control: 0, variant: 0 });
+    expect(diag.preEnterLabeledClicksByArm).toEqual({ control: 0, variant: 1 });
+    expect(diag.unlabeledCleanClicksWithoutEnter).toBe(1);
+
+    // 4) 公开脱敏 JSON 与 Markdown 必须真实包含 promoIntegrityDiagnostics 且严格执行 <5 小样本抑制（无原始 sessionKey 泄露）
+    const rawReport = {
+      schemaVersion: 'ab-v5.1',
+      demo: false,
+      runStatus: 'OK',
+      scheduledWindowKey: '2026-12-22-2100',
+      revision: 1,
+      scheduledRunMs: t0 + 4 * 3_600_000,
+      actualRunMs: t0 + 4 * 3_600_000 + 1000,
+      windows,
+      siteStats: null,
+      fetchStats: { requestsUsed: 10, requestBudget: 150 },
+      experiments: [res],
+    };
+    const publicJson = buildSanitizedPublicReport(rawReport) as any;
+    const pubGate0 = publicJson.experiments[0].gate0;
+    expect(pubGate0.runtimeConfigVerified).toBe(false);
+    expect(pubGate0.promoIntegrityDiagnostics.labeledViewsWithoutEnter).toEqual({
+      control: 6,
+      variant: 6,
+      total: 12,
+    });
+    expect(pubGate0.promoIntegrityDiagnostics.crossArmExcludedClicks).toEqual({
+      control: '<5',
+      variant: '已抑制',
+      total: '<5',
+    });
+    expect(pubGate0.promoIntegrityDiagnostics.unlabeledCleanClicksWithoutEnter).toBe('<5');
+    expect(JSON.stringify(publicJson)).not.toContain('cross-arm-s');
+    expect(JSON.stringify(publicJson)).not.toContain('ghost-unlabeled-sess');
+
+    const md = renderExperimentMarkdownReport(rawReport);
+    expect(md).toContain('推广链路完整性诊断');
+    expect(md).toContain('运行配置核验 `未核验`');
+    expect(md).toContain('无入组带标签事件：曝光 对照 6 / 实验 6（合计 12）');
+    expect(md).toContain('`after_view=true` 孤立点击 对照 0 / 实验 0（合计 0）');
+    expect(md).not.toContain('cross-arm-s');
+
+    // 5) all_clean_ab 注入 scenario_group=issue 入组 -> 拒绝纳入有效分母并触发 GATE_FAIL
+    const eventsWithInvalidEnter = structuredClone(eventsByName);
+    eventsWithInvalidEnter.experiment_enter.push({
+      eventId: 'bad-issue-enter',
+      sessionKey: 'issue-sneak-sess',
+      eventName: 'experiment_enter',
+      urlPath: '/',
+      ts: t0 + 30 * 60_000,
+      props: { experiment: 'ipsteady_promo_ab_r004', arm: 'variant', viewport: 'desktop', scenario_group: 'issue', region_group: 'non_cn' },
+    });
+    const resInvalidEnter = evaluateExperiment(r004Spec, eventsWithInvalidEnter, windows);
+    expect(resInvalidEnter.sample.cumulativeAll.variant).toBe(40); // 绝不纳入有效分母
+    expect((resInvalidEnter.gate0 as any).promoIntegrityDiagnostics.invalidScenarioGroupEnterCount).toBe(1);
+    expect(resInvalidEnter.gate0.status).toBe('GATE_FAIL');
+
+    // 6) R3 P0-5：用完整真实启用快照验证 stats.mjs 与发布校验 100% 同步（覆盖 R3 报告全部变异项与三态核验展示）
+    const validRuntimeCfg = {
+      version: 2,
+      updatedAt: '2026-12-22T09:00:00Z',
+      experiments: {
+        home_mobile: { id: 'home_mobile', runId: '', mode: 'off', trafficPercent: 100, variantRatio: 0.5, ttlDays: 28, control: { showClaude: false, cta: 'a' }, variant: { showClaude: true, cta: 'b' } },
+        claude_desktop: { id: 'claude_desktop', runId: '', mode: 'off', trafficPercent: 100, variantRatio: 0.5, ttlDays: 28, control: { explainTerminal: false, cta: 'a', note: '' }, variant: { explainTerminal: true, cta: 'b', note: '' } },
+        ipsteady_promo: {
+          id: 'ipsteady_promo',
+          enabled: true,
+          mode: 'ab',
+          runId: 'r004',
+          triggerMode: 'all_clean_ab',
+          trafficPercent: 100,
+          variantRatio: 0.5,
+          ttlDays: 28,
+          control: {
+            visible: true,
+            href: 'https://ipsteady.com/?c=ipqc',
+            style: 'responsive',
+            placement: 'after_card',
+            copyMode: 'contextual',
+            cleanAngle: 'price',
+            priceAnchor: '$3.90/月起·本渠道注册新客首单月付首条可享95折',
+            headline: '',
+            body: '',
+            compactBody: '',
+            cta: '',
+            compactCta: '',
+            onlyWhenScoreBelow: 0,
+          },
+          variant: {
+            visible: true,
+            href: 'https://ipsteady.com/?c=ipqc',
+            style: 'responsive',
+            placement: 'after_card',
+            copyMode: 'contextual',
+            cleanAngle: 'dedicated',
+            priceAnchor: '$3.90/月起·本渠道注册新客首单月付首条可享95折',
+            headline: '',
+            body: '',
+            compactBody: '',
+            cta: '',
+            compactCta: '',
+            onlyWhenScoreBelow: 0,
+          },
+        },
+      },
+    };
+    const resValidRt = evaluateExperiment(r004Spec, eventsByName, windows, { runtimeConfig: validRuntimeCfg });
+    expect((resValidRt.gate0 as any).runtimeConfigVerificationStatus).toBe('VERIFIED');
+    expect((resValidRt.gate0 as any).runtimeConfigVerified).toBe(true);
+    expect(resValidRt.gate0.failReasons).toEqual([]);
+
+    const badRtMutations: Array<{ name: string; fn: (rc: any) => void }> = [
+      { name: 'runId=r005', fn: (rc) => { rc.experiments.ipsteady_promo.runId = 'r005'; } },
+      { name: '角度反转', fn: (rc) => { rc.experiments.ipsteady_promo.control.cleanAngle = 'dedicated'; rc.experiments.ipsteady_promo.variant.cleanAngle = 'price'; } },
+      { name: '缺 triggerMode', fn: (rc) => { delete rc.experiments.ipsteady_promo.triggerMode; } },
+      { name: '单臂不可见', fn: (rc) => { rc.experiments.ipsteady_promo.control.visible = false; } },
+      { name: '臂级 href 覆盖', fn: (rc) => { rc.experiments.ipsteady_promo.variant.href = 'https://ipsteady.com/pricing?c=ipqc'; } },
+      { name: 'A 非结构化 priceAnchor', fn: (rc) => { rc.experiments.ipsteady_promo.control.priceAnchor = '任意长串'; } },
+      { name: '两臂旧未限定锚点 $3.9/月起·首单95折', fn: (rc) => { rc.experiments.ipsteady_promo.control.priceAnchor = '$3.9/月起·首单95折'; rc.experiments.ipsteady_promo.variant.priceAnchor = '$3.9/月起·首单95折'; } },
+      { name: '两臂零元越界 $0/月起·老客全部包换', fn: (rc) => { rc.experiments.ipsteady_promo.control.priceAnchor = '$0/月起·老客全部包换'; rc.experiments.ipsteady_promo.variant.priceAnchor = '$0/月起·老客全部包换'; } },
+      { name: '仅 B 改 $4.50/月起', fn: (rc) => { rc.experiments.ipsteady_promo.variant.priceAnchor = '$4.50/月起'; } },
+      { name: 'A 顶层 body 非空', fn: (rc) => { rc.experiments.ipsteady_promo.control.body = '擅自改文案'; } },
+      { name: 'B 覆盖 clean_price 标题', fn: (rc) => { rc.experiments.ipsteady_promo.variant.scenarioOverrides = { clean_price: { headline: '覆盖' } }; } },
+      { name: 'A onlyWhenScoreBelow=50', fn: (rc) => { rc.experiments.ipsteady_promo.control.onlyWhenScoreBelow = 50; } },
+      { name: '仅 B placement=after_todos', fn: (rc) => { rc.experiments.ipsteady_promo.variant.placement = 'after_todos'; } },
+      { name: 'ttlDays=1', fn: (rc) => { rc.experiments.ipsteady_promo.ttlDays = 1; } },
+    ];
+    for (const { name, fn } of badRtMutations) {
+      const badRt = structuredClone(validRuntimeCfg);
+      fn(badRt);
+      const badRes = evaluateExperiment(r004Spec, eventsByName, windows, { runtimeConfig: badRt });
+      expect(badRes.gate0.status, name).toBe('GATE_FAIL');
+      expect((badRes.gate0 as any).runtimeConfigVerificationStatus, name).toBe('FAILED');
+      expect((badRes.gate0 as any).runtimeConfigVerified, name).toBe(false);
+      const badMd = renderExperimentMarkdownReport({ ...rawReport, experiments: [badRes] });
+      expect(badMd, name).toContain('运行配置核验 `校验失败`');
+      expect(badMd, name).not.toContain('运行配置核验 `已核验`');
+    }
+
+    // 7) R3 P1-2：跨表互补抑制（41 全场景匹配 vs 40 高分匹配 -> 差值 1 -> 抑制 inWindowMatchedClicks）+ after_view 缺失归未知 + 残缺标签单列
+    const crossTableEvents = structuredClone(eventsByName);
+    crossTableEvents.promo_click = [];
+    for (let i = 0; i < 40; i += 1) {
+      const ts = t0 + (10 + i) * 60_000 + 3000;
+      for (const arm of ['control', 'variant'] as const) {
+        crossTableEvents.promo_click.push({
+          eventId: `ct-${arm}-${i}`,
+          sessionKey: `${arm}-${i}`,
+          eventName: 'promo_click',
+          urlPath: '/',
+          ts,
+          props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: arm === 'control' ? 'pricing' : 'static_residential', after_view: true, experiment: 'ipsteady_promo_ab_r004', arm },
+        });
+      }
+    }
+    // 对照组多 1 条问题场景匹配点击（使全场景 41 vs 高分 40 差值为 1）+ 1 条 after_view 缺失无先行曝光点击 + 1 条残缺标签高分无入组点击
+    crossTableEvents.promo_click.push(
+      {
+        eventId: 'ct-issue-1',
+        sessionKey: 'control-0',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 10 * 60_000 + 4000,
+        props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'blacklist_hit', mode: 'self', trigger: 'blacklist_confirmed', creative: 'v4', destination: 'static_residential', after_view: undefined, experiment: 'ipsteady_promo_ab_r004', arm: 'control' },
+      },
+      {
+        eventId: 'ct-malformed',
+        sessionKey: 'ghost-partial-label',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: t0 + 15 * 60_000,
+        props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing', experiment: 'ipsteady_promo_ab_r004' },
+      },
+    );
+    const ctRes = evaluateExperiment(r004Spec, crossTableEvents, windows);
+    expect((ctRes.gate0 as any).promoIntegrityDiagnostics.unknownAfterViewClicksWithoutViewByArm).toEqual({
+      control: 1,
+      variant: 0,
+    });
+    expect((ctRes.gate0 as any).promoIntegrityDiagnostics.orphanAfterViewClicksByArm).toEqual({
+      control: 0,
+      variant: 0,
+    });
+    expect((ctRes.gate0 as any).promoIntegrityDiagnostics.malformedLabelCleanClicksWithoutEnter).toBe(1);
+    const ctPub = buildSanitizedPublicReport({ ...rawReport, experiments: [ctRes] }) as any;
+    expect(ctPub.experiments[0].gate0.promoIntegrityDiagnostics.inWindowMatchedClicks).toEqual({
+      control: '已抑制',
+      variant: '已抑制',
+      total: '已抑制',
+    });
+    const ctMd = renderExperimentMarkdownReport({ ...rawReport, experiments: [ctRes] });
+    expect(ctMd).toContain('`after_view` 未知/缺失');
+    expect(ctMd).toContain('残缺标签曝光');
   });
 });

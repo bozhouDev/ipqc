@@ -2,9 +2,13 @@
 
 import { ArrowRight } from 'lucide-react';
 import Image from 'next/image';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { trackEvent } from '@/lib/analytics/client';
-import { getActiveExperimentSpec, isRuntimeConfigFailed } from '@/lib/analytics/entry-trial';
+import {
+  formatExperimentKey,
+  getActiveExperimentSpec,
+  isRuntimeConfigFailed,
+} from '@/lib/analytics/entry-trial';
 import { useExperiment, type ExperimentDecision } from '@/lib/analytics/use-entry-trial';
 import { evaluatePromoPresentation } from '@/lib/experiments/promo-gate';
 import { DEFAULT_IPSTEADY_HREF } from '@/lib/experiments/schema';
@@ -16,6 +20,7 @@ import {
   resolveIpsteadyDestination,
   resolveIpsteadyPromoDecision,
   type AllowedIpsteadyHref,
+  type IpsteadyCleanAngle,
   type IpsteadyPromoPage,
   type IpsteadyScenarioId,
   type IpsteadyScenarioOverride,
@@ -48,11 +53,11 @@ export interface IpsteadyPromoProps {
   residentialResult?: ResidentialEvaluationResult | null;
   /** AI 专页最新环境评估（仅用于本机场景匹配，绝不上传） */
   aiAssessment?: AiEnvironmentAssessment | null;
-  /** 首页本机检测到本次重测或换网出口变化（仅用于本机场景匹配，绝不上传） */
+  /** 首页本机检测到本次主动重测，或最近两次自检出口 IP 发生变化（仅用于本机场景匹配，绝不上传） */
   hasRetestOrExitChange?: boolean;
-  /** 细分：本次会话主动重测（仅用于本机场景匹配，绝不上传） */
+  /** 细分：本轮为主动重测（仅用于本机场景匹配，绝不上传） */
   hasManualRetest?: boolean;
-  /** 细分：最近两次本机自检出口 IP 变化（仅用于本机场景匹配，绝不上传） */
+  /** 细分：最近两次本机自检出口 IP 变化（仅用于本机场景匹配与防漏报 enter，绝不上传） */
   hasExitChange?: boolean;
   /** 可选：由父容器统一调用一次 useExperiment 后透传决策，避免单页多版位重复入组 */
   decisionOverride?: ExperimentDecision;
@@ -83,6 +88,160 @@ export function resetIpsteadyPromoViewDedupForTests(): void {
   viewedPromoKeys.clear();
 }
 
+export function hasViewedPromoKey(key: string): boolean {
+  return viewedPromoKeys.has(key);
+}
+
+/**
+ * 响应式视口监听控制器（与 Tailwind md: `min-width: 768px` 严格互补，双层 try/catch 兜底）。
+ */
+export function createResponsiveViewportTracker(
+  onChange: (isMobile: boolean) => void,
+): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  let mq: MediaQueryList;
+  try {
+    mq = window.matchMedia('(min-width: 768px)');
+  } catch {
+    return () => {};
+  }
+  let disposed = false;
+  const sync = () => {
+    if (disposed) return;
+    onChange(!mq.matches);
+  };
+  sync();
+  if (typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', sync);
+    return () => {
+      disposed = true;
+      mq.removeEventListener('change', sync);
+    };
+  }
+  return () => {
+    disposed = true;
+  };
+}
+
+export interface PromoViewTrackerParams {
+  element: { isConnected: boolean };
+  viewDedupKey: string;
+  page: IpsteadyPromoPage;
+  placement: string;
+  effectiveStyle: 'card' | 'compact';
+  scenarioId: IpsteadyScenarioId;
+  mode: 'self' | 'lookup';
+  trigger: string;
+  creative: string;
+  destination: string;
+  sendEvent?: typeof trackEvent;
+}
+
+/**
+ * 真实推广曝光计时控制器（50% 可见满 1000ms、切后台取消、清理时彻底防旧 observer 回调复活）。
+ */
+export function createPromoViewTracker(params: PromoViewTrackerParams): () => void {
+  if (
+    viewedPromoKeys.has(params.viewDedupKey) ||
+    typeof IntersectionObserver === 'undefined'
+  ) {
+    return () => {};
+  }
+  const emitEvent = params.sendEvent ?? trackEvent;
+  let disposed = false;
+  let inView = false;
+  let timer: number | undefined;
+  let observer: IntersectionObserver | null = null;
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const schedule = () => {
+    clearTimer();
+    if (disposed || !inView || viewedPromoKeys.has(params.viewDedupKey) || document.hidden) {
+      return;
+    }
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      if (
+        disposed ||
+        document.hidden ||
+        !inView ||
+        !params.element.isConnected ||
+        viewedPromoKeys.has(params.viewDedupKey)
+      ) {
+        return;
+      }
+      rememberViewedKey(params.viewDedupKey);
+      observer?.disconnect();
+      // 严格 9 自有键（+ 2 实验字段 = 11 键 <= 12 键上限）
+      emitEvent('promo_view', {
+        page: params.page,
+        placement: params.placement,
+        promo: 'ipsteady',
+        style: params.effectiveStyle,
+        scenario: params.scenarioId,
+        mode: params.mode,
+        trigger: params.trigger,
+        creative: params.creative,
+        destination: params.destination,
+      });
+    }, 1000);
+  };
+
+  observer = new IntersectionObserver(
+    (entries) => {
+      if (disposed || entries.length === 0) return;
+      inView = entries[entries.length - 1].intersectionRatio >= 0.5;
+      schedule();
+    },
+    { threshold: 0.5, rootMargin: '-56px 0px 0px' },
+  );
+  observer.observe(params.element as unknown as Element);
+  document.addEventListener('visibilitychange', schedule);
+
+  return () => {
+    disposed = true;
+    inView = false;
+    clearTimer();
+    observer?.disconnect();
+    document.removeEventListener('visibilitychange', schedule);
+  };
+}
+
+export function buildPromoClickEventData(params: {
+  page: IpsteadyPromoPage;
+  placement: string;
+  effectiveStyle: 'card' | 'compact';
+  scenarioId: IpsteadyScenarioId;
+  mode: 'self' | 'lookup';
+  trigger: string;
+  creative: string;
+  destination: string;
+  viewDedupKey: string;
+}) {
+  // 严格 10 自有键（+ 2 实验字段 = 12 键上限，严禁再增第 11 个自有键）
+  return {
+    page: params.page,
+    placement: params.placement,
+    promo: 'ipsteady' as const,
+    style: params.effectiveStyle,
+    scenario: params.scenarioId,
+    mode: params.mode,
+    trigger: params.trigger,
+    creative: params.creative,
+    destination: params.destination,
+    // P1-05：区分“确认有效曝光（>=1s 可见）后的点击”与“1 秒内快速点击”，避免误算无约束 CTR
+    after_view: viewedPromoKeys.has(params.viewDedupKey),
+  };
+}
+
 function pickParamOverride(
   raw: unknown,
   fallback: string,
@@ -93,6 +252,20 @@ function pickParamOverride(
   if (!trimmed) return fallback;
   if (!forceStatic && LEGACY_GENERIC_COPY.has(trimmed)) return fallback;
   return trimmed;
+}
+
+function readIsMobileViewportSync(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.matchMedia === 'function') {
+    try {
+      // 与 Tailwind md: (@media (min-width: 768px)) 严格互补，消除 767-768px 小数宽度间隙（回应 Codex R2 §3.3）
+      return !window.matchMedia('(min-width: 768px)').matches;
+    } catch {
+      // ignore
+    }
+  }
+  const w = window.screen?.width;
+  return typeof w === 'number' && Number.isFinite(w) && w > 0 && w < 768;
 }
 
 export function IpsteadyPromo({
@@ -117,6 +290,7 @@ export function IpsteadyPromo({
   const scenarioCtx = {
     page,
     mode,
+    score: effectiveScore,
     report,
     residentialResult,
     aiAssessment,
@@ -125,33 +299,58 @@ export function IpsteadyPromo({
     hasExitChange,
   };
   const preDecision = resolveIpsteadyPromoDecision(scenarioCtx);
-  const isIssueScenario = preDecision.isIssueScenario;
 
   const ownExp = useExperiment('ipsteady_promo', decisionOverride ? false : eligible, {
-    isIssueScenario,
+    eligibilityGroup: preDecision.eligibilityGroup,
+    isIssueScenario: preDecision.isIssueScenario,
+    regionGroup: preDecision.regionGroup,
   });
   const exp = decisionOverride ?? ownExp;
   const rootRef = useRef<HTMLElement>(null);
 
+  // 客户端首次同步读取断点并监听变化（与 Tailwind md: 统一 min-width: 768px 且加异常保护）
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => readIsMobileViewportSync());
+  useEffect(() => createResponsiveViewportTracker(setIsMobileViewport), []);
+
   const spec = getActiveExperimentSpec('ipsteady_promo');
   const params = exp.params;
-  const { shouldRender, effectiveCompact, effectiveStyle } = evaluatePromoPresentation({
-    ready,
-    score: effectiveScore,
-    compact,
-    expReady: exp.ready,
-    expFailed: exp.failed || isRuntimeConfigFailed(),
-    specEnabled: spec.enabled === true,
-    triggerMode: spec.triggerMode,
-    isIssueScenario,
-    params,
-  });
+  // R3 P0-4 / R4 P0-B：实验位渲染必须与当前活跃批次键一致，且严禁在 r004 非 ab 态下渲染带臂实验位
+  const expectedLiveExpKey =
+    spec.mode === 'aa' || spec.mode === 'ab'
+      ? formatExperimentKey('ipsteady_promo', spec.mode, spec.runId)
+      : null;
+  const r004ModeGuardOk = !(spec.runId === 'r004' && spec.mode !== 'ab');
+  const experimentBatchMatches =
+    exp.presentationMode !== 'experiment' ||
+    (r004ModeGuardOk &&
+      expectedLiveExpKey !== null &&
+      exp.experimentKey === expectedLiveExpKey &&
+      (exp.runId === undefined || exp.runId === spec.runId));
+
+  const { shouldRender: baseShouldRender, effectiveCompact, effectiveStyle } =
+    evaluatePromoPresentation({
+      ready,
+      score: effectiveScore,
+      compact,
+      isMobileViewport,
+      expReady: exp.ready,
+      expFailed: exp.failed || isRuntimeConfigFailed(),
+      specEnabled: spec.enabled === true,
+      presentationMode: exp.presentationMode,
+      triggerMode: spec.triggerMode,
+      eligibilityGroup: preDecision.eligibilityGroup,
+      isIssueScenario: preDecision.isIssueScenario,
+      params,
+    });
+  const shouldRender = baseShouldRender && experimentBatchMatches;
 
   const forceStatic = params.copyMode === 'static';
   const priceAnchor =
     typeof params.priceAnchor === 'string' && params.priceAnchor.trim()
       ? params.priceAnchor.trim()
       : DEFAULT_IPSTEADY_PRICE_ANCHOR;
+  const cleanAngle: IpsteadyCleanAngle =
+    params.cleanAngle === 'dedicated' ? 'dedicated' : 'price';
   const scenarioOverrides =
     params.scenarioOverrides && typeof params.scenarioOverrides === 'object'
       ? (params.scenarioOverrides as Partial<Record<IpsteadyScenarioId, IpsteadyScenarioOverride>>)
@@ -159,6 +358,7 @@ export function IpsteadyPromo({
 
   const contextual = resolveIpsteadyPromoDecision(scenarioCtx, {
     priceAnchor,
+    cleanAngle,
     scenarioOverrides,
   });
 
@@ -176,11 +376,22 @@ export function IpsteadyPromo({
         : contextual.href;
   const resolvedDestination = resolveIpsteadyDestination(resolvedBaseHref);
   const resolvedCreative = DEFAULT_IPSTEADY_CREATIVE;
+  // 跨站 UTM：两层共用 utm_campaign=promo_<runId>，仅 ab 模式的高分实验位附 _a/_b，问题常驻基线与 AA 不附误导性策略臂码
+  const utmArm =
+    exp.enrolled &&
+    spec.mode === 'ab' &&
+    (exp.presentationMode === 'experiment' || exp.presentationMode === undefined)
+      ? exp.arm
+      : 'off';
+  const utmRunId =
+    exp.presentationMode === 'experiment' && typeof exp.runId === 'string'
+      ? exp.runId
+      : spec.runId;
   const resolvedHref = appendSafePromoUtm(resolvedBaseHref, {
-    runId: spec.runId,
+    runId: utmRunId,
     style: effectiveStyle,
     creative: resolvedCreative,
-    arm: exp.enrolled ? exp.arm : 'off',
+    arm: utmArm,
   });
 
   const headline = pickParamOverride(params.headline, contextual.headline, forceStatic);
@@ -189,57 +400,24 @@ export function IpsteadyPromo({
   const cta = pickParamOverride(params.cta, contextual.cta, forceStatic);
   const compactCta = pickParamOverride(params.compactCta, contextual.compactCta, forceStatic);
 
+  // 去重键严格不含 style：跨断点时重置未满 1s 计时器，已曝光则保留首次样式不重发
   const viewDedupKey = `${page}|${mode}|${scanRoundKey || 'none'}|${placement}|${contextual.scenarioId}|${resolvedCreative}|${exp.experimentKey ?? 'default'}|${exp.arm}`;
 
   useEffect(() => {
     const el = rootRef.current;
-    if (
-      !shouldRender ||
-      !el ||
-      viewedPromoKeys.has(viewDedupKey) ||
-      typeof IntersectionObserver === 'undefined'
-    ) {
-      return;
-    }
-    let inView = false;
-    let timer: number | undefined;
-    const schedule = () => {
-      window.clearTimeout(timer);
-      if (!inView || viewedPromoKeys.has(viewDedupKey) || document.hidden) return;
-      timer = window.setTimeout(() => {
-        if (document.hidden || !inView || !el.isConnected || viewedPromoKeys.has(viewDedupKey)) {
-          return;
-        }
-        rememberViewedKey(viewDedupKey);
-        observer.disconnect();
-        // 严格 9 自有键（+ 2 实验字段 = 11 键 <= 12 键上限）
-        trackEvent('promo_view', {
-          page,
-          placement,
-          promo: 'ipsteady',
-          style: effectiveStyle,
-          scenario: contextual.scenarioId,
-          mode,
-          trigger: contextual.trigger,
-          creative: resolvedCreative,
-          destination: resolvedDestination,
-        });
-      }, 1000);
-    };
-    const observer = new IntersectionObserver(
-      (entries) => {
-        inView = entries[entries.length - 1].intersectionRatio >= 0.5;
-        schedule();
-      },
-      { threshold: 0.5, rootMargin: '-56px 0px 0px' },
-    );
-    observer.observe(el);
-    document.addEventListener('visibilitychange', schedule);
-    return () => {
-      window.clearTimeout(timer);
-      observer.disconnect();
-      document.removeEventListener('visibilitychange', schedule);
-    };
+    if (!shouldRender || !el) return;
+    return createPromoViewTracker({
+      element: el,
+      viewDedupKey,
+      page,
+      placement,
+      effectiveStyle,
+      scenarioId: contextual.scenarioId,
+      mode,
+      trigger: contextual.trigger,
+      creative: resolvedCreative,
+      destination: resolvedDestination,
+    });
   }, [
     shouldRender,
     viewDedupKey,
@@ -258,11 +436,12 @@ export function IpsteadyPromo({
   return (
     <aside
       ref={rootRef}
-      aria-label="稳稳 IP 推广"
+      aria-label="ipsteady 推广"
       data-nosnippet=""
       data-replay-block=""
       data-promo-scenario={contextual.scenarioId}
       data-promo-placement={placement}
+      data-promo-style={effectiveStyle}
       className={
         effectiveCompact
           ? 'mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-[var(--border-default)] bg-[var(--bg-paper)] px-3.5 py-2.5 text-[13px] md:flex-nowrap'
@@ -286,7 +465,7 @@ export function IpsteadyPromo({
         }`}
       >
         <Image src="/ipsteady/mark.svg" width={20} height={20} alt="" unoptimized />
-        <span>稳稳 IP</span>
+        <span>ipsteady</span>
         <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--ink-muted)]">
           推广
         </span>
@@ -308,20 +487,20 @@ export function IpsteadyPromo({
         target="_blank"
         rel="sponsored noopener noreferrer"
         onClick={() =>
-          // 严格 10 自有键（+ 2 实验字段 = 12 键上限，严禁再增第 11 个自有键）
-          trackEvent('promo_click', {
-            page,
-            placement,
-            promo: 'ipsteady',
-            style: effectiveStyle,
-            scenario: contextual.scenarioId,
-            mode,
-            trigger: contextual.trigger,
-            creative: resolvedCreative,
-            destination: resolvedDestination,
-            // P1-05：区分“确认有效曝光（>=1s 可见）后的点击”与“1 秒内快速点击”，避免误算无约束 CTR
-            after_view: viewedPromoKeys.has(viewDedupKey),
-          })
+          trackEvent(
+            'promo_click',
+            buildPromoClickEventData({
+              page,
+              placement,
+              effectiveStyle,
+              scenarioId: contextual.scenarioId,
+              mode,
+              trigger: contextual.trigger,
+              creative: resolvedCreative,
+              destination: resolvedDestination,
+              viewDedupKey,
+            }),
+          )
         }
         className={`inline-flex shrink-0 items-center gap-1.5 justify-self-start font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${
           effectiveCompact

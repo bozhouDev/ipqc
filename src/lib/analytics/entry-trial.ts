@@ -23,17 +23,24 @@ export type Assignment = {
 export const ENTRY_TRIAL_STORAGE_KEY = 'ipqc:entry-trial:v1';
 
 let runtimeOverrideConfig: RuntimeExperimentsConfig | null = null;
+/** 每次非空运行时配置成功落地时单调递增，供 client.ts 防止首次加载队列跨越两次配置落地重绑（回应 Codex R3 P1-1） */
+let resolvedConfigSeq = 0;
 /** 运行时配置拉取或复检失败标志：为 true 时强制 trialFields() 返回 null，与 UI 降级严格一致（回应 P0-R2-02 / P0-R2-04） */
 let runtimeConfigFailed = false;
 /** 文档级快照：保证同一文档内渲染臂与 trialFields 上报臂严格一致（防跨标签页竞争串组） */
 let pinnedDocumentAssignment: Assignment | null = null;
 const runtimeConfigListeners = new Set<() => void>();
 
+export function getResolvedConfigSeq(): number {
+  return resolvedConfigSeq;
+}
+
 /** 注入客户端从 /api/experiments 拉取到的运行时配置（测试中可传 null 复位） */
 export function setActiveRuntimeConfig(config: RuntimeExperimentsConfig | null): void {
   runtimeOverrideConfig = config;
   if (config !== null) {
     runtimeConfigFailed = false;
+    resolvedConfigSeq += 1;
   }
   if (pinnedDocumentAssignment && !isAssignmentActiveForCurrentSpec(pinnedDocumentAssignment, Date.now())) {
     pinnedDocumentAssignment = null;
@@ -71,6 +78,7 @@ export function resetEntryTrialStateForTests(): void {
   pinnedDocumentAssignment = null;
   runtimeOverrideConfig = null;
   runtimeConfigFailed = false;
+  resolvedConfigSeq = 0;
 }
 
 export function hasRuntimeConfigOverride(): boolean {
@@ -282,6 +290,7 @@ export const RELATED_EVENTS = new Set([
   'promo_view',
   'promo_click',
   'retest_click',
+  'share_modal_open',
 ]);
 
 export function trialFields(name: string): { experiment: string; arm: string } | null {

@@ -10,7 +10,7 @@ import {
   publicAddress,
   summarizeLists,
 } from '@/lib/tools/address';
-import { trackEvent } from '@/lib/analytics/client';
+import { observeSelfScanExitForRound, trackEvent } from '@/lib/analytics/client';
 import { tools, type ToolId } from '@/lib/tools/catalog';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
 import { formatPurityGradeEn } from '@/lib/en/formatters';
@@ -44,6 +44,7 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
     data: Awaited<ReturnType<typeof addressReport>>;
     forTarget: string | null;
     forRound: number;
+    exitObservedKey: string | null;
   }>();
   const [error, setError] = useState('');
   const [hidden, setHidden] = useState(true);
@@ -81,7 +82,25 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
     void addressReport(target, round > 0, controller.signal, en)
       .then((data) => {
         if (controller.signal.aborted) return;
-        setResultEntry({ data, forTarget: currentTarget, forRound: currentRound });
+        const roundKey = `${currentRound}|${data.report.queriedAt}`;
+        let exitObservedKey: string | null = null;
+        // R4 P1-4：在派发 tool_result 前同步完成本机自检出口变化观测（仅中文 4 个地址工具页 self 完检，lookup 不参与）
+        if (
+          !en &&
+          toolIdToPromoPage(id) &&
+          currentTarget === null &&
+          !data.report.isPrivate &&
+          !data.report.dataFreshness.degraded
+        ) {
+          observeSelfScanExitForRound(roundKey, data.report.ip);
+          exitObservedKey = roundKey;
+        }
+        setResultEntry({
+          data,
+          forTarget: currentTarget,
+          forRound: currentRound,
+          exitObservedKey,
+        });
         trackEvent('tool_result', {
           tool: id,
           mode,
@@ -132,6 +151,26 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
       ? checkResidential(report, matchedRdapOverlay?.registry)
       : null;
   const checkingRdap = Boolean(matchedRdapOverlay?.checking);
+  const addressToolBaseEligible = Boolean(
+    promoPage &&
+      isAddressToolEligibleForPromo({
+        mounted,
+        toolId: id,
+        target,
+        round,
+        resultForTarget: resultEntry?.forTarget,
+        resultForRound: resultEntry?.forRound,
+        busy,
+        error,
+        report,
+        checkingRdap,
+      }),
+  );
+  const addressScanRoundKey = report ? `${round}|${report.queriedAt}` : '';
+  const addressPromoReady =
+    addressToolBaseEligible &&
+    (target !== null ||
+      (Boolean(addressScanRoundKey) && resultEntry?.exitObservedKey === addressScanRoundKey));
   return (
     <div className={s.panel} data-nosnippet data-replay-block="">
       <form
@@ -250,19 +289,8 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
           {promoPage && (
             <IpsteadyPromo
               page={promoPage}
-              ready={isAddressToolEligibleForPromo({
-                mounted,
-                toolId: id,
-                target,
-                round,
-                resultForTarget: resultEntry?.forTarget,
-                resultForRound: resultEntry?.forRound,
-                busy,
-                error,
-                report,
-                checkingRdap,
-              })}
-              scanRoundKey={`${round}|${report.queriedAt}`}
+              ready={addressPromoReady}
+              scanRoundKey={addressScanRoundKey}
               mode={target ? 'lookup' : 'self'}
               score={report.score.value}
               report={report}

@@ -26,7 +26,7 @@ export const CANONICAL_REQUIRED_GUARDRAILS_BY_EXPERIMENT = {
   ],
 };
 
-/** 源码 entry-trial.ts 中自动附着 experiment/arm 的 15 个白名单事件 */
+/** 源码 entry-trial.ts 中自动附着 experiment/arm 的 17 个白名单事件 */
 export const RELATED_EVENTS = [
   'scan_result',
   'scan_error',
@@ -44,9 +44,10 @@ export const RELATED_EVENTS = [
   'promo_view',
   'promo_click',
   'retest_click',
+  'share_modal_open',
 ];
 
-/** 全部可采集实验事件全集（16 个 = experiment_enter + 15 个自动附着事件） */
+/** 全部可采集实验事件全集（18 个 = experiment_enter + 17 个自动附着事件） */
 export const REQUIRED_EXPERIMENT_EVENTS = ['experiment_enter', ...RELATED_EVENTS];
 
 /** Phase 3 增长与大盘切片扩展事件集 */
@@ -513,13 +514,13 @@ export const DEFAULT_EXPERIMENT_SPECS = [
   },
   {
     id: 'ipsteady_promo',
-    name: '家宽广告样式单变量对照（50% 单行紧凑条 vs 50% 图文卡片·同版位/同场景/首单95折）',
-    experimentKey: 'ipsteady_promo_ab_r003',
-    runId: 'r003',
+    name: 'ipsteady 高分/合格人群策略包对照（50% 价格锚点比价 vs 50% 独享备线升维·问题层常驻响应式基线）',
+    experimentKey: 'ipsteady_promo_ab_r004',
+    runId: 'r004',
     runType: 'exploratory',
     attributionMode: 'strict',
-    triggerMode: 'issue_only',
-    cohortScope: '2026-12-promo-r003',
+    triggerMode: 'all_clean_ab',
+    cohortScope: '2026-12-promo-r004',
     identityStatus: 'UNVERIFIED',
     aaGatePassed: false,
     variantRatio: 0.5,
@@ -527,7 +528,7 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     decisionEnabled: false,
     canShip: false,
     canStatisticalKill: false,
-    surface: '8 个中文高意图页（问题/低分场景触发，对照紧凑条 vs 实验卡片，均落产品转化页+首单95折）',
+    surface: '8 个中文页明确合格高分人群（问题层常驻响应式合规基线不入组；高分层全站统一响应式形态，对照价格锚点策略包 vs 独享备线策略包）',
     entryPath: '',
     entryPaths: [
       '/',
@@ -539,53 +540,64 @@ export const DEFAULT_EXPERIMENT_SPECS = [
       '/native-ip-check',
       '/vps-ip-check',
     ],
-    t0Iso: '2026-12-21T23:30:00+08:00',
-    earliestAssignmentAtIso: '2026-12-21T23:30:00+08:00',
+    t0Iso: '2026-12-22T17:00:00+08:00',
+    earliestAssignmentAtIso: '2026-12-22T17:00:00+08:00',
     assignmentTtlHours: 672,
     cacheRetentionDays: 35,
     minDurationHours: 168,
     maxDurationHours: 336,
+    // 探索期观测门槛（按 1.5% -> 2.0% 确证约需 10,795/臂；1,500/臂仅能检验约 +1.52pp 大幅差异，严禁自动宣胜）
     targetSamplePerArm: 1500,
     attributionWindowMs: 3_600_000,
-    expectedCoreEvents: ['scan_result'],
+    expectedCoreEvents: ['promo_view'],
     attachmentChecks: [
-      { eventName: 'scan_result' },
       { eventName: 'promo_view', armScope: 'both', controlMustBeZero: false },
       { eventName: 'promo_click', armScope: 'both', controlMustBeZero: false },
     ],
     fastSignals: [
       {
-        id: 'promo_view_ipsteady',
-        label: '稳稳 IP 有效曝光率（>=1s 可见，核验两样式曝光对等）',
+        id: 'promo_view_clean_ipsteady',
+        label: '高分合格场景 ipsteady 有效曝光率（>=1s 可见，核验两臂曝光对等）',
         direction: 'higher_is_better',
         denominator: 'entered_sessions',
         decisionRole: 'fast_signal',
         successPredicate: {
           eventName: 'promo_view',
-          where: { promo: 'ipsteady' },
+          where: { promo: 'ipsteady', scenario: ['clean_price', 'res_pass_price'] },
         },
       },
     ],
     primary: {
-      id: 'promo_click_after_view_60m',
-      label: '60m 内有效曝光后稳稳 IP 点击率（紧凑条 vs 卡片）',
+      id: 'promo_click_clean_after_view_60m',
+      label: '60m 内高分合格场景有效曝光后 ipsteady 点击率（比价策略包 vs 独享备线策略包）',
       direction: 'higher_is_better',
       denominator: 'matured_entered_sessions',
       nonInferiorityMargin: null,
       minimumBusinessLift: 0.005,
       minimumSamplePerArm: 1500,
       minimumExposureHours: 168,
-      baselineRate: 0.03,
+      baselineRate: 0.015,
       decisionRole: 'primary',
       successPredicate: {
         eventName: 'promo_click',
-        where: { promo: 'ipsteady', after_view: true },
+        where: { promo: 'ipsteady', after_view: true, scenario: ['clean_price', 'res_pass_price'] },
       },
     },
     secondary: [
       {
+        id: 'promo_click_clean_any_60m',
+        label: '次指标：60m 内高分合格场景总点击率（含 1s 内快速点击）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'secondary',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', scenario: ['clean_price', 'res_pass_price'] },
+        },
+      },
+      {
         id: 'promo_click_any_60m',
-        label: '次指标：60m 内稳稳 IP 总点击率（含 1s 内快速点击）',
+        label: '次指标（全场景 ITT）：60m 内全部 ipsteady 推广点击率（含入组后换网触发的问题场景）',
         direction: 'higher_is_better',
         denominator: 'matured_entered_sessions',
         decisionRole: 'secondary',
@@ -598,7 +610,7 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     guardrails: [
       {
         id: 'promo_post_tool_engagement',
-        label: '口碑护栏：入组后主动点击站内工具/AI 专页探索率（防广告引起反感流失）',
+        label: '口碑护栏：入组后主动点击站内工具/AI 专页探索率（监控相对差异；无损需另行无广告抽检）',
         direction: 'higher_is_better',
         denominator: 'matured_entered_sessions',
         nonInferiorityMargin: 0.015,
@@ -641,6 +653,16 @@ export const DEFAULT_EXPERIMENT_SPECS = [
         },
       },
       {
+        id: 'promo_post_share_open',
+        label: '口碑诊断：60m 内全站成熟入组后续分享/导出弹窗打开率（分母含 4 个无分享入口的地址工具页，仅代表弹窗打开而非完成导出）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'share_modal_open',
+        },
+      },
+      {
         id: 'promo_post_tool_error',
         label: '工程诊断：60m 内地址工具报错率（tool_result state=error）',
         direction: 'lower_is_better',
@@ -649,6 +671,28 @@ export const DEFAULT_EXPERIMENT_SPECS = [
         successPredicate: {
           eventName: 'tool_result',
           where: { state: 'error' },
+        },
+      },
+      {
+        id: 'promo_click_clean_price',
+        label: '分场景点击：通用高分合格（clean_price）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', scenario: 'clean_price' },
+        },
+      },
+      {
+        id: 'promo_click_res_pass_price',
+        label: '分场景点击：住宅四关核验通过且高分（res_pass_price）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        decisionRole: 'diagnostic',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', scenario: 'res_pass_price' },
         },
       },
       {
@@ -673,87 +717,11 @@ export const DEFAULT_EXPERIMENT_SPECS = [
           where: { promo: 'ipsteady', mode: 'lookup' },
         },
       },
-      {
-        id: 'promo_click_ai_risk',
-        label: '分场景点击：AI 专页高风险（ai_risk）',
-        direction: 'higher_is_better',
-        denominator: 'matured_entered_sessions',
-        decisionRole: 'diagnostic',
-        successPredicate: {
-          eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'ai_risk' },
-        },
-      },
-      {
-        id: 'promo_click_res_fail',
-        label: '分场景点击：假住宅/非住宅（res_fail）',
-        direction: 'higher_is_better',
-        denominator: 'matured_entered_sessions',
-        decisionRole: 'diagnostic',
-        successPredicate: {
-          eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'res_fail' },
-        },
-      },
-      {
-        id: 'promo_click_blacklist_hit',
-        label: '分场景点击：正式黑名单命中（blacklist_hit）',
-        direction: 'higher_is_better',
-        denominator: 'matured_entered_sessions',
-        decisionRole: 'diagnostic',
-        successPredicate: {
-          eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'blacklist_hit' },
-        },
-      },
-      {
-        id: 'promo_click_retest_hopping',
-        label: '分场景点击：反复换网重测（retest_hopping）',
-        direction: 'higher_is_better',
-        denominator: 'matured_entered_sessions',
-        decisionRole: 'diagnostic',
-        successPredicate: {
-          eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'retest_hopping' },
-        },
-      },
-      {
-        id: 'promo_click_broadcast_geo',
-        label: '分场景点击：定位分歧/低分广播（broadcast_geo）',
-        direction: 'higher_is_better',
-        denominator: 'matured_entered_sessions',
-        decisionRole: 'diagnostic',
-        successPredicate: {
-          eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'broadcast_geo' },
-        },
-      },
-      {
-        id: 'promo_click_vps_clean',
-        label: '分场景点击：机房/VPS 落地（vps_clean）',
-        direction: 'higher_is_better',
-        denominator: 'matured_entered_sessions',
-        decisionRole: 'diagnostic',
-        successPredicate: {
-          eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'vps_clean' },
-        },
-      },
-      {
-        id: 'promo_click_general_risk',
-        label: '分场景点击：低分中性风险（general_risk）',
-        direction: 'higher_is_better',
-        denominator: 'matured_entered_sessions',
-        decisionRole: 'diagnostic',
-        successPredicate: {
-          eventName: 'promo_click',
-          where: { promo: 'ipsteady', scenario: 'general_risk' },
-        },
-      },
     ],
     manualGates: [
-      '口碑核查：90+ 分干净 IP 与高分纯广播段绝不展示，主卡黑名单 0 命中绝不宣称黑名单',
-      '护栏复核：对比无广告对照组，确认主动跨工具探索率与重测率无显著下滑',
+      '合规核查：全站不含“交付前自动检测类型/地区/风险分”“不达标自动换”“26 国”“老客 95 折”，统一品牌名 ipsteady',
+      '切片复核：基于 experiment_enter 离线拆解 viewport（desktop/mobile）、region_group（cn/non_cn/unknown）与 ipsteady 首次来源注册/净收入辅助表',
+      '口碑抽检：两臂全推广告无法独立证无损，探索期紧盯探索率与分享打开率，并按总方案安排无广告留出抽检',
     ],
   },
 ];

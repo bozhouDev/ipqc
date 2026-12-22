@@ -6,6 +6,8 @@
  * 用法：
  *   npx tsx scripts/ab-config.mjs --show [local|prod]
  *   npx tsx scripts/ab-config.mjs --validate <file.json>
+ *   npx tsx scripts/ab-config.mjs --verify-r004 [--from-prod | --file <file.json>]
+ *   npx tsx scripts/ab-config.mjs --enable-r004 [--from-prod | --base-file <file.json>] --out <file.json>
  *   npx tsx scripts/ab-config.mjs --apply-local <file.json> --expected-version <N>
  *   npx tsx scripts/ab-config.mjs --kill <testId> [--from-prod | --base-file <file.json>] [--out <file.json>]
  */
@@ -13,9 +15,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildR004ActivationConfig,
   DEFAULT_IPSTEADY_HREF,
   EXPERIMENT_TEST_IDS,
   runtimeExperimentsConfigSchema,
+  validateActiveR004ReleaseConfig,
 } from '../src/lib/experiments/schema.ts';
 import {
   getRuntimeExperimentsConfig,
@@ -29,6 +33,9 @@ function parseArgs(argv) {
   const out = {
     show: null,
     validate: null,
+    verifyR004: false,
+    enableR004: false,
+    file: null,
     applyLocal: null,
     kill: null,
     fromProd: false,
@@ -47,6 +54,12 @@ function parseArgs(argv) {
       }
     } else if (a === '--validate' && argv[i + 1]) {
       out.validate = argv[++i];
+    } else if (a === '--verify-r004') {
+      out.verifyR004 = true;
+    } else if (a === '--enable-r004') {
+      out.enableR004 = true;
+    } else if (a === '--file' && argv[i + 1]) {
+      out.file = argv[++i];
     } else if (a === '--apply-local' && argv[i + 1]) {
       out.applyLocal = argv[++i];
     } else if (a === '--kill' && argv[i + 1]) {
@@ -123,6 +136,104 @@ async function main() {
     return;
   }
 
+  if (args.verifyR004) {
+    let targetCfg;
+    let sourceLabel;
+    if (args.fromProd) {
+      targetCfg = await fetchProdBaseline();
+      sourceLabel = 'prod';
+    } else if (args.file) {
+      targetCfg = JSON.parse(fs.readFileSync(args.file, 'utf8'));
+      sourceLabel = path.resolve(args.file);
+    } else {
+      const localState = getRuntimeExperimentsConfig({ forceReload: true });
+      targetCfg = localState.config;
+      sourceLabel = localState.source;
+    }
+    const check = validateActiveR004ReleaseConfig(targetCfg);
+    console.log(
+      JSON.stringify(
+        {
+          ok: check.valid,
+          source: sourceLabel,
+          version: targetCfg?.version ?? null,
+          configUpdatedAt: targetCfg?.updatedAt ?? null,
+          observedAtIso: new Date().toISOString(),
+          errors: check.errors,
+          resolvedDestinations: check.resolvedDestinations,
+        },
+        null,
+        2,
+      ),
+    );
+    if (!check.valid) process.exitCode = 1;
+    return;
+  }
+
+  if (args.enableR004) {
+    let cur;
+    let baselineSource;
+    if (args.fromProd) {
+      cur = await fetchProdBaseline();
+      baselineSource = 'prod';
+    } else if (args.baseFile) {
+      cur = runtimeExperimentsConfigSchema.parse(
+        JSON.parse(fs.readFileSync(args.baseFile, 'utf8')),
+      );
+      baselineSource = 'base_file';
+    } else {
+      console.error(
+        '拒绝执行 --enable-r004：必须显式指定 --from-prod 或 --base-file <json> 以及 --out <draft.json>，防止盲写版本或误关其他实验。',
+      );
+      process.exitCode = 1;
+      return;
+    }
+    if (!args.outFile) {
+      console.error('拒绝执行 --enable-r004：请配合 --out <draft.json> 输出并经受限 SSH 原子应用脚本生效。');
+      process.exitCode = 1;
+      return;
+    }
+    const activeCanonical = canonicalTargetPath(resolveExperimentsConfigPath());
+    const outCanonical = canonicalTargetPath(args.outFile);
+    if (outCanonical === activeCanonical) {
+      console.error('拒绝写入：--out 目标禁止指向正在生效的 experiments.json。');
+      process.exitCode = 1;
+      return;
+    }
+    const next = buildR004ActivationConfig(cur);
+    const check = validateActiveR004ReleaseConfig(next);
+    if (!check.valid) {
+      console.error(`r004 发布校验失败：\n${check.errors.map((e) => `- ${e}`).join('\n')}`);
+      process.exitCode = 1;
+      return;
+    }
+    const outAbs = path.resolve(args.outFile);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpOut, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpOut, outAbs);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          action: 'enable_r004',
+          baselineSource,
+          expectedVersion: cur.version,
+          nextVersion: next.version,
+          updatedAt: next.updatedAt,
+          outFile: outAbs,
+          resolvedDestinations: check.resolvedDestinations,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   if (args.validate) {
     const raw = JSON.parse(fs.readFileSync(args.validate, 'utf8'));
     const parsed = runtimeExperimentsConfigSchema.safeParse(raw);
@@ -133,6 +244,17 @@ async function main() {
       );
       process.exitCode = 1;
       return;
+    }
+    const promo = parsed.data.experiments.ipsteady_promo;
+    if (promo.runId === 'r004' && promo.enabled) {
+      const r004Check = validateActiveR004ReleaseConfig(parsed.data);
+      if (!r004Check.valid) {
+        console.error(
+          'r004 策略包校验失败：\n' + r004Check.errors.map((e) => `- ${e}`).join('\n'),
+        );
+        process.exitCode = 1;
+        return;
+      }
     }
     console.log(`校验通过（version=${parsed.data.version}, href=${DEFAULT_IPSTEADY_HREF}）`);
     return;
@@ -196,9 +318,16 @@ async function main() {
     next.updatedAt = new Date().toISOString();
     next.experiments[args.kill].mode = 'off';
     if (args.kill === 'ipsteady_promo') {
-      next.experiments.ipsteady_promo.enabled = false;
-      next.experiments.ipsteady_promo.control.visible = false;
-      next.experiments.ipsteady_promo.variant.visible = false;
+      const promo = next.experiments.ipsteady_promo;
+      promo.enabled = false;
+      promo.triggerMode = 'issue_only';
+      promo.control.visible = false;
+      promo.variant.visible = false;
+      // 紧急关停回滚时输出新旧版本服务端均 100% 兼容的关闭配置（避免旧实例读新字段 503）
+      if (promo.control.style === 'responsive') promo.control.style = 'compact';
+      if (promo.variant.style === 'responsive') promo.variant.style = 'compact';
+      delete promo.control.cleanAngle;
+      delete promo.variant.cleanAngle;
     }
     const validated = runtimeExperimentsConfigSchema.parse(next);
 

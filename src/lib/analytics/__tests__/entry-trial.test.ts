@@ -8,11 +8,18 @@ import {
   trialFields,
 } from '../entry-trial';
 import {
+  clearLocalExitObservationState,
+  ENTER_CONFIRMED_SESSION_KEY,
+  ENTER_REQUEST_TIMEOUT_MS,
+  ENTER_RETRY_BACKOFF_MS,
   flushPendingTrackEvents,
+  getEnterConfirmationEpoch,
   isAnalyticsEnabledOnClient,
+  observeSelfScanExitForRound,
   resetAnalyticsEventQueueForTests,
   trackEvent,
 } from '../client';
+import { clearHistory } from '@/lib/probes/history';
 import { captureFirstTouch, FIRST_TOUCH_STORAGE_KEY } from '../first-touch';
 import {
   applyOptOutQueryParam,
@@ -25,11 +32,17 @@ import { handleUmamiProxyRequest } from '../proxy-handler';
 import {
   beginPendingEnrollment,
   endPendingEnrollment,
+  loadRuntimeExperiments,
   preloadRuntimeExperiments,
   resetRuntimeExperimentsLoaderForTests,
 } from '../runtime-experiments';
 import { createExperimentController } from '../use-entry-trial';
-import { buildDefaultRuntimeConfig } from '@/lib/experiments/schema';
+import {
+  buildDefaultRuntimeConfig,
+  buildR004ActivationConfig,
+} from '@/lib/experiments/schema';
+import { resolveIpsteadyPromoDecision } from '@/lib/promo/ipsteady-scenarios';
+import type { IpReport } from '@/types/ipqc';
 import { createScanObservation } from '../use-scan-observation';
 import { createInitialScanState } from '@/lib/probes/orchestrator';
 
@@ -741,6 +754,7 @@ it('r003 同会话 20 分钟已确认入组去重：刷新/切页重建控制器
   cfg.experiments.ipsteady_promo.enabled = true;
   cfg.experiments.ipsteady_promo.mode = 'ab';
   cfg.experiments.ipsteady_promo.runId = 'r003';
+  cfg.experiments.ipsteady_promo.triggerMode = 'issue_only';
 
   const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
   const fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -800,4 +814,820 @@ it('r003 同会话 20 分钟已确认入组去重：刷新/切页重建控制器
     arm: 'variant',
   });
   ctrl2.dispose();
+});
+
+it('r004 P0-1 真实父组件分类换出口链路：高分入组 -> 换出口命中问题基线（无新入组且不误贴标签）-> 下轮合格仅补报一次原臂 -> TTL 刷新与重建不重复', async () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+
+  resetEntryTrialStateForTests();
+  resetAnalyticsEventQueueForTests();
+  resetRuntimeExperimentsLoaderForTests();
+
+  const db = memory();
+  const sessDb = memory();
+  const cfg = buildR004ActivationConfig();
+
+  const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    if (url === '/api/experiments') {
+      return Promise.resolve(
+        new Response(JSON.stringify(cfg), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }
+    if (url === '/api/e' && typeof init?.body === 'string') {
+      const body = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+      sent.push({ name: body.name, data: body.data });
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-r004' }), { status: 200 }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  });
+
+  vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+  vi.stubGlobal('document', {
+    cookie: '',
+    hidden: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  vi.stubGlobal('window', {
+    location: { hostname: 'ipqc.cc', pathname: '/', search: '', href: 'https://ipqc.cc/', host: 'ipqc.cc' },
+    screen: { width: 1440, height: 900 },
+    matchMedia: () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+    localStorage: db,
+    sessionStorage: sessDb,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    addEventListener: vi.fn(),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  vi.spyOn(Math, 'random').mockReturnValue(0.8);
+
+  const makeCleanReport = (ip: string, cc: string): IpReport =>
+    ({
+      ip,
+      ipVersion: 4,
+      isPrivate: false,
+      queriedAt: '2026-12-22T09:00:00.000Z',
+      ipType: 'residential',
+      ipTypeConfidence: 'high',
+      ipTypeLabel: '住宅 IP',
+      geo: {
+        primary: { countryCode: cc, countryName: cc, region: 'CA', city: 'LA' },
+        sources: [],
+        consistent: true,
+        discrepancies: [],
+      },
+      asn: { asn: 7922, org: 'Comcast', type: 'isp' },
+      dnsbl: { checked: 0, listed: 0, listings: [], status: 'clean' },
+      flags: {
+        isProxy: false,
+        isVpn: false,
+        isTor: false,
+        isDatacenter: false,
+        isAbuser: false,
+        isBogon: false,
+        isMobile: false,
+        isSatellite: false,
+        blacklistHitCount: 0,
+      },
+      score: { value: 95, grade: 'A', label: '优秀', tone: 'tier5', summary: 'ok', breakdown: [] },
+      dataFreshness: { degraded: false, sources: [] },
+    }) as unknown as IpReport;
+
+  // 第 1 轮：首页自检 IP-A（95 分美国家宽）-> 真实场景分类为 clean_eligible -> 首次入组 variant
+  const r1Ip = '198.51.100.1';
+  const r1Changed = observeSelfScanExitForRound('round-1', r1Ip);
+  expect(r1Changed).toBe(false);
+  const r1Scene = resolveIpsteadyPromoDecision({
+    page: 'home',
+    mode: 'self',
+    report: makeCleanReport(r1Ip, 'US'),
+    hasExitChange: r1Changed,
+  });
+  expect(r1Scene.eligibilityGroup).toBe('clean_eligible');
+  const ctrl1 = createExperimentController('ipsteady_promo', true, {
+    eligibilityGroup: r1Scene.eligibilityGroup,
+    regionGroup: r1Scene.regionGroup,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(ctrl1.getDecision()).toMatchObject({
+    ready: true,
+    presentationMode: 'experiment',
+    enrolled: true,
+    arm: 'variant',
+  });
+  expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(1);
+  expect(sent[0].data).toEqual({
+    experiment: 'ipsteady_promo_ab_r004',
+    arm: 'variant',
+    viewport: 'desktop',
+    scenario_group: 'clean',
+    region_group: 'non_cn',
+  });
+  ctrl1.dispose();
+
+  // 第 2 轮：切换出口到 IP-B（哪怕仍 95 分！）-> 失效旧会话确认（保留 localStorage 原臂），首页真实分类命中 retest_hopping(issue) -> 走 baseline、零新 enter、且不给未确认新出口乱贴标签
+  const r2Ip = '203.0.113.9';
+  const r2Changed = observeSelfScanExitForRound('round-2', r2Ip);
+  expect(r2Changed).toBe(true);
+  // 同轮幂等（模拟 React 严格模式二次渲染绝不二次递增代次）
+  expect(observeSelfScanExitForRound('round-2', r2Ip)).toBe(true);
+  const r2Scene = resolveIpsteadyPromoDecision({
+    page: 'home',
+    mode: 'self',
+    report: makeCleanReport(r2Ip, 'CN'),
+    hasExitChange: r2Changed,
+  });
+  expect(r2Scene.scenarioId).toBe('retest_hopping');
+  expect(r2Scene.eligibilityGroup).toBe('issue');
+  const ctrl2 = createExperimentController('ipsteady_promo', true, {
+    eligibilityGroup: r2Scene.eligibilityGroup,
+    regionGroup: r2Scene.regionGroup,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(ctrl2.getDecision()).toMatchObject({
+    ready: true,
+    presentationMode: 'baseline',
+    enrolled: false,
+    arm: 'off',
+  });
+  expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(1);
+  // 问题轮基线曝光在未确认新代次期间不强贴旧代次 r004 标签
+  trackEvent('promo_view', { page: 'home', scenario: 'retest_hopping', promo: 'ipsteady' });
+  const r2View = sent.find((e) => e.name === 'promo_view');
+  expect(r2View?.data?.experiment).toBeUndefined();
+  ctrl2.dispose();
+
+  // 第 3 轮：新合格自检轮次（同 IP-B，无新出口变化）-> 真实分类回 clean_eligible -> 保留原臂 variant 且仅补报 1 次 enter
+  const r3Changed = observeSelfScanExitForRound('round-3', r2Ip);
+  expect(r3Changed).toBe(false);
+  const r3Scene = resolveIpsteadyPromoDecision({
+    page: 'home',
+    mode: 'self',
+    report: makeCleanReport(r2Ip, 'CN'),
+    hasExitChange: r3Changed,
+  });
+  expect(r3Scene.eligibilityGroup).toBe('clean_eligible');
+  const ctrl3 = createExperimentController('ipsteady_promo', true, {
+    eligibilityGroup: r3Scene.eligibilityGroup,
+    regionGroup: r3Scene.regionGroup,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(ctrl3.getDecision()).toMatchObject({
+    ready: true,
+    presentationMode: 'experiment',
+    enrolled: true,
+    arm: 'variant',
+  });
+  const entersAfterR3 = sent.filter((e) => e.name === 'experiment_enter');
+  expect(entersAfterR3).toHaveLength(2);
+  expect(entersAfterR3[1].data).toEqual({
+    experiment: 'ipsteady_promo_ab_r004',
+    arm: 'variant',
+    viewport: 'desktop',
+    scenario_group: 'clean',
+    region_group: 'cn',
+  });
+
+  // 第 4 轮：同一控制器触发 TTL 强制配置刷新，以及同代次切页重建 -> 绝不重复发送 enter
+  await loadRuntimeExperiments({ force: true });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(2);
+  ctrl3.dispose();
+
+  // AI 页与工具页同样走 observeSelfScanExitForRound：再换到 IP-C 并在 /claude 合格 -> 仅补 1 次 enter，share_modal_open 自动附着原臂
+  const r5Changed = observeSelfScanExitForRound('claude-round-5', '198.51.100.77');
+  expect(r5Changed).toBe(true);
+  const claudeScene = resolveIpsteadyPromoDecision({
+    page: 'claude',
+    mode: 'self',
+    report: makeCleanReport('198.51.100.77', 'US'),
+  });
+  expect(claudeScene.eligibilityGroup).toBe('clean_eligible');
+  const ctrl4 = createExperimentController('ipsteady_promo', true, {
+    eligibilityGroup: claudeScene.eligibilityGroup,
+    regionGroup: claudeScene.regionGroup,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(3);
+  trackEvent('share_modal_open', { page: 'claude' });
+  expect(sent.find((e) => e.name === 'share_modal_open')?.data).toMatchObject({
+    page: 'claude',
+    experiment: 'ipsteady_promo_ab_r004',
+    arm: 'variant',
+  });
+  ctrl4.dispose();
+});
+
+it('r004 P0-2 入组确认门控、控制器内自动有界重试、跨重建共享预算、销毁取消与 2.5s 超时不重试', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+  try {
+    const cfg = buildR004ActivationConfig();
+
+    const setupEnv = (onEnterFetch: (attempt: number, signal?: AbortSignal) => Promise<Response>) => {
+      resetEntryTrialStateForTests();
+      resetAnalyticsEventQueueForTests();
+      resetRuntimeExperimentsLoaderForTests();
+      const db = memory();
+      const sessDb = memory();
+      let enterCalls = 0;
+      const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(
+            new Response(JSON.stringify(cfg), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          );
+        }
+        if (url === '/api/e' && typeof init?.body === 'string') {
+          const body = JSON.parse(init.body) as { name: string };
+          if (body.name === 'experiment_enter') {
+            enterCalls += 1;
+            return onEnterFetch(enterCalls, init.signal ?? undefined);
+          }
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'ok' }), { status: 200 }));
+      });
+      vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+      vi.stubGlobal('document', {
+        cookie: '',
+        hidden: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+      vi.stubGlobal('window', {
+        location: { hostname: 'ipqc.cc', pathname: '/', search: '', href: 'https://ipqc.cc/', host: 'ipqc.cc' },
+        screen: { width: 1440, height: 900 },
+        matchMedia: () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+        localStorage: db,
+        sessionStorage: sessDb,
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+        addEventListener: vi.fn(),
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      vi.spyOn(Math, 'random').mockReturnValue(0.8);
+      return { getEnterCalls: () => enterCalls };
+    };
+
+    // 1) 持续 503：单控制器内自动重试一次（总计 2 次），耗尽后提交 hidden；连续再重建 3 次控制器绝不再发第 3/4 次请求
+    const s503 = setupEnv(() => Promise.resolve(new Response('err', { status: 503 })));
+    const c1 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    // 第 1 次失败后等待 250ms 重试期间保持待定，绝不提前展示 experiment
+    expect(s503.getEnterCalls()).toBe(1);
+    expect(c1.getDecision().ready).toBe(false);
+    expect(c1.getDecision().presentationMode).toBe('hidden');
+    await vi.advanceTimersByTimeAsync(ENTER_RETRY_BACKOFF_MS + 30);
+    expect(s503.getEnterCalls()).toBe(2);
+    expect(c1.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'hidden',
+      enrolled: false,
+      experimentKey: null,
+    });
+    c1.dispose();
+
+    for (let i = 0; i < 3; i += 1) {
+      const extra = createExperimentController('ipsteady_promo', true, {
+        eligibilityGroup: 'clean_eligible',
+        regionGroup: 'non_cn',
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(extra.getDecision().presentationMode).toBe('hidden');
+      expect(extra.getDecision().enrolled).toBe(false);
+      extra.dispose();
+    }
+    expect(s503.getEnterCalls()).toBe(2);
+
+    // 2) 首次 204（代理降级）-> 同控制器 250ms 后自动重试获 200 -> 最终提交 experiment
+    const s204 = setupEnv((attempt) =>
+      attempt === 1
+        ? Promise.resolve(new Response(null, { status: 204 }))
+        : Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-recovered' }), { status: 200 })),
+    );
+    const c2 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(c2.getDecision().ready).toBe(false);
+    await vi.advanceTimersByTimeAsync(ENTER_RETRY_BACKOFF_MS + 30);
+    expect(s204.getEnterCalls()).toBe(2);
+    expect(c2.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'experiment',
+      enrolled: true,
+      arm: 'variant',
+    });
+    c2.dispose();
+
+    // 3) 首次 503 后在 250ms 退避期间 dispose -> 立即取消待重试任务，第 2 次绝不发出
+    const sCancel = setupEnv(() => Promise.resolve(new Response('err', { status: 503 })));
+    const c3 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(sCancel.getEnterCalls()).toBe(1);
+    c3.dispose();
+    await vi.advanceTimersByTimeAsync(ENTER_RETRY_BACKOFF_MS + 100);
+    expect(sCancel.getEnterCalls()).toBe(1);
+
+    // 4) 长挂起超过 2.5s -> 主动 abort 释放并发锁，不确定落库不自动重发，提交 hidden
+    let abortedSeen = false;
+    const sHang = setupEnv((_attempt, signal) =>
+      new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          abortedSeen = true;
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      }),
+    );
+    const c4 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(ENTER_REQUEST_TIMEOUT_MS + 50);
+    expect(abortedSeen).toBe(true);
+    expect(sHang.getEnterCalls()).toBe(1);
+    expect(c4.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'hidden',
+      enrolled: false,
+    });
+    c4.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('r004 P0-3 队列空快照防跨批次重绑：r004 尚未分组时排入的 share_modal_open 热切至 r005 后绝不附着 r005 标签', async () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+
+  resetEntryTrialStateForTests();
+  resetAnalyticsEventQueueForTests();
+  resetRuntimeExperimentsLoaderForTests();
+
+  const db = memory();
+  const sessDb = memory();
+  const cfgR004 = buildR004ActivationConfig();
+  const cfgR005 = structuredClone(cfgR004);
+  cfgR005.version = 3;
+  cfgR005.experiments.ipsteady_promo.runId = 'r005';
+
+  let activeCfg = cfgR004;
+  const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    if (url === '/api/experiments') {
+      return Promise.resolve(
+        new Response(JSON.stringify(activeCfg), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }
+    if (url === '/api/e' && typeof init?.body === 'string') {
+      const body = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+      sent.push({ name: body.name, data: body.data });
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-switch' }), { status: 200 }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  });
+
+  vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+  vi.stubGlobal('document', {
+    cookie: '',
+    hidden: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  vi.stubGlobal('window', {
+    location: { hostname: 'ipqc.cc', pathname: '/', search: '', href: 'https://ipqc.cc/', host: 'ipqc.cc' },
+    screen: { width: 1440, height: 900 },
+    matchMedia: () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+    localStorage: db,
+    sessionStorage: sessDb,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    addEventListener: vi.fn(),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  vi.spyOn(Math, 'random').mockReturnValue(0.8);
+
+  // 1) 加载 r004（此时浏览器尚未分组，enqueuedTrial 为 null）
+  await preloadRuntimeExperiments();
+  beginPendingEnrollment();
+  trackEvent('share_modal_open', { page: 'home', trigger: 'old_r004_pending' });
+
+  // 2) 热切到 r005 并完成 r005 入组确认后放行队列
+  activeCfg = cfgR005;
+  await loadRuntimeExperiments({ force: true });
+  const choice = assignEntry('ipsteady_promo', db)!;
+  expect(choice.runId).toBe('r005');
+  trackEvent('experiment_enter', {
+    experiment: 'ipsteady_promo_ab_r005',
+    arm: choice.arm,
+    viewport: 'desktop',
+    scenario_group: 'clean',
+    region_group: 'non_cn',
+  });
+  endPendingEnrollment();
+  await new Promise((r) => setTimeout(r, 30));
+  flushPendingTrackEvents();
+
+  const shareEv = sent.find((e) => e.name === 'share_modal_open');
+  expect(shareEv).toBeDefined();
+  expect(shareEv?.data?.experiment).toBeUndefined();
+  expect(shareEv?.data?.arm).toBeUndefined();
+});
+
+it('R3 阻断项全覆盖：AI 固定分流不增代次、新标签/过期确认问题位不贴旧臂、销毁后超时不重发、热切等待同步撤销旧展示、首载跨两批队列不重绑与 clearHistory 清理本地出口', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+  try {
+    const cfgR004 = buildR004ActivationConfig();
+    const cfgR005 = structuredClone(cfgR004);
+    cfgR005.version = 3;
+    cfgR005.experiments.ipsteady_promo.runId = 'r005';
+
+    const makeWin = (db: Storage, sessDb: Storage) => {
+      vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+      vi.stubGlobal('document', {
+        cookie: '',
+        hidden: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+      vi.stubGlobal('window', {
+        location: { hostname: 'ipqc.cc', pathname: '/claude', search: '', href: 'https://ipqc.cc/claude', host: 'ipqc.cc' },
+        screen: { width: 1440, height: 900 },
+        matchMedia: () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+        localStorage: db,
+        sessionStorage: sessDb,
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+        addEventListener: vi.fn(),
+      });
+    };
+
+    // 1) R3 P0-1：AI 固定分流（主站出口 A、AI 平台出口 B）三轮 + 仅平台出口 B->D -> 代次保持 0，仅主站 A->C 递增 1 次；clearHistory 同步清理 sessionStorage 出口
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const db1 = memory();
+    const sess1 = memory();
+    makeWin(db1, sess1);
+    const sent1: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(new Response(JSON.stringify(cfgR004), { status: 200 }));
+        }
+        if (url === '/api/e' && typeof init?.body === 'string') {
+          const b = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+          sent1.push({ name: b.name, data: b.data });
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-ai' }), { status: 200 }));
+      }),
+    );
+    vi.spyOn(Math, 'random').mockReturnValue(0.8);
+
+    // 模拟 3 轮 AI 固定分流：每轮仅上游 InspectionWorkbench 用主站出口 A 调用观测（平台出口 B/D 仅用于场景/地区判断，不调用观测）
+    for (let r = 1; r <= 3; r += 1) {
+      expect(observeSelfScanExitForRound(`ai-r${r}`, '198.51.100.1')).toBe(false);
+      expect(getEnterConfirmationEpoch()).toBe(0);
+      const c = createExperimentController('ipsteady_promo', true, {
+        eligibilityGroup: 'clean_eligible',
+        regionGroup: 'non_cn',
+      });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(c.getDecision().presentationMode).toBe('experiment');
+      c.dispose();
+    }
+    expect(sent1.filter((e) => e.name === 'experiment_enter')).toHaveLength(1);
+    // 主站出口 A -> C：代次仅递增一次 0 -> 1，下轮合格补 1 次原臂；返回首页同出口 C 不再判换网
+    expect(observeSelfScanExitForRound('ai-r4', '203.0.113.8')).toBe(true);
+    expect(getEnterConfirmationEpoch()).toBe(1);
+    expect(observeSelfScanExitForRound('home-r5', '203.0.113.8')).toBe(false);
+    expect(getEnterConfirmationEpoch()).toBe(1);
+    const cAfterMove = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(sent1.filter((e) => e.name === 'experiment_enter')).toHaveLength(2);
+    cAfterMove.dispose();
+
+    // P1-3：clearHistory 必须同步清除 sessionStorage 与内存里的最近自检出口
+    expect(sess1.getItem('ipqc:last-self-exit:v1')).toBe('203.0.113.8');
+    clearHistory(db1);
+    expect(sess1.getItem('ipqc:last-self-exit:v1')).toBeNull();
+    clearLocalExitObservationState();
+
+    // 2) R3 P0-2：仅保留 28 天 localStorage 分配、新建独立标签（空 sessionStorage, epoch=0）或确认过期后落入问题基线 -> 绝不贴旧臂；同会话已确认转问题仍保留原臂
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const db2 = memory();
+    const sess2Tab1 = memory();
+    makeWin(db2, sess2Tab1);
+    const sent2: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(new Response(JSON.stringify(cfgR004), { status: 200 }));
+        }
+        if (url === '/api/e' && typeof init?.body === 'string') {
+          const b = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+          sent2.push({ name: b.name, data: b.data });
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-tab' }), { status: 200 }));
+      }),
+    );
+    const cTab1 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(cTab1.getDecision().arm).toBe('variant');
+    // 同标签已确认会话内转问题位 -> 保留同会话归因标签
+    trackEvent('promo_click', { page: 'home', scenario: 'blacklist_hit', promo: 'ipsteady', tag: 'same_tab' });
+    expect(sent2.find((e) => e.data?.tag === 'same_tab')?.data).toMatchObject({
+      experiment: 'ipsteady_promo_ab_r004',
+      arm: 'variant',
+    });
+    cTab1.dispose();
+
+    // R4 P0-A：同文档（不重置模块状态）超过 20 分钟后问题位点击不得再贴旧臂；下一次合格可重新确认一次，清空 sessionStorage 立即失效
+    await vi.advanceTimersByTimeAsync(21 * 60_000);
+    trackEvent('promo_click', { page: 'home', scenario: 'vps_clean', promo: 'ipsteady', tag: 'same_doc_expired_21m' });
+    expect(sent2.find((e) => e.data?.tag === 'same_doc_expired_21m')?.data?.experiment).toBeUndefined();
+    const enterCountBeforeReconfirm = sent2.filter((e) => e.name === 'experiment_enter').length;
+    const cTab1Reconfirm = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(30);
+    expect(cTab1Reconfirm.getDecision().arm).toBe('variant');
+    expect(sent2.filter((e) => e.name === 'experiment_enter').length).toBe(enterCountBeforeReconfirm + 1);
+    cTab1Reconfirm.dispose();
+    sess2Tab1.clear();
+    trackEvent('promo_click', { page: 'home', scenario: 'vps_clean', promo: 'ipsteady', tag: 'same_doc_cleared_ss' });
+    expect(sent2.find((e) => e.data?.tag === 'same_doc_cleared_ss')?.data?.experiment).toBeUndefined();
+
+    // 模拟新标签页（保留 db2 localStorage 原臂，清空内存与 sessionStorage -> epoch=0 且无确认）
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const sess2Tab2 = memory();
+    makeWin(db2, sess2Tab2);
+    const cTab2Issue = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'issue',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(cTab2Issue.getDecision().presentationMode).toBe('baseline');
+    trackEvent('promo_click', { page: 'home', scenario: 'vps_clean', promo: 'ipsteady', tag: 'new_tab_issue' });
+    const newTabClick = sent2.find((e) => e.data?.tag === 'new_tab_issue');
+    expect(newTabClick?.data?.experiment).toBeUndefined();
+    expect(newTabClick?.data?.arm).toBeUndefined();
+    cTab2Issue.dispose();
+
+    // 模拟 sessionStorage 确认已超过 20 分钟过期 -> 同样不贴旧臂
+    sess2Tab2.setItem(
+      ENTER_CONFIRMED_SESSION_KEY,
+      JSON.stringify({ k: 'ipsteady_promo_ab_r004|variant', e: 0, t: Date.now() - 25 * 60_000 }),
+    );
+    trackEvent('promo_click', { page: 'home', scenario: 'vps_clean', promo: 'ipsteady', tag: 'expired_confirm' });
+    expect(sent2.find((e) => e.data?.tag === 'expired_confirm')?.data?.experiment).toBeUndefined();
+
+    // 3) R3 P0-3：唯一等待者 25ms 销毁后，共享挂起请求 2.5s 超时仍正确记录终态，后续重建绝不重复发送 enter；多等待者迟到 200 正常确认
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const db3 = memory();
+    const sess3 = memory();
+    makeWin(db3, sess3);
+    let hangEnterCalls = 0;
+    let hangAborted = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(new Response(JSON.stringify(cfgR004), { status: 200 }));
+        }
+        if (url === '/api/e' && typeof init?.body === 'string') {
+          const b = JSON.parse(init.body) as { name: string };
+          if (b.name === 'experiment_enter') {
+            hangEnterCalls += 1;
+            return new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener('abort', () => {
+                hangAborted += 1;
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            });
+          }
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'ok' }), { status: 200 }));
+      }),
+    );
+    const cHang1 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(hangEnterCalls).toBe(1);
+    cHang1.dispose(); // 唯一等待者提前销毁
+    await vi.advanceTimersByTimeAsync(ENTER_REQUEST_TIMEOUT_MS + 100);
+    expect(hangAborted).toBe(1);
+    // 重建控制器：必须命中共享请求写下的超时终态，绝不发出第 2 次 enter
+    const cHang2 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(hangEnterCalls).toBe(1);
+    expect(cHang2.getDecision().presentationMode).toBe('hidden');
+    cHang2.dispose();
+
+    // 双等待者共享挂起请求：销毁第 1 个后，第 2 个在 1.4s 迟到 200 时仍正常确认且只发 1 次请求
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const db3b = memory();
+    const sess3b = memory();
+    makeWin(db3b, sess3b);
+    let lateCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(new Response(JSON.stringify(cfgR004), { status: 200 }));
+        }
+        if (url === '/api/e' && typeof init?.body === 'string') {
+          const b = JSON.parse(init.body) as { name: string };
+          if (b.name === 'experiment_enter') {
+            lateCalls += 1;
+            return new Promise<Response>((resolve) => {
+              globalThis.setTimeout(
+                () => resolve(new Response(JSON.stringify({ ok: true, cache: 'late-ok' }), { status: 200 })),
+                1400,
+              );
+            });
+          }
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'ok' }), { status: 200 }));
+      }),
+    );
+    const w1 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    const w2 = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(30);
+    expect(lateCalls).toBe(1);
+    w1.dispose();
+    await vi.advanceTimersByTimeAsync(1450);
+    expect(lateCalls).toBe(1);
+    expect(w2.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'experiment',
+      enrolled: true,
+    });
+    w2.dispose();
+
+    // 4) R3 P0-4：已展示 r004 variant -> 热切 r005 且挂起 r005 enter -> 等待期间必须同步撤销旧 ready 决策；同批 TTL 复检保持不闪烁
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const db4 = memory();
+    const sess4 = memory();
+    makeWin(db4, sess4);
+    let activeCfg4 = cfgR004;
+    let resolveR005Enter!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(new Response(JSON.stringify(activeCfg4), { status: 200 }));
+        }
+        if (url === '/api/e' && typeof init?.body === 'string') {
+          const b = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+          if (b.name === 'experiment_enter' && b.data?.experiment === 'ipsteady_promo_ab_r005') {
+            return new Promise<Response>((resolve) => {
+              resolveR005Enter = resolve;
+            });
+          }
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-hot' }), { status: 200 }));
+      }),
+    );
+    const cHot = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(cHot.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'experiment',
+      experimentKey: 'ipsteady_promo_ab_r004',
+      runId: 'r004',
+      arm: 'variant',
+    });
+    // 同批次正常 TTL 复检：不闪烁，持续保持 ready=true
+    const observedDuringSameBatchTtl: boolean[] = [];
+    const unsubSame = cHot.subscribe((d) => observedDuringSameBatchTtl.push(d.ready));
+    await loadRuntimeExperiments({ force: true });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(observedDuringSameBatchTtl.every(Boolean)).toBe(true);
+    unsubSame();
+
+    // 热切 r005（挂起 r005 enter）：等待期决策必须同步回到 ready=false / hidden，绝不保留旧 r004 ready
+    activeCfg4 = cfgR005;
+    await loadRuntimeExperiments({ force: true });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(cHot.getDecision()).toMatchObject({
+      ready: false,
+      presentationMode: 'hidden',
+      enrolled: false,
+      experimentKey: null,
+    });
+    // r005 enter 确认后恢复展示 r005
+    resolveR005Enter(new Response(JSON.stringify({ ok: true, cache: 'c-r005' }), { status: 200 }));
+    await vi.advanceTimersByTimeAsync(20);
+    expect(cHot.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'experiment',
+      experimentKey: 'ipsteady_promo_ab_r005',
+      runId: 'r005',
+    });
+    cHot.dispose();
+
+    // 5) R3 P1-1：首次未加载时入队 share_modal_open，依次完成 r004 和 r005 两次配置落地后再释放 -> 绝不补绑到 r005
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const db5 = memory();
+    const sess5 = memory();
+    makeWin(db5, sess5);
+    let activeCfg5 = cfgR004;
+    const sent5: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(new Response(JSON.stringify(activeCfg5), { status: 200 }));
+        }
+        if (url === '/api/e' && typeof init?.body === 'string') {
+          const b = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+          sent5.push({ name: b.name, data: b.data });
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-p1' }), { status: 200 }));
+      }),
+    );
+    beginPendingEnrollment();
+    trackEvent('share_modal_open', { page: 'home', tag: 'first_load_double_hop' });
+    await loadRuntimeExperiments({ force: true }); // seq=1 (r004)
+    activeCfg5 = cfgR005;
+    await loadRuntimeExperiments({ force: true }); // seq=2 (r005)
+    const ch5 = assignEntry('ipsteady_promo', db5)!;
+    trackEvent('experiment_enter', {
+      experiment: 'ipsteady_promo_ab_r005',
+      arm: ch5.arm,
+      viewport: 'desktop',
+      scenario_group: 'clean',
+      region_group: 'non_cn',
+    });
+    endPendingEnrollment();
+    await vi.advanceTimersByTimeAsync(30);
+    flushPendingTrackEvents();
+    const dblHopEv = sent5.find((e) => e.data?.tag === 'first_load_double_hop');
+    expect(dblHopEv).toBeDefined();
+    expect(dblHopEv?.data?.experiment).toBeUndefined();
+    expect(dblHopEv?.data?.arm).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -44,6 +44,7 @@ import {
   bucketRevisitDays,
   bucketScanLatencyMs,
   bucketScanTotalMs,
+  observeSelfScanExitForRound,
   resolveAnalyticsPage,
   trackEvent,
 } from '@/lib/analytics/client';
@@ -269,7 +270,12 @@ export function InspectionWorkbench({
   const resolveAbortRef = useRef<AbortController | null>(null);
   const prevInitialLookupRef = useRef<string | null | undefined>(undefined);
   const [shakeKey, setShakeKey] = useState(0);
-  const [sessionRetestCount, setSessionRetestCount] = useState(0);
+  const manualRetestPendingRef = useRef(false);
+  const [manualRetestRoundKey, setManualRetestRoundKey] = useState<string | null>(null);
+  const [exitObservationState, setExitObservationState] = useState<{
+    roundKey: string;
+    changed: boolean;
+  } | null>(null);
   const [copiedIp, setCopiedIp] = useState(false);
   const [cliModalOpen, setCliModalOpen] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -294,16 +300,6 @@ export function InspectionWorkbench({
   }, [state.phase, completedAtMs]);
 
   const isLookup = state.mode === 'lookup';
-  const homeTrial = useExperiment(
-    'home_mobile',
-    analyticsPage === 'home' && !isLookup && !initialLookupIp && !pendingLookupIp,
-  );
-  const showClaude = homeTrial.isVariant && homeTrial.params.showClaude !== false;
-  const claudeCta =
-    typeof homeTrial.params.cta === 'string' && homeTrial.params.cta.trim()
-      ? homeTrial.params.cta
-      : undefined;
-  const markRetest = useScanObservation(analyticsPage, state, restoredFromCache);
   // 专页用身份页布局：只在自查时生效，查指定 IP 仍走旧卡片
   const isIdentityDedicated = Boolean(renderDedicatedBody) && dedicatedLayout === 'identity' && !isLookup;
   const isScanning =
@@ -316,6 +312,63 @@ export function InspectionWorkbench({
   const hasRealIpReport = Boolean(report);
 
   const isStageError = state.phase === 'error' && !report;
+
+  // 推广位严格准入（P0-04）：仅本次实时评分检测全部正常结束后才允许展示（首页支持自检及指定 IP 验货）
+  const promoEligibleBase = isScanEligibleForPromo({
+    mounted,
+    restoredFromCache,
+    isLookup,
+    initialLookupIp,
+    pendingLookupIp,
+    resolvingDomain,
+    phase: state.phase,
+    isScanning,
+    hasRealIpReport,
+    report,
+    error: state.error,
+    reportFailure: state.reportFailure,
+    allowLookup: isHome,
+  });
+  const promoScanRoundKey = state.startedAt ?? '';
+
+  // r004 P0-1 / R3 P0-1 / R4 P1-4：必须在 useScanObservation 之前注册出口观测 effect，
+  // 确保换出口完成轮次先递增代次、失效旧会话确认，随后 useScanObservation 才派发 scan_result，杜绝换出口 scan_result 误贴旧臂
+  useEffect(() => {
+    if (
+      !promoEligibleBase ||
+      isLookup ||
+      !promoScanRoundKey ||
+      !report?.ip ||
+      report.isPrivate ||
+      report.dataFreshness?.degraded
+    ) {
+      return;
+    }
+    const changed = observeSelfScanExitForRound(promoScanRoundKey, report.ip);
+    setExitObservationState((prev) =>
+      prev && prev.roundKey === promoScanRoundKey && prev.changed === changed
+        ? prev
+        : { roundKey: promoScanRoundKey, changed },
+    );
+  }, [
+    promoEligibleBase,
+    isLookup,
+    promoScanRoundKey,
+    report?.ip,
+    report?.isPrivate,
+    report?.dataFreshness?.degraded,
+  ]);
+
+  const homeTrial = useExperiment(
+    'home_mobile',
+    analyticsPage === 'home' && !isLookup && !initialLookupIp && !pendingLookupIp,
+  );
+  const showClaude = homeTrial.isVariant && homeTrial.params.showClaude !== false;
+  const claudeCta =
+    typeof homeTrial.params.cta === 'string' && homeTrial.params.cta.trim()
+      ? homeTrial.params.cta
+      : undefined;
+  const markRetest = useScanObservation(analyticsPage, state, restoredFromCache);
 
   // Keep input and expanded state in sync when URL query changes or when Stage 3 error hits
   useEffect(() => {
@@ -368,6 +421,23 @@ export function InspectionWorkbench({
       setSearchOpen(true);
     }
   }, [isStageError, showSearchBar]);
+
+  // 轮次级绑定主动重测标记（回应 Codex R2 §3.2：仅对本次点击重测启动的 self 轮次生效，不跨新自检或 lookup 残留）
+  useEffect(() => {
+    if (!state.startedAt || state.mode !== 'self' || restoredFromCache) {
+      if (state.mode !== 'self') {
+        manualRetestPendingRef.current = false;
+        setManualRetestRoundKey(null);
+      }
+      return;
+    }
+    if (manualRetestPendingRef.current) {
+      manualRetestPendingRef.current = false;
+      setManualRetestRoundKey(state.startedAt);
+    } else if (manualRetestRoundKey !== null && manualRetestRoundKey !== state.startedAt) {
+      setManualRetestRoundKey(null);
+    }
+  }, [state.startedAt, state.mode, restoredFromCache, manualRetestRoundKey]);
 
   // Bump header history badge whenever scan completes + emit analytics funnel events
   useEffect(() => {
@@ -794,12 +864,19 @@ export function InspectionWorkbench({
     if (showSearchBar) {
       router.push(pathname, { scroll: false });
     }
+    manualRetestPendingRef.current = false;
+    setManualRetestRoundKey(null);
     trackEvent('retest_click', { page: analyticsPage, mode: 'back_to_self' });
     void startSelfScan(scanOptions);
   };
 
   const handleRetest = () => {
-    setSessionRetestCount((n) => n + 1);
+    if (state.mode === 'self') {
+      manualRetestPendingRef.current = true;
+    } else {
+      manualRetestPendingRef.current = false;
+      setManualRetestRoundKey(null);
+    }
     markRetest();
     trackEvent('retest_click', { page: analyticsPage, mode: state.mode });
     void rescan({ ...scanOptions, refresh: true });
@@ -1131,31 +1208,17 @@ export function InspectionWorkbench({
     />
   ) : null;
 
-  // 推广位严格准入（P0-04）：仅本次实时评分检测全部正常结束后才允许展示（首页支持自检及指定 IP 验货）
-  const promoEligible = isScanEligibleForPromo({
-    mounted,
-    restoredFromCache,
-    isLookup,
-    initialLookupIp,
-    pendingLookupIp,
-    resolvingDomain,
-    phase: state.phase,
-    isScanning,
-    hasRealIpReport,
-    report,
-    error: state.error,
-    reportFailure: state.reportFailure,
-    allowLookup: isHome,
-  });
-  const promoScanRoundKey = state.startedAt ?? '';
-  const latestHistoryChangedIp =
+  const selfExitObservationSettled =
+    isLookup ||
+    (Boolean(promoScanRoundKey) && exitObservationState?.roundKey === promoScanRoundKey);
+  const promoEligible = promoEligibleBase && selfExitObservationSettled;
+  const hasManualRetest =
+    !isLookup && Boolean(promoScanRoundKey) && manualRetestRoundKey === promoScanRoundKey;
+  const hasExitChange =
     !isLookup &&
-    history.length >= 2 &&
-    Boolean(history[0]?.ip) &&
-    Boolean(history[1]?.ip) &&
-    history[0].ip !== history[1].ip;
-  const hasManualRetest = !isLookup && sessionRetestCount >= 1;
-  const hasExitChange = latestHistoryChangedIp;
+    Boolean(promoScanRoundKey) &&
+    exitObservationState?.roundKey === promoScanRoundKey &&
+    exitObservationState.changed;
   const hasRetestOrExitChange = hasManualRetest || hasExitChange;
 
   // 专页主体的上下文：旧卡片和身份页两种布局共用

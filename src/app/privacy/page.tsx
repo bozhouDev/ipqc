@@ -74,7 +74,7 @@ const PRIVACY_JSON_LD: Record<string, unknown> = {
       description: PAGE_DESCRIPTION,
       url: 'https://ipqc.cc/privacy',
       inLanguage: 'zh-CN',
-      dateModified: '2026-12-13',
+      dateModified: '2026-12-22',
       breadcrumb: {
         '@id': 'https://ipqc.cc/privacy#breadcrumb',
       },
@@ -148,7 +148,7 @@ export default function PrivacyPage() {
           隐私政策
         </h1>
         <p className="font-mono-qc m-0 mt-1.5 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-          生效与更新日期：2026-12-13 · 适用站点：ipqc.cc
+          生效与更新日期：2026-12-22 · 适用站点：ipqc.cc
         </p>
 
         <div
@@ -176,7 +176,9 @@ export default function PrivacyPage() {
                 候选中文字体 Canvas 测宽、浏览器语音列表、货币格式样例（CNY / USD）、国旗 Emoji 字宽比对
               </strong>
               、Canvas 2D 与 OfflineAudioContext 两次渲染一致性比对、WebGPU 适配器基本非敏感信息以及本地历史对比记录，全部仅在你的浏览器本地内存中实时运算处理，绝不上传本站服务器；历史对比记录仅存储在浏览器本地{' '}
-              <code className="font-mono-qc">localStorage</code> 中。你主动固定的正常状态单独保留一份，含出口 IP 和检测摘要，可取消固定，清空历史也会一并删除。当你在搜索框粘贴代理分享链接（如{' '}
+              <code className="font-mono-qc">localStorage</code> 中（同时在启用匿名统计的当前标签页内，浏览器可能将最近一次主站自检出口临时存放在标签页级{' '}
+              <code className="font-mono-qc">sessionStorage</code> 中，仅用于本地识别出口切换与去重，绝不上传，关闭标签页、开启{' '}
+              <code className="font-mono-qc">?aoff=1</code> 或清空历史时即同步清除）。你主动固定的正常状态单独保留一份，含出口 IP 和检测摘要，可取消固定，清空历史也会一并删除。当你在搜索框粘贴代理分享链接（如{' '}
               <code className="font-mono-qc">vless://</code>、<code className="font-mono-qc">trojan://</code>、
               <code className="font-mono-qc">vmess://</code>、<code className="font-mono-qc">ss://</code>、
               <code className="font-mono-qc">socks5://</code>、<code className="font-mono-qc">hysteria2://</code>）或带参数的网页 URL 时，浏览器会在本地内存中先剥离并彻底丢弃密码、UUID、查询参数与备注，仅提取纯 IP 或纯公网域名用于后续查询，绝不将节点凭据写入页面标题、历史记录或发往服务端。本站服务器不会收集、上传或关联你的设备指纹档案，也不会在{' '}
@@ -299,7 +301,12 @@ export default function PrivacyPage() {
               6. 不出售数据、匿名访问统计与独立推广说明
             </h2>
             <p className="m-0">
-              本站不接入第三方广告联盟，不放置跨站追踪像素，<strong>绝不出售用户数据</strong>，也不将查询记录上传用于跨站画像、构建自有 IP 库或生成「共享人数」。站内如展示明确标注「推广」的内容，均独立于评分与检测体系，相关场景匹配仅在你的浏览器本地完成，不会向合作方传输你的 IP 地址或完整检测档案。除第 2 节为完成公网 IP 核验而向列明第三方核验服务发送纯公网 IP / ASN 外，本站不会向第三方披露你的其他数据。如站点启用自建无 Cookie 统计（Umami），仅用于了解页面访问趋势与功能使用率。
+              本站不接入第三方广告联盟，不放置跨站追踪像素，<strong>绝不出售用户数据</strong>，也不将查询记录上传用于跨站画像、构建自有 IP 库或生成「共享人数」。站内如展示明确标注「推广」的内容（含同运营主体关联服务{' '}
+              <code className="font-mono-qc">ipsteady</code>
+              ），均独立于评分与检测体系，相关场景匹配仅在你的浏览器本地完成；<strong>推广链接本身不携带被测 IP 地址、纯净度分数或完整检测报告</strong>，仅附带通用渠道、版本样式与匿名实验分组参数（如{' '}
+              <code className="font-mono-qc">utm_campaign</code> / <code className="font-mono-qc">utm_content</code>
+              ）用于同主体页面展示效果统计（当你主动点击跳转后，目标网站仍会按正常网页访问收到你的网络请求）。除第 2 节为完成公网 IP 核验而向列明第三方核验服务发送纯公网 IP / ASN 外，本站不会向第三方披露你的其他数据。本站自建无 Cookie 统计（Umami）仅用于了解页面访问趋势、功能使用率与推广展示效果；在自检与指定 IP 查验的推广展示/点击统计中仅记录低基数场景枚举与检测模式（自检入组额外记录粗粒度地区归属，如中国内地 / 境外 / 未知；指定 IP 查验的地区归属恒记未知，绝不上传被测 IP、城市、分数或完整报告），你可随时通过{' '}
+              <code className="font-mono-qc">?aoff=1</code> 关闭站内匿名统计。
             </p>
           </section>
 
