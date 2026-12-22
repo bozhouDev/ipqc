@@ -1825,4 +1825,237 @@ describe('scoring engine unit rules', () => {
     });
     expect(tmobile.ipType).toBe('mobile');
   });
+
+  it('keeps broadband ISP subleased subnets with keyword-only RDAP names (e.g. AS2497 WISDOM-CLOUD) as isp_unverified with 90+ score instead of datacenter', () => {
+    const iijSubleased = evaluateIpReport({
+      parsed: parseIp('133.169.5.38')!,
+      offline: makeOffline({
+        asn: {
+          asn: 2497,
+          org: 'Internet Initiative Japan Inc.',
+          country: 'JP',
+          category: 'isp',
+          networkRole: 'major_transit',
+          handle: 'IIJ',
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 7_988_224,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'JP', region: 'Tokyo', city: 'Chiyoda City', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'JP',
+        registeredCountry: 'JP',
+        neighbor24: { cidr24: '133.169.5.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+      }),
+      online: {
+        source: 'Server RDAP',
+        fetchedAt: '2026-12-22T11:28:09Z',
+        registry: {
+          registry: 'apnic',
+          status: 'ok',
+          handle: '133.169.0.0 - 133.169.7.255',
+          name: 'WISDOM-CLOUD',
+          rawType: 'ASSIGNED PORTABLE',
+          rdapStatus: ['active'],
+          range: { start: '133.169.0.0', end: '133.169.7.255' },
+          directRegistrant: {
+            name: 'WISDOM CLOUD INTERNET TECHNOLOGY PTE. LTD',
+            handle: 'JP00233178',
+            source: 'JPNIC RDAP',
+          },
+          curatedMatch: null,
+          keywordTags: { hosting: ['CLOUD'], access: [], static: [], sanitizerVersion: 2 },
+          nameHostingKeywords: ['CLOUD'],
+          sanitizerVersion: 2,
+          rwhoisHint: false,
+          officialUrl: 'https://rdap.apnic.net/ip/133.169.5.38',
+        },
+      },
+    });
+
+    expect(iijSubleased.ipType).toBe('isp_unverified');
+    expect(iijSubleased.flags.isDatacenter).toBe(false);
+    expect(iijSubleased.flags.isSubleased).toBe(true);
+    expect(iijSubleased.subleaseInfo?.status).toBe('subleased_org');
+    expect(iijSubleased.subleaseInfo?.label).toContain('运营商网络');
+    expect(iijSubleased.score.value).toBe(96);
+    expect(iijSubleased.score.appliedCap).toBeNull();
+    expect(
+      iijSubleased.score.breakdown.some(
+        (b) => b.id === 'isp_unverified' && b.label === '运营商网络 · 子段外租',
+      ),
+    ).toBe(true);
+
+    // 强机房关键词（VPS/DATACENTER/HOSTING）在宽带 ASN 下仍必须维持 datacenter + subleased_hosting (cap 75)
+    const iijStrongKw = evaluateIpReport({
+      parsed: parseIp('133.169.6.38')!,
+      offline: makeOffline({
+        asn: {
+          asn: 2497,
+          org: 'Internet Initiative Japan Inc.',
+          country: 'JP',
+          category: 'isp',
+          networkRole: 'major_transit',
+          handle: 'IIJ',
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 7_988_224,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'JP', region: 'Tokyo', city: 'Chiyoda City', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'JP',
+        registeredCountry: 'JP',
+      }),
+      online: {
+        source: 'Server RDAP',
+        fetchedAt: '2026-12-22T11:28:09Z',
+        registry: {
+          registry: 'apnic',
+          status: 'ok',
+          handle: '133.169.6.0/24',
+          name: 'VPS-DATACENTER-HOSTING',
+          rawType: 'ASSIGNED PORTABLE',
+          rdapStatus: ['active'],
+          range: { start: '133.169.6.0', end: '133.169.6.255' },
+          directRegistrant: {
+            name: 'Example Hosting Ltd',
+            handle: 'EX-AP',
+            source: 'JPNIC RDAP',
+          },
+          curatedMatch: null,
+          keywordTags: {
+            hosting: ['VPS', 'DATACENTER', 'HOSTING'],
+            access: [],
+            static: [],
+            sanitizerVersion: 2,
+          },
+          nameHostingKeywords: ['VPS', 'DATACENTER', 'HOSTING'],
+          sanitizerVersion: 2,
+          rwhoisHint: false,
+          officialUrl: 'https://rdap.apnic.net/ip/133.169.6.38',
+        },
+      },
+    });
+    expect(iijStrongKw.ipType).toBe('datacenter');
+    expect(iijStrongKw.subleaseInfo?.status).toBe('subleased_hosting');
+    expect(iijStrongKw.score.value).toBe(75);
+
+    // 离线云库或 companyType=hosting 叠加 CLOUD 词时仍保留 subleased_hosting 75 封顶（不可退化为 85 分）
+    const iijOfflineCloud = evaluateIpReport({
+      parsed: parseIp('133.169.7.38')!,
+      offline: makeOffline({
+        asn: {
+          asn: 2497,
+          org: 'Internet Initiative Japan Inc.',
+          country: 'JP',
+          category: 'isp',
+          networkRole: 'major_transit',
+          handle: 'IIJ',
+          domain: null,
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 7_988_224,
+          inAsnDrop: false,
+        },
+        cloud: {
+          isDatacenter: true,
+          isCdnEdge: false,
+          isRelay: false,
+          isVpn: false,
+          isWarp: false,
+          provider: null,
+          matched: true,
+        },
+        geo: { countryCode: 'JP', region: 'Tokyo', city: 'Chiyoda City', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'JP',
+        registeredCountry: 'JP',
+      }),
+      online: {
+        source: 'Server RDAP',
+        fetchedAt: '2026-12-22T11:28:09Z',
+        registry: {
+          registry: 'apnic',
+          status: 'ok',
+          handle: '133.169.7.0/24',
+          name: 'WISDOM-CLOUD',
+          rawType: 'ASSIGNED PORTABLE',
+          rdapStatus: ['active'],
+          range: { start: '133.169.7.0', end: '133.169.7.255' },
+          directRegistrant: {
+            name: 'WISDOM CLOUD INTERNET TECHNOLOGY PTE. LTD',
+            handle: 'JP00233178',
+            source: 'JPNIC RDAP',
+          },
+          curatedMatch: null,
+          keywordTags: { hosting: ['CLOUD'], access: [], static: [], sanitizerVersion: 2 },
+          nameHostingKeywords: ['CLOUD'],
+          sanitizerVersion: 2,
+          rwhoisHint: false,
+          officialUrl: 'https://rdap.apnic.net/ip/133.169.7.38',
+        },
+      },
+    });
+    expect(iijOfflineCloud.ipType).toBe('datacenter');
+    expect(iijOfflineCloud.subleaseInfo?.status).toBe('subleased_hosting');
+    expect(iijOfflineCloud.score.value).toBe(75);
+
+    // 白名单家宽 ASN（如 Comcast AS7922）命中 FTTH-CLOUD 且同主体时，落入 isp_unverified(96) 且不谎称异机构外租
+    const comcastFtthCloud = evaluateIpReport({
+      parsed: parseIp('73.162.148.40')!,
+      offline: makeOffline({
+        asn: {
+          asn: 7922,
+          org: 'Comcast Cable Communications, LLC',
+          country: 'US',
+          category: 'isp',
+          networkRole: 'access_provider',
+          handle: 'COMCAST',
+          domain: 'comcast.com',
+          pollutionRate: 0,
+          flaggedIps: 0,
+          totalIpv4: 50_000_000,
+          inAsnDrop: false,
+        },
+        geo: { countryCode: 'US', region: 'California', city: 'San Jose', source: 'DB-IP Lite' },
+        secondaryGeoCountry: 'US',
+        registeredCountry: 'US',
+      }),
+      online: {
+        source: 'Server RDAP',
+        fetchedAt: '2026-12-22T11:28:09Z',
+        registry: {
+          registry: 'arin',
+          status: 'ok',
+          handle: 'NET-73-162-0-0-1',
+          name: 'FTTH-CLOUD',
+          rawType: 'DIRECT ALLOCATION',
+          rdapStatus: ['active'],
+          range: { start: '73.162.0.0', end: '73.162.255.255' },
+          directRegistrant: {
+            name: 'Comcast Cable Communications, LLC',
+            handle: 'CCCS',
+            source: 'ARIN RDAP',
+          },
+          curatedMatch: null,
+          keywordTags: {
+            hosting: ['CLOUD'],
+            access: ['FTTH'],
+            static: [],
+            sanitizerVersion: 2,
+          },
+          nameHostingKeywords: ['CLOUD'],
+          sanitizerVersion: 2,
+          rwhoisHint: false,
+          officialUrl: 'https://rdap.arin.net/registry/ip/73.162.148.40',
+        },
+      },
+    });
+    expect(comcastFtthCloud.ipType).toBe('isp_unverified');
+    expect(comcastFtthCloud.flags.isDatacenter).toBe(false);
+    expect(comcastFtthCloud.flags.isSubleased).toBe(false);
+    expect(comcastFtthCloud.subleaseInfo?.status).toBe('single_org');
+    expect(comcastFtthCloud.score.value).toBe(96);
+  });
 });

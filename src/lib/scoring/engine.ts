@@ -1136,14 +1136,18 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       (online?.externalConsensus?.hostingVotes ?? 0) >= 2) &&
     !ptrInfo.ownershipVerified;
 
-  const hasStrongHostingCounterEvidence =
-    !isRelay &&
-    Boolean(
-      regCloudMatch ||
-        hasRegistryHostingKeywords ||
-        hostingPtrMatch ||
-        externalDatacenterEvidence,
-    );
+  // 宽泛云词（如 CLOUD）在宽带运营商子段转租公司名中非常常见（例如 WISDOM-CLOUD），
+  // 若作为唯一反证不直接把宽带运营商强翻成机房；而明确机房/VPS/匿名出口词仍属于强反证。
+  const WEAK_BROADBAND_HOSTING_KEYWORDS = new Set(['CLOUD']);
+  const strongRegistryHostingKeywords =
+    hasRegistryHostingKeywords && mergedRegistryTags
+      ? mergedRegistryTags.hosting.filter(
+          (kwToken) => !WEAK_BROADBAND_HOSTING_KEYWORDS.has(kwToken.toUpperCase()),
+        )
+      : [];
+  const hasStrongRegistryHostingKeywords = strongRegistryHostingKeywords.length > 0;
+  const hasWeakOnlyRegistryHostingKeywords =
+    hasRegistryHostingKeywords && !hasStrongRegistryHostingKeywords;
 
   const asnCuratedHostingMatch =
     !backboneTransit && !isRelay ? matchCuratedCloudHostingOrg(asnOrg) : null;
@@ -1163,6 +1167,40 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
           ipverseCat === 'residential' ||
           kw.isResidentialIsp)));
 
+  // 汇总除“弱 RDAP 关键词(CLOUD)”外的全部强机房/托管反证，确保离线云库、
+  // companyType=datacenter、强机房关键词(VPS/DATACENTER/HOSTING 等) 均不丢失 75 封顶。
+  const hasOtherDatacenterEvidence = Boolean(
+    isWarp ||
+      offlineCloud.isDatacenter ||
+      isOfflineVpn ||
+      ipverseType === 'datacenter' ||
+      onlineCompanyType === 'datacenter',
+  );
+
+  // 当 BGP ASN 属于宽带运营商，且仅凭 RDAP 网段名/备注命中宽泛词（如 CLOUD），
+  // 并无已知托管商名单、强机房关键词、机房 PTR、外部机房共识或离线云库反证时，
+  // 不直接强翻为数据中心，而是归入运营商网络（isp_unverified），温和轻扣并明确标注。
+  const hasKeywordOnlyBroadbandSublease = Boolean(
+    !isRelay &&
+      isBroadbandBgpAsn &&
+      hasWeakOnlyRegistryHostingKeywords &&
+      !regCloudMatch &&
+      !hostingPtrMatch &&
+      !externalDatacenterEvidence &&
+      !hasOtherDatacenterEvidence,
+  );
+
+  const hasStrongHostingCounterEvidence =
+    !isRelay &&
+    Boolean(
+      regCloudMatch ||
+        hasStrongRegistryHostingKeywords ||
+        (!isBroadbandBgpAsn && hasRegistryHostingKeywords) ||
+        hostingPtrMatch ||
+        externalDatacenterEvidence ||
+        (isBroadbandBgpAsn && hasOtherDatacenterEvidence),
+    );
+
   const rdapSameIsp =
     registry?.status === 'ok' && regDirectName && asnOrg
       ? areSameIspOrg(asnOrg, regDirectName)
@@ -1172,6 +1210,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       registry?.status === 'ok' &&
       !registry.rwhoisHint &&
       !hasStrongHostingCounterEvidence &&
+      !hasKeywordOnlyBroadbandSublease &&
       rdapSameIsp.matched,
   );
 
@@ -1191,6 +1230,10 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     const evidenceParts: string[] = [];
     if (regCloudMatch) {
       evidenceParts.push(`RDAP 直接登记机构命中托管名单：${regCloudMatch.entry}`);
+    } else if (hasStrongRegistryHostingKeywords) {
+      evidenceParts.push(
+        `RDAP 网段名/备注命中机房关键词：${strongRegistryHostingKeywords.join(', ')}`,
+      );
     } else if (hasRegistryHostingKeywords && mergedRegistryTags) {
       evidenceParts.push(
         `RDAP 网段名/备注命中机房关键词：${mergedRegistryTags.hosting.join(', ')}`,
@@ -1206,6 +1249,11 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         `外部情报确认机房属性（${online?.source || '多源共识'}）且未通过宽带 PTR 验证`,
       );
     }
+    if (offlineCloud.isDatacenter) {
+      evidenceParts.push('离线云厂商/机房段库命中');
+    } else if (onlineCompanyType === 'datacenter' || ipverseType === 'datacenter') {
+      evidenceParts.push('外部/AS 元数据公司类型标记为机房 (hosting)');
+    }
     subleaseInfo = {
       status: 'subleased_hosting',
       label: '运营商子段外租托管（伪双 ISP）',
@@ -1214,6 +1262,38 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       evidence: evidenceParts.join('；'),
     };
     isSubleased = true;
+  } else if (hasKeywordOnlyBroadbandSublease) {
+    const kwList = mergedRegistryTags?.hosting.join(', ') || 'CLOUD';
+    if (regDirectName && asnOrg && !rdapSameOrg) {
+      subleaseInfo = {
+        status: 'subleased_org',
+        label: '运营商网络 · 子段外租（异机构登记）',
+        asnOrg,
+        registrantOrg: regDirectName,
+        evidence: `BGP 归属宽带运营商（${asnOrg}），子段登记在 ${regDirectName}（网段名/备注含 ${kwList}），仍属运营商网络体系`,
+      };
+      isSubleased = true;
+    } else if (regDirectName && rdapSameOrg) {
+      subleaseInfo = {
+        status: 'single_org',
+        label: '运营商自营网段（含云/扩展标识）',
+        asnOrg,
+        registrantOrg: regDirectName,
+        evidence: `RDAP 直接登记机构与宽带运营商（${asnOrg ?? 'ISP'}）一致，网段名/备注含 ${kwList}，暂按运营商网络轻度区分`,
+      };
+    } else {
+      subleaseInfo = {
+        status: 'unknown',
+        label: regDirectName
+          ? '运营商网段（含云/扩展标识，ASN 机构缺失）'
+          : '运营商网段（含云/扩展标识，登记主体缺失）',
+        asnOrg,
+        registrantOrg: regDirectName,
+        evidence: regDirectName
+          ? `BGP 归属宽带运营商（ASN 机构名缺失），子段登记在 ${regDirectName}（网段名/备注含 ${kwList}），按运营商网络轻度区分`
+          : `BGP 归属宽带运营商（${asnOrg ?? 'ISP'}），网段名/备注含 ${kwList} 且未返回独立登记主体，按运营商网络轻度区分`,
+      };
+    }
   } else if (rdapNativeIspVerified) {
     subleaseInfo = {
       status: 'native_isp',
@@ -1377,14 +1457,17 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipTypeSource = `骨干转接网络 ASN 库 (${backboneTransit.source})`;
   } else if (knownAsn?.kind === 'residential') {
     if (
-      (subleaseInfo?.status === 'subleased_org' ||
+      hasKeywordOnlyBroadbandSublease ||
+      ((subleaseInfo?.status === 'subleased_org' ||
         registry?.curatedMatch?.list === 'ip_leasing') &&
-      !ptrInfo.ownershipVerified &&
-      !hasFixedBroadbandAccessTag
+        !ptrInfo.ownershipVerified &&
+        !hasFixedBroadbandAccessTag)
     ) {
       ipType = 'isp_unverified';
       ipTypeReasonCode = 'isp_unverified';
-      ipTypeSource = `${knownAsn.provider} · 疑似转租/未验证子段`;
+      ipTypeSource = hasKeywordOnlyBroadbandSublease
+        ? `${knownAsn.provider} · 运营商网段（含云/外租标识）`
+        : `${knownAsn.provider} · 疑似转租/未验证子段`;
     } else {
       ipType = 'residential';
       ipTypeReasonCode = 'known_residential_whitelist';
@@ -2257,6 +2340,21 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
           reason:
             '所属 ASN 在 Spamhaus 高风险名单上，不单独确认家宽属性，已降为运营商网络 · 未确认家宽（不改判成机房或代理）。',
           delta: 0,
+          source: ipTypeSource,
+          severity: 'info',
+          category: 'type',
+        });
+      } else if (hasKeywordOnlyBroadbandSublease) {
+        const isDifferentOrg = subleaseInfo?.status === 'subleased_org';
+        addItem({
+          id: 'isp_unverified',
+          label: isDifferentOrg
+            ? '运营商网络 · 子段外租'
+            : '运营商网络 · 未确认家宽',
+          reason: isDifferentOrg
+            ? '所属 BGP ASN 属于宽带运营商网络（ISP），当前子段登记在其他机构名下（子段外租），整体仍属运营商网络体系，仅作轻微区分扣分。'
+            : '所属 BGP ASN 属于宽带运营商网络（ISP），网段名/备注含云或扩展标识（CLOUD），暂未确认家庭宽带接入属性，按运营商网络轻度区分扣分。',
+          delta: C.ispUnverified.delta,
           source: ipTypeSource,
           severity: 'info',
           category: 'type',

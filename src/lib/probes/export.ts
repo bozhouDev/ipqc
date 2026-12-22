@@ -268,7 +268,13 @@ function formatRiskSummary(state: FullScanState): string {
   }
   if (flags.isWarp) hits.push('Cloudflare WARP 出口');
   if (flags.isResidentialProxy) hits.push('商业住宅代理信号');
-  if (flags.isSubleased) hits.push('子段外租托管');
+  if (flags.isSubleased) {
+    hits.push(
+      report.subleaseInfo?.status === 'subleased_org'
+        ? '运营商子段外租'
+        : '子段外租托管',
+    );
+  }
   if (flags.isVpn) hits.push(formatVpnRiskLabel(flags));
   if (flags.isProxy && !flags.isWarp && !flags.isResidentialProxy) hits.push('代理/中继');
   if (flags.isRelay) hits.push('Apple 私密转发');

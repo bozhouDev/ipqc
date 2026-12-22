@@ -188,12 +188,23 @@ function networkFact(report: IpReport): PurityFact {
   }
   const noun = typeNoun(report) || '未知类型';
   const isVps = Boolean(hasItem(report, ['high_turnover_vps']));
-  const isSublease = Boolean(hasItem(report, ['subleased_hosting'])) || report.flags.isSubleased;
-  const suffix = isVps ? '公共 VPS 段' : isSublease ? '外租托管段' : orgHint(report);
+  const subleaseStatus = report.subleaseInfo?.status;
+  const isSubleasedHosting =
+    Boolean(hasItem(report, ['subleased_hosting'])) ||
+    subleaseStatus === 'subleased_hosting' ||
+    (Boolean(report.flags.isSubleased) && subleaseStatus !== 'subleased_org');
+  const isSubleasedOrg = subleaseStatus === 'subleased_org';
+  const suffix = isVps
+    ? '公共 VPS 段'
+    : isSubleasedHosting
+      ? '外租托管段'
+      : isSubleasedOrg
+        ? '子段外租'
+        : orgHint(report);
   const value = suffix ? `${noun} · ${suffix}` : noun;
   let tone: ViewTone = 'neutral';
   if (report.ipType === 'residential' || report.ipType === 'mobile') tone = 'ok';
-  else if (report.ipType === 'datacenter' || isSublease) tone = 'warn';
+  else if (report.ipType === 'datacenter' || isSubleasedHosting) tone = 'warn';
   return { key: 'network', label: '网络类型', value, tone };
 }
 
