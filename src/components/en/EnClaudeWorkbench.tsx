@@ -1144,7 +1144,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-[380px]:gap-1 max-[380px]:[&>button]:px-2 max-[380px]:[&>button>svg]:hidden max-sm:[&>button]:min-h-8">
           <button
             type="button"
             aria-pressed={effectiveMaskIp}
@@ -1172,7 +1172,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
                 ? 'Switched network or proxy? Re-check current exit'
                 : undefined
             }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-inverse)] px-3 py-1 text-xs font-medium text-[var(--ink-inverse)] hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
             Re-test
@@ -1191,7 +1191,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
             type="button"
             onClick={() => setStatusExpanded((o) => !o)}
             aria-expanded={statusExpanded}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            className="flex min-w-0 flex-1 items-center gap-2 text-left max-sm:basis-full"
           >
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${
@@ -1205,11 +1205,14 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
               }`}
               aria-hidden="true"
             />
-            <span className="font-semibold text-[var(--ink-primary)]">Anthropic Official Status:</span>
+            <span className="shrink-0 font-semibold text-[var(--ink-primary)]">Anthropic Official Status:</span>
             {!mounted ? (
               <span className="qc-sk inline-block h-3.5 w-32" aria-hidden="true" />
             ) : (
-              <span className="truncate text-[var(--ink-secondary)]">{statusView.headline}</span>
+              <span className="min-w-0 flex-1 text-pretty text-[var(--ink-secondary)]">
+                <span className="sm:hidden">{officialSummary.badgeLabel}</span>
+                <span className="hidden sm:inline">{statusView.headline}</span>
+              </span>
             )}
             <ChevronDown
               className={`h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] transition-transform ${
@@ -1218,7 +1221,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
             />
           </button>
 
-          <div className="flex items-center gap-2 text-[11px] text-[var(--ink-muted)]">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-muted)] max-sm:w-full max-sm:justify-between">
             {mounted && statusUpdatedIso && (
               <span>Updated {formatStatusTimestampEn(statusUpdatedIso)}</span>
             )}

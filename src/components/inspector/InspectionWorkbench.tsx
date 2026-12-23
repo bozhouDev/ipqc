@@ -1253,9 +1253,9 @@ export function InspectionWorkbench({
 
       <div className="relative z-[1]">
         {/* ==================== Title Row ==================== */}
-        <section className="flex items-end justify-between gap-x-3 gap-y-2 pt-3 pb-2.5 sm:pt-7 sm:pb-4">
+        <section className="flex items-center justify-between gap-x-2 gap-y-2 pt-3 pb-2.5 sm:items-end sm:gap-x-3 sm:pt-7 sm:pb-4">
           <div className="min-w-0">
-            <h1 className="font-serif-qc m-0 text-[24px] leading-[1.2] font-bold tracking-[-0.02em] sm:text-[30px]">
+            <h1 className={`font-serif-qc m-0 text-balance leading-[1.2] font-bold tracking-[-0.02em] sm:text-[30px] ${isHome || isIdentityDedicated ? 'text-[24px]' : 'text-[clamp(18px,5.7vw,24px)]'}`}>
               {heading}
             </h1>
             <p
@@ -1275,7 +1275,7 @@ export function InspectionWorkbench({
               aria-checked={effectiveMaskIp}
               onClick={() => handleToggleMaskIp('top_switch')}
               title={effectiveMaskIp ? '点击恢复完整 IP 显示' : '一键隐藏页面中所有 IP 地址，方便截图分享'}
-              className="lift-hover inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border px-3 text-[13px] font-medium transition-colors sm:px-3.5"
+              className="lift-hover inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border px-3 text-[13px] font-medium transition-colors max-[380px]:gap-1 max-[380px]:px-2 max-[380px]:text-xs sm:px-3.5"
               style={{
                 background: effectiveMaskIp ? 'var(--bg-subtle)' : 'var(--bg-glass)',
                 borderColor: effectiveMaskIp ? 'var(--border-strong)' : 'var(--border-default)',
@@ -1345,7 +1345,9 @@ export function InspectionWorkbench({
           >
             <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
             <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
-              {state.historyDiff.summary}
+              {state.historyDiff.summary.match(/[^，]+，?/gu)?.map((part, index) => (
+                <span key={index} className="max-sm:inline-block max-sm:max-w-full">{part}</span>
+              ))}
             </span>
             <span className="shrink-0 font-semibold" style={{ color: 'var(--ink-primary)' }}>
               对比 →
@@ -1493,7 +1495,7 @@ export function InspectionWorkbench({
                     </div>
                   ) : displayIpRaw ? (
                     <p
-                      className="font-mono-qc m-0 min-w-0 truncate text-[24px] leading-[1.2] font-bold tracking-[-0.02em] sm:text-[32px]"
+                      className="font-mono-qc m-0 min-w-0 text-[clamp(18px,5.2vw,22px)] leading-[1.2] font-semibold tracking-[-0.02em] [overflow-wrap:anywhere] sm:text-[26px]"
                       style={{ color: 'var(--ink-primary)' }}
                       title={displayIpText}
                     >

@@ -121,7 +121,7 @@ function EnScoreGauge({
     tierIndex !== null ? `var(--vivid-tier${tierIndex + 1})` : 'var(--vivid-tier0)';
   return (
     <div
-      className="flex w-full max-w-[216px] flex-col items-center justify-center"
+      className="qc-en-purity-orb flex w-full max-w-[216px] flex-col items-center justify-center"
       style={
         {
           '--qc-tier': tierVivid,
@@ -656,7 +656,7 @@ export function EnPurityWorkbench({
             <button
               type="submit"
               disabled={resolvingTarget}
-              className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-4 text-[13px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-60"
+              className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-4 text-[13px] max-[360px]:px-2 font-semibold transition-opacity hover:opacity-90 disabled:opacity-60"
               style={{
                 background: 'var(--bg-inverse)',
                 color: 'var(--ink-inverse)',
@@ -670,7 +670,7 @@ export function EnPurityWorkbench({
               <button
                 type="button"
                 onClick={handleBackToSelf}
-                className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[13px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[13px] max-[360px]:px-2 font-medium transition-colors hover:bg-[var(--bg-subtle)]"
                 style={{
                   borderColor: 'var(--border-default)',
                   color: 'var(--ink-primary)',

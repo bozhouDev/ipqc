@@ -102,8 +102,14 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
   }
+  .actions[role="group"] > :first-child:nth-last-child(3) {
+    grid-column: 1 / -1;
+  }
   .actions button,
   .actions a {
+    min-width: 0;
+    white-space: normal;
+    text-wrap: balance;
     padding: 7px 4px;
     min-height: 40px;
   }

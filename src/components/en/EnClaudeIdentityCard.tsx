@@ -228,7 +228,7 @@ export function EnClaudeIdentityCard({
         />
 
         <div className="qc-side">
-          <span>{platformName} Env Score · / 100</span>
+          <span>Score out of 100</span>
           {!mounted ? (
             <span
               className="qc-sk"
@@ -246,7 +246,7 @@ export function EnClaudeIdentityCard({
               <span className="qc-risk">
                 {settled ? (
                   <>
-                    {tierMeta.riskLabel} · <span className="qc-band">{tierMeta.range}</span>
+                    {tierMeta.riskLabel} <span className="qc-band">{tierMeta.range}</span>
                   </>
                 ) : ' '}
               </span>
@@ -264,7 +264,7 @@ export function EnClaudeIdentityCard({
               title="Coverage tracks checked items only and does not change the 0-100 environment score; click to view checklist"
             >
               <span className="qc-cov-top">
-                <span>Checkup Coverage</span>
+                <span>Checks</span>
                 <span>
                   <b>{coverage.done}</b>/{coverage.total}
                 </span>
@@ -291,7 +291,7 @@ export function EnClaudeIdentityCard({
               title="View official Claude service status details"
             >
               <span className={`qc-dot-live is-${officialStatus.tone}`} aria-hidden="true" />
-              <span>Official · {officialStatus.label}</span>
+              <span><span className="max-[375px]:sr-only">Official · </span>{officialStatus.label}</span>
             </button>
           ) : null}
         </div>

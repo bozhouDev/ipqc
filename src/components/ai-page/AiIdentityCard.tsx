@@ -175,7 +175,10 @@ export function AiIdentityCard({
             '等全部探测完成后打分'
           ) : phase === 'ready' && tierMeta ? (
             <>
-              满分 100 · <span className="qc-band">当前档 {tierMeta.range}</span>
+              <span className="qc-scale-caption">
+                <span>满分 100</span>
+                <span className="qc-band">当前档 {tierMeta.range}</span>
+              </span>
               <br />
               <button type="button" className="qc-why" onClick={onWhy}>
                 为什么是 {value} 分 ↓

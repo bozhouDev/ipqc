@@ -351,7 +351,7 @@ export default async function EnClaudePage({ searchParams }: PageProps) {
               Live Browser &amp; Claude Code Exit Audit
             </p>
             <h1
-              className="mt-1 mb-0 text-[24px] font-bold tracking-tight sm:text-[28px]"
+              className="mt-1 mb-0 text-[24px] leading-tight font-bold tracking-tight text-balance sm:text-[28px]"
               style={{ color: 'var(--ink-primary)' }}
             >
               Claude IP Check &amp; Environment Audit
