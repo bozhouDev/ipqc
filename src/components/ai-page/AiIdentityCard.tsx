@@ -177,7 +177,7 @@ export function AiIdentityCard({
             '等全部探测完成后打分'
           ) : phase === 'ready' && tierMeta ? (
             <>
-              满分 100 · 当前档 {tierMeta.range}
+              满分 100 · <span className="qc-band">当前档 {tierMeta.range}</span>
               <br />
               <button type="button" className="qc-why" onClick={onWhy}>
                 为什么是 {value} 分 ↓
@@ -228,24 +228,26 @@ export function AiIdentityCard({
                 <span className={`qc-ip${isLongIp ? ' is-long' : ''}`} title={displayIp}>
                   <ScrambleText text={displayIp} />
                 </span>
-                <button
-                  type="button"
-                  className={`qc-mini${copied ? ' is-on' : ''}`}
-                  onClick={onCopy}
-                  title={maskIp ? '复制完整 IP' : '复制 IP 地址'}
-                  aria-label={maskIp ? '复制完整 IP' : '复制 IP 地址'}
-                >
-                  {copied ? '已复制 ✓' : '复制'}
-                </button>
-                <button
-                  type="button"
-                  className={`qc-mini${maskIp ? ' is-on' : ''}`}
-                  onClick={onToggleMask}
-                  aria-pressed={maskIp}
-                  title={maskIp ? '恢复显示完整 IP' : '隐藏页面上所有 IP 的中间段，方便截图'}
-                >
-                  {maskIp ? '已打码' : '打码'}
-                </button>
+                <span className="qc-ip-actions">
+                  <button
+                    type="button"
+                    className={`qc-mini${copied ? ' is-on' : ''}`}
+                    onClick={onCopy}
+                    title={maskIp ? '复制完整 IP' : '复制 IP 地址'}
+                    aria-label={maskIp ? '复制完整 IP' : '复制 IP 地址'}
+                  >
+                    {copied ? '已复制 ✓' : '复制'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`qc-mini${maskIp ? ' is-on' : ''}`}
+                    onClick={onToggleMask}
+                    aria-pressed={maskIp}
+                    title={maskIp ? '恢复显示完整 IP' : '隐藏页面上所有 IP 的中间段，方便截图'}
+                  >
+                    {maskIp ? '已打码' : '打码'}
+                  </button>
+                </span>
               </>
             ) : phase === 'error' ? (
               <span className="qc-ip is-long" style={{ fontFamily: 'inherit' }}>

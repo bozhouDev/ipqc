@@ -450,7 +450,11 @@ export function EnClaudeIdentityCard({
           ) : phase === 'ready' && tierMeta ? (
             <>
               <span className="qc-risk">
-                {settled ? `${tierMeta.riskLabel} · ${tierMeta.range}` : ' '}
+                {settled ? (
+                  <>
+                    {tierMeta.riskLabel} · <span className="qc-band">{tierMeta.range}</span>
+                  </>
+                ) : ' '}
               </span>
               <button type="button" className="qc-why" onClick={onWhy}>
                 Why {value} pts ↓
@@ -537,28 +541,30 @@ export function EnClaudeIdentityCard({
                 <span className={`qc-ip${isLongIp ? ' is-long' : ''}`} title={displayIp}>
                   <ScrambleText text={displayIp} />
                 </span>
-                <button
-                  type="button"
-                  className={`qc-mini${copied ? ' is-on' : ''}`}
-                  onClick={onCopy}
-                  title={maskIp ? 'Copy full IP' : 'Copy IP address'}
-                  aria-label={maskIp ? 'Copy full IP' : 'Copy IP address'}
-                >
-                  {copied ? 'Copied ✓' : 'Copy'}
-                </button>
-                <button
-                  type="button"
-                  className={`qc-mini${maskIp ? ' is-on' : ''}`}
-                  onClick={onToggleMask}
-                  aria-pressed={maskIp}
-                  title={
-                    maskIp
-                      ? 'Show full IP addresses across this page'
-                      : 'Mask middle IP segments across this page for screenshots'
-                  }
-                >
-                  {maskIp ? 'Masked' : 'Mask'}
-                </button>
+                <span className="qc-ip-actions">
+                  <button
+                    type="button"
+                    className={`qc-mini${copied ? ' is-on' : ''}`}
+                    onClick={onCopy}
+                    title={maskIp ? 'Copy full IP' : 'Copy IP address'}
+                    aria-label={maskIp ? 'Copy full IP' : 'Copy IP address'}
+                  >
+                    {copied ? 'Copied ✓' : 'Copy'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`qc-mini${maskIp ? ' is-on' : ''}`}
+                    onClick={onToggleMask}
+                    aria-pressed={maskIp}
+                    title={
+                      maskIp
+                        ? 'Show full IP addresses across this page'
+                        : 'Mask middle IP segments across this page for screenshots'
+                    }
+                  >
+                    {maskIp ? 'Masked' : 'Mask'}
+                  </button>
+                </span>
               </>
             ) : phase === 'error' ? (
               <span className="qc-ip is-long" style={{ fontFamily: 'inherit' }}>
