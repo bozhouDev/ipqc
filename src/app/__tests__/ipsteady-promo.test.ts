@@ -348,7 +348,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     ).toBe(false);
   });
 
-  it('P0-04：穷举覆盖缓存恢复、指定 IP/域名、重测中、离线报错兜底、降级报告、私网与空分，全部严格阻断推广', () => {
+  it('P0-04：放开 10 分钟缓存恢复有效结果，同时严格阻断指定 IP/域名、重测中、离线报错兜底、降级报告、私网与空分', () => {
     const clean = {
       mounted: true,
       restoredFromCache: false,
@@ -364,8 +364,26 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       reportFailure: null,
     };
     expect(isScanEligibleForPromo(clean)).toBe(true);
-    // 10 分钟缓存恢复 -> 严禁首帧展示
-    expect(isScanEligibleForPromo({ ...clean, restoredFromCache: true })).toBe(false);
+    // 10 分钟有效缓存恢复 -> 放开展示（补回切页/回访展示量），但仍严格校验非降级/非私网/无报错/完检状态
+    expect(isScanEligibleForPromo({ ...clean, restoredFromCache: true })).toBe(true);
+    expect(isScanEligibleForPromo({ ...clean, restoredFromCache: true, error: 'offline fallback' })).toBe(false);
+    expect(
+      isScanEligibleForPromo({
+        ...clean,
+        restoredFromCache: true,
+        report: makeReport({
+          dataFreshness: { degraded: true, sources: [] } as unknown as IpReport['dataFreshness'],
+        }),
+      }),
+    ).toBe(false);
+    expect(
+      isScanEligibleForPromo({
+        ...clean,
+        restoredFromCache: true,
+        report: makeReport({ isPrivate: true }),
+      }),
+    ).toBe(false);
+    expect(isScanEligibleForPromo({ ...clean, restoredFromCache: true, phase: 'probing' })).toBe(false);
     // 指定 IP 查询默认严禁展示（AI 专页）；首页传 allowLookup=true 时在完检后放行，但域名解析/待跳转仍严禁展示
     expect(isScanEligibleForPromo({ ...clean, isLookup: true })).toBe(false);
     expect(isScanEligibleForPromo({ ...clean, initialLookupIp: '8.8.8.8' })).toBe(false);

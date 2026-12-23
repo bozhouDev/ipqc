@@ -34,12 +34,11 @@ export interface ScanPromoEligibilityInput {
 
 /**
  * 首页与 AI 专页统一推广资格：
- * 仅当本次实时评分检测全部正常结束后返回 true；
- * 严格排除 SSR、10 分钟会话缓存恢复、检测中/重测中、域名解析中、待跳转查 IP、离线报错兜底、部分降级结果与空分。
+ * 允许本次实时评分检测完成后及 10 分钟会话缓存恢复（已完整完检且未降级/非私网/有有效分数）展示；
+ * 严格排除 SSR、检测中/重测中、域名解析中、待跳转查 IP、离线报错兜底、部分降级结果与空分。
  */
 export function isScanEligibleForPromo(input: ScanPromoEligibilityInput): boolean {
   if (!input.mounted) return false;
-  if (input.restoredFromCache) return false;
   if (input.pendingLookupIp || input.resolvingDomain) {
     return false;
   }

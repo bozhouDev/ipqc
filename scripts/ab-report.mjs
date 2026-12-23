@@ -369,6 +369,15 @@ async function main() {
     const client = createRunMemoizedClient(rawClient);
     const hmacKey = loadOrCreateHmacKey(DEFAULT_CONFIG_DIR);
     const registry = loadRegistry(REGISTRY_PATH);
+    if (Array.isArray(registry.experiments) && registry.experiments.length === 0) {
+      console.log(
+        JSON.stringify({
+          status: 'NO_ACTIVE_EXPERIMENTS',
+          message: '当前台账无进行中的 AB 实验，跳过本轮定时拉数与报表生成',
+        }),
+      );
+      return;
+    }
     const rawSpecs =
       Array.isArray(registry.experiments) && registry.experiments.length > 0
         ? registry.experiments
