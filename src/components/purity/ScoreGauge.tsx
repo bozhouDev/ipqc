@@ -7,16 +7,8 @@ import {
   tierIndexInScale,
   type GaugeScale,
 } from '@/lib/purity/gauge';
-import {
-  ORB_CANVAS_SIZE,
-  SCAN_CYAN,
-  REVEAL_MS,
-  orbAppearance,
-  renderXiaomiOrb,
-  resolveCssColorToRgb,
-  type OrbFrame,
-} from '@/lib/purity/xiaomi-orb';
-import { XiaomiWaterGlRenderer } from '@/lib/purity/xiaomi-water-gl';
+import { REVEAL_MS } from '@/lib/purity/xiaomi-orb';
+import { OrbCanvas } from './OrbCanvas';
 import { usePrefersReducedMotion } from './motion';
 
 export interface ScoreGaugeProps {
@@ -85,12 +77,6 @@ function inferLoading(loading: boolean | undefined, value: number | null, tierNa
   );
 }
 
-function isDarkTheme(): boolean {
-  if (typeof document === 'undefined') return false;
-  const root = document.documentElement;
-  return root.getAttribute('data-theme') === 'dark' || root.classList.contains('dark');
-}
-
 const SCORE_UPDATE_DURATION_MS = 650;
 
 export function ScoreGauge({
@@ -108,8 +94,6 @@ export function ScoreGauge({
   const reduced = usePrefersReducedMotion();
   const labelId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const waterRef = useRef<HTMLCanvasElement>(null);
-  const haloRef = useRef<HTMLCanvasElement>(null);
   const numRef = useRef<HTMLElement>(null);
   const onSettledRef = useRef(onSettled);
   const idle = value === null;
@@ -117,19 +101,10 @@ export function ScoreGauge({
   const tier = tierIndex ?? tierIndexInScale(scale, value ?? 0);
   const color = segmentColors?.[tier] ?? `var(--vivid-tier${tier + 1})`;
 
-  // 跨渲染保留同一个时钟。只在扫描时推进 scanTime，出分直接继承最后的姿态。
-  const frameRef = useRef<OrbFrame>({
-    mode: isScanning ? 'scanning' : idle ? 'neutral' : 'settled',
-    t: 0,
-    scanTime: 0,
-    revealProgress: 0,
-    pulseBoost: 0,
-    accent: SCAN_CYAN,
-    dark: false,
-  });
+  const revealProgress = useRef(0);
+  const pulseBoost = useRef(0);
   const settledRun = useRef<string | null>(null);
   const shown = useRef(value ?? 0);
-  const redraw = useRef(() => {});
   const scanTop = useRef<number | null>(null);
 
   // 报告替换骨架时，居中的仪表会跟着右侧内容增高而下移。先从原位接住光带。
@@ -156,76 +131,8 @@ export function ScoreGauge({
     onSettledRef.current = onSettled;
   }, [onSettled]);
 
-  // 水面和光环各用一个上下文。即使着色器编译失败或 WebGL 丢失，
-  // 前景画布依旧能绘制整套动效，不需要在同一 canvas 上切换上下文类型。
-  useEffect(() => {
-    const water = waterRef.current;
-    const halo = haloRef.current;
-    const ctx = halo?.getContext('2d');
-    const root = rootRef.current;
-    if (!root || !water || !halo || !ctx) return;
-    const frame = frameRef.current;
-    let renderer = XiaomiWaterGlRenderer.create(water);
-
-    const draw = () => {
-      const appearance = orbAppearance(frame);
-      renderer?.render(frame.t, appearance.wave, appearance.color, frame.dark, appearance.tint);
-      renderXiaomiOrb(ctx, frame, appearance, !renderer);
-    };
-    redraw.current = draw;
-    const resize = () => {
-      const dpr = Math.min(2, Math.max(1.5, window.devicePixelRatio || 1));
-      const px = Math.max(1, Math.round(root.clientWidth * dpr));
-      if (halo.width !== px) {
-        halo.width = halo.height = water.width = water.height = px;
-      }
-      ctx.setTransform(px / ORB_CANVAS_SIZE, 0, 0, px / ORB_CANVAS_SIZE, 0, 0);
-      draw();
-    };
-    const lost = (event: Event) => {
-      event.preventDefault();
-      renderer = null;
-      draw();
-    };
-    const restored = () => {
-      renderer = XiaomiWaterGlRenderer.create(water);
-      draw();
-    };
-    water.addEventListener('webglcontextlost', lost);
-    water.addEventListener('webglcontextrestored', restored);
-    const observer = new ResizeObserver(resize);
-    observer.observe(root);
-    resize();
-    return () => {
-      redraw.current = () => {};
-      observer.disconnect();
-      water.removeEventListener('webglcontextlost', lost);
-      water.removeEventListener('webglcontextrestored', restored);
-      renderer?.dispose();
-    };
-  }, []);
-
-  useEffect(() => {
-    const frame = frameRef.current;
-    const refreshTheme = () => {
-      frame.dark = isDarkTheme();
-      frame.accent = resolveCssColorToRgb(color, rootRef.current, SCAN_CYAN);
-      redraw.current();
-    };
-    refreshTheme();
-    const observer = new MutationObserver(refreshTheme);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'class'],
-    });
-    return () => observer.disconnect();
-  }, [color]);
-
   // 在浏览器绘制这一帧前同步数字，避免检测结束时短暂闪出空分占位符。
   useLayoutEffect(() => {
-    const frame = frameRef.current;
-    const root = rootRef.current;
-    if (!root) return;
     const previous = shown.current;
     const update = runKey !== null && settledRun.current === runKey && previous !== value;
     const immediate = reduced || !runKey || (!update && hasRevealedGaugeRun(runKey));
@@ -236,9 +143,8 @@ export function ScoreGauge({
       shown.current = next ?? 0;
     };
     const finish = () => {
-      frame.mode = 'settled';
-      frame.revealProgress = 1;
-      frame.pulseBoost = 0;
+      revealProgress.current = 1;
+      pulseBoost.current = 0;
       writeNumber(value);
       settledRun.current = runKey;
       if (runKey) {
@@ -247,74 +153,40 @@ export function ScoreGauge({
       }
     };
 
-    frame.pulseBoost = 0;
-    frame.revealProgress = 0;
-    let animating = false;
+    pulseBoost.current = 0;
+    revealProgress.current = 0;
     if (value === null) {
-      if (frame.mode !== 'scanning' || reduced) frame.scanTime = 0;
-      frame.mode = isScanning ? 'scanning' : 'neutral';
       writeNumber(null);
-    } else if (immediate) {
-      finish();
-    } else {
-      animating = true;
-      frame.mode = update ? 'settled' : 'revealing';
-      frame.pulseBoost = update ? 1 : 0;
-      writeNumber(update ? previous : 0);
+      return;
     }
-    redraw.current();
-    if (reduced) return;
+    if (immediate) {
+      finish();
+      return;
+    }
 
+    if (update) {
+      revealProgress.current = 1;
+      pulseBoost.current = 1;
+    }
+    writeNumber(update ? previous : 0);
     let raf = 0;
-    let inView = true;
-    let last = started;
+    const duration = update ? SCORE_UPDATE_DURATION_MS : REVEAL_MS;
     const tick = (now: number) => {
-      raf = 0;
-      const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
-      last = now;
-      if (animating && value !== null) {
-        const elapsed = Math.max(0, now - started);
-        const duration = update ? SCORE_UPDATE_DURATION_MS : REVEAL_MS;
-        const p = Math.min(1, elapsed / duration);
-        if (update) {
-          frame.pulseBoost = 1 - p;
-          writeNumber(previous + (value - previous) * easeOutCubic(p));
-        } else {
-          frame.revealProgress = p;
-          const count = Math.max(0, Math.min(1, (elapsed - 240) / (duration - 300)));
-          writeNumber(value * easeOutCubic(count));
-        }
-        if (p === 1) {
-          animating = false;
-          finish();
-        }
+      const elapsed = Math.max(0, now - started);
+      const p = Math.min(1, elapsed / duration);
+      if (update) {
+        pulseBoost.current = 1 - p;
+        writeNumber(previous + (value - previous) * easeOutCubic(p));
+      } else {
+        revealProgress.current = p;
+        const count = Math.max(0, Math.min(1, (elapsed - 240) / (duration - 300)));
+        writeNumber(value * easeOutCubic(count));
       }
-      if (inView && !document.hidden) {
-        frame.t += dt;
-        if (frame.mode === 'scanning') frame.scanTime += dt;
-        redraw.current();
-      }
-      if (animating || (inView && !document.hidden)) raf = requestAnimationFrame(tick);
+      if (p === 1) finish();
+      else raf = requestAnimationFrame(tick);
     };
-    // 离屏时允许已开始的滚分结算，随后暂停整个循环。
-    const resume = () => {
-      if (!raf && inView && !document.hidden) {
-        last = performance.now();
-        raf = requestAnimationFrame(tick);
-      }
-    };
-    const observer = new IntersectionObserver(([entry]) => {
-      inView = entry.isIntersecting;
-      resume();
-    });
-    observer.observe(root);
-    document.addEventListener('visibilitychange', resume);
     raf = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(raf);
-      observer.disconnect();
-      document.removeEventListener('visibilitychange', resume);
-    };
+    return () => cancelAnimationFrame(raf);
   }, [value, runKey, isScanning, reduced]);
 
   return (
@@ -333,19 +205,11 @@ export function ScoreGauge({
             ? `${subject}：${tierName || '暂无分数'}`
             : `${subject} ${value} 分，${tierName}`}
       </span>
-      <canvas
-        ref={waterRef}
-        className="qc-gauge-canvas"
-        width={ORB_CANVAS_SIZE}
-        height={ORB_CANVAS_SIZE}
-        aria-hidden="true"
-      />
-      <canvas
-        ref={haloRef}
-        className="qc-gauge-canvas"
-        width={ORB_CANVAS_SIZE}
-        height={ORB_CANVAS_SIZE}
-        aria-hidden="true"
+      <OrbCanvas
+        color={color}
+        mode={idle ? (isScanning ? 'scanning' : 'neutral') : 'revealing'}
+        revealProgress={revealProgress}
+        pulseBoost={pulseBoost}
       />
       <div className="qc-gnum" aria-hidden="true">
         <b ref={numRef}>{value !== null && hasRevealedGaugeRun(runKey) ? Math.round(value) : ''}</b>

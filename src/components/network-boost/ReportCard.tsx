@@ -3,6 +3,7 @@
 import { ArrowDown, Check, ChevronDown, Share2, Shield, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { usePrefersReducedMotion } from '@/components/purity/motion';
+import { OrbCanvas } from '@/components/purity/OrbCanvas';
 import { easeOutCubic } from '@/lib/purity/gauge';
 import {
   computeReferencePercentile,
@@ -56,9 +57,6 @@ interface ReportCardProps {
   onFeedbackChange: (fb: BoostRetestFeedback) => void;
   onSlowTargetChange: (val: string) => void;
 }
-
-const RING_RADIUS = 56;
-const RING_CIRC = 2 * Math.PI * RING_RADIUS;
 
 function chartToneClass(tone: BoostChartTone): string {
   switch (tone) {
@@ -293,7 +291,6 @@ export function ReportCard({
   const runSig = `${activeReport.id}|${outcome ?? 'initial'}|${targetScore}|${activeReport.measuredCount}|${activeReport.manualBandwidth?.score ?? 0}`;
 
   const [displayScore, setDisplayScore] = useState(targetScore);
-  const [dashOffset, setDashOffset] = useState(() => RING_CIRC * (1 - targetScore / 100));
   const [tinted, setTinted] = useState(true);
   const [revealing, setRevealing] = useState(false);
   const [barsReady, setBarsReady] = useState(true);
@@ -302,6 +299,7 @@ export function ReportCard({
   const [hotelTipOpen, setHotelTipOpen] = useState(false);
 
   const prevScoreRef = useRef(targetScore);
+  const revealProgress = useRef(1);
   const wasCelebrationRef = useRef(false);
   const lastSigRef = useRef('');
   const ringWrapRef = useRef<HTMLElement | null>(null);
@@ -312,15 +310,14 @@ export function ReportCard({
     setHotelTipOpen(false);
   }, [outcome, retest?.after.id]);
 
-  // 850ms easeOutCubic score ring sweep + CountUp lockstep + spine tint & celebration reveal
+  // 光球与滚分共用 850ms 揭晓时钟，保留书脊变色和礼花时机。
   useEffect(() => {
-    const targetDash = RING_CIRC * (1 - targetScore / 100);
     if (reduced || lastSigRef.current === runSig) {
       lastSigRef.current = runSig;
       prevScoreRef.current = targetScore;
       wasCelebrationRef.current = isCelebration;
+      revealProgress.current = 1;
       setDisplayScore(targetScore);
-      setDashOffset(targetDash);
       setTinted(true);
       setRevealing(false);
       setBarsReady(true);
@@ -335,7 +332,6 @@ export function ReportCard({
       Boolean(lastSigRef.current) &&
       lastSigRef.current.startsWith(`${activeReport.id}|initial|`);
     const fromScore = isRetest ? beforeScore : sameReportUpdate ? prevScoreRef.current : 0;
-    const fromDash = RING_CIRC * (1 - fromScore / 100);
     const keepTint = !isRetest && fromScore > 0;
     const shouldCelebrate =
       isCelebration &&
@@ -345,10 +341,10 @@ export function ReportCard({
       setCelebrationSeq(0);
     }
 
+    revealProgress.current = 0;
     setRevealing(true);
     setTinted(keepTint);
     setDisplayScore(fromScore);
-    setDashOffset(fromDash);
     setBarsReady(!isRetest);
 
     let raf = 0;
@@ -363,20 +359,19 @@ export function ReportCard({
     let hasCelebrated = false;
 
     const tick = (now: number) => {
-      const p = Math.min(1, (now - t0) / duration);
+      const p = Math.max(0, Math.min(1, (now - t0) / duration));
       const eased = easeOutCubic(p);
       const val = Math.round(fromScore + (targetScore - fromScore) * eased);
-      const curDash = fromDash + (targetDash - fromDash) * eased;
 
+      revealProgress.current = p;
       setDisplayScore(val);
-      setDashOffset(curDash);
 
       if (p >= 0.8 && !hasTinted) {
         hasTinted = true;
         setTinted(true);
       }
 
-      // 分数环扫到终值瞬间（~750ms）触发高分三重克制特效
+      // 滚分接近终值时（约 750ms）触发高分礼花。
       if (p >= 0.88 && shouldCelebrate && !hasCelebrated) {
         hasCelebrated = true;
         setCelebrationSeq((n) => n + 1);
@@ -387,7 +382,6 @@ export function ReportCard({
       } else {
         setTinted(true);
         setDisplayScore(targetScore);
-        setDashOffset(targetDash);
         setRevealing(false);
         if (shouldCelebrate && !hasCelebrated) {
           hasCelebrated = true;
@@ -413,6 +407,9 @@ export function ReportCard({
   const activeTierColor = tinted ? spineColor : isRetest ? beforeVars.color : 'var(--nb-neu)';
   const activeTierInk = tinted ? spineInk : isRetest ? beforeVars.ink : 'var(--nb-sub)';
   const shownTierLabel = tinted ? finalTierLabel : isRetest ? beforeTierInfo.label : '';
+  const scoreLabel = activeReport.totalScore === null
+    ? '综合体检分：未完整评分'
+    : `综合体检分 ${targetScore} 分，${finalTierLabel}`;
 
   const kickerText = retest ? retest.kicker : activeReport.bottleneckLabel;
   const mainHeadline = retest ? retest.headline : activeReport.headline;
@@ -422,6 +419,21 @@ export function ReportCard({
   const deltaBadgeCls = isImproved ? s.badgeOk : outcome === 'worse' ? s.badgeBad : s.badgeNeu;
   const canReplayCelebration = isCelebration && !reduced;
   const showCelebrationFx = canReplayCelebration && celebrationSeq > 0;
+  const scoreOrb = (
+    <>
+      <OrbCanvas
+        color={spineColor}
+        mode={activeReport.totalScore === null ? 'neutral' : revealing ? 'revealing' : 'settled'}
+        revealProgress={revealProgress}
+      />
+      <span className={s.ringCenter} aria-hidden="true">
+        <span className={s.ringNum}>{activeReport.totalScore === null ? '—' : displayScore}</span>
+        <span className={`${s.ringSub}${tinted && !reduced ? ` ${s.ringSubPop}` : ''}`}>
+          {shownTierLabel}
+        </span>
+      </span>
+    </>
+  );
 
   const handleReplayCelebration = () => {
     if (!canReplayCelebration) return;
@@ -822,7 +834,7 @@ export function ReportCard({
                 type="button"
                 className={`${s.ringWrap} ${s.ringWrapInteractive}${showCelebrationFx ? ` ${s.ringWrapCelebrate}` : ''}`}
                 title="点一下再放一次礼花"
-                aria-label={`综合体检分 ${targetScore} 分，点一下再放一次礼花`}
+                aria-label={`${scoreLabel}，点一下再放一次礼花`}
                 onClick={handleReplayCelebration}
               >
                 {showCelebrationFx ? (
@@ -835,51 +847,15 @@ export function ReportCard({
                     />
                   </>
                 ) : null}
-                <svg className={s.ringSvg} viewBox="0 0 132 132" aria-hidden="true">
-                  <circle className={s.ringTrack} cx="66" cy="66" r={RING_RADIUS} />
-                  <circle
-                    className={s.ringVal}
-                    cx="66"
-                    cy="66"
-                    r={RING_RADIUS}
-                    stroke={activeTierColor}
-                    strokeDasharray={RING_CIRC.toFixed(1)}
-                    strokeDashoffset={dashOffset.toFixed(2)}
-                  />
-                </svg>
-                <div className={s.ringCenter}>
-                  <span className={s.ringNum}>{activeReport.totalScore === null ? '—' : displayScore}</span>
-                  <span className={`${s.ringSub}${tinted && !reduced ? ` ${s.ringSubPop}` : ''}`}>
-                    {shownTierLabel}
-                  </span>
-                </div>
+                {scoreOrb}
               </button>
             ) : (
               <div
-                ref={(el) => {
-                  ringWrapRef.current = el;
-                }}
                 className={s.ringWrap}
-                aria-label={`综合体检分 ${targetScore} 分`}
+                role="img"
+                aria-label={scoreLabel}
               >
-                <svg className={s.ringSvg} viewBox="0 0 132 132" aria-hidden="true">
-                  <circle className={s.ringTrack} cx="66" cy="66" r={RING_RADIUS} />
-                  <circle
-                    className={s.ringVal}
-                    cx="66"
-                    cy="66"
-                    r={RING_RADIUS}
-                    stroke={activeTierColor}
-                    strokeDasharray={RING_CIRC.toFixed(1)}
-                    strokeDashoffset={dashOffset.toFixed(2)}
-                  />
-                </svg>
-                <div className={s.ringCenter}>
-                  <span className={s.ringNum}>{activeReport.totalScore === null ? '—' : displayScore}</span>
-                  <span className={`${s.ringSub}${tinted && !reduced ? ` ${s.ringSubPop}` : ''}`}>
-                    {shownTierLabel}
-                  </span>
-                </div>
+                {scoreOrb}
               </div>
             )}
 
