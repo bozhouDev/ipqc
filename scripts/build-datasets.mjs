@@ -5,7 +5,7 @@
  * 构建紧凑二进制索引至 ./data/：
  * - ASN v4/v6 & 分类: sapics/origin-asn (PDDL) + ipverse/as-metadata as.json (CC0) + Spamhaus ASN-DROP
  * - 自研 ASN 污染指数: 构建期按 ASN 聚合 ipsum + bitwire/outbound + Tor + Joe12387 VPN 密度
- * - 双库离线地理: DB-IP Lite City v4 / Country v6 (CC BY 4.0) + sapics/user-country v4/v6 (PDDL)
+ * - 三库离线地理: MaxMind GeoLite2 City v4 / Country v6 (CC BY-SA 4.0) + DB-IP Lite City v4 / Country v6 (CC BY 4.0) + sapics/user-country v4/v6 (PDDL)
  * - 登记国 v4/v6: 五大 RIR delegated-*-extended-latest (官方公开统计，替代实时 RDAP)
  * - 黑名单 & Tor & /24 邻居: stamparm/ipsum (Unlicense) + bitwire outbound/inbound (MIT) + SecOps Tor (MIT) + avastel proxy-bot (MIT) + Spamhaus DROP
  * - 云机房 / Apple Private Relay / 商业 VPN: detect-radar cloud-ip.csv.gz (MIT) + rezmoss (CC0) + Apple Relay CSV + Joe12387 VPN (CC0)
@@ -81,6 +81,8 @@ const URLS = {
   originAsnV4: 'https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn-ipv4-num.csv',
   originAsnV6: 'https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn-ipv6.csv',
   ipverseAsMeta: 'https://raw.githubusercontent.com/ipverse/as-metadata/master/as.json',
+  geolite2CityV4: 'https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-city-ipv4-num.csv.gz',
+  geolite2CountryV6: 'https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-country-ipv6.csv',
   dbipCityV4: 'https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4-num.csv.gz',
   dbipCountryV6: 'https://github.com/sapics/ip-location-db/releases/download/latest/dbip-country-ipv6.csv',
   userCountryV4: 'https://github.com/sapics/ip-location-db/releases/download/latest/user-country-ipv4-num.csv',
@@ -910,9 +912,11 @@ async function buildAsnDatasets(manifestSources) {
 }
 
 async function buildGeoDatasets(manifestSources, countryMap, countryCodes) {
-  console.log('[2/5] 构建双库离线归属地索引 (DB-IP Lite City + sapics/user-country)...');
+  console.log('[2/5] 构建三库离线归属地索引 (MaxMind GeoLite2 + DB-IP Lite + sapics/user-country)...');
   const geoStringMap = new Map();
   const geoStrings = [];
+  const gl2StringMap = new Map();
+  const gl2Strings = [];
 
   function internGeo(cc, region, city) {
     const key = `${cc}|${region}|${city}`;
@@ -921,6 +925,17 @@ async function buildGeoDatasets(manifestSources, countryMap, countryCodes) {
       id = geoStrings.length;
       geoStringMap.set(key, id);
       geoStrings.push(key);
+    }
+    return id;
+  }
+
+  function internGeoLite2(cc, region, city) {
+    const key = `${cc}|${region}|${city}`;
+    let id = gl2StringMap.get(key);
+    if (id === undefined) {
+      id = gl2Strings.length;
+      gl2StringMap.set(key, id);
+      gl2Strings.push(key);
     }
     return id;
   }
@@ -935,6 +950,53 @@ async function buildGeoDatasets(manifestSources, countryMap, countryCodes) {
       countryCodes.push(u);
     }
     return id;
+  }
+
+  // 2.0 MaxMind GeoLite2 City v4 & Country v6 (主流基准地理库，CC BY-SA 4.0)
+  const gl2V4Starts = [], gl2V4Ends = [], gl2V4Vals = [];
+  try {
+    await streamLines(URLS.geolite2CityV4, { gunzip: true, timeoutMs: 120000 }, (line) => {
+      if (!line) return;
+      const cols = parseCsvRow(line);
+      if (cols.length < 6) return;
+      const start = Number(cols[0]);
+      const end = Number(cols[1]);
+      const cc = (cols[2] || '').trim().toUpperCase();
+      if (!Number.isFinite(start) || !Number.isFinite(end) || !cc || cc === 'ZZ') return;
+      const region = (cols[3] || '').trim();
+      const city = (cols[5] || '').trim();
+      const locId = internGeoLite2(cc, region, city);
+
+      if (
+        gl2V4Starts.length > 0 &&
+        gl2V4Vals[gl2V4Vals.length - 1] === locId &&
+        gl2V4Ends[gl2V4Ends.length - 1] + 1 === start
+      ) {
+        gl2V4Ends[gl2V4Ends.length - 1] = end;
+      } else if (gl2V4Starts.length === 0 || start > gl2V4Ends[gl2V4Ends.length - 1]) {
+        gl2V4Starts.push(start >>> 0);
+        gl2V4Ends.push(end >>> 0);
+        gl2V4Vals.push(locId >>> 0);
+      }
+    });
+  } catch (err) {
+    console.warn('  [warn] geolite2-city-ipv4 失败:', err.message);
+  }
+
+  const gl2V6Intervals = [];
+  try {
+    await streamLines(URLS.geolite2CountryV6, {}, (line) => {
+      if (!line) return;
+      const cols = line.split(',');
+      if (cols.length < 3) return;
+      const sHi = ipv6ToHi(cols[0]);
+      const eHi = ipv6ToHi(cols[1]);
+      const ccId = internCountry(cols[2]);
+      if (sHi === null || eHi === null || ccId === null || sHi > eHi) return;
+      gl2V6Intervals.push([sHi, eHi, ccId, 1]);
+    });
+  } catch (err) {
+    console.warn('  [warn] geolite2-country-ipv6 失败:', err.message);
   }
 
   // 2a. DB-IP Lite City v4
@@ -1025,6 +1087,28 @@ async function buildGeoDatasets(manifestSources, countryMap, countryCodes) {
     console.warn('  [warn] user-country-ipv6 失败:', err.message);
   }
 
+  const gl2V6Flat = flattenRangesV6Hi(gl2V6Intervals);
+  if (gl2V4Starts.length > 0) {
+    fs.writeFileSync(
+      path.join(STAGING_DIR, 'geo-geolite2-v4.bin'),
+      encodeRangeIndexV4(
+        Uint32Array.from(gl2V4Starts),
+        Uint32Array.from(gl2V4Ends),
+        Uint32Array.from(gl2V4Vals)
+      )
+    );
+    fs.writeFileSync(
+      path.join(STAGING_DIR, 'geo-geolite2-strings.json'),
+      JSON.stringify(gl2Strings)
+    );
+  }
+  if (gl2V6Flat.startHi.length > 0) {
+    fs.writeFileSync(
+      path.join(STAGING_DIR, 'geo-geolite2-v6.bin'),
+      encodeRangeIndexV6Hi(gl2V6Flat.startHi, gl2V6Flat.endHi, gl2V6Flat.values)
+    );
+  }
+
   fs.writeFileSync(
     path.join(STAGING_DIR, 'geo-v4.bin'),
     encodeRangeIndexV4(Uint32Array.from(v4Starts), Uint32Array.from(v4Ends), Uint32Array.from(v4Vals))
@@ -1046,6 +1130,13 @@ async function buildGeoDatasets(manifestSources, countryMap, countryCodes) {
     encodeRangeIndexV6Hi(g2V6Flat.startHi, g2V6Flat.endHi, g2V6Flat.values)
   );
 
+  if (gl2V4Starts.length > 0 || gl2V6Flat.startHi.length > 0) {
+    manifestSources['maxmind-geolite2'] = {
+      records: gl2V4Starts.length + gl2V6Flat.startHi.length,
+      license: 'CC BY-SA 4.0 (MaxMind GeoLite2)',
+      url: 'https://www.maxmind.com/',
+    };
+  }
   manifestSources['dbip-lite'] = {
     records: v4Starts.length + v6Flat.startHi.length,
     license: 'CC BY 4.0 (DB-IP.com)',
@@ -1057,7 +1148,7 @@ async function buildGeoDatasets(manifestSources, countryMap, countryCodes) {
     url: 'https://github.com/sapics/ip-location-db',
   };
   console.log(
-    `  ✓ DB-IP v4=${v4Starts.length} (${geoStrings.length} cities), v6=${v6Flat.startHi.length}; user-country v4=${g2V4S.length}, v6=${g2V6Flat.startHi.length}`
+    `  ✓ GeoLite2 v4=${gl2V4Starts.length} (${gl2Strings.length} cities), v6=${gl2V6Flat.startHi.length}; DB-IP v4=${v4Starts.length} (${geoStrings.length} cities), v6=${v6Flat.startHi.length}; user-country v4=${g2V4S.length}, v6=${g2V6Flat.startHi.length}`
   );
 }
 

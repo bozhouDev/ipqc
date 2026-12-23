@@ -593,25 +593,38 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   };
 
   // -------------------------------------------------------------------------
-  // 2. 多库归属地融合与归一化分歧对比（DB-IP + sapics/user-country + ipwho.is）
+  // 2. 多库归属地融合与主流优先投票（MaxMind GeoLite2 + DB-IP Lite + sapics + 在线源）
   // -------------------------------------------------------------------------
   const geoSources: GeoLocation[] = [];
 
+  if (offline.geoLite2?.countryCode) {
+    const cc = offline.geoLite2.countryCode.toUpperCase();
+    geoSources.push({
+      source: offline.geoLite2.source || 'MaxMind GeoLite2',
+      countryCode: cc,
+      countryName: countryCodeToZh(cc),
+      region: offline.geoLite2.region,
+      city: offline.geoLite2.city,
+    });
+  }
+
   if (offline.geo.countryCode) {
+    const cc = offline.geo.countryCode.toUpperCase();
     geoSources.push({
       source: offline.geo.source || 'DB-IP Lite',
-      countryCode: offline.geo.countryCode,
-      countryName: countryCodeToZh(offline.geo.countryCode),
+      countryCode: cc,
+      countryName: countryCodeToZh(cc),
       region: offline.geo.region,
       city: offline.geo.city,
     });
   }
 
   if (offline.secondaryGeoCountry) {
+    const cc = offline.secondaryGeoCountry.toUpperCase();
     geoSources.push({
       source: 'sapics/user-country (PDDL)',
-      countryCode: offline.secondaryGeoCountry,
-      countryName: countryCodeToZh(offline.secondaryGeoCountry),
+      countryCode: cc,
+      countryName: countryCodeToZh(cc),
     });
   }
 
@@ -634,7 +647,61 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     });
   }
 
-  const primaryGeo: GeoLocation = geoSources[0] ?? {
+  const getGeoSourcePriority = (sourceName: string): number => {
+    const lower = sourceName.toLowerCase();
+    if (lower.includes('maxmind') || lower.includes('geolite')) return 4;
+    if (lower.includes('db-ip') || lower.includes('dbip')) return 1;
+    if (lower.includes('sapics') || lower.includes('user-country')) return 2;
+    return 3; // 在线实时源
+  };
+
+  // 按国家票数多数决选出主国家；平票时按主流源权威度打破平局（MaxMind GeoLite2 优先，避免 DB-IP Lite 单库滞后抢占主位）
+  const countryVotes = new Map<
+    string,
+    { count: number; maxPriority: number; firstIndex: number }
+  >();
+  geoSources.forEach((s, idx) => {
+    const cc = s.countryCode?.toUpperCase();
+    if (!cc) return;
+    const prio = getGeoSourcePriority(s.source);
+    const prev = countryVotes.get(cc);
+    if (!prev) {
+      countryVotes.set(cc, { count: 1, maxPriority: prio, firstIndex: idx });
+    } else {
+      prev.count += 1;
+      if (prio > prev.maxPriority) prev.maxPriority = prio;
+    }
+  });
+
+  let winningCountry: string | null = null;
+  let winningStats: { count: number; maxPriority: number; firstIndex: number } | null = null;
+  for (const [cc, stats] of countryVotes.entries()) {
+    if (
+      !winningStats ||
+      stats.count > winningStats.count ||
+      (stats.count === winningStats.count &&
+        (stats.maxPriority > winningStats.maxPriority ||
+          (stats.maxPriority === winningStats.maxPriority &&
+            stats.firstIndex < winningStats.firstIndex)))
+    ) {
+      winningCountry = cc;
+      winningStats = stats;
+    }
+  }
+
+  const matchingPrimaryCandidates = winningCountry
+    ? geoSources.filter((s) => s.countryCode?.toUpperCase() === winningCountry)
+    : geoSources;
+
+  const sortedPrimaryCandidates = [...matchingPrimaryCandidates].sort((a, b) => {
+    const prioDiff = getGeoSourcePriority(b.source) - getGeoSourcePriority(a.source);
+    if (prioDiff !== 0) return prioDiff;
+    const aDetail = (a.city ? 2 : 0) + (a.region ? 1 : 0);
+    const bDetail = (b.city ? 2 : 0) + (b.region ? 1 : 0);
+    return bDetail - aDetail;
+  });
+
+  const primaryGeo: GeoLocation = sortedPrimaryCandidates[0] ?? {
     source: '未知',
     countryCode: null,
     countryName: null,
@@ -642,8 +709,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     city: null,
   };
 
+  // 仅从国家与主国家一致的源中补全城市/州/时区/经纬度，避免把滞后免费库的错误城市拼到主流国家上
   const enrichedPrimary: GeoLocation = { ...primaryGeo };
-  for (const s of geoSources.slice(1)) {
+  for (const s of sortedPrimaryCandidates.slice(1)) {
     if (!enrichedPrimary.timezone && s.timezone) enrichedPrimary.timezone = s.timezone;
     if (!enrichedPrimary.city && s.city) enrichedPrimary.city = s.city;
     if (!enrichedPrimary.region && s.region) enrichedPrimary.region = s.region;
@@ -662,10 +730,10 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     )
   );
 
-  // 归一化城市名比对，避免 "Los Angeles (Downtown Los Angeles)" vs "Los Angeles" 误报分歧
+  // 归一化城市名比对（仅比较与主国家一致的源），避免 "Los Angeles (Downtown Los Angeles)" vs "Los Angeles" 误报分歧
   const normalizedCitiesMap = new Map<string, string>();
   let citySourceCount = 0;
-  for (const g of geoSources) {
+  for (const g of matchingPrimaryCandidates) {
     if (g.city && g.city.trim()) {
       citySourceCount++;
       const norm = normalizeCityName(g.city);
@@ -698,9 +766,21 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
         (offlineCloud.isCdnEdge && knownAsn?.kind !== 'vps_dirty')));
 
   const sourceCount = geoSources.length;
-  const hasCountryDiscrepancy = sourceCount >= 2 && uniqueCountries.length > 1;
+  const outlierSources = winningCountry
+    ? geoSources.filter((s) => s.countryCode?.toUpperCase() !== winningCountry)
+    : [];
+  // 当 >=3 源中主流共识占多数（>=2 票）且仅单个低权重免费库（DB-IP Lite）滞后偏离时，视为单库更新滞后，不按严重跨区广播扣分
+  const isSingleFreeDbLag =
+    sourceCount >= 3 &&
+    Boolean(winningStats && winningStats.count >= 2) &&
+    outlierSources.length === 1 &&
+    getGeoSourcePriority(outlierSources[0].source) <= 1;
+
+  const hasCountryDiscrepancy =
+    sourceCount >= 2 && uniqueCountries.length > 1 && !isSingleFreeDbLag;
   const hasCityDiscrepancy =
     !hasCountryDiscrepancy &&
+    !isSingleFreeDbLag &&
     citySourceCount >= 2 &&
     uniqueNormalizedCities.length > 1;
   const discrepancyLevel: GeoDiscrepancyLevel = hasCountryDiscrepancy
@@ -711,7 +791,11 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const hasDiscrepancy = discrepancyLevel !== 'none';
 
   let discrepancyNote: string | null = null;
-  if (hasCountryDiscrepancy) {
+  if (isSingleFreeDbLag && winningCountry) {
+    const outlier = outlierSources[0];
+    const outCc = outlier.countryCode?.toUpperCase() ?? '';
+    discrepancyNote = `主流地理库一致指向 ${countryCodeToZh(winningCountry) ?? winningCountry}(${winningCountry})，仅 ${outlier.source} 显示为 ${countryCodeToZh(outCc) ?? outCc}(${outCc})（常见于免费库更新滞后，不计跨区扣分）`;
+  } else if (hasCountryDiscrepancy) {
     discrepancyNote = isAnycastInfra
       ? `该 IP 为全球 Anycast 共享基础设施，各库定位到不同节点（${uniqueCountries
           .map((c) => `${countryCodeToZh(c) ?? c}(${c})`)
@@ -3247,7 +3331,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
       status:
         hasCountryDiscrepancy && !isAnycastInfra
           ? 'risk'
-          : hasCityDiscrepancy || (hasCountryDiscrepancy && isAnycastInfra)
+          : isSingleFreeDbLag ||
+              hasCityDiscrepancy ||
+              (hasCountryDiscrepancy && isAnycastInfra)
             ? 'notice'
             : sourceCount >= 2
               ? 'clean'
@@ -3256,7 +3342,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
                 : 'unknown',
       value:
         sourceCount >= 2
-          ? `${enrichedPrimary.countryName ?? enrichedPrimary.countryCode ?? '未知'}${enrichedPrimary.city ? ` · ${enrichedPrimary.city}` : ''}（${sourceCount} 源）`
+          ? `${enrichedPrimary.countryName ?? enrichedPrimary.countryCode ?? '未知'}${enrichedPrimary.city ? ` · ${enrichedPrimary.city}` : ''}（${sourceCount} 源${isSingleFreeDbLag ? ' · 主流一致' : ''}）`
           : sourceCount === 1
             ? `${enrichedPrimary.countryName ?? enrichedPrimary.countryCode ?? '未知'}${enrichedPrimary.city ? ` · ${enrichedPrimary.city}` : ''}（仅 1 个来源）`
             : '暂无归属地数据',

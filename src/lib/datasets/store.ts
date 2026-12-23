@@ -122,6 +122,13 @@ export interface OfflineLookupResult {
     city: string | null;
     source: string | null;
   };
+  /** 主流基准离线地理源（MaxMind GeoLite2 CC BY-SA 4.0） */
+  geoLite2?: {
+    countryCode: string | null;
+    region: string | null;
+    city: string | null;
+    source: string | null;
+  } | null;
   /** 第二离线地理源（sapics/user-country PDDL） */
   secondaryGeoCountry: string | null;
   registeredCountry: string | null;
@@ -184,6 +191,9 @@ interface DatasetBundle {
   geoV4: RangeIndexV4 | null;
   geoStrings: string[];
   geoV6: RangeIndexV6Hi | null;
+  geoLite2V4: RangeIndexV4 | null;
+  geoLite2Strings: string[];
+  geoLite2V6: RangeIndexV6Hi | null;
   geo2V4: RangeIndexV4 | null;
   geo2V6: RangeIndexV6Hi | null;
   countryCodes: string[];
@@ -343,6 +353,12 @@ export class DatasetStore {
       const asnV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'asn-v6.bin'));
       const geoV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v4.bin'));
       const geoV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v6.bin'));
+      const geoLite2V4Buf = readBufferStrictIfExists(
+        path.join(resolvedDir, 'geo-geolite2-v4.bin')
+      );
+      const geoLite2V6Buf = readBufferStrictIfExists(
+        path.join(resolvedDir, 'geo-geolite2-v6.bin')
+      );
       const geo2V4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo2-v4.bin'));
       const geo2V6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo2-v6.bin'));
       const regV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'reg-v4.bin'));
@@ -360,6 +376,8 @@ export class DatasetStore {
       const asnV6 = asnV6Buf ? decodeRangeIndexV6Hi(asnV6Buf) : null;
       const geoV4 = geoV4Buf ? decodeRangeIndexV4(geoV4Buf) : null;
       const geoV6 = geoV6Buf ? decodeRangeIndexV6Hi(geoV6Buf) : null;
+      const geoLite2V4 = geoLite2V4Buf ? decodeRangeIndexV4(geoLite2V4Buf) : null;
+      const geoLite2V6 = geoLite2V6Buf ? decodeRangeIndexV6Hi(geoLite2V6Buf) : null;
       const geo2V4 = geo2V4Buf ? decodeRangeIndexV4(geo2V4Buf) : null;
       const geo2V6 = geo2V6Buf ? decodeRangeIndexV6Hi(geo2V6Buf) : null;
       const regV4 = regV4Buf ? decodeRangeIndexV4(regV4Buf) : null;
@@ -413,6 +431,10 @@ export class DatasetStore {
         path.join(resolvedDir, 'geo-strings.json'),
         []
       );
+      const geoLite2Strings = readJsonStrictIfExists<string[]>(
+        path.join(resolvedDir, 'geo-geolite2-strings.json'),
+        []
+      );
       const countryCodes = readJsonStrictIfExists<string[]>(
         path.join(resolvedDir, 'country-codes.json'),
         []
@@ -457,6 +479,9 @@ export class DatasetStore {
         geoV4,
         geoStrings,
         geoV6,
+        geoLite2V4,
+        geoLite2Strings,
+        geoLite2V6,
         geo2V4,
         geo2V6,
         countryCodes,
@@ -550,6 +575,7 @@ export class DatasetStore {
         city: null,
         source: null,
       },
+      geoLite2: null,
       secondaryGeoCountry: null,
       registeredCountry: null,
       risk: {
@@ -641,6 +667,17 @@ export class DatasetStore {
 
       fillAsn(b.asnV4 ? lookupRangeIndexV4(b.asnV4, ipInt) : null);
 
+      const gl2Id = b.geoLite2V4 ? lookupRangeIndexV4(b.geoLite2V4, ipInt) : null;
+      if (gl2Id !== null && b.geoLite2Strings[gl2Id]) {
+        const [cc, region, city] = b.geoLite2Strings[gl2Id].split('|');
+        empty.geoLite2 = {
+          countryCode: cc || null,
+          region: region || null,
+          city: city || null,
+          source: 'MaxMind GeoLite2',
+        };
+      }
+
       const geoId = b.geoV4 ? lookupRangeIndexV4(b.geoV4, ipInt) : null;
       if (geoId !== null && b.geoStrings[geoId]) {
         const [cc, region, city] = b.geoStrings[geoId].split('|');
@@ -705,6 +742,16 @@ export class DatasetStore {
       const lo = parsed.ipv6Lo;
 
       fillAsn(b.asnV6 ? lookupRangeIndexV6Hi(b.asnV6, hi) : null);
+
+      const gl2Idx = b.geoLite2V6 ? lookupRangeIndexV6Hi(b.geoLite2V6, hi) : null;
+      if (gl2Idx !== null && b.countryCodes[gl2Idx]) {
+        empty.geoLite2 = {
+          countryCode: b.countryCodes[gl2Idx],
+          region: null,
+          city: null,
+          source: 'MaxMind GeoLite2',
+        };
+      }
 
       const geoIdx = b.geoV6 ? lookupRangeIndexV6Hi(b.geoV6, hi) : null;
       if (geoIdx !== null && b.countryCodes[geoIdx]) {

@@ -47,6 +47,7 @@ function makeOffline(overrides: Partial<OfflineLookupResult> = {}): OfflineLooku
       source: 'DB-IP Lite',
       ...overrides.geo,
     },
+    geoLite2: 'geoLite2' in overrides ? overrides.geoLite2 : null,
     secondaryGeoCountry:
       'secondaryGeoCountry' in overrides ? overrides.secondaryGeoCountry! : 'US',
     registeredCountry:
@@ -493,6 +494,41 @@ describe('scoring engine unit rules', () => {
     const geoSig = singleSourceReport.signals.find((s) => s.id === 'sig-geo');
     expect(geoSig?.value).toContain('仅 1 个来源');
     expect(geoSig?.reason).not.toContain('定位一致');
+
+    // 三库多数决：主流 MaxMind GeoLite2 (US) + sapics (US) 覆盖滞后的 DB-IP Lite (FR)
+    // 不把错误城市 Marseille 拼到 US 上，也不误触发 broadcast_ip 或 geo_country_split 扣分
+    const geoliteConsensusReport = evaluateIpReport({
+      parsed: parseIp('216.205.84.34')!,
+      offline: makeOffline({
+        registeredCountry: 'US',
+        geoLite2: {
+          countryCode: 'US',
+          region: 'New York',
+          city: 'New York',
+          source: 'MaxMind GeoLite2',
+        },
+        geo: {
+          countryCode: 'FR',
+          region: "Provence-Alpes-Cote d'Azur",
+          city: 'Marseille',
+          source: 'DB-IP Lite',
+        },
+        secondaryGeoCountry: 'US',
+      }),
+    });
+    expect(geoliteConsensusReport.geo.sourceCount).toBe(3);
+    expect(geoliteConsensusReport.geo.primary.countryCode).toBe('US');
+    expect(geoliteConsensusReport.geo.primary.city).toBe('New York');
+    expect(geoliteConsensusReport.geo.primary.source).toBe('MaxMind GeoLite2');
+    expect(geoliteConsensusReport.nativeCheck.status).toBe('native');
+    expect(geoliteConsensusReport.geo.discrepancyLevel).toBe('none');
+    expect(geoliteConsensusReport.geo.discrepancyNote).toContain('DB-IP Lite');
+    expect(
+      geoliteConsensusReport.score.breakdown.some((b) => b.id === 'broadcast_ip')
+    ).toBe(false);
+    expect(
+      geoliteConsensusReport.score.breakdown.some((b) => b.id === 'geo_country_split')
+    ).toBe(false);
   });
 
   it('unifies blacklist summary across IPsum, Bitwire, Spamhaus DROP/ASN-DROP, Avastel, and effective DNSBL', () => {

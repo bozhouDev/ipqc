@@ -156,7 +156,7 @@ export default function AboutPage() {
               开源与数据致谢
             </h2>
             <p className="m-0">
-              IPQC 站在众多优秀开源社区与开放数据项目之上，包括 DB-IP Lite（CC BY 4.0）、sapics/ip-location-db、ipverse、stamparm/ipsum、bitwire-it/ipblocklist、SecOps Tor Exit List、Joe12387 Open Source VPN Lists、harrisonwang/detect-radar、yt1988/who-are-you 等。详见{' '}
+              IPQC 站在众多优秀开源社区与开放数据项目之上，包括 MaxMind GeoLite2（CC BY-SA 4.0）、DB-IP Lite（CC BY 4.0）、sapics/ip-location-db、ipverse、stamparm/ipsum、bitwire-it/ipblocklist、SecOps Tor Exit List、Joe12387 Open Source VPN Lists、harrisonwang/detect-radar、yt1988/who-are-you 等。详见{' '}
               <Link href="/methodology" className="font-semibold underline underline-offset-3" style={{ color: 'var(--ink-primary)' }}>
                 评分方法与许可说明
               </Link>

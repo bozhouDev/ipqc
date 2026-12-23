@@ -151,7 +151,7 @@ export default function TermsPage() {
               4. 第三方数据署名与知识产权
             </h2>
             <p className="m-0">
-              本站使用的公开地理定位与威胁情报数据集均遵循其原始开源许可（如 DB-IP Lite CC BY 4.0、PDDL、CC0、MIT、Unlicense）。本站原创界面设计、评分模型文档与文案归站点所有，转载评测结果时请保留来源链接。
+              本站使用的公开地理定位与威胁情报数据集均遵循其原始开源许可（如 MaxMind GeoLite2 CC BY-SA 4.0、DB-IP Lite CC BY 4.0、PDDL、CC0、MIT、Unlicense）。本站原创界面设计、评分模型文档与文案归站点所有，转载评测结果时请保留来源链接。
             </p>
           </section>
 
