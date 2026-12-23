@@ -169,6 +169,7 @@ export function AiIdentityCard({
           segmentColors={AI_SEGMENT_COLORS}
           ends={GAUGE_ENDS}
           subject={`${platformName} 环境分`}
+          loading={phase === 'loading' || scoring}
         />
         <div className="qc-side">
           {phase === 'loading' ? (

@@ -16,10 +16,7 @@
 [data-theme="light"] {
   /* 补充令牌：浅色 */
   --qc-mrz: #a3b1c2;                    /* 机读行文字：装饰性灰蓝 */
-  --qc-seg-dim: 0.26;                   /* 仪表非当前档的透明度 */
-  --qc-seg-idle: 0.34;                  /* 仪表没有分数时（检测中 / 证据不足）的透明度 */
   --qc-glowdot: none;                   /* 事实圆点的光晕（深色才有） */
-  --qc-needle-fill: #ffffff;
   --qc-sheen: linear-gradient(160deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.75) 75%);
   --qc-card-shadow: 0 1px 0 rgba(15, 23, 42, 0.04), 0 18px 40px -24px rgba(15, 23, 42, 0.25);
   --qc-scan: #38bdf8;                   /* 检测中扫描光带 */
@@ -34,10 +31,7 @@
 .dark {
   /* 补充令牌：深色 */
   --qc-mrz: #4a5566;
-  --qc-seg-dim: 0.2;
-  --qc-seg-idle: 0.26;
   --qc-glowdot: 0 0 8px currentColor;
-  --qc-needle-fill: #e8ebf0;
   --qc-sheen: radial-gradient(240px 200px at 50% 38%, rgba(255, 255, 255, 0.05), transparent 70%);
   --qc-card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.02) inset, 0 24px 48px -28px rgba(0, 0, 0, 0.8);
 }
@@ -174,6 +168,16 @@ html.qc-theme-reveal body {
 .qc-spine > * {
   position: relative;
 }
+.qc-card.is-loading .qc-spine {
+  /* 扫描线只经过右侧的报告内容，球面保留独立的翻转光带。 */
+  z-index: 3;
+}
+:is([data-theme="dark"], .dark) .qc-spine {
+  background-color: color-mix(in srgb, var(--qc-tier) 1.6%, #040405);
+}
+:is([data-theme="dark"], .dark) .qc-spine::before {
+  background: none;
+}
 @media (max-width: 379px) {
   .qc-spine {
     gap: 8px;
@@ -200,49 +204,20 @@ html.qc-theme-reveal body {
   text-decoration-color: color-mix(in srgb, var(--qc-tier) 45%, transparent);
 }
 
-/* ---------- 仪表 ---------- */
+/* ---------- 仪表（小米 HyperOS 液态水波球） ---------- */
 .qc-gauge {
   position: relative;
-  width: clamp(150px, 42vw, 176px);
-  aspect-ratio: 200 / 170;
+  width: clamp(148px, 42vw, 178px);
+  aspect-ratio: 1 / 1;
   flex: none;
 }
-.qc-gauge svg {
+.qc-gauge-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
   width: 100%;
   height: 100%;
-  overflow: visible;
-}
-.qc-seg {
-  fill: none;
-  stroke-linecap: round;
-  stroke-width: 9;
-  stroke-opacity: var(--qc-seg-dim);
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  transition: stroke-width 0.2s ease;
-}
-.qc-gauge.is-drawn .qc-seg {
-  stroke-dashoffset: 0;
-  transition: stroke-dashoffset 0.5s var(--qc-ease), stroke-width 0.2s ease;
-  transition-delay: calc(var(--k) * 55ms), 0s;
-}
-.qc-gauge.is-idle .qc-seg {
-  stroke-opacity: var(--qc-seg-idle);
-}
-.qc-seg.is-on {
-  stroke-opacity: 1;
-  stroke-width: 11;
-}
-[data-theme="dark"] .qc-seg.is-on,
-.dark .qc-seg.is-on {
-  filter: drop-shadow(0 0 4px var(--qc-seg-color));
-}
-.qc-needle {
-  fill: var(--qc-needle-fill);
-  stroke-width: 2.5;
-}
-.qc-gauge.is-idle .qc-needle {
-  opacity: 0;
+  pointer-events: none;
 }
 .qc-gnum {
   position: absolute;
@@ -252,11 +227,16 @@ html.qc-theme-reveal body {
   align-items: center;
   justify-content: center;
   color: var(--qc-tier-ink);
-  padding-top: 12px;
+  transform: translateY(-3%);
   pointer-events: none;
+  transition: color 0.45s ease;
+}
+.qc-gauge.is-scanning .qc-gnum {
+  color: var(--ink-primary);
+  text-shadow: 0 0 5px var(--bg-paper);
 }
 .qc-gnum b {
-  font-size: clamp(44px, 12.5vw, 52px);
+  font-size: clamp(42px, 12vw, 52px);
   font-weight: 600;
   letter-spacing: -0.04em;
   line-height: 1;
@@ -264,23 +244,39 @@ html.qc-theme-reveal body {
 }
 .qc-gnum b:empty::before {
   content: "—";
+  opacity: 0.36;
+}
+.qc-gauge.is-scanning .qc-gnum b:empty::before {
+  content: "···";
+  display: block;
+  font-size: 0.64em;
+  line-height: 0.65;
+  letter-spacing: 0.06em;
+  animation: qc-orb-pulse 1.5s ease-in-out infinite;
 }
 .qc-tname {
-  margin-top: 3px;
-  min-height: 1.2em;
+  max-width: 64%;
+  text-align: center;
+  text-wrap: balance;
+  margin-top: 5px;
+  min-height: 1.25em;
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
-.qc-gends {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 2px;
-  display: flex;
-  justify-content: space-between;
-  padding: 0 6px;
-  font-size: 10px;
-  color: var(--ink-muted);
+:is([data-theme="dark"], .dark) .qc-gauge .qc-gnum b {
+  color: #fafafa;
+  font-weight: 500;
+  text-shadow: 0 1px 4px rgb(0 0 0 / 24%);
+}
+:is([data-theme="dark"], .dark) .qc-gauge .qc-tname {
+  color: #c2c2c6;
+  font-weight: 500;
+  text-shadow: 0 1px 4px #000;
+}
+@keyframes qc-orb-pulse {
+  0%, 100% { opacity: 0.48; }
+  50% { opacity: 0.85; }
 }
 
 /* ---------- 主卡正文 ---------- */
@@ -491,31 +487,15 @@ html.qc-theme-reveal body {
 .qc-card.is-loading .qc-scan {
   display: block;
 }
-.qc-card.is-loading .qc-seg {
-  animation: qc-chase 1.3s ease-in-out infinite;
-  animation-delay: calc(var(--k) * 0.13s);
-}
 .qc-card.is-done {
   animation: qc-done 0.9s ease-out;
 }
 
-/* ---------- 极净：光环 + 星点 + 档名流光；极高：段呼吸 + 数字抖动 ---------- */
-.qc-ring {
-  position: absolute;
-  left: 50%;
-  top: 59%;
-  width: 120px;
-  height: 120px;
-  margin: -60px 0 0 -60px;
-  border-radius: 50%;
-  border: 2px solid var(--qc-tier);
-  opacity: 0;
-  pointer-events: none;
-}
+/* ---------- 极净：星点和档名流光。极高：数字抖动。 ---------- */
 .qc-sp {
   position: absolute;
   left: 50%;
-  top: 55%;
+  top: 47.5%;
   width: 10px;
   height: 10px;
   margin: -5px;
@@ -530,23 +510,22 @@ html.qc-theme-reveal body {
   background: currentColor;
   clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
 }
-.qc-card.is-celebrate .qc-ring {
-  animation: qc-ring 1.3s var(--qc-ease) 2;
-}
 .qc-card.is-celebrate .qc-sp {
   animation: qc-sparkle 1.1s var(--qc-ease) both;
   animation-delay: var(--d);
 }
-.qc-card.is-celebrate .qc-tname {
-  background: linear-gradient(90deg, var(--qc-tier-ink) 30%, #fff 50%, var(--qc-tier-ink) 70%);
+html:not([data-theme="dark"]):not(.dark) .qc-card.is-celebrate .qc-tname {
+  background: linear-gradient(
+    90deg,
+    var(--qc-tier-ink) 28%,
+    color-mix(in srgb, var(--qc-tier) 55%, #ffffff) 50%,
+    var(--qc-tier-ink) 72%
+  );
   background-size: 220% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   animation: qc-shine 1.6s 0.1s 2;
-}
-.qc-card.is-danger .qc-seg.is-on {
-  animation: qc-breathe 1.7s ease-in-out infinite;
 }
 .qc-card.is-danger .qc-gnum b {
   animation: qc-jolt 0.45s ease-out;
@@ -914,7 +893,6 @@ html.qc-theme-reveal body {
 @keyframes qc-wipe { from { clip-path: inset(0 100% 0 0); opacity: 0.2; } to { clip-path: inset(0 0 0 0); opacity: 1; } }
 @keyframes qc-shimmer { to { background-position: -200% 0; } }
 @keyframes qc-scanline { from { transform: translateY(-100%); } to { transform: translateY(230%); } }
-@keyframes qc-chase { 0%, 100% { stroke-opacity: 0.16; } 45% { stroke-opacity: 0.95; } }
 @keyframes qc-done {
   0% { box-shadow: var(--qc-card-shadow), 0 0 0 0 color-mix(in srgb, var(--qc-tier) 55%, transparent); }
   100% { box-shadow: var(--qc-card-shadow), 0 0 0 14px transparent; }
@@ -922,14 +900,12 @@ html.qc-theme-reveal body {
 @keyframes qc-blink { 50% { opacity: 0; } }
 @keyframes qc-spin { to { transform: rotate(360deg); } }
 @keyframes qc-radar { 0% { transform: scale(0.6); opacity: 0.9; } 100% { transform: scale(2.2); opacity: 0; } }
-@keyframes qc-ring { 0% { transform: scale(0.55); opacity: 0.7; } 100% { transform: scale(1.45); opacity: 0; } }
 @keyframes qc-sparkle {
   0% { opacity: 0; transform: translate(0, 0) scale(0) rotate(0); }
   35% { opacity: 1; }
   100% { opacity: 0; transform: translate(var(--x), var(--y)) scale(1) rotate(120deg); }
 }
 @keyframes qc-shine { from { background-position: 120% 0; } to { background-position: -120% 0; } }
-@keyframes qc-breathe { 0%, 100% { stroke-width: 11; } 50% { stroke-width: 14.5; } }
 @keyframes qc-jolt { 0% { transform: translateX(0); } 25% { transform: translateX(-3px); } 50% { transform: translateX(3px); } 75% { transform: translateX(-2px); } 100% { transform: none; } }
 @keyframes qc-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone-bad) 60%, transparent); } 100% { box-shadow: 0 0 0 8px transparent; } }
 @keyframes qc-nudge { 0%, 100% { transform: none; } 30% { transform: translateX(-3px); } 60% { transform: translateX(3px); } }
@@ -960,15 +936,11 @@ html.qc-theme-reveal body {
     text-align: center;
   }
   .qc-gauge {
-    width: 100%;
+    width: min(100%, 222px);
+    margin-inline: auto;
   }
   .qc-gnum b {
-    font-size: clamp(60px, 6.6vw, 72px);
-  }
-  .qc-ring {
-    width: 160px;
-    height: 160px;
-    margin: -80px 0 0 -80px;
+    font-size: clamp(56px, 6vw, 68px);
   }
   .qc-body {
     padding: 24px 28px 0;
@@ -1048,15 +1020,13 @@ html.qc-theme-reveal body {
    减少动态效果：所有动画和过渡关掉，内容直接以终态出现
    ========================================================================== */
 @media (prefers-reduced-motion: reduce) {
+  .qc-gauge *,
   .qc-home *,
   .qc-home,
   .qc-scope *,
   .qc-scope {
     animation: none !important;
     transition: none !important;
-  }
-  .qc-seg {
-    stroke-dashoffset: 0 !important;
   }
   html.qc-theme-reveal::view-transition-new(root) {
     animation: none;

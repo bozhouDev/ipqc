@@ -1,33 +1,30 @@
 'use client';
 
-/**
- * 弧形仪表盘：档位弧（纯净度默认六段，AI 环境分传入五段刻度）+ 指针 + 中间分数
- *
- * 动画全部在本组件内用 ref 直接改 SVG，不经过 React 状态，避免整页每帧重渲染：
- * - 首次出现：六段弧依次描出（CSS stroke-dashoffset）；
- * - 拿到分数：指针带回弹从 0 扫到目标分，路过的档位依次点亮，数字同步滚动；
- * - 同一次检测里分数更新（在线复核覆盖离线结果）：从旧值短距离扫到新值；
- * - 扫完回调 onSettled，由外层决定书脊变色、庆祝 / 警示等效果。
- * 颜色全部走 CSS 变量（默认 --vivid-tier1..6，可由 segmentColors 指定），切换深浅主题时不需要重画。
- */
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import {
-  GAUGE,
   PURITY_GAUGE_SCALE,
-  angleInScale,
-  easeOutBack,
-  pointAt,
+  easeOutCubic,
   tierIndexInScale,
   type GaugeScale,
 } from '@/lib/purity/gauge';
+import {
+  ORB_CANVAS_SIZE,
+  SCAN_CYAN,
+  REVEAL_MS,
+  orbAppearance,
+  renderXiaomiOrb,
+  resolveCssColorToRgb,
+  type OrbFrame,
+} from '@/lib/purity/xiaomi-orb';
+import { XiaomiWaterGlRenderer } from '@/lib/purity/xiaomi-water-gl';
 import { usePrefersReducedMotion } from './motion';
 
-interface ScoreGaugeProps {
-  /** 分数；null 表示没有分数（检测中 / 证据不足 / 出错），此时不点亮任何一段 */
+export interface ScoreGaugeProps {
+  /** 分数；null 表示没有分数（检测中 / 证据不足 / 出错） */
   value: number | null;
   /** 引擎给出的档位下标（0 极高 … 5 极净），落定时以它为准 */
   tierIndex: number | null;
-  /** 一次检测的标识：变了就从 0 重新扫一遍 */
+  /** 一次检测的标识：变了就重播扫描→收环揭晓动画 */
   runKey: string | null;
   /** 中间小字：档名 / 检测中 / 证据不足 */
   tierName: string;
@@ -35,32 +32,29 @@ interface ScoreGaugeProps {
   onSettled?: (runKey: string) => void;
   /** 刻度：默认纯净度六档 */
   scale?: GaugeScale;
-  /** 每段弧的颜色（CSS 值，下标同档位）；默认 var(--vivid-tier1..N) */
+  /** 每档对应高亮色（CSS 值，下标同档位）；默认 var(--vivid-tier1..N) */
   segmentColors?: readonly string[];
-  /** 弧两端的小字：[最低档, 最高档] */
+  /** 保留类型兼容（原弧形仪表的两端刻度文案） */
   ends?: readonly [string, string];
   /** 读屏时的主语，如"纯净度""Claude 环境分" */
   subject?: string;
+  /** 显式标记是否处于扫描中；不传时在 value=null 时根据 tierName 自动推断 */
+  loading?: boolean;
+  /** 语言（决定无障碍读屏文案，避免英文页混入中文字符） */
+  locale?: 'zh' | 'en';
 }
-
-/** 默认每段颜色：var(--vivid-tier1) … var(--vivid-tierN) */
-function defaultSegmentColors(n: number): string[] {
-  return Array.from({ length: n }, (_, i) => `var(--vivid-tier${i + 1})`);
-}
-
-const DEFAULT_ENDS: readonly [string, string] = ['极高', '极净'];
 
 /** 极净时星点飞散的方向与延迟：[x, y, 延迟 ms] */
 const SPARKS: ReadonlyArray<[number, number, number]> = [
-  [-70, -48, 0],
-  [64, -56, 80],
-  [-84, 8, 140],
-  [86, 10, 60],
-  [-34, -78, 200],
-  [40, -82, 120],
+  [-72, -52, 0],
+  [66, -58, 80],
+  [-86, 6, 140],
+  [88, 8, 60],
+  [-36, -80, 200],
+  [42, -84, 120],
 ];
 
-/** 记录本次浏览器会话已揭晓完动画的检测标识，切回页面复用缓存时不再重播 1.5s 扫针动画 */
+/** 记录本次浏览器会话已揭晓完动画的检测标识，切回页面复用缓存时不再重播 1.45s 收环动画 */
 const revealedGaugeRuns = new Set<string>();
 
 export function hasRevealedGaugeRun(runKey: string | null): boolean {
@@ -76,6 +70,29 @@ function markGaugeRunRevealed(runKey: string): void {
   }
 }
 
+function inferLoading(loading: boolean | undefined, value: number | null, tierName: string): boolean {
+  if (typeof loading === 'boolean') return loading;
+  if (value !== null) return false;
+  const label = tierName.trim().toLowerCase();
+  if (!label) return true;
+  return (
+    label.includes('检测') ||
+    label.includes('评估') ||
+    label.includes('扫描') ||
+    label.includes('check') ||
+    label.includes('eval') ||
+    label.includes('scan')
+  );
+}
+
+function isDarkTheme(): boolean {
+  if (typeof document === 'undefined') return false;
+  const root = document.documentElement;
+  return root.getAttribute('data-theme') === 'dark' || root.classList.contains('dark');
+}
+
+const SCORE_UPDATE_DURATION_MS = 650;
+
 export function ScoreGauge({
   value,
   tierIndex,
@@ -84,151 +101,256 @@ export function ScoreGauge({
   onSettled,
   scale = PURITY_GAUGE_SCALE,
   segmentColors,
-  ends = DEFAULT_ENDS,
   subject = '纯净度',
+  loading,
+  locale = 'zh',
 }: ScoreGaugeProps) {
-  // 颜色表：没传就按档数生成；放进 ref 供逐帧上色读取，避免它的引用变化触发重扫
-  const colors = segmentColors ?? defaultSegmentColors(scale.tiers.length);
-  const colorsRef = useRef(colors);
-  useEffect(() => {
-    colorsRef.current = colors;
-  }, [colors]);
   const reduced = usePrefersReducedMotion();
-  const alreadyRevealed = hasRevealedGaugeRun(runKey);
-  const segRefs = useRef<Array<SVGPathElement | null>>([]);
-  const needleRef = useRef<SVGCircleElement | null>(null);
-  const numRef = useRef<HTMLElement | null>(null);
-  const [drawn, setDrawn] = useState(alreadyRevealed);
   const labelId = useId();
-
-  // 回调放进 ref，避免它的引用变化触发重扫
+  const rootRef = useRef<HTMLDivElement>(null);
+  const waterRef = useRef<HTMLCanvasElement>(null);
+  const haloRef = useRef<HTMLCanvasElement>(null);
+  const numRef = useRef<HTMLElement>(null);
   const onSettledRef = useRef(onSettled);
+  const idle = value === null;
+  const isScanning = inferLoading(loading, value, tierName);
+  const tier = tierIndex ?? tierIndexInScale(scale, value ?? 0);
+  const color = segmentColors?.[tier] ?? `var(--vivid-tier${tier + 1})`;
+
+  // 跨渲染保留同一个时钟。只在扫描时推进 scanTime，出分直接继承最后的姿态。
+  const frameRef = useRef<OrbFrame>({
+    mode: isScanning ? 'scanning' : idle ? 'neutral' : 'settled',
+    t: 0,
+    scanTime: 0,
+    revealProgress: 0,
+    pulseBoost: 0,
+    accent: SCAN_CYAN,
+    dark: false,
+  });
+  const settledRun = useRef<string | null>(null);
+  const shown = useRef(value ?? 0);
+  const redraw = useRef(() => {});
+  const scanTop = useRef<number | null>(null);
+
+  // 报告替换骨架时，居中的仪表会跟着右侧内容增高而下移。先从原位接住光带。
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root || reduced) return;
+    if (isScanning) {
+      scanTop.current = root.offsetTop;
+      return;
+    }
+    const from = scanTop.current;
+    scanTop.current = null;
+    if (from === null) return;
+    const dy = from - root.offsetTop;
+    if (!dy || Math.abs(dy) > root.offsetHeight / 2) return;
+    const slide = root.animate(
+      [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }],
+      { duration: 520, easing: 'cubic-bezier(.22, .72, .32, 1)' },
+    );
+    return () => slide.cancel();
+  }, [isScanning, reduced]);
+
   useEffect(() => {
     onSettledRef.current = onSettled;
   }, [onSettled]);
 
-  // 当前显示到的值、已经落定过的检测标识
-  const shownRef = useRef(0);
-  const settledRunRef = useRef<string | null>(null);
-
-  // 挂载后下一帧再加 is-drawn，让六段弧有一个描出的过程
+  // 水面和光环各用一个上下文。即使着色器编译失败或 WebGL 丢失，
+  // 前景画布依旧能绘制整套动效，不需要在同一 canvas 上切换上下文类型。
   useEffect(() => {
-    let r2 = 0;
-    const r1 = requestAnimationFrame(() => {
-      r2 = requestAnimationFrame(() => setDrawn(true));
-    });
+    const water = waterRef.current;
+    const halo = haloRef.current;
+    const ctx = halo?.getContext('2d');
+    const root = rootRef.current;
+    if (!root || !water || !halo || !ctx) return;
+    const frame = frameRef.current;
+    let renderer = XiaomiWaterGlRenderer.create(water);
+
+    const draw = () => {
+      const appearance = orbAppearance(frame);
+      renderer?.render(frame.t, appearance.wave, appearance.color, frame.dark, appearance.tint);
+      renderXiaomiOrb(ctx, frame, appearance, !renderer);
+    };
+    redraw.current = draw;
+    const resize = () => {
+      const dpr = Math.min(2, Math.max(1.5, window.devicePixelRatio || 1));
+      const px = Math.max(1, Math.round(root.clientWidth * dpr));
+      if (halo.width !== px) {
+        halo.width = halo.height = water.width = water.height = px;
+      }
+      ctx.setTransform(px / ORB_CANVAS_SIZE, 0, 0, px / ORB_CANVAS_SIZE, 0, 0);
+      draw();
+    };
+    const lost = (event: Event) => {
+      event.preventDefault();
+      renderer = null;
+      draw();
+    };
+    const restored = () => {
+      renderer = XiaomiWaterGlRenderer.create(water);
+      draw();
+    };
+    water.addEventListener('webglcontextlost', lost);
+    water.addEventListener('webglcontextrestored', restored);
+    const observer = new ResizeObserver(resize);
+    observer.observe(root);
+    resize();
     return () => {
-      cancelAnimationFrame(r1);
-      cancelAnimationFrame(r2);
+      redraw.current = () => {};
+      observer.disconnect();
+      water.removeEventListener('webglcontextlost', lost);
+      water.removeEventListener('webglcontextrestored', restored);
+      renderer?.dispose();
     };
   }, []);
 
   useEffect(() => {
-    /**
-     * 按值上色：点亮 v 所在档（落定时用引擎档位 ti），移动指针，写数字
-     * v 为 null 时全部暗显、清空数字
-     */
-    const paint = (v: number | null, ti?: number | null) => {
-      const idx = v === null ? -1 : (ti ?? tierIndexInScale(scale, v));
-      segRefs.current.forEach((p, i) => p?.classList.toggle('is-on', i === idx));
-      const needle = needleRef.current;
-      if (needle && v !== null && idx >= 0) {
-        const [x, y] = pointAt(angleInScale(scale, v, ti));
-        needle.setAttribute('cx', x.toFixed(2));
-        needle.setAttribute('cy', y.toFixed(2));
-        needle.style.stroke = colorsRef.current[idx] ?? '';
-      }
-      if (numRef.current) numRef.current.textContent = v === null ? '' : String(Math.round(v));
+    const frame = frameRef.current;
+    const refreshTheme = () => {
+      frame.dark = isDarkTheme();
+      frame.accent = resolveCssColorToRgb(color, rootRef.current, SCAN_CYAN);
+      redraw.current();
     };
+    refreshTheme();
+    const observer = new MutationObserver(refreshTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+    return () => observer.disconnect();
+  }, [color]);
 
-    if (value === null || runKey === null) {
-      paint(null);
-      shownRef.current = 0;
-      return;
-    }
-
-    const isNewRun = settledRunRef.current !== runKey;
-    const from = isNewRun ? 0 : shownRef.current;
+  // 在浏览器绘制这一帧前同步数字，避免检测结束时短暂闪出空分占位符。
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    const root = rootRef.current;
+    if (!root) return;
+    const previous = shown.current;
+    const update = runKey !== null && settledRun.current === runKey && previous !== value;
+    const immediate = reduced || !runKey || (!update && hasRevealedGaugeRun(runKey));
+    const started = performance.now();
+    const writeNumber = (next: number | null) => {
+      const text = next === null ? '' : String(Math.round(next));
+      if (numRef.current && numRef.current.textContent !== text) numRef.current.textContent = text;
+      shown.current = next ?? 0;
+    };
     const finish = () => {
-      paint(value, tierIndex);
-      shownRef.current = value;
-      settledRunRef.current = runKey;
-      markGaugeRunRevealed(runKey);
-      onSettledRef.current?.(runKey);
+      frame.mode = 'settled';
+      frame.revealProgress = 1;
+      frame.pulseBoost = 0;
+      writeNumber(value);
+      settledRun.current = runKey;
+      if (runKey) {
+        markGaugeRunRevealed(runKey);
+        onSettledRef.current?.(runKey);
+      }
     };
 
-    if (reduced || hasRevealedGaugeRun(runKey) || (!isNewRun && from === value)) {
-      setDrawn(true);
+    frame.pulseBoost = 0;
+    frame.revealProgress = 0;
+    let animating = false;
+    if (value === null) {
+      if (frame.mode !== 'scanning' || reduced) frame.scanTime = 0;
+      frame.mode = isScanning ? 'scanning' : 'neutral';
+      writeNumber(null);
+    } else if (immediate) {
       finish();
-      return;
+    } else {
+      animating = true;
+      frame.mode = update ? 'settled' : 'revealing';
+      frame.pulseBoost = update ? 1 : 0;
+      writeNumber(update ? previous : 0);
     }
+    redraw.current();
+    if (reduced) return;
 
-    // 新一次检测：等弧描出来一点再扫，时长 1.5s；同次更新：0.7s 直接扫
-    const duration = isNewRun ? 1500 : 700;
-    const delay = isNewRun ? 380 : 0;
-    paint(from);
     let raf = 0;
-    const timer = window.setTimeout(() => {
-      const t0 = performance.now();
-      const step = (now: number) => {
-        const p = Math.min(1, (now - t0) / duration);
-        const v = Math.max(0, Math.min(100, from + (value - from) * easeOutBack(p)));
-        paint(v);
-        shownRef.current = v;
-        if (p < 1) raf = requestAnimationFrame(step);
-        else finish();
-      };
-      raf = requestAnimationFrame(step);
-    }, delay);
-
-    return () => {
-      window.clearTimeout(timer);
-      cancelAnimationFrame(raf);
+    let inView = true;
+    let last = started;
+    const tick = (now: number) => {
+      raf = 0;
+      const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
+      last = now;
+      if (animating && value !== null) {
+        const elapsed = Math.max(0, now - started);
+        const duration = update ? SCORE_UPDATE_DURATION_MS : REVEAL_MS;
+        const p = Math.min(1, elapsed / duration);
+        if (update) {
+          frame.pulseBoost = 1 - p;
+          writeNumber(previous + (value - previous) * easeOutCubic(p));
+        } else {
+          frame.revealProgress = p;
+          const count = Math.max(0, Math.min(1, (elapsed - 240) / (duration - 300)));
+          writeNumber(value * easeOutCubic(count));
+        }
+        if (p === 1) {
+          animating = false;
+          finish();
+        }
+      }
+      if (inView && !document.hidden) {
+        frame.t += dt;
+        if (frame.mode === 'scanning') frame.scanTime += dt;
+        redraw.current();
+      }
+      if (animating || (inView && !document.hidden)) raf = requestAnimationFrame(tick);
     };
-  }, [value, tierIndex, runKey, reduced, scale]);
-
-  const idle = value === null;
-  const [nx, ny] = pointAt(GAUGE.start);
+    // 离屏时允许已开始的滚分结算，随后暂停整个循环。
+    const resume = () => {
+      if (!raf && inView && !document.hidden) {
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+      resume();
+    });
+    observer.observe(root);
+    document.addEventListener('visibilitychange', resume);
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [value, runKey, isScanning, reduced]);
 
   return (
     <div
-      className={`qc-gauge${drawn ? ' is-drawn' : ''}${idle ? ' is-idle' : ''}`}
+      ref={rootRef}
+      className={`qc-gauge${idle ? ' is-idle' : ''}${isScanning ? ' is-scanning' : ''}`}
       role="img"
       aria-labelledby={labelId}
     >
       <span id={labelId} className="sr-only">
-        {idle ? `${subject}：${tierName || '暂无分数'}` : `${subject} ${value} 分，${tierName}`}
+        {locale === 'en'
+          ? idle
+            ? `${subject}: ${tierName || 'Pending'}`
+            : `${subject}: ${Math.round(value)} out of 100${tierName ? `, ${tierName}` : ''}`
+          : idle
+            ? `${subject}：${tierName || '暂无分数'}`
+            : `${subject} ${value} 分，${tierName}`}
       </span>
-      <svg viewBox={GAUGE.viewBox} aria-hidden="true">
-        {scale.segmentPaths.map((d, i) => (
-          <path
-            key={d}
-            ref={(el) => {
-              segRefs.current[i] = el;
-            }}
-            className="qc-seg"
-            pathLength={1}
-            d={d}
-            style={
-              {
-                '--k': i,
-                '--qc-seg-color': colors[i],
-                stroke: 'var(--qc-seg-color)',
-              } as CSSProperties
-            }
-          />
-        ))}
-        <circle ref={needleRef} className="qc-needle" r={5} cx={nx.toFixed(2)} cy={ny.toFixed(2)} />
-      </svg>
+      <canvas
+        ref={waterRef}
+        className="qc-gauge-canvas"
+        width={ORB_CANVAS_SIZE}
+        height={ORB_CANVAS_SIZE}
+        aria-hidden="true"
+      />
+      <canvas
+        ref={haloRef}
+        className="qc-gauge-canvas"
+        width={ORB_CANVAS_SIZE}
+        height={ORB_CANVAS_SIZE}
+        aria-hidden="true"
+      />
       <div className="qc-gnum" aria-hidden="true">
-        <b ref={numRef} />
+        <b ref={numRef}>{value !== null && hasRevealedGaugeRun(runKey) ? Math.round(value) : ''}</b>
         <span className="qc-tname">{tierName}</span>
       </div>
-      <div className="qc-gends" aria-hidden="true">
-        <span>{ends[0]}</span>
-        <span>{ends[1]}</span>
-      </div>
-      <div className="qc-ring" aria-hidden="true" />
       {SPARKS.map(([x, y, d]) => (
         <span
           key={`${x}-${y}`}

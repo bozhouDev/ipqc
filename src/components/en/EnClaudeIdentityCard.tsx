@@ -11,10 +11,10 @@
  * Tier accent (--qc-tier) applies only after the gauge needle settles.
  */
 import Link from 'next/link';
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useState, type CSSProperties } from 'react';
 import { TONE_CLASS } from '@/components/purity/IdentityCard';
-import { CountUp, ScrambleText, TypeLine, usePrefersReducedMotion } from '@/components/purity/motion';
-import { hasRevealedGaugeRun } from '@/components/purity/ScoreGauge';
+import { CountUp, ScrambleText, TypeLine } from '@/components/purity/motion';
+import { hasRevealedGaugeRun, ScoreGauge } from '@/components/purity/ScoreGauge';
 import type { AiExitDrift } from '@/lib/ai-page/view-model';
 import type { EvidenceCardItem, ThreePathSummary } from '@/lib/en/claude-checkup-en';
 import {
@@ -25,14 +25,6 @@ import {
   EN_CLAUDE_SEGMENT_COLORS,
   type EnClaudeViewModel,
 } from '@/lib/en/claude-en-view';
-import {
-  GAUGE,
-  angleInScale,
-  easeOutBack,
-  pointAt,
-  tierIndexInScale,
-  type GaugeScale,
-} from '@/lib/purity/gauge';
 
 export type EnAiIdentityPhase = 'loading' | 'ready' | 'error';
 
@@ -45,203 +37,6 @@ export interface EnAiCoverageMeta {
 }
 
 const GAUGE_ENDS: readonly [string, string] = ['Restricted', 'Natural'];
-
-const SPARKS: ReadonlyArray<[number, number, number]> = [
-  [-70, -48, 0],
-  [64, -56, 80],
-  [-84, 8, 140],
-  [86, 10, 60],
-  [-34, -78, 200],
-  [40, -82, 120],
-];
-
-const revealedEnCardGaugeRuns = new Set<string>();
-
-function hasRevealedEnGaugeRun(runKey: string | null): boolean {
-  if (typeof window === 'undefined' || !runKey) return false;
-  return revealedEnCardGaugeRuns.has(runKey) || hasRevealedGaugeRun(runKey);
-}
-
-function markEnGaugeRunRevealed(runKey: string): void {
-  if (typeof window === 'undefined') return;
-  revealedEnCardGaugeRuns.add(runKey);
-  if (revealedEnCardGaugeRuns.size > 50) {
-    const first = revealedEnCardGaugeRuns.values().next().value;
-    if (first) revealedEnCardGaugeRuns.delete(first);
-  }
-}
-
-interface EnScoreGaugeProps {
-  value: number | null;
-  tierIndex: number | null;
-  runKey: string | null;
-  tierName: string;
-  onSettled?: (runKey: string) => void;
-  scale?: GaugeScale;
-  segmentColors?: readonly string[];
-  ends?: readonly [string, string];
-  subject?: string;
-}
-
-function EnScoreGauge({
-  value,
-  tierIndex,
-  runKey,
-  tierName,
-  onSettled,
-  scale = EN_CLAUDE_GAUGE_SCALE,
-  segmentColors = EN_CLAUDE_SEGMENT_COLORS,
-  ends = GAUGE_ENDS,
-  subject = 'Claude Env Score',
-}: EnScoreGaugeProps) {
-  const colorsRef = useRef(segmentColors);
-  useEffect(() => {
-    colorsRef.current = segmentColors;
-  }, [segmentColors]);
-
-  const reduced = usePrefersReducedMotion();
-  const alreadyRevealed = hasRevealedEnGaugeRun(runKey);
-  const segRefs = useRef<Array<SVGPathElement | null>>([]);
-  const needleRef = useRef<SVGCircleElement | null>(null);
-  const numRef = useRef<HTMLElement | null>(null);
-  const [drawn, setDrawn] = useState(alreadyRevealed);
-  const labelId = useId();
-
-  const onSettledRef = useRef(onSettled);
-  useEffect(() => {
-    onSettledRef.current = onSettled;
-  }, [onSettled]);
-
-  const shownRef = useRef(0);
-  const settledRunRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    let r2 = 0;
-    const r1 = requestAnimationFrame(() => {
-      r2 = requestAnimationFrame(() => setDrawn(true));
-    });
-    return () => {
-      cancelAnimationFrame(r1);
-      cancelAnimationFrame(r2);
-    };
-  }, []);
-
-  useEffect(() => {
-    const paint = (v: number | null, ti?: number | null) => {
-      const idx = v === null ? -1 : (ti ?? tierIndexInScale(scale, v));
-      segRefs.current.forEach((p, i) => p?.classList.toggle('is-on', i === idx));
-      const needle = needleRef.current;
-      if (needle && v !== null && idx >= 0) {
-        const [x, y] = pointAt(angleInScale(scale, v, ti));
-        needle.setAttribute('cx', x.toFixed(2));
-        needle.setAttribute('cy', y.toFixed(2));
-        needle.style.stroke = colorsRef.current[idx] ?? '';
-      }
-      if (numRef.current) {
-        numRef.current.textContent = v === null ? '' : String(Math.round(v));
-      }
-    };
-
-    if (value === null || runKey === null) {
-      paint(null);
-      shownRef.current = 0;
-      return;
-    }
-
-    const isNewRun = settledRunRef.current !== runKey;
-    const from = isNewRun ? 0 : shownRef.current;
-    const finish = () => {
-      paint(value, tierIndex);
-      shownRef.current = value;
-      settledRunRef.current = runKey;
-      markEnGaugeRunRevealed(runKey);
-      onSettledRef.current?.(runKey);
-    };
-
-    if (reduced || hasRevealedEnGaugeRun(runKey) || (!isNewRun && from === value)) {
-      setDrawn(true);
-      finish();
-      return;
-    }
-
-    const duration = isNewRun ? 1500 : 700;
-    const delay = isNewRun ? 380 : 0;
-    paint(from);
-    let raf = 0;
-    const timer = window.setTimeout(() => {
-      const t0 = performance.now();
-      const step = (now: number) => {
-        const p = Math.min(1, (now - t0) / duration);
-        const v = Math.max(0, Math.min(100, from + (value - from) * easeOutBack(p)));
-        paint(v);
-        shownRef.current = v;
-        if (p < 1) raf = requestAnimationFrame(step);
-        else finish();
-      };
-      raf = requestAnimationFrame(step);
-    }, delay);
-
-    return () => {
-      window.clearTimeout(timer);
-      cancelAnimationFrame(raf);
-    };
-  }, [value, tierIndex, runKey, reduced, scale]);
-
-  const idle = value === null;
-  const [nx, ny] = pointAt(GAUGE.start);
-
-  return (
-    <div
-      className={`qc-gauge${drawn ? ' is-drawn' : ''}${idle ? ' is-idle' : ''}`}
-      role="img"
-      aria-labelledby={labelId}
-    >
-      <span id={labelId} className="sr-only">
-        {idle
-          ? `${subject}: ${tierName || 'Pending'}`
-          : `${subject}: ${Math.round(value)} out of 100${tierName ? `, ${tierName}` : ''}`}
-      </span>
-      <svg viewBox={GAUGE.viewBox} aria-hidden="true">
-        {scale.segmentPaths.map((d, i) => (
-          <path
-            key={d}
-            ref={(el) => {
-              segRefs.current[i] = el;
-            }}
-            className="qc-seg"
-            pathLength={1}
-            d={d}
-            style={
-              {
-                '--k': i,
-                '--qc-seg-color': segmentColors[i],
-                stroke: 'var(--qc-seg-color)',
-              } as CSSProperties
-            }
-          />
-        ))}
-        <circle ref={needleRef} className="qc-needle" r={5} cx={nx.toFixed(2)} cy={ny.toFixed(2)} />
-      </svg>
-      <div className="qc-gnum" aria-hidden="true">
-        <b ref={numRef} />
-        <span className="qc-tname">{tierName}</span>
-      </div>
-      <div className="qc-gends" aria-hidden="true">
-        <span>{ends[0]}</span>
-        <span>{ends[1]}</span>
-      </div>
-      <div className="qc-ring" aria-hidden="true" />
-      {SPARKS.map(([x, y, d]) => (
-        <span
-          key={`${x}-${y}`}
-          className="qc-sp"
-          aria-hidden="true"
-          style={{ '--x': `${x}px`, '--y': `${y}px`, '--d': `${d}ms` } as CSSProperties}
-        />
-      ))}
-    </div>
-  );
-}
 
 function EnExitDriftBadge({
   drift,
@@ -344,7 +139,7 @@ export function EnClaudeIdentityCard({
   onGotoPath,
 }: EnClaudeIdentityCardProps) {
   const [settledRun, setSettledRun] = useState<string | null>(() =>
-    hasRevealedEnGaugeRun(runKey) ? runKey : null,
+    hasRevealedGaugeRun(runKey) ? runKey : null,
   );
   const handleSettled = useCallback((key: string) => setSettledRun(key), []);
   const [openEvidenceIdx, setOpenEvidenceIdx] = useState<number | null>(null);
@@ -355,7 +150,7 @@ export function EnClaudeIdentityCard({
   const settled =
     mounted &&
     runKey !== null &&
-    (settledRun === runKey || hasRevealedEnGaugeRun(runKey)) &&
+    (settledRun === runKey || hasRevealedGaugeRun(runKey)) &&
     value !== null &&
     tier !== null;
   const tierMeta = tier !== null ? EN_CLAUDE_GAUGE_TIERS[tier] : null;
@@ -421,7 +216,7 @@ export function EnClaudeIdentityCard({
 
       {/* Left Spine: Score Gauge + Risk Band + 21-Cell Coverage + Official Status */}
       <div className="qc-spine">
-        <EnScoreGauge
+        <ScoreGauge
           value={value}
           tierIndex={tier}
           runKey={mounted ? runKey : null}
@@ -431,6 +226,8 @@ export function EnClaudeIdentityCard({
           segmentColors={EN_CLAUDE_SEGMENT_COLORS}
           ends={GAUGE_ENDS}
           subject="Claude Env Score"
+          loading={!mounted || phase === 'loading' || scoring}
+          locale="en"
         />
 
         <div className="qc-side">

@@ -25,7 +25,8 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { ScoreGauge } from '@/components/purity/ScoreGauge';
 import { useUi } from '@/components/layout/ToastProvider';
 import {
   countryCodeToFlag,
@@ -58,15 +59,7 @@ import {
 } from '@/lib/en/purity-en-view';
 import { formatCompletedAgeEn } from '@/lib/probes/cache-freshness';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
-import {
-  GAUGE,
-  PURITY_GAUGE_SCALE,
-  angleOfScore,
-  easeOutBack,
-  easeOutCubic,
-  pointAt,
-  tierIndexOfGrade,
-} from '@/lib/purity/gauge';
+import { tierIndexOfGrade } from '@/lib/purity/gauge';
 import type { NeighborPtrSummary } from '@/types/ipqc';
 
 const EN_GAUGE_COLORS = [
@@ -122,157 +115,30 @@ function EnScoreGauge({
   tierName: string;
   loading: boolean;
 }) {
-  const [animProgress, setAnimProgress] = useState(value !== null ? 1 : 0);
-  const settledRunRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (value === null) {
-      setAnimProgress(0);
-      return;
-    }
-    const reduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (reduced || (runKey && settledRunRef.current === runKey)) {
-      setAnimProgress(1);
-      if (runKey) settledRunRef.current = runKey;
-      return;
-    }
-    if (runKey) settledRunRef.current = runKey;
-
-    let raf = 0;
-    const start = performance.now();
-    const duration = 560;
-    const tick = (now: number) => {
-      const t = Math.min(1, (now - start) / duration);
-      setAnimProgress(t);
-      if (t < 1) {
-        raf = requestAnimationFrame(tick);
-      }
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [value, runKey]);
-
-  const isInsufficient = value === null && !loading;
-  const activeColor =
-    tierIndex !== null ? EN_GAUGE_COLORS[tierIndex] ?? '#64748B' : '#64748B';
-
-  const targetAngle =
-    value !== null ? angleOfScore(value, tierIndex) : GAUGE.start;
-  const needleProgress = value !== null ? easeOutBack(animProgress) : 0;
-  const currentAngle = GAUGE.start + (targetAngle - GAUGE.start) * needleProgress;
-  const displayScore =
-    value !== null
-      ? Math.round(value * easeOutCubic(animProgress))
-      : null;
-
-  const [nx, ny] = pointAt(currentAngle, GAUGE.radius - 15);
-  const [tailX, tailY] = pointAt(currentAngle + 180, 12);
-  const [tipDotX, tipDotY] = pointAt(currentAngle, GAUGE.radius);
-
-  const ariaText =
-    value !== null
-      ? `IP purity ${value} out of 100, ${tierName}`
-      : isInsufficient
-        ? 'Insufficient public signal evidence to compute an IP purity score'
-        : 'IP purity check in progress';
-
+  const tierInk =
+    tierIndex !== null ? `var(--tone-tier${tierIndex + 1})` : 'var(--ink-secondary)';
+  const tierVivid =
+    tierIndex !== null ? `var(--vivid-tier${tierIndex + 1})` : 'var(--vivid-tier0)';
   return (
-    <div className="relative flex flex-col items-center justify-center">
-      <svg
-        viewBox={GAUGE.viewBox}
-        className="w-full max-w-[240px] select-none"
-        role="img"
-        aria-label={ariaText}
-      >
-        <g fill="none" strokeLinecap="round">
-          {PURITY_GAUGE_SCALE.segmentPaths.map((d, idx) => {
-            const isActive = tierIndex !== null && idx === tierIndex;
-            const segColor = EN_GAUGE_COLORS[idx] ?? '#64748B';
-            return (
-              <path
-                key={idx}
-                d={d}
-                stroke={segColor}
-                strokeWidth={isActive ? 12 : 9}
-                opacity={tierIndex === null ? 0.25 : isActive ? 0.96 : 0.22}
-                style={{
-                  transition: 'opacity 280ms ease, stroke-width 280ms ease',
-                }}
-              />
-            );
-          })}
-        </g>
-
-        {value !== null && (
-          <g>
-            <line
-              x1={tailX}
-              y1={tailY}
-              x2={nx}
-              y2={ny}
-              stroke="var(--ink-primary)"
-              strokeWidth="2.8"
-              strokeLinecap="round"
-            />
-            <circle cx={GAUGE.cx} cy={GAUGE.cy} r="5.5" fill="var(--ink-primary)" />
-            <circle cx={GAUGE.cx} cy={GAUGE.cy} r="2.2" fill="var(--bg-paper)" />
-            <circle
-              cx={tipDotX}
-              cy={tipDotY}
-              r="4.5"
-              fill={activeColor}
-              stroke="var(--bg-paper)"
-              strokeWidth="1.5"
-            />
-          </g>
-        )}
-
-        <text
-          x={GAUGE.cx}
-          y={GAUGE.cy + 34}
-          textAnchor="middle"
-          className="font-mono-qc font-bold"
-          style={{
-            fontSize: displayScore !== null ? '34px' : '26px',
-            fill: 'var(--ink-primary)',
-            letterSpacing: '-0.03em',
-          }}
-        >
-          {displayScore !== null ? displayScore : isInsufficient ? '--' : '···'}
-        </text>
-        <text
-          x={GAUGE.cx}
-          y={GAUGE.cy + 52}
-          textAnchor="middle"
-          style={{
-            fontSize: '11px',
-            fontWeight: 600,
-            fill: activeColor,
-          }}
-        >
-          {tierName}
-        </text>
-
-        <text
-          x="22"
-          y="162"
-          textAnchor="start"
-          style={{ fontSize: '9.5px', fontWeight: 600, fill: '#94A3B8' }}
-        >
-          Risk
-        </text>
-        <text
-          x="178"
-          y="162"
-          textAnchor="end"
-          style={{ fontSize: '9.5px', fontWeight: 600, fill: '#10B981' }}
-        >
-          Pure
-        </text>
-      </svg>
-      <span className="sr-only">{ariaText}</span>
+    <div
+      className="flex w-full max-w-[216px] flex-col items-center justify-center"
+      style={
+        {
+          '--qc-tier': tierVivid,
+          '--qc-tier-ink': tierInk,
+        } as CSSProperties
+      }
+    >
+      <ScoreGauge
+        value={value}
+        tierIndex={tierIndex}
+        runKey={runKey}
+        tierName={tierName}
+        loading={loading}
+        segmentColors={EN_GAUGE_COLORS}
+        subject="IP Purity"
+        locale="en"
+      />
     </div>
   );
 }
@@ -753,7 +619,7 @@ export function EnPurityWorkbench({
     : liveReport?.asn.org || 'ASN Unknown';
 
   const runKey = liveReport
-    ? `${state.mode}:${liveReport.ip}:${liveReport.score.value ?? 'na'}`
+    ? `en:${state.mode}:${state.startedAt ?? 'run'}:${liveReport.ip}`
     : null;
 
   const claudeEp = view.endpointRows.find((r) => r.id === 'claude');

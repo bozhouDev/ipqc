@@ -125,7 +125,14 @@ export function IdentityCard({
 
       {/* ---- 书脊：仪表 + 档位说明 ---- */}
       <div className="qc-spine">
-        <ScoreGauge value={value} tierIndex={tier} runKey={runKey} tierName={tierName} onSettled={handleSettled} />
+        <ScoreGauge
+          value={value}
+          tierIndex={tier}
+          runKey={runKey}
+          tierName={tierName}
+          onSettled={handleSettled}
+          loading={phase === 'loading'}
+        />
         <div className="qc-side">
           {phase === 'loading' ? (
             '满分 100 · 正在打分'
