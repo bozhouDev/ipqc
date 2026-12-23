@@ -1,7 +1,7 @@
 'use client';
 
 import { ArrowDown, Check, ChevronDown, Share2, Shield, Sparkles } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePrefersReducedMotion } from '@/components/purity/motion';
 import { OrbCanvas } from '@/components/purity/OrbCanvas';
 import { easeOutCubic } from '@/lib/purity/gauge';
@@ -318,8 +318,8 @@ export function ReportCard({
     setHotelTipOpen(false);
   }, [outcome, retest?.after.id]);
 
-  // 光球与滚分共用 850ms 揭晓时钟，保留书脊变色和礼花时机。
-  useEffect(() => {
+  // 首帧就从复测前的读数开始，避免先闪出新分数再回跳。
+  useLayoutEffect(() => {
     if (reduced || lastSigRef.current === runSig) {
       lastSigRef.current = runSig;
       prevScoreRef.current = targetScore;
@@ -461,7 +461,12 @@ export function ReportCard({
           ? s.percentileGood
           : s.percentileSoft;
   const percentileText = showRetestPercentileJump
-    ? `超过 ${beforePct}% → 超过 ${afterPct}% 的用户`
+    ? (
+      <>
+        <span className={s.measurement}>超过 {beforePct}% →</span>{' '}
+        <span className={s.measurement}>超过 {afterPct}% 的用户</span>
+      </>
+    )
     : currentPct !== null
       ? `超过 ${currentPct}% 的用户`
       : null;

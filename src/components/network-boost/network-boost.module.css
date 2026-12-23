@@ -3722,6 +3722,8 @@
 
   .percentileCompact {
     white-space: normal;
+    padding-inline: 6px;
+    border-radius: 12px;
   }
 
   .percentileHint {
