@@ -28,6 +28,7 @@ export type IdentityPhase = 'loading' | 'ready' | 'error';
 
 interface IdentityCardProps {
   phase: IdentityPhase;
+  scanComplete: boolean;
   mode: 'self' | 'lookup';
   view: PurityView;
   report: IpReport | null;
@@ -52,6 +53,7 @@ interface IdentityCardProps {
 
 export function IdentityCard({
   phase,
+  scanComplete,
   mode,
   view,
   report,
@@ -123,6 +125,7 @@ export function IdentityCard({
       {/* ---- 书脊：仪表 + 档位说明 ---- */}
       <div className="qc-spine">
         <ScoreGauge
+          scanComplete={scanComplete}
           value={value}
           tierIndex={tier}
           runKey={runKey}

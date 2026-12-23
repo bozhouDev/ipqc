@@ -1806,6 +1806,7 @@ function AiPlatformDedicatedBody({
       {mounted ? (
         <div data-nosnippet>
           <AiRiskHeroCard
+            scanComplete={state.phase === 'complete'}
             runKey={platformReport ? `${platform}|${state.startedAt ?? 'run'}|${platformReport.ip}` : null}
             platform={platform}
             platformName={platformName}

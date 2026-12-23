@@ -11,6 +11,7 @@ import {
   type OrbMode,
 } from '@/lib/purity/xiaomi-orb';
 import { XiaomiWaterGlRenderer } from '@/lib/purity/xiaomi-water-gl';
+import { OrbReplay } from './OrbReplay';
 import { usePrefersReducedMotion } from './motion';
 
 interface OrbCanvasProps {
@@ -19,6 +20,8 @@ interface OrbCanvasProps {
   /** 由各报告原有的滚分时钟推进，画布只负责光带和水面。 */
   revealProgress: number | RefObject<number>;
   pulseBoost?: RefObject<number>;
+  replayLabel?: string;
+  onReplay?: () => void;
 }
 
 function isDarkTheme(): boolean {
@@ -27,10 +30,14 @@ function isDarkTheme(): boolean {
   return root.getAttribute('data-theme') === 'dark' || root.classList.contains('dark');
 }
 
-export function OrbCanvas({ color, mode, revealProgress, pulseBoost }: OrbCanvasProps) {
+export function OrbCanvas({ color, mode, revealProgress, pulseBoost, replayLabel, onReplay }: OrbCanvasProps) {
   const waterRef = useRef<HTMLCanvasElement>(null);
   const haloRef = useRef<HTMLCanvasElement>(null);
   const reduced = usePrefersReducedMotion();
+  const replayAt = useRef(-Infinity);
+  useEffect(() => {
+    if (!replayLabel || reduced) replayAt.current = -Infinity;
+  }, [replayLabel, reduced]);
   const redraw = useRef(() => {});
   const paramsRef = useRef({ mode, revealProgress, pulseBoost });
   const frameRef = useRef<OrbFrame>({
@@ -62,7 +69,8 @@ export function OrbCanvas({ color, mode, revealProgress, pulseBoost }: OrbCanvas
         : params.revealProgress.current;
       frame.mode = params.mode === 'revealing' && p >= 1 ? 'settled' : params.mode;
       frame.revealProgress = p;
-      frame.pulseBoost = params.pulseBoost?.current ?? 0;
+      const ripple = Math.max(0, 1 - (performance.now() - replayAt.current) / 850);
+      frame.pulseBoost = Math.max(params.pulseBoost?.current ?? 0, ripple);
       const appearance = orbAppearance(frame);
       renderer?.render(frame.t, appearance.wave, appearance.color, frame.dark, appearance.tint);
       renderXiaomiOrb(ctx, frame, appearance, !renderer);
@@ -168,6 +176,16 @@ export function OrbCanvas({ color, mode, revealProgress, pulseBoost }: OrbCanvas
         height={ORB_CANVAS_SIZE}
         aria-hidden="true"
       />
+      {replayLabel && !reduced && (
+        <OrbReplay
+          color={color}
+          label={replayLabel}
+          onReplay={() => {
+            replayAt.current = performance.now();
+            onReplay?.();
+          }}
+        />
+      )}
     </>
   );
 }

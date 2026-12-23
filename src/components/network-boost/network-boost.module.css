@@ -1287,23 +1287,6 @@
   z-index: 2;
 }
 
-.ringWrapInteractive {
-  display: grid !important;
-  padding: 0 !important;
-  gap: 0 !important;
-  border-radius: 50%;
-  cursor: pointer;
-  transition: transform 0.22s var(--nb-ease-spring);
-}
-
-.ringWrapInteractive:hover {
-  transform: scale(1.028);
-}
-
-.ringWrapInteractive:active {
-  transform: scale(0.975);
-}
-
 .ringWrapCelebrate {
   animation: ringFinishPop 0.46s var(--nb-ease-spring);
 }

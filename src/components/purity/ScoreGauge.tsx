@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useRef, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   PURITY_GAUGE_SCALE,
   easeOutCubic,
@@ -32,6 +32,8 @@ export interface ScoreGaugeProps {
   subject?: string;
   /** 显式标记是否处于扫描中；不传时在 value=null 时根据 tierName 自动推断 */
   loading?: boolean;
+  /** 后台探测也已结束，避免已有离线分数时提前开放点击。 */
+  scanComplete: boolean;
   /** 语言（决定无障碍读屏文案，避免英文页混入中文字符） */
   locale?: 'zh' | 'en';
 }
@@ -89,10 +91,11 @@ export function ScoreGauge({
   segmentColors,
   subject = '纯净度',
   loading,
+  scanComplete,
   locale = 'zh',
 }: ScoreGaugeProps) {
   const reduced = usePrefersReducedMotion();
-  const labelId = useId();
+  const [settled, setSettled] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const numRef = useRef<HTMLElement>(null);
   const onSettledRef = useRef(onSettled);
@@ -147,6 +150,7 @@ export function ScoreGauge({
       pulseBoost.current = 0;
       writeNumber(value);
       settledRun.current = runKey;
+      setSettled(true);
       if (runKey) {
         markGaugeRunRevealed(runKey);
         onSettledRef.current?.(runKey);
@@ -156,6 +160,7 @@ export function ScoreGauge({
     pulseBoost.current = 0;
     revealProgress.current = 0;
     if (value === null) {
+      setSettled(false);
       writeNumber(null);
       return;
     }
@@ -164,6 +169,7 @@ export function ScoreGauge({
       return;
     }
 
+    setSettled(false);
     if (update) {
       revealProgress.current = 1;
       pulseBoost.current = 1;
@@ -189,24 +195,26 @@ export function ScoreGauge({
     return () => cancelAnimationFrame(raf);
   }, [value, runKey, isScanning, reduced]);
 
+  const interactive = scanComplete && !!runKey && !isScanning && (idle || settled) && !reduced;
+  const label = locale === 'en'
+    ? idle
+      ? `${subject}: ${tierName || 'Pending'}`
+      : `${subject}: ${Math.round(value)} out of 100${tierName ? `, ${tierName}` : ''}`
+    : idle
+      ? `${subject}：${tierName || '暂无分数'}`
+      : `${subject} ${value} 分，${tierName}`;
+  const replayLabel = locale === 'en' ? `${label}. Replay ripple` : `${label}，点击重播水波`;
+
   return (
     <div
       ref={rootRef}
       className={`qc-gauge${idle ? ' is-idle' : ''}${isScanning ? ' is-scanning' : ''}`}
-      role="img"
-      aria-labelledby={labelId}
+      role={interactive ? undefined : 'img'}
+      aria-label={interactive ? undefined : label}
     >
-      <span id={labelId} className="sr-only">
-        {locale === 'en'
-          ? idle
-            ? `${subject}: ${tierName || 'Pending'}`
-            : `${subject}: ${Math.round(value)} out of 100${tierName ? `, ${tierName}` : ''}`
-          : idle
-            ? `${subject}：${tierName || '暂无分数'}`
-            : `${subject} ${value} 分，${tierName}`}
-      </span>
       <OrbCanvas
-        color={color}
+        color={idle ? 'var(--vivid-tier0)' : color}
+        replayLabel={interactive ? replayLabel : undefined}
         mode={idle ? (isScanning ? 'scanning' : 'neutral') : 'revealing'}
         revealProgress={revealProgress}
         pulseBoost={pulseBoost}

@@ -1286,6 +1286,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
       {/* Hero Identity Card */}
       <EnClaudeIdentityCard
         mounted={mounted}
+        scanComplete={mounted && state.phase === 'complete'}
         phase={heroPhase}
         platformName="Claude"
         view={view}

@@ -157,6 +157,7 @@ export interface AiRiskHeroCardProps {
   hasRealIpReport: boolean;
   isLookup: boolean;
   isScanning: boolean;
+  scanComplete?: boolean;
   isErrorNoReport: boolean;
   maskIp: boolean;
   onToggleMaskIp: () => void;
@@ -175,6 +176,7 @@ export function AiRiskHeroCard({
   hasRealIpReport,
   isLookup,
   isScanning,
+  scanComplete = false,
   isErrorNoReport,
   maskIp,
   onToggleMaskIp,
@@ -327,6 +329,7 @@ export function AiRiskHeroCard({
                 style={{ '--qc-tier-ink': activeVisual?.toneVar ?? 'var(--ink-secondary)' } as CSSProperties}
               >
                 <ScoreGauge
+                  scanComplete={scanComplete && isSettled}
                   value={isSettled ? targetScore : null}
                   tierIndex={isSettled ? aiTierIndex(assessment?.tier) : null}
                   runKey={runKey}

@@ -890,7 +890,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         }
         coverage={coverageMeta}
         onCoverageClick={handleCoverageClick}
-        isScanning={isScanning}
+        scanComplete={mounted && state.phase === 'complete'}
       />
 
       {/* ---- ② 出口线路对照（独立微浮卡片组：国内 / 本站 / 平台出口 / 终端 / 其他设备） ---- */}

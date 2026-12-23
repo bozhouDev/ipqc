@@ -108,12 +108,14 @@ function EnScoreGauge({
   runKey,
   tierName,
   loading,
+  scanComplete,
 }: {
   value: number | null;
   tierIndex: number | null;
   runKey: string | null;
   tierName: string;
   loading: boolean;
+  scanComplete: boolean;
 }) {
   const tierInk =
     tierIndex !== null ? `var(--tone-tier${tierIndex + 1})` : 'var(--ink-secondary)';
@@ -130,6 +132,7 @@ function EnScoreGauge({
       }
     >
       <ScoreGauge
+        scanComplete={scanComplete}
         value={value}
         tierIndex={tierIndex}
         runKey={runKey}
@@ -839,6 +842,7 @@ export function EnPurityWorkbench({
                 }}
               >
                 <EnScoreGauge
+                  scanComplete={mounted && state.phase === 'complete'}
                   value={view.scoreValue}
                   tierIndex={tierIndex}
                   runKey={runKey}

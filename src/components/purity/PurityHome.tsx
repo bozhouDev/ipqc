@@ -173,6 +173,7 @@ export function PurityHome(props: PurityHomeProps) {
 
       <IdentityCard
         phase={phase}
+        scanComplete={mounted && state.phase === 'complete'}
         mode={isLookup ? 'lookup' : 'self'}
         view={view}
         report={mounted ? report : null}

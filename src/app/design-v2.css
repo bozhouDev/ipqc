@@ -212,6 +212,7 @@ html.qc-theme-reveal body {
   position: relative;
   width: clamp(148px, 42vw, 178px);
   overflow: clip;
+  overflow-clip-margin: 14px;
   aspect-ratio: 1 / 1;
   flex: none;
 }

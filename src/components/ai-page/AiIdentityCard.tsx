@@ -69,7 +69,7 @@ interface AiIdentityCardProps {
   paths?: ThreePathSummary | null;
   onGotoPath?: (target: 'term' | 'phone') => void;
   quickTasks?: ReactNode;
-  isScanning?: boolean;
+  scanComplete: boolean;
 }
 
 export function AiIdentityCard({
@@ -91,6 +91,7 @@ export function AiIdentityCard({
   coverage,
   onCoverageClick,
   quickTasks,
+  scanComplete,
 }: AiIdentityCardProps) {
   // 光环收拢的那次检测；从缓存秒开、已揭晓过的检测直接视为已落定
   const [settledRun, setSettledRun] = useState<string | null>(() =>
@@ -157,6 +158,7 @@ export function AiIdentityCard({
       {/* ---- 书脊：与首页一致的居中仪表 + 档位说明 ---- */}
       <div className="qc-spine">
         <ScoreGauge
+          scanComplete={scanComplete}
           value={value}
           tierIndex={tier}
           runKey={runKey}

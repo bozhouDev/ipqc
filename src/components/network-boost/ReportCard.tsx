@@ -300,7 +300,7 @@ export function ReportCard({
   const revealProgress = useRef(1);
   const wasCelebrationRef = useRef(false);
   const lastSigRef = useRef('');
-  const ringWrapRef = useRef<HTMLElement | null>(null);
+  const ringWrapRef = useRef<HTMLDivElement>(null);
   const slowInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -416,24 +416,9 @@ export function ReportCard({
     : activeReport.measuredCount > 0 ? `查看 ${activeReport.measuredCount} 项得分` : '查看评分说明';
   const activeChart = retest ? retest.chart : activeReport.chart;
 
+  const canReplay = !revealing && !reduced;
   const canReplayCelebration = isCelebration && !reduced;
   const showCelebrationFx = canReplayCelebration && celebrationSeq > 0;
-  const scoreOrb = (
-    <>
-      <OrbCanvas
-        color={spineColor}
-        mode={activeReport.totalScore === null ? 'neutral' : revealing ? 'revealing' : 'settled'}
-        revealProgress={revealProgress}
-      />
-      <span className={s.ringCenter} aria-hidden="true">
-        <span className={s.ringNum}>{activeReport.totalScore === null ? '—' : displayScore}</span>
-        <span className={`${s.ringSub}${tinted && !reduced ? ` ${s.ringSubPop}` : ''}`}>
-          网络评分
-        </span>
-      </span>
-    </>
-  );
-
   const handleReplayCelebration = () => {
     if (!canReplayCelebration) return;
     setCelebrationSeq((n) => n + 1);
@@ -779,44 +764,40 @@ export function ReportCard({
       >
         <div className={s.reportTop}>
           <div className={s.spine}>
-            {canReplayCelebration ? (
-              <button
-                ref={(el) => {
-                  ringWrapRef.current = el;
-                }}
-                type="button"
-                className={`${s.ringWrap} ${s.ringWrapInteractive}${showCelebrationFx ? ` ${s.ringWrapCelebrate}` : ''}`}
-                title="点一下再放一次礼花"
-                aria-label={`${scoreLabel}，点一下再放一次礼花`}
-                onClick={handleReplayCelebration}
-              >
+            <div
+              className={`${s.ringWrap}${showCelebrationFx ? ` ${s.ringWrapCelebrate}` : ''}`}
+              ref={ringWrapRef}
+              role={canReplay ? undefined : 'img'}
+              aria-label={canReplay ? undefined : scoreLabel}
+            >
+              {canReplayCelebration && (
                 <HighScoreBurst
                   triggerSeq={celebrationSeq}
                   originRef={ringWrapRef}
                   disabled={reduced}
                   className={s.burstCanvas}
                 />
-                {showCelebrationFx ? (
-                  <>
-                    <span key={`r1-${celebrationSeq}`} className={s.ringRipple} aria-hidden="true" />
-                    <span
-                      key={`r2-${celebrationSeq}`}
-                      className={s.ringRippleOuter}
-                      aria-hidden="true"
-                    />
-                  </>
-                ) : null}
-                {scoreOrb}
-              </button>
-            ) : (
-              <div
-                className={s.ringWrap}
-                role="img"
-                aria-label={scoreLabel}
-              >
-                {scoreOrb}
-              </div>
-            )}
+              )}
+              {showCelebrationFx && (
+                <>
+                  <span key={`inner-${runSig}`} aria-hidden="true" className={s.ringRipple} />
+                  <span key={`outer-${runSig}`} aria-hidden="true" className={s.ringRippleOuter} />
+                </>
+              )}
+              <OrbCanvas
+                color={activeReport.totalScore === null ? 'var(--nb-neu)' : spineColor}
+                mode={activeReport.totalScore === null ? 'neutral' : revealing ? 'revealing' : 'settled'}
+                revealProgress={revealProgress}
+                replayLabel={canReplay ? `${scoreLabel}，${isCelebration ? '点一下再放一次礼花' : '点击重播水波'}` : undefined}
+                onReplay={handleReplayCelebration}
+              />
+              <span className={s.ringCenter} aria-hidden="true">
+                <span className={s.ringNum}>{activeReport.totalScore === null ? '—' : displayScore}</span>
+                <span className={`${s.ringSub}${tinted && !reduced ? ` ${s.ringSubPop}` : ''}`}>
+                  网络评分
+                </span>
+              </span>
+            </div>
 
             <div className={s.spineMeta}>
               <div className={s.scoreTitle}>{readout.title}</div>

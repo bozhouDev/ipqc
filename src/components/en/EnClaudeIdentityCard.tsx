@@ -90,6 +90,7 @@ function EnExitDriftBadge({
 export interface EnClaudeIdentityCardProps {
   mounted?: boolean;
   phase: EnAiIdentityPhase;
+  scanComplete?: boolean;
   platformName?: 'Claude';
   view: EnClaudeViewModel;
   runKey: string | null;
@@ -115,6 +116,7 @@ export interface EnClaudeIdentityCardProps {
 
 export function EnClaudeIdentityCard({
   mounted = true,
+  scanComplete = false,
   phase,
   platformName = 'Claude',
   view,
@@ -214,6 +216,7 @@ export function EnClaudeIdentityCard({
       {/* Left Spine: Score Gauge + Risk Band + 21-Cell Coverage + Official Status */}
       <div className="qc-spine">
         <ScoreGauge
+          scanComplete={scanComplete}
           value={value}
           tierIndex={tier}
           runKey={mounted ? runKey : null}
