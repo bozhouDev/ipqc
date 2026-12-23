@@ -9,11 +9,11 @@
  */
 
 import {
-  computeReferencePercentile,
   formatSafetyOverallBadge,
   getScoreTier,
   isHighScoreCelebration,
 } from '@/lib/scoring/network-boost-rules';
+import { comparisonBasis, getScoreReadout } from '@/lib/tools/network-boost-readout';
 import type {
   BoostBrowser,
   BoostOs,
@@ -124,22 +124,11 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
   const tier = getScoreTier(currentScore);
   const beforeTier = getScoreTier(beforeScore);
   const delta = retest ? retest.totalDelta : 0;
-  const comparable = !retest?.basis || retest.basis === 'same';
+  const comparable = !retest || comparisonBasis(retest) === 'same';
   const isRetest = Boolean(retest) && comparable;
   const outcome = comparable ? retest?.outcome ?? null : null;
   const isImproved = outcome === 'improved' || outcome === 'partial';
-  const isHealthy = activeReport.bottleneck === 'healthy' && activeReport.scenarioId === 'healthy';
-
-  const currentPct =
-    activeReport.percentile?.percentile ??
-    (activeReport.totalScore !== null ? computeReferencePercentile(activeReport.totalScore) : null);
-  const beforePct =
-    retest?.beforePercentile ??
-    (retest?.before.totalScore != null
-      ? computeReferencePercentile(retest.before.totalScore)
-      : null);
-  const afterPct = retest?.afterPercentile ?? currentPct;
-  const basisLabel = activeReport.percentile?.basisLabel ?? '参考公开体验分布';
+  const readout = getScoreReadout(activeReport, retest);
 
   const isCelebration = isHighScoreCelebration({
     score: activeReport.totalScore,
@@ -155,7 +144,6 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
   const soft = night ? '#94a3b8' : '#475569';
   const stroke = night ? '#263242' : '#e2e8f0';
   const teal = night ? '#34d399' : '#059669';
-  const tealDeep = night ? '#a7f3d0' : '#046c4e';
   const mintBg = night ? '#0e2d24' : '#ecfdf5';
   const gold = night ? '#f5b942' : '#d97706';
   const warn = night ? '#fbbf24' : '#b45309';
@@ -389,11 +377,12 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
     txt('/ 100 分', 112 + scoreW + 16, 368, 32, 600, soft, 'left', 170, fontMono);
 
     const rightStartX = Math.max(468, 112 + scoreW + 196);
-    const tierW = Math.min(228, Math.max(168, Math.ceil(measure(tier.label, 28, 700)) + 48));
+    const tierLabel = activeReport.totalScore === null ? '未评分' : tier.label;
+    const tierW = Math.min(228, Math.max(168, Math.ceil(measure(tierLabel, 28, 700)) + 48));
     rbox(rightStartX, 284, tierW, 54, 27, pillBg);
-    txt(tier.label, rightStartX + tierW / 2, 321, 28, 700, accent, 'center', tierW - 24);
+    txt(tierLabel, rightStartX + tierW / 2, 321, 28, 700, accent, 'center', tierW - 24);
     txt(
-      `按已测 ${activeReport.measuredCount}/5 项折算`,
+      `${activeReport.measuredCount} 项参与评分`,
       rightStartX,
       374,
       25,
@@ -404,117 +393,14 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
     );
   }
 
-  // Row 2 inside Top Score Card: Hero Percentile Capsule (y: 404..464, full breathing width!)
-  const hasJump =
-    isRetest &&
-    !isHealthy &&
-    beforePct !== null &&
-    afterPct !== null &&
-    beforePct !== afterPct;
-
-  let heroPillText = '';
-  let heroHintText = '';
-  if (hasJump && isImproved) {
-    heroPillText = `${isPrestige ? '🏆 ' : ''}排名跃升：超过 ${beforePct}% → 超过 ${afterPct}% 的用户`;
-  } else if (hasJump) {
-    heroPillText = `超过 ${beforePct}% → 超过 ${afterPct}% 的用户`;
-  } else if (isHighScore && currentPct !== null) {
-    heroPillText = `🏆 流畅极速梯队 · 超过 ${currentPct}% 的用户`;
-  } else if (currentPct !== null) {
-    heroPillText = `超过 ${currentPct}% 的用户`;
-    if (!isRetest && currentScore < 75) {
-      heroHintText = '优化后可冲进前 20%';
-    }
-  }
-
-  if (heroPillText) {
-    const pillY = 404;
-    const pillH = 58;
-    const pillFontSize = 27;
-    const maxPillW = heroHintText ? 520 : 856;
-    const pillW = Math.min(maxPillW, Math.ceil(measure(heroPillText, pillFontSize, 700)) + 54);
-
-    if (isPrestige && outcome !== 'no_change' && outcome !== 'worse') {
-      const eliteFill = g.createLinearGradient(112, pillY, 112 + pillW, pillY + pillH);
-      if (night) {
-        eliteFill.addColorStop(0, '#0d3126');
-        eliteFill.addColorStop(1, '#2d2311');
-      } else {
-        eliteFill.addColorStop(0, '#ecfdf5');
-        eliteFill.addColorStop(1, '#fffbeb');
-      }
-      const eliteBorder = g.createLinearGradient(112, pillY, 112 + pillW, pillY);
-      eliteBorder.addColorStop(0, night ? '#34d399' : '#059669');
-      eliteBorder.addColorStop(0.5, '#2ed9bd');
-      eliteBorder.addColorStop(1, '#f5b942');
-
-      rbox(112, pillY, pillW, pillH, 29, eliteFill, eliteBorder, 2.2);
-      txt(
-        heroPillText,
-        112 + pillW / 2,
-        pillY + 39,
-        pillFontSize,
-        700,
-        tealDeep,
-        'center',
-        pillW - 36,
-      );
-    } else if (currentScore >= 75 && outcome !== 'no_change' && outcome !== 'worse') {
-      rbox(112, pillY, pillW, pillH, 29, mintBg, night ? '#1a4f3f' : '#a7f3d0', 1.8);
-      txt(
-        heroPillText,
-        112 + pillW / 2,
-        pillY + 39,
-        pillFontSize,
-        700,
-        teal,
-        'center',
-        pillW - 36,
-      );
-    } else {
-      rbox(112, pillY, pillW, pillH, 29, neuBg, stroke, 1.8);
-      txt(
-        heroPillText,
-        112 + pillW / 2,
-        pillY + 39,
-        pillFontSize,
-        660,
-        ink,
-        'center',
-        pillW - 36,
-      );
-    }
-
-    if (heroHintText) {
-      txt(
-        heroHintText,
-        112 + pillW + 22,
-        pillY + 38,
-        25,
-        620,
-        teal,
-        'left',
-        Math.max(180, 968 - (112 + pillW + 22)),
-      );
-    }
-  }
-
-  // Row 3 inside Top Score Card: Headline
-  txt(
-    retest ? retest.headline : activeReport.headline,
-    112,
-    516,
-    34,
-    700,
-    ink,
-    'left',
-    856,
-  );
+  // 成绩图沿用报告的结论与本轮读数。
+  txt(readout.title, 112, 447, 39, 700, ink, 'left', 850);
+  txt(readout.detail, 112, 504, 32, 540, soft, 'left', 850);
 
   // Details Card (y: 572..1136, h: 564)
   rbox(66, 572, 948, 564, 30, card, stroke);
   txt(isRetest ? '两次体检对比' : '5 项体检摘要', 110, 638, 34, 680, ink);
-  txt(`透明加权 · ${basisLabel}`, 970, 636, 24, 540, isPrestige ? gold : soft, 'right', 420);
+  txt('按已测项目加权', 970, 636, 24, 540, isPrestige ? gold : soft, 'right', 420);
 
   let rowsData: Array<readonly [string, string]>;
   if (isRetest && retest) {
@@ -598,7 +484,7 @@ export function drawBoostShareCard(opts: DrawShareCardOptions): string {
   // Footer + QR
   txt('ipqc.cc · 透明网络体检与提速', 66, 1236, 35, 680, ink, 'left', 680);
   txt(
-    '参考全站匿名体检分布 · 不含公网 IP、精确位置或 Wi-Fi 名称',
+    '不含公网 IP、精确位置或 Wi-Fi 名称',
     66,
     1298,
     25,
