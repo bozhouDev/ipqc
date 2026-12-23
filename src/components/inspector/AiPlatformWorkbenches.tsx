@@ -1806,6 +1806,7 @@ function AiPlatformDedicatedBody({
       {mounted ? (
         <div data-nosnippet>
           <AiRiskHeroCard
+            runKey={platformReport ? `${platform}|${state.startedAt ?? 'run'}|${platformReport.ip}` : null}
             platform={platform}
             platformName={platformName}
             assessment={effectiveAssessment}
@@ -1830,7 +1831,7 @@ function AiPlatformDedicatedBody({
           <div className="grid grid-cols-1 lg:grid-cols-12">
             {/* Left SSR Skeleton Column */}
             <div
-              className="flex flex-col justify-between gap-3.5 border-b p-4 sm:p-5 lg:col-span-5 lg:border-r lg:border-b-0"
+              className="flex flex-col justify-between gap-3.5 border-b p-4 max-[374px]:px-2.5 sm:p-5 lg:col-span-5 lg:border-r lg:border-b-0"
               style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
             >
               <div>
@@ -1848,35 +1849,15 @@ function AiPlatformDedicatedBody({
                   />
                 </div>
 
-                <div className="flex items-center gap-3.5 sm:gap-4">
-                  <div
-                    aria-hidden="true"
-                    data-nosnippet
-                    className="relative h-[108px] w-[108px] shrink-0 sm:h-[120px] sm:w-[120px]"
-                  >
-                    <svg viewBox="0 0 132 132" className="h-full w-full overflow-visible">
-                      <circle
-                        cx="66"
-                        cy="66"
-                        r={52}
-                        fill="none"
-                        strokeWidth={10}
-                        strokeLinecap="round"
-                        strokeDasharray={`${52 * 2 * Math.PI * 0.75} ${52 * 2 * Math.PI}`}
-                        transform="rotate(135 66 66)"
-                        style={{ stroke: 'var(--gauge-track)' }}
-                      />
-                    </svg>
-                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-0.5">
-                      <span className="skeleton-shimmer h-7 w-11 rounded-lg" />
-                      <span className="skeleton-shimmer mt-1.5 h-3 w-10 rounded" />
-                    </div>
+                <div className="flex items-center gap-2 sm:gap-4">
+                  <div className="qc-ai-orb" aria-hidden="true" data-nosnippet>
+                    <div className="skeleton-shimmer m-auto aspect-square w-4/5 rounded-full" />
                   </div>
 
                   <div aria-hidden="true" data-nosnippet className="min-w-0 flex-1">
-                    <div className="skeleton-shimmer h-7 w-36 rounded-full" />
+                    <div className="skeleton-shimmer h-7 w-36 max-w-full rounded-full" />
                     <div className="mt-2 space-y-1.5">
-                      <div className="skeleton-shimmer h-3.5 w-36 rounded" />
+                      <div className="skeleton-shimmer h-3.5 w-36 max-w-full rounded" />
                       <div className="skeleton-shimmer h-3 w-full max-w-[210px] rounded" />
                     </div>
                   </div>

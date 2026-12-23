@@ -211,6 +211,25 @@ html.qc-theme-reveal body {
   aspect-ratio: 1 / 1;
   flex: none;
 }
+/* ChatGPT 和 Gemini 的仪表旁保留风控说明，字号跟随仪表实际宽度。 */
+.qc-ai-orb {
+  width: clamp(118px, 38vw, 172px);
+  aspect-ratio: 1;
+  flex: none;
+  display: grid;
+  place-items: center;
+  container-type: inline-size;
+}
+.qc-ai-orb .qc-gauge {
+  width: 100%;
+}
+.qc-ai-orb .qc-gnum b {
+  font-size: 30cqw;
+}
+.qc-ai-orb .qc-tname {
+  font-size: clamp(11px, 8cqw, 12.5px);
+  margin-top: 3px;
+}
 .qc-gauge-canvas {
   position: absolute;
   inset: 0;

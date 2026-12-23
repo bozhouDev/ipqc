@@ -1,6 +1,5 @@
 'use client';
 
-import { animate, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -10,7 +9,9 @@ import {
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import type { CSSProperties } from 'react';
+import { ScoreGauge } from '@/components/purity/ScoreGauge';
+import { AI_GAUGE_SCALE, AI_SEGMENT_COLORS, aiTierIndex } from '@/lib/ai-page/view-model';
 import { InfoTip } from '@/components/ui/InfoTip';
 import {
   countryCodeToFlag,
@@ -35,11 +36,6 @@ import {
   type PlatformId,
   type PlatformVerdict,
 } from '@/types/ipqc';
-
-/** 270° 环形读数：r=52，周长 326.73，可见弧 245.04 */
-const R = 52;
-const CIRC = 2 * Math.PI * R;
-const SWEEP = CIRC * 0.75;
 
 const AI_SCALE_TICKS = ['100', '86', '70', '50', '25', '0'] as const;
 
@@ -151,6 +147,7 @@ function computeAiScaleMarkerPercent(score: number): number {
 }
 
 export interface AiRiskHeroCardProps {
+  runKey: string | null;
   platform: PlatformId;
   platformName: 'Claude' | 'ChatGPT' | 'Gemini';
   assessment: AiEnvironmentAssessment | null;
@@ -168,6 +165,7 @@ export interface AiRiskHeroCardProps {
 }
 
 export function AiRiskHeroCard({
+  runKey,
   platform,
   platformName,
   assessment,
@@ -183,10 +181,6 @@ export function AiRiskHeroCard({
   onInspectScore,
   onRetest,
 }: AiRiskHeroCardProps) {
-  const prefersReducedMotion = useReducedMotion();
-  const [animatedVal, setAnimatedVal] = useState(0);
-  const gradId = `ai-gauge-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
-
   // Zero premature green flash: hold final AI risk readout until full scan settles in self mode
   const isSettled = Boolean(
     hasRealIpReport && assessment && (isLookup || !isScanning),
@@ -195,29 +189,8 @@ export function AiRiskHeroCard({
   const safeVerdict = isSettled ? verdict : null;
   const targetScore = isSettled && assessment ? Math.max(0, Math.min(100, assessment.score)) : 0;
 
-  useEffect(() => {
-    if (!isSettled) {
-      setAnimatedVal(0);
-      return;
-    }
-    if (prefersReducedMotion) {
-      setAnimatedVal(targetScore);
-      return;
-    }
-    const controls = animate(0, targetScore, {
-      type: 'spring',
-      stiffness: 72,
-      damping: 18,
-      mass: 0.9,
-      onUpdate: (latest) => setAnimatedVal(Math.max(0, Math.min(100, latest))),
-    });
-    return () => controls.stop();
-  }, [targetScore, isSettled, prefersReducedMotion]);
-
   const activeVisual =
     isSettled && assessment ? AI_TIER_VISUAL[assessment.tier] : null;
-  const ratio = isSettled ? animatedVal / 100 : 0;
-  const displayScore = isLoading ? '' : isSettled ? String(Math.round(animatedVal)) : '—';
   const markerPercent = isSettled ? computeAiScaleMarkerPercent(targetScore) : null;
 
   const reachabilityPillStyle = getPlatformVisualStyle(safeVerdict);
@@ -316,7 +289,7 @@ export function AiRiskHeroCard({
       <div className="grid grid-cols-1 lg:grid-cols-12">
         {/* ==================== LEFT COLUMN (5 cols on lg): Holistic Score Ring + 5-Tier Spectrum + Critical Banners ==================== */}
         <div
-          className="flex flex-col justify-between gap-3.5 border-b p-4 sm:p-5 lg:col-span-5 lg:border-r lg:border-b-0"
+          className="flex flex-col justify-between gap-3.5 border-b p-4 max-[374px]:px-2.5 sm:p-5 lg:col-span-5 lg:border-r lg:border-b-0"
           style={{
             borderColor: 'var(--border-default)',
             background: 'var(--bg-elevated)',
@@ -348,111 +321,27 @@ export function AiRiskHeroCard({
             </div>
 
             {/* Ring + 5-Tier Badge + Ban-Risk Severity Subtitle */}
-            <div className="flex items-center gap-3.5 sm:gap-4">
+            <div className="flex items-center gap-2 sm:gap-4">
               <div
-                className="relative h-[108px] w-[108px] shrink-0 sm:h-[120px] sm:w-[120px]"
-                role="img"
-                aria-label={
-                  isSettled && assessment
-                    ? `${platformName} 综合环境分 ${assessment.score} 分，${activeVisual?.badgeText}`
-                    : isErrorNoReport
-                      ? '暂未能识别公网出口'
-                      : `正在测算 ${platformName} 综合环境分`
-                }
+                className="qc-ai-orb"
+                style={{ '--qc-tier-ink': activeVisual?.toneVar ?? 'var(--ink-secondary)' } as CSSProperties}
               >
-                <svg
-                  viewBox="0 0 132 132"
-                  className="h-full w-full overflow-visible"
-                  aria-hidden="true"
-                >
-                  <defs>
-                    <linearGradient id={gradId} x1="0" y1="1" x2="1" y2="0">
-                      <stop
-                        offset="0%"
-                        style={{
-                          stopColor: activeVisual?.vividVar ?? 'var(--vivid-tier0)',
-                          stopOpacity: 0.72,
-                        }}
-                      />
-                      <stop
-                        offset="100%"
-                        style={{
-                          stopColor: activeVisual?.vividVar ?? 'var(--vivid-tier0)',
-                        }}
-                      />
-                    </linearGradient>
-                  </defs>
-                  <circle
-                    cx="66"
-                    cy="66"
-                    r={R}
-                    fill="none"
-                    strokeWidth={10}
-                    strokeLinecap="round"
-                    strokeDasharray={`${SWEEP} ${CIRC}`}
-                    transform="rotate(135 66 66)"
-                    style={{ stroke: 'var(--gauge-track)' }}
-                  />
-                  {isLoading ? (
-                    <circle
-                      cx="66"
-                      cy="66"
-                      r={R}
-                      fill="none"
-                      strokeWidth={10}
-                      strokeLinecap="round"
-                      strokeDasharray={`${SWEEP * 0.2} ${CIRC}`}
-                      className="gauge-spin"
-                      style={{ stroke: 'var(--vivid-tier0)', opacity: 0.65 }}
-                    />
-                  ) : (
-                    <circle
-                      cx="66"
-                      cy="66"
-                      r={R}
-                      fill="none"
-                      strokeWidth={10}
-                      strokeLinecap="round"
-                      strokeDasharray={`${Math.max(0.001, SWEEP * ratio)} ${CIRC}`}
-                      transform="rotate(135 66 66)"
-                      style={{
-                        stroke: `url(#${gradId})`,
-                        opacity: isSettled ? 1 : 0,
-                      }}
-                    />
-                  )}
-                </svg>
-
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-0.5">
-                  {isLoading ? (
-                    <span className="skeleton-shimmer h-7 w-11 rounded-lg" />
-                  ) : (
-                    <span
-                      className={`font-display-num leading-none font-bold ${
-                        displayScore.length >= 3
-                          ? 'text-[34px] sm:text-[38px]'
-                          : 'text-[40px] sm:text-[46px]'
-                      }`}
-                      style={{
-                        color: isErrorNoReport ? 'var(--ink-muted)' : 'var(--ink-primary)',
-                      }}
-                    >
-                      {displayScore}
-                    </span>
-                  )}
-                  <span
-                    className="font-mono-qc mt-1 text-[11.5px]"
-                    style={{ color: 'var(--ink-muted)' }}
-                  >
-                    {isSettled ? '/ 100' : isLoading ? '核验中' : '未评估'}
-                  </span>
-                </div>
+                <ScoreGauge
+                  value={isSettled ? targetScore : null}
+                  tierIndex={isSettled ? aiTierIndex(assessment?.tier) : null}
+                  runKey={runKey}
+                  tierName={isLoading ? '检测中' : isSettled && assessment ? assessment.tierLabel : '未评估'}
+                  loading={isLoading}
+                  scale={AI_GAUGE_SCALE}
+                  segmentColors={AI_SEGMENT_COLORS}
+                  subject={`${platformName} 综合环境分`}
+                />
               </div>
 
               <div className="min-w-0 flex-1">
                 {/* 5-tier Ban/Risk Severity Badge */}
                 <span
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 text-[13.5px] leading-tight font-bold"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 text-[13.5px] leading-tight font-bold max-[374px]:gap-1 max-[374px]:px-1.5 max-[374px]:text-[12px] max-[374px]:text-balance"
                   style={
                     isSettled && activeVisual
                       ? { background: activeVisual.bgVar, color: activeVisual.toneVar }
@@ -460,13 +349,13 @@ export function AiRiskHeroCard({
                   }
                 >
                   <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${isLoading ? 'animate-breathe' : ''}`}
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full max-[350px]:hidden ${isLoading ? 'animate-breathe' : ''}`}
                     style={{
                       background:
                         isSettled && activeVisual ? activeVisual.vividVar : 'var(--vivid-tier0)',
                     }}
                   />
-                  <span className="truncate">
+                  <span>
                     {isSettled && activeVisual
                       ? activeVisual.badgeText
                       : isErrorNoReport
@@ -479,7 +368,7 @@ export function AiRiskHeroCard({
                 {isSettled && assessment && activeVisual ? (
                   <>
                     <p
-                      className="m-0 mt-2 text-[14px] leading-[1.55]"
+                      className="m-0 mt-2 text-[14px] leading-[1.55] text-pretty max-[374px]:text-[13px]"
                       style={{ color: 'var(--ink-secondary)' }}
                     >
                       {activeVisual.severitySubtitle}
@@ -496,7 +385,7 @@ export function AiRiskHeroCard({
                   </>
                 ) : isLoading ? (
                   <div className="mt-2 space-y-1.5">
-                    <div className="skeleton-shimmer h-3.5 w-36 rounded" />
+                    <div className="skeleton-shimmer h-3.5 w-36 max-w-full rounded" />
                     <div className="skeleton-shimmer h-3 w-full max-w-[210px] rounded" />
                   </div>
                 ) : (
