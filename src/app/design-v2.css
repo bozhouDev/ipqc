@@ -174,6 +174,12 @@ html.qc-theme-reveal body {
 .qc-spine > * {
   position: relative;
 }
+@media (max-width: 359px) {
+  .qc-spine {
+    gap: 8px;
+    padding-inline: 10px;
+  }
+}
 .qc-side {
   font-size: 12px;
   color: var(--ink-secondary);
@@ -194,8 +200,8 @@ html.qc-theme-reveal body {
 /* ---------- 仪表 ---------- */
 .qc-gauge {
   position: relative;
-  width: 150px;
-  height: 126px;
+  width: clamp(150px, 42vw, 176px);
+  aspect-ratio: 200 / 170;
   flex: none;
 }
 .qc-gauge svg {
@@ -246,7 +252,7 @@ html.qc-theme-reveal body {
   pointer-events: none;
 }
 .qc-gnum b {
-  font-size: 44px;
+  font-size: clamp(44px, 12.5vw, 52px);
   font-weight: 600;
   letter-spacing: -0.04em;
   line-height: 1;
@@ -304,7 +310,7 @@ html.qc-theme-reveal body {
 .qc-ip {
   min-width: 0;
   font-family: var(--font-code);
-  font-size: clamp(22px, 6.6vw, 30px);
+  font-size: clamp(18px, 5.2vw, 22px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.1;
@@ -312,7 +318,7 @@ html.qc-theme-reveal body {
 }
 /* IPv6 主出口：字号降一档，允许在冒号处折行 */
 .qc-ip.is-long {
-  font-size: clamp(16px, 4.2vw, 22px);
+  font-size: clamp(16px, 4.2vw, 18px);
   letter-spacing: -0.01em;
 }
 .qc-mini {
@@ -929,7 +935,7 @@ html.qc-theme-reveal body {
     flex: none;
   }
   .qc-card {
-    grid-template-columns: 230px minmax(0, 1fr);
+    grid-template-columns: clamp(230px, 27%, 280px) minmax(0, 1fr);
   }
   .qc-spine {
     flex-direction: column;
@@ -940,11 +946,10 @@ html.qc-theme-reveal body {
     text-align: center;
   }
   .qc-gauge {
-    width: 196px;
-    height: 166px;
+    width: 100%;
   }
   .qc-gnum b {
-    font-size: 60px;
+    font-size: clamp(60px, 6.6vw, 72px);
   }
   .qc-ring {
     width: 160px;
@@ -955,10 +960,10 @@ html.qc-theme-reveal body {
     padding: 24px 28px 0;
   }
   .qc-ip {
-    font-size: 38px;
+    font-size: 26px;
   }
   .qc-ip.is-long {
-    font-size: 26px;
+    font-size: 20px;
   }
   .qc-verdict {
     font-size: 19px;
@@ -1544,6 +1549,7 @@ html.qc-theme-reveal body {
 .qc-cov:hover { border-color: var(--border-strong); }
 .qc-cov-top {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
   gap: 6px;
