@@ -168,10 +168,6 @@ html.qc-theme-reveal body {
 .qc-spine > * {
   position: relative;
 }
-.qc-card.is-loading .qc-spine {
-  /* 扫描线只经过右侧的报告内容，球面保留独立的翻转光带。 */
-  z-index: 3;
-}
 :is([data-theme="dark"], .dark) .qc-spine {
   background-color: color-mix(in srgb, var(--qc-tier) 1.6%, #040405);
 }
@@ -208,6 +204,7 @@ html.qc-theme-reveal body {
 .qc-gauge {
   position: relative;
   width: clamp(148px, 42vw, 178px);
+  overflow: clip;
   aspect-ratio: 1 / 1;
   flex: none;
 }
@@ -462,7 +459,7 @@ html.qc-theme-reveal body {
   animation: qc-blink 0.7s steps(1) infinite;
 }
 
-/* ---------- 骨架与扫描 ---------- */
+/* ---------- 报告骨架 ---------- */
 .qc-sk {
   display: block;
   height: 11px;
@@ -485,29 +482,16 @@ html.qc-theme-reveal body {
   width: 70%;
   margin-top: 6px;
 }
-.qc-scan {
-  display: none;
+/* 出分反馈只贴合球沿，报告卡始终保持原有边框和投影。 */
+.qc-card.is-done .qc-gauge::after {
+  content: "";
   position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 46%;
-  z-index: 2;
   pointer-events: none;
-  background: linear-gradient(
-    180deg,
-    transparent,
-    color-mix(in srgb, var(--qc-scan) 10%, transparent) 85%,
-    color-mix(in srgb, var(--qc-scan) 55%, transparent) 99%,
-    transparent
-  );
-  animation: qc-scanline 1.9s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-.qc-card.is-loading .qc-scan {
-  display: block;
-}
-.qc-card.is-done {
-  animation: qc-done 0.9s ease-out;
+  inset: 9.5% 10.5% 14.5%;
+  border-radius: 50%;
+  opacity: 0;
+  box-shadow: 0 0 10px 2px var(--qc-tier);
+  animation: qc-orb-settle 0.55s ease-out;
 }
 
 /* ---------- 极净：星点和档名流光。极高：数字抖动。 ---------- */
@@ -911,10 +895,9 @@ html:not([data-theme="dark"]):not(.dark) .qc-card.is-celebrate .qc-tname {
 @keyframes qc-pop { 0% { transform: scale(0); } 60% { transform: scale(1.5); } 100% { transform: scale(1); } }
 @keyframes qc-wipe { from { clip-path: inset(0 100% 0 0); opacity: 0.2; } to { clip-path: inset(0 0 0 0); opacity: 1; } }
 @keyframes qc-shimmer { to { background-position: -200% 0; } }
-@keyframes qc-scanline { from { transform: translateY(-100%); } to { transform: translateY(230%); } }
-@keyframes qc-done {
-  0% { box-shadow: var(--qc-card-shadow), 0 0 0 0 color-mix(in srgb, var(--qc-tier) 55%, transparent); }
-  100% { box-shadow: var(--qc-card-shadow), 0 0 0 14px transparent; }
+@keyframes qc-orb-settle {
+  from { opacity: 0.35; transform: scale(0.98); }
+  to { opacity: 0; transform: scale(1.045); }
 }
 @keyframes qc-blink { 50% { opacity: 0; } }
 @keyframes qc-spin { to { transform: rotate(360deg); } }

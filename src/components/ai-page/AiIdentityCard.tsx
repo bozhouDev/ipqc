@@ -6,7 +6,7 @@
  * - 右侧正文：眉题（含轻量覆盖度计数）+ IP 与复制/打码 + 归属地与极轻漂移提示 + 一句话结论 + 最多 3 枚轻动作按钮 + 六条固定事实
  * - 底部：机读行
  *
- * 档位色只在指针落定后写入（--qc-tier），扫动过程中书脊保持中性灰。
+ * 档位色只在光环收拢后写入（--qc-tier），扫动过程中书脊保持中性灰。
  */
 import Link from 'next/link';
 import { useCallback, useState, type CSSProperties, type ReactNode } from 'react';
@@ -92,7 +92,7 @@ export function AiIdentityCard({
   onCoverageClick,
   quickTasks,
 }: AiIdentityCardProps) {
-  // 指针落定的那次检测；从缓存秒开、已揭晓过的检测直接视为已落定
+  // 光环收拢的那次检测；从缓存秒开、已揭晓过的检测直接视为已落定
   const [settledRun, setSettledRun] = useState<string | null>(() =>
     hasRevealedGaugeRun(runKey) ? runKey : null,
   );
@@ -129,7 +129,6 @@ export function AiIdentityCard({
 
   const cardClass = [
     'qc-card',
-    phase === 'loading' ? 'is-loading' : '',
     settled ? 'is-done' : '',
     settled && tier === AI_GAUGE_TIERS.length - 1 ? 'is-celebrate' : '',
     settled && tier === 0 ? 'is-danger' : '',
@@ -155,8 +154,6 @@ export function AiIdentityCard({
       data-nosnippet
       data-replay-block=""
     >
-      <div className="qc-scan" aria-hidden="true" />
-
       {/* ---- 书脊：与首页一致的居中仪表 + 档位说明 ---- */}
       <div className="qc-spine">
         <ScoreGauge

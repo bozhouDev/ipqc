@@ -2,13 +2,13 @@
 
 /**
  * English Claude Environment Identity Card (Instrument Workbench Hero):
- * - Left spine: 5-segment environment gauge + tier range + 21-cell checkup coverage bar + official status dot
+ * - Left spine: Environment score orb + tier range + 21-cell checkup coverage bar + official status dot
  * - Right main: IP address with Copy/Mask controls + geolocation & exit drift badge + 1-sentence verdict
  *   + 4-card deep evidence strip (Radar / RDAP / /24 Neighbors / Canvas-Audio) + 6 fixed facts
  *   + 3 access paths at a glance (Browser / Claude Code CLI / Mobile App)
  * - Footer: Typewriter MRZ fingerprint with coverage summary
  *
- * Tier accent (--qc-tier) applies only after the gauge needle settles.
+ * Tier accent (--qc-tier) applies only after the score settles.
  */
 import Link from 'next/link';
 import { useCallback, useState, type CSSProperties } from 'react';
@@ -178,7 +178,6 @@ export function EnClaudeIdentityCard({
   const cardClass = [
     'qc-card',
     'is-workbench',
-    !mounted || phase === 'loading' ? 'is-loading' : '',
     settled ? 'is-done' : '',
     settled && tier === EN_CLAUDE_GAUGE_TIERS.length - 1 ? 'is-celebrate' : '',
     settled && tier === 0 ? 'is-danger' : '',
@@ -212,8 +211,6 @@ export function EnClaudeIdentityCard({
       data-nosnippet
       data-replay-block=""
     >
-      <div className="qc-scan" aria-hidden="true" />
-
       {/* Left Spine: Score Gauge + Risk Band + 21-Cell Coverage + Official Status */}
       <div className="qc-spine">
         <ScoreGauge

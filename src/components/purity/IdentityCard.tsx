@@ -4,10 +4,10 @@
  * IP 质检身份页主卡：左侧书脊放仪表，右侧放地址、一句话结论和六条固定事实，底部是机读行
  *
  * 三种外观：
- * - loading：还没拿到 IP 报告，骨架 + 扫描光带 + 仪表段落追逐；
+ * - loading：还没拿到 IP 报告，显示骨架和球面扫描光带；
  * - ready：有报告，仪表扫到分数后书脊变成档位色，事实逐条出现，机读行打字；
  * - error：没能识别出口，保留重试和查指定 IP 两个出口。
- * 档位色只在指针落定后才写到卡片上（--qc-tier），扫动过程中书脊保持中性灰。
+ * 档位色只在光环收拢后才写到卡片上（--qc-tier），扫动过程中书脊保持中性灰。
  */
 import { useCallback, useState, type CSSProperties, type ReactNode } from 'react';
 import { GAUGE_TIERS, tierIndexOfGrade } from '@/lib/purity/gauge';
@@ -68,7 +68,7 @@ export function IdentityCard({
   onRetry,
   onSearch,
 }: IdentityCardProps) {
-  // 指针落定的那次检测；和当前 runKey 相同才算"已落定"（从缓存秒开已揭晓过的检测直接视为已落定）
+  // 光环收拢的那次检测；和当前 runKey 相同才算"已落定"（从缓存秒开已揭晓过的检测直接视为已落定）
   const [settledRun, setSettledRun] = useState<string | null>(() =>
     hasRevealedGaugeRun(runKey) ? runKey : null,
   );
@@ -103,7 +103,6 @@ export function IdentityCard({
 
   const cardClass = [
     'qc-card',
-    phase === 'loading' ? 'is-loading' : '',
     settled ? 'is-done' : '',
     settled && tier === 5 ? 'is-celebrate' : '',
     settled && tier === 0 ? 'is-danger' : '',
@@ -121,8 +120,6 @@ export function IdentityCard({
       data-nosnippet
       data-replay-block=""
     >
-      <div className="qc-scan" aria-hidden="true" />
-
       {/* ---- 书脊：仪表 + 档位说明 ---- */}
       <div className="qc-spine">
         <ScoreGauge
