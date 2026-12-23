@@ -2836,8 +2836,8 @@ function buildLiveNarrative(
       dnsMs !== null
         ? {
             kind: 'breakdown',
-            title: `网页起手耗时拆解（总首包约 ${ttfbMs} ms）`,
-            highlight: `查网址 ${dnsMs} ms`,
+            title: '网页起手耗时拆解',
+            highlight: `总首包约 ${ttfbMs} ms`,
             segments: [
               { label: '查网址', value: dnsMs, unit: 'ms', tone: 'warn' },
               ...(connectMs > 0

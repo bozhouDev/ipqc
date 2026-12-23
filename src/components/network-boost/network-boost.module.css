@@ -1187,23 +1187,20 @@
 
 /* ===== Stage C & D: Unboxed Toolbar + Single-Spine Full-Width Report Card ===== */
 .qcToolbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   min-height: 32px;
   margin: 0 0 12px;
-  flex-wrap: wrap;
 }
 
 .qcStatus {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-size: 13px;
-  color: var(--nb-sub);
-  min-width: 0;
-  flex-wrap: wrap;
+  white-space: nowrap;
 }
 
 .qcStatus b {
@@ -1211,10 +1208,25 @@
   font-weight: 600;
 }
 
+.qcDetails {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  min-width: 0;
+  color: var(--nb-sub);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.qcDetails > span {
+  white-space: nowrap;
+}
+
 .qcTools {
   display: flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
 }
 
 .reportCard {
@@ -1328,7 +1340,7 @@
 
 .ringWrap {
   position: relative;
-  width: 164px;
+  width: 178px;
   aspect-ratio: 1;
   display: grid;
   place-items: center;
@@ -1502,41 +1514,40 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  color: color-mix(in srgb, var(--tier-ink) 80%, var(--nb-ink));
   text-align: center;
   pointer-events: none;
+  transition: color 0.4s var(--nb-ease-out);
 }
 
 .ringNum {
-  font-family: var(--nb-mono);
-  font-weight: 680;
-  font-size: 56px;
+  font-weight: 600;
+  font-size: 52px;
   line-height: 1;
-  letter-spacing: -2.4px;
-  color: var(--nb-ink);
+  letter-spacing: -0.04em;
 }
 
 .ringSub {
-  font-size: 13px;
-  font-weight: 640;
-  line-height: 1.3;
-  color: color-mix(in srgb, var(--tier-ink) 72%, var(--nb-ink));
-  margin-top: 4px;
-  min-height: 1.3em;
-  max-width: 75%;
-  text-wrap: balance;
-  transition: color 0.4s var(--nb-ease-out);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  margin-top: 5px;
+  min-height: 1.25em;
+  max-width: 64%;
+  white-space: nowrap;
 }
 
 :global([data-theme="dark"]) .ringCenter,
 :global(.dark) .ringCenter {
-  text-shadow: 0 1px 4px rgb(0 0 0 / 45%);
+  color: #fafafa;
+  text-shadow: 0 1px 4px rgb(0 0 0 / 32%);
 }
 
 :global([data-theme="dark"]) .ringNum,
 :global(.dark) .ringNum,
 :global([data-theme="dark"]) .ringSub,
 :global(.dark) .ringSub {
-  color: #fafafa;
+  font-weight: 500;
 }
 
 .ringSubPop {
@@ -1642,19 +1653,23 @@
 
 .vizCaption {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 8px;
   font-size: 13px;
   color: var(--nb-mute);
   margin-bottom: 10px;
 }
 
 .vizCaption b {
-  font-family: var(--nb-mono);
   font-weight: 640;
-  font-size: 13px;
   color: var(--nb-ink);
+  white-space: nowrap;
+}
+
+.measurement {
+  white-space: nowrap;
 }
 
 .segBar {
@@ -1699,6 +1714,7 @@
 
 .vizLegend {
   display: flex;
+  align-items: center;
   gap: 8px 20px;
   flex-wrap: wrap;
   font-size: 13px;
@@ -1710,15 +1726,18 @@
   width: 9px;
   height: 9px;
   border-radius: 2px;
-  margin-right: 6px;
-  vertical-align: middle;
+  flex: none;
+}
+
+.vizLegend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 
 .vizLegend b {
-  margin-left: 4px;
-  font-family: var(--nb-mono);
   font-weight: 620;
-  font-size: 13px;
   color: var(--nb-ink);
 }
 
@@ -1763,6 +1782,7 @@
   color: var(--nb-ink);
   min-width: 68px;
   text-align: right;
+  white-space: nowrap;
 }
 
 /* 5-Dimension Summary Strip (dynamically balanced 3 / 4 / 5 columns) */
@@ -3633,12 +3653,23 @@
   }
 
   .qcToolbar {
-    gap: 4px;
-    margin-bottom: 6px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    margin-bottom: 10px;
+  }
+
+  .qcDetails {
+    grid-column: 1 / -1;
+  }
+
+  .qcTools {
+    grid-column: 2;
+    grid-row: 1;
   }
 
   .qcTools .textBtn {
-    padding: 3px 8px !important;
+    min-height: 30px;
+    padding: 3px 6px !important;
   }
 
   .reportCard {
@@ -3653,10 +3684,10 @@
     flex-direction: row;
     justify-content: flex-start;
     text-align: left;
-    padding: 10px 14px;
+    padding: 10px 12px;
     border-right: 0;
     border-bottom: 1px solid var(--nb-edge);
-    gap: 12px;
+    gap: clamp(6px, 2vw, 12px);
     border-radius: 15px 15px 0 0;
   }
 
@@ -3666,23 +3697,17 @@
 
   .spineMeta {
     align-items: flex-start;
-    gap: 4px;
+    gap: 7px;
     flex: 1;
     min-width: 0;
   }
 
   .ringWrap {
-    width: clamp(96px, 26vw, 112px);
+    width: clamp(126px, 42vw, 178px);
   }
 
   .ringNum {
-    font-size: clamp(33px, 8.5vw, 38px);
-    letter-spacing: -1.2px;
-  }
-
-  .ringSub {
-    font-size: 12px;
-    margin-top: 3px;
+    font-size: clamp(42px, 12vw, 52px);
   }
 
   .percentileBlock {
@@ -3704,12 +3729,14 @@
   }
 
   .spineFoot {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
+    align-items: flex-start;
     margin-top: 0;
-    gap: 2px 8px;
+    gap: 2px;
     font-size: 12px;
+  }
+
+  .spineFormula {
+    padding-inline: 0 !important;
   }
 
   .retestJump {
@@ -3718,7 +3745,7 @@
   }
 
   .reportBody {
-    padding: 11px 15px 10px;
+    padding: 14px 15px 12px;
   }
 
   .kicker {
@@ -3727,18 +3754,18 @@
   }
 
   .verdictH {
-    font-size: 19.5px;
-    margin-bottom: 5px;
+    font-size: clamp(19px, 5.2vw, 21px);
+    margin-bottom: 6px;
     text-wrap: balance;
   }
 
   .verdictP {
-    font-size: 13.5px;
-    line-height: 1.56;
+    font-size: 14px;
+    line-height: 1.6;
   }
 
   .viz {
-    margin-top: 11px;
+    margin-top: 14px;
   }
 
   .vizCaption {
@@ -3774,18 +3801,18 @@
   }
 
   .dimCell {
-    flex-direction: row !important;
+    display: grid !important;
+    grid-template-columns: 68px auto minmax(0, 1fr);
     align-items: center !important;
-    justify-content: space-between !important;
-    gap: 10px !important;
+    gap: 8px !important;
     padding: 5px 15px !important;
     border-right: 0 !important;
-    border-top: 1px solid var(--nb-edge);
-    min-height: 33px;
+    border-top: 1px solid var(--nb-edge) !important;
+    min-height: 37px;
   }
 
   .dimCell:first-child {
-    border-top: 0;
+    border-top: 0 !important;
   }
 
   .dimCell:hover {
@@ -3794,15 +3821,8 @@
   }
 
   .dimCellName {
-    width: 76px;
-    flex: none;
     color: var(--nb-ink);
     font-weight: 580;
-  }
-
-  .dimCellScore {
-    width: auto;
-    flex: none;
   }
 
   .miniBar {
@@ -3810,7 +3830,6 @@
   }
 
   .dimCellRead {
-    flex: 1;
     text-align: right;
     font-size: 12.5px;
   }

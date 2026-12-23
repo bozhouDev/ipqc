@@ -148,6 +148,12 @@ function safetyDeltaCls(delta: BoostSafetyRetestSummary): string {
   return s.badgeNeu;
 }
 
+function keepMeasurementsTogether(text: string) {
+  return text.split(/(\d+(?:\.\d+)?\s+(?:ms|Mbps)\b)/).map((part, index) =>
+    index % 2 === 0 ? part : <span key={index} className={s.measurement}>{part}</span>,
+  );
+}
+
 function ReportChart({ chart, entering }: { chart: BoostReportChart; entering: boolean }) {
   const wrapCls = `${s.viz}${entering ? ` ${s.isVizEntering}` : ''}`;
 
@@ -172,7 +178,9 @@ function ReportChart({ chart, entering }: { chart: BoostReportChart; entering: b
             <span key={`${seg.label}-${idx}`}>
               <i className={chartToneClass(seg.tone)} aria-hidden="true" />
               {seg.label}
-              <b>{seg.value}</b> <span className={s.unit}>{seg.unit}</span>
+              <span className={s.measurement}>
+                <b>{seg.value}</b> <span className={s.unit}>{seg.unit}</span>
+              </span>
             </span>
           ))}
         </div>
@@ -773,17 +781,15 @@ export function ReportCard({
       <div className={`${s.qcToolbar}${enterCls}`} style={{ ['--enter-d' as string]: '0ms' }}>
         <div className={s.qcStatus}>
           <span className={`${s.statusDot} ${dotCls}`} aria-hidden="true" />
-          <span>
-            <b>{isRetest ? '复测完成' : '体检完成'}</b>
-            {' · '}
-            {isRetest ? (comparable ? '相同测试项目' : '仅看本次') : envDisplayLabel}
-            {' · '}
-            {os} · {browser}
-            {symObj && !isRetest ? ` · 关注 ${symObj.label}` : ''}
-          </span>
+          <b>{isRetest ? '复测完成' : '体检完成'}</b>
           {activeReport.origin === 'preset' ? (
             <span className={s.demoTag}>示例报告</span>
           ) : null}
+        </div>
+        <div className={s.qcDetails}>
+          <span>{isRetest ? (comparable ? '相同测试项目' : '仅看本次') : envDisplayLabel}</span>
+          <span>{os} · {browser}</span>
+          {symObj && !isRetest ? <span>关注 {symObj.label}</span> : null}
         </div>
         <div className={s.qcTools}>
           {isRetest ? (
@@ -904,7 +910,7 @@ export function ReportCard({
           <div className={s.reportBody}>
             <div className={s.kicker}>{kickerText}</div>
             <h1 className={s.verdictH}>{mainHeadline}</h1>
-            <p className={s.verdictP}>{mainSummary}</p>
+            <p className={s.verdictP}>{keepMeasurementsTogether(mainSummary)}</p>
             <ReportChart chart={activeChart} entering={revealing && !reduced} />
           </div>
         </div>

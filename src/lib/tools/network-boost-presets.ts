@@ -940,7 +940,7 @@ const PRESET_SCENARIOS: Readonly<Record<BoostScenarioId, PresetScenarioSpec>> = 
           : '连测 3 个新网址，查地址中位 420 ms、占首包 75%。通道本身其实很稳，先试换一个公共 DNS 收益最大。',
       chart: () => ({
         kind: 'breakdown',
-        title: '打开一个新网页的 560 ms 花在哪',
+        title: '网页起手耗时拆解',
         highlight: '总计 560 ms',
         segments: [
           { label: '查网址', value: 420, unit: 'ms', tone: 'warn' },
