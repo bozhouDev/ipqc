@@ -6,6 +6,7 @@ const TOOL_UPDATE = '2026-12-13';
 const NETWORK_BOOST_UPDATE = '2026-12-14';
 const GUIDE_UPDATE = '2026-12-15';
 const KYC_GUIDE_UPDATE = '2026-12-16';
+const FRAUD_SCORE_UPDATE = '2026-12-23';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const slugs = [...new Set([...toolPages, 'en/benchmarks'])];
@@ -161,7 +162,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     },
     ...slugs.map((slug) => ({
       url: 'https://ipqc.cc/' + slug,
-      lastModified: TOOL_UPDATE,
+      lastModified: slug === 'en/ip-fraud-score' ? FRAUD_SCORE_UPDATE : TOOL_UPDATE,
       changeFrequency: 'weekly' as const,
       priority: 0.7,
       ...(slug.endsWith('residential-ip-check')

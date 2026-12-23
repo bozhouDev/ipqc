@@ -138,6 +138,15 @@ describe('Phase 2 JS error closed-set whitelist sanitization, dedupe, rate limit
     expect(sanitizeErrorTags({ page: 'en_ip_blacklist_check' })).toEqual({
       page: 'en_ip_blacklist_check',
     });
+    expect(resolveControlledErrorPath(`/en/ip-fraud-score?ip=${MOCK_IPV4}`)).toBe(
+      '/en/ip-fraud-score',
+    );
+    expect(resolveErrorPageFromControlledPath('/en/ip-fraud-score')).toBe(
+      'en_ip_fraud_score',
+    );
+    expect(sanitizeErrorTags({ page: 'en_ip_fraud_score' })).toEqual({
+      page: 'en_ip_fraud_score',
+    });
     expect(resolveControlledErrorPath('/guides/claude-kyc-verification?ip=203.0.113.42')).toBe(
       '/guides/[slug]',
     );

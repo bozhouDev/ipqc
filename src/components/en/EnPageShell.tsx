@@ -21,6 +21,7 @@ const EN_NAV_LINKS = [
 ] as const;
 
 const EN_FOOTER_LINKS = [
+  { href: '/en/ip-fraud-score', label: 'IP fraud score' },
   { href: '/en/residential-ip-check', label: 'Residential IP check' },
   { href: '/en/ip-blacklist-check', label: 'IP blacklist check' },
   { href: '/en/ip-leak-test', label: 'IP leak test' },

@@ -24,11 +24,15 @@ import EnHomeTwitterImage from '@/app/en/twitter-image';
 import EnIpBlacklistCheckPage, {
   generateMetadata as generateEnIpBlacklistCheckMetadata,
 } from '@/app/en/ip-blacklist-check/page';
+import EnIpFraudScorePage, {
+  generateMetadata as generateEnIpFraudScoreMetadata,
+} from '@/app/en/ip-fraud-score/page';
 import EnIpv6TestPage, { metadata as enIpv6TestMetadata } from '@/app/en/ipv6-test/page';
 import { generateMetadata as generateZhIpBlacklistCheckMetadata } from '@/app/ip-blacklist-check/page';
 import { metadata as zhIpv6TestMetadata } from '@/app/ipv6-test/page';
 import sitemap from '@/app/sitemap';
 import { EnPageShell } from '@/components/en/EnPageShell';
+import { FraudScoreView } from '@/components/tools/AddressTool';
 import { FaqAccordion } from '@/components/ui/FaqAccordion';
 import {
   buildEnClaudeCheckupModel,
@@ -377,6 +381,7 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     );
     expect(shellHtml).toContain('href="/en/benchmarks"');
     expect(shellHtml).toContain('href="/en/ip-blacklist-check"');
+    expect(shellHtml).toContain('href="/en/ip-fraud-score"');
     expect(shellHtml).toContain('href="/en/ipv6-test"');
     expect(shellHtml).toContain('Benchmarks');
     expect(shellHtml).toContain('mailto:contact@ipqc.cc');
@@ -1019,5 +1024,243 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     expect(htmlWithoutLangToggle).not.toMatch(
       /\b(?:clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo)\b/i,
     );
+  });
+
+  it('/en/ip-fraud-score emits canonical, ?ip= noindex, 1:1 FAQPage JSON-LD, zhHref to /, sample chips, FraudScoreView ledger, and complies with redlines', async () => {
+    const enMeta = await generateEnIpFraudScoreMetadata({
+      searchParams: Promise.resolve({}),
+    });
+    expect(enMeta.robots).toBeUndefined();
+    expect(enMeta.alternates?.canonical).toBe('/en/ip-fraud-score');
+    expect(enMeta.alternates?.languages).toBeUndefined();
+    expect(enMeta.openGraph?.locale).toBe('en_US');
+    expect(enMeta.openGraph?.url).toBe('https://ipqc.cc/en/ip-fraud-score');
+    expect(String(enMeta.title)).toContain('IP Fraud Score Check');
+
+    const enWithIpMeta = await generateEnIpFraudScoreMetadata({
+      searchParams: Promise.resolve({ ip: '52.95.110.1' }),
+    });
+    expect(enWithIpMeta.robots).toEqual({ index: false, follow: true });
+    expect(enWithIpMeta.alternates?.canonical).toBe('/en/ip-fraud-score');
+
+    const mwWithIp = middleware(
+      new NextRequest('https://ipqc.cc/en/ip-fraud-score?ip=52.95.110.1', {
+        headers: { 'user-agent': 'Googlebot/2.1' },
+      }),
+    );
+    expect(mwWithIp.status).toBe(200);
+    expect(mwWithIp.headers.get('x-robots-tag')).toBe('noindex, follow');
+
+    const el = await EnIpFraudScorePage({ searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(el);
+    expect(html).toContain('href="/"');
+    expect(html).toContain('href="/en"');
+    expect(html).toContain('href="/en/ip-blacklist-check"');
+    expect(html).toContain('href="/en/residential-ip-check"');
+    expect(html).toContain('href="/en/ip-leak-test"');
+    expect(html).toContain('href="/en/ipv6-test"');
+    expect(html).toContain('href="/en/benchmarks"');
+    expect(html).toContain('data-nosnippet="true" data-replay-block=""');
+    expect(html).toContain('52.95.110.1');
+    expect(html).toContain('146.70.116.1');
+    expect(html).toContain('1.1.1.1');
+
+    const schemas = [
+      ...html.matchAll(/<script type="application\/ld\+json">([^<]+)<\/script>/g),
+    ].map((match) => JSON.parse(match[1]));
+    expect(schemas.some((s) => s['@type'] === 'BreadcrumbList')).toBe(true);
+    expect(
+      schemas.some(
+        (s) => s['@type'] === 'WebApplication' && s.url === 'https://ipqc.cc/en/ip-fraud-score',
+      ),
+    ).toBe(true);
+    const faqSchema = schemas.find((s) => s['@type'] === 'FAQPage') as {
+      mainEntity: Array<{ name: string; acceptedAnswer: { text: string } }>;
+    };
+    expect(faqSchema.mainEntity).toHaveLength(6);
+    expect(new Set(faqSchema.mainEntity.map((item) => item.name)).size).toBe(6);
+
+    const decodedHtml = html
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#x27;|&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>');
+    for (const item of faqSchema.mainEntity) {
+      expect(decodedHtml).toContain(item.name);
+      expect(decodedHtml).toContain(item.acceptedAnswer.text);
+    }
+
+    const htmlWithoutLangToggle = html.replace(/>中文</g, '><');
+    expect(htmlWithoutLangToggle).not.toMatch(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/);
+    expect(htmlWithoutLangToggle).not.toMatch(/\bv1\.\d+\b|\bai-v\d+\b/i);
+    expect(htmlWithoutLangToggle).not.toMatch(/\b(?:ad-free|no-ads|no ads|kyc)\b/i);
+    expect(htmlWithoutLangToggle).not.toMatch(
+      /\b(?:clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo)\b/i,
+    );
+    expect(htmlWithoutLangToggle).not.toMatch(
+      /guarantee\s+no\s+ban|guaranteed\s+not\s+to\s+be\s+banned|prevent\s+account\s+ban|never\s+banned/i,
+    );
+
+    // Verify FraudScoreView renders 0-100 risk score, risk floor, PBL +0 exemption, and insufficient evidence cleanly with 0 CJK
+    const dcReport = makeReport({
+      ip: '52.95.110.1',
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      flags: {
+        isTor: false,
+        isVpn: false,
+        isProxy: false,
+        isDatacenter: true,
+        isMobile: false,
+        isAbuser: false,
+        isBot: false,
+        isRelay: false,
+        isBogon: false,
+        ipsumHits: 0,
+        inBitwire: false,
+        cloudProvider: 'Amazon AWS',
+      },
+      score: {
+        value: 85,
+        grade: 'clean',
+        label: '纯净',
+        riskScore: 15,
+        verdict: '干净',
+        insufficientEvidence: false,
+        evidenceCount: 5,
+        baseScore: 100,
+        appliedCap: null,
+        breakdown: [
+          {
+            id: 'datacenter_type',
+            label: '数据中心/机房',
+            reason: '机房属性',
+            delta: -15,
+            source: 'detect-radar',
+            severity: 'low',
+            category: 'type',
+          },
+          {
+            id: 'realtime_dnsbl_policy_notice',
+            label: 'Spamhaus PBL',
+            reason: '策略提示',
+            delta: 0,
+            source: 'Unbound Live DNSBL',
+            severity: 'info',
+            category: 'reputation',
+          },
+        ],
+      },
+    });
+    const dcHtml = renderToStaticMarkup(
+      React.createElement(FraudScoreView, { report: dcReport, maskIp: true }),
+    );
+    expect(dcHtml).toContain('15');
+    expect(dcHtml).toContain('Low Risk · 11–20');
+    expect(dcHtml).toContain('85 / 100');
+    expect(dcHtml).toContain('+15 risk');
+    expect(dcHtml).toContain('+0 risk (Exempt / Info)');
+    expect(dcHtml).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const vpnReport = makeReport({
+      ip: '146.70.116.1',
+      ipType: 'datacenter',
+      ipTypeLabel: '数据中心/机房',
+      flags: {
+        isTor: false,
+        isVpn: true,
+        isProxy: false,
+        isDatacenter: true,
+        isMobile: false,
+        isAbuser: false,
+        isBot: false,
+        isRelay: false,
+        isBogon: false,
+        ipsumHits: 0,
+        inBitwire: false,
+        vpnProvider: 'Mullvad',
+      },
+      score: {
+        value: 54,
+        grade: 'mild_risk',
+        label: '偏杂',
+        riskScore: 46,
+        verdict: '偏杂',
+        insufficientEvidence: false,
+        evidenceCount: 5,
+        baseScore: 100,
+        appliedCap: { cap: 58, reason: '商业 VPN 上限', source: 'VPN Lists' },
+        breakdown: [
+          {
+            id: 'vpn_confirmed',
+            label: '商业 VPN',
+            reason: 'VPN 出口',
+            delta: -26,
+            cap: 58,
+            source: 'VPN Lists',
+            severity: 'high',
+            category: 'anonymizer',
+          },
+          {
+            id: 'datacenter_type',
+            label: '数据中心/机房',
+            reason: '机房属性',
+            delta: -15,
+            source: 'detect-radar',
+            severity: 'low',
+            category: 'type',
+          },
+          {
+            id: 'broadcast_ip',
+            label: '广播 IP',
+            reason: '跨区广播',
+            delta: -5,
+            source: 'RIR',
+            severity: 'low',
+            category: 'origin',
+          },
+        ],
+      },
+    });
+    const vpnHtml = renderToStaticMarkup(
+      React.createElement(FraudScoreView, { report: vpnReport, maskIp: true }),
+    );
+    expect(vpnHtml).toContain('46');
+    expect(vpnHtml).toContain('Moderate Risk · 36–50');
+    expect(vpnHtml).toContain('Min risk floor &gt;= 42');
+    expect(vpnHtml).toContain('+26 risk');
+    expect(vpnHtml).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const insufficientReport = makeReport({
+      score: {
+        value: null,
+        grade: 'insufficient',
+        label: '证据不足',
+        riskScore: null,
+        verdict: '证据不足',
+        insufficientEvidence: true,
+        evidenceCount: 1,
+        baseScore: 100,
+        appliedCap: null,
+        breakdown: [
+          {
+            id: 'insufficient_evidence',
+            label: '证据不足',
+            reason: '独立源不足',
+            delta: 0,
+            source: 'IPQC',
+            severity: 'info',
+            category: 'reputation',
+          },
+        ],
+      },
+    });
+    const insuffHtml = renderToStaticMarkup(
+      React.createElement(FraudScoreView, { report: insufficientReport, maskIp: true }),
+    );
+    expect(insuffHtml).toContain('Not Scored');
+    expect(insuffHtml).toContain('Insufficient Evidence');
+    expect(insuffHtml).not.toMatch(/[\u4e00-\u9fff]/);
   });
 });

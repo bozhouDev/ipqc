@@ -255,7 +255,29 @@ export const tools = {
     question: 'Does a Spamhaus PBL listing mean my IP is infected or blocked from normal websites?',
     answer:
       'No. Spamhaus PBL flags dynamic or residential ISP ranges that should not send unauthenticated SMTP mail directly. It is a mail policy notice, not proof of malware, web browsing blocks, or abuse, and IPQC applies zero score penalty for it.',
-    related: ['en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test'],
+    related: ['en/ip-fraud-score', 'en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test'],
+  },
+  'en/ip-fraud-score': {
+    name: 'IP fraud score',
+    title: 'IP Fraud Score Check & Transparent Risk Audit',
+    seoTitle: 'IP Fraud Score Check – Free 0–100 IP Risk Audit',
+    seoDescription:
+      'Check your IP fraud score (0–100) free with no CAPTCHA. Audit residential vs. datacenter ASN, live DNSBLs, /24 neighbor abuse, and transparent risk triggers.',
+    keywords: [
+      'IP fraud score',
+      'IP fraud score check',
+      'fraud score IP',
+      'IP risk score',
+      'my IP fraud score',
+      'IPQC',
+    ] as const,
+    group: 'address',
+    intro:
+      'Check any public IPv4 or IPv6 address on a 0–100 IP fraud score scale (0 = cleanest, 100 = highest risk, equal to 100 minus the IPQC Purity Score). Audit ASN role, live DNSBLs, /24 neighbors, and every risk trigger with no login or CAPTCHA.',
+    question: 'What is considered a good IP fraud score?',
+    answer:
+      'A score of 0–10 (Minimal Risk) shows no negative public signals, while 11–20 (Low Risk) is standard for clean enterprise cloud servers or compliant private relays. Scores of 21–35 often reflect public VPS ranges, cross-region broadcasts, or mild subnet variance, so inspect the trigger ledger instead of relying on one cutoff.',
+    related: ['en/ip-blacklist-check', 'en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test'],
   },
 } as const;
 

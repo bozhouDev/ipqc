@@ -112,11 +112,13 @@ export function ToolShell({
   const zhHref =
     id === 'en/ip-leak-test'
       ? '/webrtc-leak-test'
-      : id === 'en/benchmarks'
-        ? '/benchmarks'
-        : sibling
-          ? '/' + sibling
-          : '/residential-ip-check';
+      : id === 'en/ip-fraud-score'
+        ? '/'
+        : id === 'en/benchmarks'
+          ? '/benchmarks'
+          : sibling
+            ? '/' + sibling
+            : '/residential-ip-check';
   const content = (
     <div className={s.page}>
       <JsonLd

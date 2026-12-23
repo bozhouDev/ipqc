@@ -290,6 +290,7 @@ describe('analytics privacy & Umami first-party relay', () => {
     expect(resolveAnalyticsPage('/network-boost/')).toBe('network_boost');
     expect(resolveAnalyticsPage('/en/residential-ip-check')).toBe('en_residential_ip_check');
     expect(resolveAnalyticsPage('/en/ip-blacklist-check')).toBe('en_ip_blacklist_check');
+    expect(resolveAnalyticsPage('/en/ip-fraud-score')).toBe('en_ip_fraud_score');
     expect(resolveAnalyticsPage('/en/ip-leak-test')).toBe('en_ip_leak_test');
     expect(resolveAnalyticsPage('/en/ipv6-test')).toBe('en_ipv6_test');
     expect(resolveAnalyticsPage('/en/benchmarks')).toBe('en_benchmarks');

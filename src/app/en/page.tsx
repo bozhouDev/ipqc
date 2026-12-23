@@ -267,6 +267,9 @@ export default async function EnHomePage({
             aria-label="More IP tests"
             className="flex flex-wrap gap-4 text-sm font-medium text-[var(--tone-tier4)]"
           >
+            <Link href="/en/ip-fraud-score" className="underline-offset-4 hover:underline">
+              IP fraud score check
+            </Link>
             <Link href="/en/residential-ip-check" className="underline-offset-4 hover:underline">
               Residential or datacenter?
             </Link>

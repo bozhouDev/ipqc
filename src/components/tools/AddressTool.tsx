@@ -13,16 +13,24 @@ import {
 import { observeSelfScanExitForRound, trackEvent } from '@/lib/analytics/client';
 import { tools, type ToolId } from '@/lib/tools/catalog';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
-import { formatPurityGradeEn } from '@/lib/en/formatters';
-import { formatDnsblMeaningEn } from '@/lib/en/purity-en-view';
+import { countryCodeToEnName, formatPurityGradeEn } from '@/lib/en/formatters';
+import { buildEnPurityView, formatDnsblMeaningEn } from '@/lib/en/purity-en-view';
+import { SCORING_TIERS } from '@/lib/scoring/rules-metadata';
 import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { isAddressToolEligibleForPromo } from '@/lib/experiments/promo-gate';
 import { toolIdToPromoPage } from '@/lib/promo/ipsteady-scenarios';
-import type { IpReport, RegistryLookupResult } from '@/types/ipqc';
-import { Fact, Finding, PrivateSummary, Retry } from './Controls';
+import type { FullScanState, IpReport, RegistryLookupResult } from '@/types/ipqc';
+import { Fact, Finding, PrivateSummary, Retry, type Tone } from './Controls';
 import s from './tools.module.css';
+
+const FRAUD_SCORE_SAMPLES: ReadonlyArray<{ ip: string | null; label: string }> = [
+  { ip: null, label: 'My IP' },
+  { ip: '1.1.1.1', label: '1.1.1.1 · Anycast' },
+  { ip: '52.95.110.1', label: '52.95.110.1 · AWS' },
+  { ip: '146.70.116.1', label: '146.70.116.1 · VPN' },
+];
 
 export function AddressTool({ id, initial }: { id: ToolId; initial: string | null }) {
   const en = id.startsWith('en/');
@@ -205,6 +213,26 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
             : '请仅输入公网 IP。不要粘贴账号、密码、节点链接或内网地址。'}
         </p>
       )}
+      {id === 'en/ip-fraud-score' && (
+        <div className={s.sampleChips} role="group" aria-label="Sample IP presets">
+          <span className={s.sampleLabel}>Try:</span>
+          {FRAUD_SCORE_SAMPLES.map((sample) => {
+            const active = target === sample.ip;
+            return (
+              <button
+                key={sample.label}
+                type="button"
+                className={s.sampleChip}
+                aria-pressed={active}
+                disabled={busy && active}
+                onClick={() => inspect(sample.ip)}
+              >
+                {sample.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className={s.toolbar}>
         <span>
           {target
@@ -270,6 +298,8 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
                 setRdapOverlay({ ip: report.ip, registry, checking })
               }
             />
+          ) : id === 'en/ip-fraud-score' ? (
+            <FraudScoreView report={report} maskIp={hidden} />
           ) : id === 'native-ip-check' ? (
             <Native report={report} />
           ) : (
@@ -708,6 +738,307 @@ function Reputation({ report, vps, en = false }: { report: IpReport; vps: boolea
             ]
         ).join('\n')}
       />
+    </>
+  );
+}
+
+function mapEnToneToFactTone(tone: 'ok' | 'warn' | 'bad' | 'neutral'): Tone {
+  if (tone === 'ok') return 'good';
+  if (tone === 'warn' || tone === 'bad') return 'warn';
+  return 'muted';
+}
+
+export function FraudScoreView({
+  report,
+  maskIp = true,
+}: {
+  report: IpReport;
+  maskIp?: boolean;
+}) {
+  const lookupState: FullScanState = {
+    mode: 'lookup',
+    targetIp: report.ip,
+    phase: 'complete',
+    progress: 100,
+    whoami: null,
+    ipReport: report,
+    egress: null,
+    webrtc: null,
+    dns: null,
+    environment: null,
+    platforms: { claude: null, chatgpt: null, gemini: null },
+    suggestions: [],
+    headline: '',
+    historyDiff: null,
+    feedbackToken: null,
+    startedAt: report.queriedAt,
+    completedAt: report.queriedAt,
+  };
+  const view = buildEnPurityView(lookupState, report, { maskIp });
+  const { listed, answered, failed, offlineHits } = summarizeLists(report, true);
+  const tierMeta = SCORING_TIERS.find((t) => t.grade === report.score.grade);
+  const riskIndex = view.riskIndex;
+  const riskTone: 'good' | 'warn' | 'bad' | 'muted' =
+    riskIndex === null
+      ? 'muted'
+      : report.score.grade === 'extremely_clean' || report.score.grade === 'clean'
+        ? 'good'
+        : report.score.grade === 'moderate' || report.score.grade === 'mild_risk'
+          ? 'warn'
+          : 'bad';
+  const tierBadge =
+    riskIndex === null
+      ? 'Not Scored · Insufficient Evidence'
+      : tierMeta
+        ? `${view.riskLabel} · ${tierMeta.riskRange}`
+        : view.riskLabel;
+
+  const activeTriggerCount = view.ledgerRows.filter(
+    (row) => row.delta < 0 || typeof row.cap === 'number',
+  ).length;
+  const pblNoticeListed = view.dnsblRows.some(
+    (z) => z.statusLabel === 'Policy Notice',
+  );
+
+  const locationParts = [
+    countryCodeToEnName(report.geo.primary.countryCode),
+    report.geo.primary.city || report.geo.primary.region,
+  ].filter(Boolean);
+  const locationDisplay = locationParts.length > 0 ? locationParts.join(' · ') : 'Unknown';
+  const asnDisplay = [
+    report.asn.asn ? `AS${report.asn.asn}` : null,
+    report.asn.org,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const blacklistValue =
+    listed + offlineHits > 0
+      ? `${listed} live listed · ${offlineHits} offline · ${answered} answered`
+      : answered > 0
+        ? `0 listed · ${answered} live answered${failed > 0 ? ` · ${failed} failed` : ''}`
+        : `0 live replies${failed > 0 ? ` (${failed} failed)` : ''} · ${offlineHits} offline`;
+  const blacklistDetail =
+    pblNoticeListed && listed === 0
+      ? 'Spamhaus PBL dynamic mail-policy notice present (+0 risk penalty).'
+      : failed > 0
+        ? `${failed} live DNSBL ${failed === 1 ? 'lookup' : 'lookups'} failed or refused; never counted as clean.`
+        : view.dnsblSummary;
+
+  const ptrBadgeText = view.ptrBadges.map((b) => b.label).join(' · ');
+  const extSourcesCount = report.externalConsensus?.succeededSources ?? 0;
+  const anonDetail =
+    extSourcesCount > 0
+      ? `Checked across local feeds and ${extSourcesCount} external ${extSourcesCount === 1 ? 'source' : 'sources'}.`
+      : 'Evaluated against Tor, VPN, proxy, and relay feeds.';
+
+  const networkDetail = [
+    view.ipTypeRationale,
+    view.subleaseLabel && view.subleaseTone !== 'neutral' ? view.subleaseLabel : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const summaryTriggers = view.ledgerRows.map((row) => {
+    const impact =
+      row.delta < 0
+        ? `+${Math.abs(row.delta)} risk${typeof row.cap === 'number' ? `, floor >= ${100 - row.cap}` : ''}`
+        : typeof row.cap === 'number'
+          ? `floor >= ${100 - row.cap}`
+          : '+0 risk (exempt/info)';
+    return `- ${row.label}: ${impact} [${row.source}]`;
+  });
+
+  const redactedSummary = [
+    'IPQC · IP Fraud Score Audit',
+    riskIndex === null
+      ? 'Fraud Score: Not Scored (Insufficient Evidence)'
+      : `Fraud Score: ${riskIndex} / 100 (${tierBadge})`,
+    ...(view.scoreValue !== null
+      ? [`IPQC Purity Score: ${view.scoreValue} / 100 (${view.gradeLabel})`]
+      : []),
+    `Network Type: ${view.ipTypeLabel} · ${view.nativeLabel}`,
+    `VPN / Proxy / Tor: ${view.anonHeadline}`,
+    `Blacklists: ${answered} live answered, ${listed} listed, ${failed} failed, ${offlineHits} offline listed`,
+    ...(view.appliedCap
+      ? [`Minimum Risk Floor: >= ${100 - view.appliedCap.cap} (Purity cap <= ${view.appliedCap.cap})`]
+      : []),
+    ...(summaryTriggers.length > 0 ? ['Triggers:', ...summaryTriggers] : []),
+    'https://ipqc.cc/en/ip-fraud-score',
+  ].join('\n');
+
+  return (
+    <>
+      <div className={s.fraudHero} data-tone={riskTone} role="status">
+        <div className={s.fraudHead}>
+          <span className={s.fraudEyebrow}>IP FRAUD SCORE</span>
+          <span className={s.fraudBadge} data-tone={riskTone}>
+            {tierBadge}
+          </span>
+        </div>
+        <div className={s.fraudValueRow}>
+          {riskIndex === null ? (
+            <strong className={s.fraudValue}>Not Scored</strong>
+          ) : (
+            <>
+              <strong className={s.fraudValue}>{riskIndex}</strong>
+              <span className={s.fraudScale}>/ 100</span>
+            </>
+          )}
+        </div>
+        {riskIndex !== null && (
+          <div className={s.fraudMeterWrap} aria-hidden="true">
+            <div className={s.fraudMeterTrack}>
+              <div
+                className={s.fraudMeterFill}
+                data-tone={riskTone}
+                style={{ width: `${Math.max(2, riskIndex)}%` }}
+              />
+            </div>
+            <div className={s.fraudMeterLabels}>
+              <span>0 Cleanest</span>
+              <span>100 Highest Risk</span>
+            </div>
+          </div>
+        )}
+        <p className={s.fraudMeta}>
+          {riskIndex === null ? (
+            <>
+              Only {view.evidenceCount} independent public{' '}
+              {view.evidenceCount === 1 ? 'source' : 'sources'} returned usable data. IPQC refuses
+              to guess a fraud score from missing feeds.
+            </>
+          ) : (
+            <>
+              IPQC Purity Score: <strong>{view.scoreValue} / 100</strong> ({view.gradeLabel}) ·{' '}
+              {view.evidenceCount} independent public{' '}
+              {view.evidenceCount === 1 ? 'source' : 'sources'}
+            </>
+          )}
+        </p>
+        {view.verdict && <p className={s.fraudVerdict}>{view.verdict}</p>}
+      </div>
+
+      <dl>
+        <Fact
+          label="Network Type"
+          tone={mapEnToneToFactTone(view.ipTypeTone)}
+          detail={networkDetail}
+        >
+          {view.ipTypeLabel}
+        </Fact>
+        <Fact
+          label="VPN / Proxy / Tor"
+          tone={mapEnToneToFactTone(view.anonTone)}
+          detail={anonDetail}
+        >
+          {view.anonHeadline}
+        </Fact>
+        <Fact
+          label="Blacklists"
+          tone={listed + offlineHits > 0 ? 'warn' : answered > 0 && failed === 0 ? 'good' : 'muted'}
+          detail={blacklistDetail}
+        >
+          {blacklistValue}
+        </Fact>
+        <Fact label="ASN & Organization" tone="muted">
+          {asnDisplay || 'Unknown ASN'}
+        </Fact>
+        <Fact
+          label="Location & RIR"
+          tone={mapEnToneToFactTone(view.nativeTone)}
+          detail={view.nativeNote}
+        >
+          {locationDisplay} · {view.nativeLabel}
+        </Fact>
+        <Fact
+          label="/24 Neighbors"
+          tone={mapEnToneToFactTone(view.neighborTone)}
+          detail={view.neighborSummary}
+        >
+          {view.neighborLabel}
+        </Fact>
+        <Fact label="Reverse DNS (PTR)" tone="muted" detail={ptrBadgeText || undefined}>
+          {view.ptrDisplay}
+        </Fact>
+      </dl>
+
+      <div className={s.ledgerSection}>
+        <div className={s.ledgerHeader}>
+          <h3>Itemized risk triggers</h3>
+          <span className={s.ledgerCount}>
+            {activeTriggerCount > 0
+              ? `${activeTriggerCount} active ${activeTriggerCount === 1 ? 'trigger' : 'triggers'}`
+              : '0 risk penalties'}
+          </span>
+        </div>
+
+        {view.appliedCap && (
+          <div className={s.ledgerCap}>
+            <strong>
+              Min risk floor &gt;= {100 - view.appliedCap.cap} (Purity cap &lt;= {view.appliedCap.cap})
+            </strong>
+            <p>
+              {view.appliedCap.reason} · Source: {view.appliedCap.source}
+            </p>
+          </div>
+        )}
+
+        <ul className={s.ledgerList}>
+          {view.ledgerRows.map((row) => {
+            const hasRisk = row.delta < 0 || typeof row.cap === 'number';
+            const impactTone: 'good' | 'warn' | 'bad' | 'muted' =
+              row.id === 'all_clear'
+                ? 'good'
+                : !hasRisk
+                  ? 'muted'
+                  : row.tone === 'bad'
+                    ? 'bad'
+                    : 'warn';
+            const impactText =
+              row.delta < 0
+                ? `+${Math.abs(row.delta)} risk`
+                : typeof row.cap === 'number'
+                  ? `Floor >= ${100 - row.cap}`
+                  : row.id === 'all_clear'
+                    ? '+0 risk'
+                    : '+0 risk (Exempt / Info)';
+
+            return (
+              <li key={row.id} className={s.ledgerItem}>
+                <div className={s.ledgerBody}>
+                  <strong>{row.label}</strong>
+                  <p>{row.reason}</p>
+                  <small>Source: {row.source}</small>
+                </div>
+                <div className={s.ledgerImpacts}>
+                  <span className={s.ledgerImpact} data-tone={impactTone}>
+                    {impactText}
+                  </span>
+                  {row.delta < 0 && typeof row.cap === 'number' && (
+                    <span className={s.ledgerFloor}>Floor &gt;= {100 - row.cap}</span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+
+      <p className={s.advice}>
+        This score audits public IP-layer signals only. To check browser WebRTC, DNS, or IPv6
+        leaks, run the{' '}
+        <Link href="/en/ip-leak-test" className={s.link}>
+          IP leak test
+        </Link>
+        ; for four-gate RDAP broadband verification, open the{' '}
+        <Link href="/en/residential-ip-check" className={s.link}>
+          residential IP check
+        </Link>
+        .
+      </p>
+
+      <PrivateSummary tool="fraud-score" text={redactedSummary} en />
     </>
   );
 }

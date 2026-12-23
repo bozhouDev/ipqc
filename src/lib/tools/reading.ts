@@ -1,4 +1,4 @@
-import { CLEAN_BACKBONE_SCORE } from '@/lib/scoring/rules-metadata';
+import { CLEAN_BACKBONE_SCORE, SCORING_CONSTANTS } from '@/lib/scoring/rules-metadata';
 import type { ToolId } from './catalog';
 import benchmark from './benchmark.json';
 
@@ -919,6 +919,84 @@ export const readings: Record<ReadingId, Reading> = {
       'Check Spamhaus IP reputation and official delisting lookup',
       'https://check.spamhaus.org/',
     ],
+  },
+  'en/ip-fraud-score': {
+    heading: 'How to read a 0–100 IP fraud score without black-box guesswork',
+    steps: [
+      `Confirm the scale direction and evidence coverage first. On this IP fraud score check, 0 is cleanest and 100 is highest risk (100 minus the IPQC Purity Score). When fewer than ${SCORING_CONSTANTS.minEvidenceCount} independent public sources return data, IPQC labels the lookup Not Scored instead of guessing 0 from missing feeds.`,
+      `Separate network role from active abuse in the itemized trigger ledger. A clean enterprise cloud ASN adds +${Math.abs(SCORING_CONSTANTS.datacenter.delta)} risk, high-turnover public VPS blocks add +${Math.abs(SCORING_CONSTANTS.dirtyVps.delta)} (floor >= ${100 - SCORING_CONSTANTS.dirtyVps.cap}), and mobile carrier CGNAT adds +${Math.abs(SCORING_CONSTANTS.mobileCgnat.delta)}. By contrast, Spamhaus PBL dynamic mail notices and single access-network mail-policy hits carry +0 risk.`,
+      'Cross-check RIR registration, /24 neighbor density, and reverse DNS before replacing an IP. A broadcast prefix (+5 risk), a subleased hosting subnet (floor >= 25), or heavy /24 neighbor abuse explains sudden verification prompts even when single-IP blacklists show zero hits.',
+    ],
+    matrix: {
+      title: '0–100 IP Fraud Score Tiers & Verified Network Triggers',
+      headers: [
+        'Fraud Score Range',
+        'Risk Tier (Purity)',
+        'Typical Verified Triggers',
+      ],
+      rows: [
+        [
+          '0–10',
+          'Minimal Risk (90–100)',
+          `Clean home broadband (0), unverified ISP (+${Math.abs(SCORING_CONSTANTS.ispUnverified.delta)}), mobile CGNAT (+${Math.abs(SCORING_CONSTANTS.mobileCgnat.delta)}), or backbone (+${Math.abs(SCORING_CONSTANTS.backboneTransit.delta)}); Spamhaus PBL stays +0`,
+        ],
+        [
+          '11–20',
+          'Low Risk (80–89)',
+          `Clean enterprise cloud or Anycast (+${Math.abs(SCORING_CONSTANTS.datacenter.delta)}, e.g. AWS 52.95.110.1, 1.1.1.1) or Apple Private Relay (${100 - SCORING_CONSTANTS.applePrivateRelay.fixedScore}); 0 blacklist hits`,
+        ],
+        [
+          '21–35',
+          'Mild Risk (65–79)',
+          `Public VPS hosting (+${Math.abs(SCORING_CONSTANTS.datacenter.delta)} + ${Math.abs(SCORING_CONSTANTS.dirtyVps.delta)}, floor >= ${100 - SCORING_CONSTANTS.dirtyVps.cap}), subleased hosting (floor >= ${100 - SCORING_CONSTANTS.subleasedHosting.cap}), broadcast (+${Math.abs(SCORING_CONSTANTS.broadcastIp.delta)}), or mild /24 noise`,
+        ],
+        [
+          '36–50',
+          'Moderate Risk (50–64)',
+          `Commercial VPN (+${Math.abs(SCORING_CONSTANTS.vpnConfirmed.delta)}, floor >= ${100 - SCORING_CONSTANTS.vpnConfirmed.cap}), WARP (+${Math.abs(SCORING_CONSTANTS.cloudflareWarp.delta)}), single live DNSBL (floor >= ${100 - SCORING_CONSTANTS.dnsbl.capSingle}), or low IPsum/Bitwire hit`,
+        ],
+        [
+          '51–70',
+          'High Risk (30–49)',
+          `Open or bot proxy (+${Math.abs(SCORING_CONSTANTS.proxyConfirmed.delta)}, floor >= ${100 - SCORING_CONSTANTS.proxyConfirmed.cap}), Spamhaus XBL (floor >= ${100 - SCORING_CONSTANTS.dnsbl.capXbl}), multi-DNSBL, ASN-DROP, or heavy /24 abuse`,
+        ],
+        [
+          '71–100',
+          'Critical Risk (0–29)',
+          `Tor exit (+${Math.abs(SCORING_CONSTANTS.torExit.delta)}, floor >= ${100 - SCORING_CONSTANTS.torExit.cap}), Spamhaus DROP (+${Math.abs(SCORING_CONSTANTS.spamhausDrop.delta)}, floor >= ${100 - SCORING_CONSTANTS.spamhausDrop.cap}), IPsum >= ${SCORING_CONSTANTS.ipsum.extreme.minHits} feeds, or severe /24 abuse`,
+        ],
+      ],
+    },
+    example: {
+      title: 'Why AWS 52.95.110.1 scores 15 while Mullvad on M247 (146.70.116.1) scores 46',
+      observation:
+        'In our public benchmark checks, AWS 52.95.110.1 shows zero live DNSBL listings and zero /24 flagged neighbors, triggering only the +15 commercial datacenter ASN rule for a 15/100 Low Risk score. By contrast, M247 commercial VPN exit 146.70.116.1 triggers +26 commercial VPN (minimum risk floor >= 42), +15 datacenter, and +5 cross-region broadcast for a 46/100 Moderate Risk score.',
+      interpretation:
+        'Both addresses sit on hosting networks with zero external blacklist hits, yet their operational risk profiles differ sharply. Itemized risk triggers show immediately whether a score reflects routine cloud ownership or shared anonymizer infrastructure.',
+    },
+    questions: [
+      [
+        'Why do different IP fraud score checkers give wildly different scores for the same IP?',
+        'Each vendor weights different private signals: some focus on historical web-fraud complaints, while others apply aggressive proxy heuristics or penalize entire cloud and mobile subnets. IPQC publishes exact rulebook points and hard risk floors so you can inspect every factor behind the total.',
+      ],
+      [
+        'Why does a clean cloud VPS or mobile carrier IP not score 0?',
+        `Commercial cloud ASNs carry a +${Math.abs(SCORING_CONSTANTS.datacenter.delta)} infrastructure baseline (plus +${Math.abs(SCORING_CONSTANTS.dirtyVps.delta)} for high-turnover public VPS blocks), and mobile carrier gateways carry +${Math.abs(SCORING_CONSTANTS.mobileCgnat.delta)} for shared CGNAT concurrency. Those points identify network class rather than malware, while dynamic ISP ranges listed on Spamhaus PBL keep a +0 exemption.`,
+      ],
+      [
+        'What is the difference between an IP fraud score and IP reputation or blacklists?',
+        'IP blacklists and DNSBLs record specific historical events such as spam, brute-force logins, or open proxies. An IP fraud score combines those blacklist hits with network ownership, VPN or Tor flags, RIR broadcast status, and /24 neighbor abuse into one 0–100 risk snapshot.',
+      ],
+      [
+        'How can I lower a high IP fraud score on my connection or server?',
+        'Start with the itemized trigger ledger. Home or mobile users should disconnect shared tunnels, check local devices for bandwidth-sharing apps, and reconnect for a fresh dynamic lease. Server operators should inspect exact DNSBL return codes, stop unauthorized outbound traffic, and request delisting or a clean subnet swap from their host.',
+      ],
+      [
+        'Does a 0–10 IP fraud score guarantee I will not face CAPTCHAs or blocks?',
+        'No. An IP fraud score reflects public network-layer signals only; websites also evaluate account history, billing details, request velocity, and browser transport leaks. Pair this lookup with our browser leak test when diagnosing unexpected security prompts.',
+      ],
+    ],
+    reference: ['Inspect 68-IP open scoring benchmarks', '/en/benchmarks'],
   },
   compare: {
     heading: '怎样固定正常状态，并在换网或异常后准确对比差异？',

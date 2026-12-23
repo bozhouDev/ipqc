@@ -77,7 +77,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(36);
+    expect(entries).toHaveLength(37);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -123,7 +123,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       ...[
         'residential-ip-check', 'native-ip-check', 'ip-blacklist-check', 'vps-ip-check',
         'ip-outbound-test', 'webrtc-leak-test', 'dns-leak-test', 'ipv6-test',
-        'en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test', 'en/ip-blacklist-check',
+        'en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test', 'en/ip-blacklist-check', 'en/ip-fraud-score',
         'tools', 'compare', 'benchmarks', 'en/benchmarks',
       ].map((path) => ({ url: 'https://ipqc.cc/' + path, priority: 0.7, changeFrequency: 'weekly' })),
     ];
@@ -132,6 +132,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/network-boost');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/dns-leak-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ip-blacklist-check');
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ip-fraud-score');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ipv6-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/benchmarks');
     expect(entries.map((item) => item.url)).toContain(
@@ -159,15 +160,17 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const entry = entries[i];
       const pathname = new URL(entry.url).pathname;
       const expectedLastModified =
-        pathname === '/guides/claude-kyc-verification'
-          ? '2026-12-16'
-          : pathname === '/guides/google-unusual-traffic-check'
-            ? '2026-12-15'
-            : pathname === '/network-boost'
-              ? '2026-12-14'
-              : i >= 20 || refreshed.has(pathname)
-                ? '2026-12-13'
-                : '2026-12-11';
+        pathname === '/en/ip-fraud-score'
+          ? '2026-12-23'
+          : pathname === '/guides/claude-kyc-verification'
+            ? '2026-12-16'
+            : pathname === '/guides/google-unusual-traffic-check'
+              ? '2026-12-15'
+              : pathname === '/network-boost'
+                ? '2026-12-14'
+                : i >= 20 || refreshed.has(pathname)
+                  ? '2026-12-13'
+                  : '2026-12-11';
       expect(entry.lastModified).toBe(expectedLastModified);
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
@@ -598,6 +601,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/methodology');
     expect(llms).toContain('https://ipqc.cc/dns-leak-test');
     expect(llms).toContain('https://ipqc.cc/en/ip-blacklist-check');
+    expect(llms).toContain('https://ipqc.cc/en/ip-fraud-score');
     expect(llms).toContain('https://ipqc.cc/en/ipv6-test');
     expect(llms).toContain('https://ipqc.cc/en/benchmarks');
     expect(llms).not.toContain('能用');

@@ -101,6 +101,7 @@ export type AnalyticsPageId =
   | 'network_boost'
   | 'en_residential_ip_check'
   | 'en_ip_blacklist_check'
+  | 'en_ip_fraud_score'
   | 'en_ip_leak_test'
   | 'en_ipv6_test'
   | 'en_benchmarks'
@@ -176,6 +177,8 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'en_residential_ip_check';
     case '/en/ip-blacklist-check':
       return 'en_ip_blacklist_check';
+    case '/en/ip-fraud-score':
+      return 'en_ip_fraud_score';
     case '/en/ip-leak-test':
       return 'en_ip_leak_test';
     case '/en/ipv6-test':
