@@ -32,7 +32,7 @@ export interface ScoreGaugeProps {
   subject?: string;
   /** 显式标记是否处于扫描中；不传时在 value=null 时根据 tierName 自动推断 */
   loading?: boolean;
-  /** 后台探测也已结束，避免已有离线分数时提前开放点击。 */
+  /** 无分数时，用整轮检测完成状态区分暂未出分和最终的证据不足。 */
   scanComplete: boolean;
   /** 语言（决定无障碍读屏文案，避免英文页混入中文字符） */
   locale?: 'zh' | 'en';
@@ -80,6 +80,13 @@ function inferLoading(loading: boolean | undefined, value: number | null, tierNa
 }
 
 const SCORE_UPDATE_DURATION_MS = 650;
+
+/** 纯净度常在 DNS、分流等核验结束前出分。球面落定就能点，不必等整份报告。 */
+export function isGaugeResultReady({
+  value, settled, scanComplete,
+}: Pick<ScoreGaugeProps, 'value' | 'scanComplete'> & { settled: boolean }): boolean {
+  return value === null ? scanComplete : settled;
+}
 
 export function ScoreGauge({
   value,
@@ -195,7 +202,8 @@ export function ScoreGauge({
     return () => cancelAnimationFrame(raf);
   }, [value, runKey, isScanning, reduced]);
 
-  const interactive = scanComplete && !!runKey && !isScanning && (idle || settled) && !reduced;
+  const interactive = !!runKey && !isScanning && !reduced &&
+    isGaugeResultReady({ value, settled, scanComplete });
   const label = locale === 'en'
     ? idle
       ? `${subject}: ${tierName || 'Pending'}`

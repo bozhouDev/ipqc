@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ScoreGauge, type ScoreGaugeProps } from '@/components/purity/ScoreGauge';
+import { isGaugeResultReady, ScoreGauge, type ScoreGaugeProps } from '@/components/purity/ScoreGauge';
 import { orbAppearance, orbPose, type OrbFrame } from '../xiaomi-orb';
 
 function render(props: Partial<ScoreGaugeProps>) {
@@ -17,11 +17,19 @@ function render(props: Partial<ScoreGaugeProps>) {
 }
 
 describe('评分球点击反馈', () => {
-  it('扫描中、后台核验中和无检测记录时不提供点击操作', () => {
+  it('正在打分、暂时没有结果和无检测记录时不提供点击操作', () => {
     expect(render({ loading: true, tierName: '检测中' })).not.toContain('<button');
     expect(render({ scanComplete: false })).not.toContain('<button');
     expect(render({ runKey: null })).not.toContain('<button');
     expect(render({ value: 85, tierIndex: 4, scanComplete: false })).not.toContain('<button');
+  });
+
+  it.each([94, 0])('纯净度 %i 分落定即可点，DNS 和分流核验无需结束', (value) => {
+    expect(isGaugeResultReady({ value, settled: false, scanComplete: false })).toBe(false);
+    expect(isGaugeResultReady({ value, settled: true, scanComplete: false })).toBe(true);
+    expect(isGaugeResultReady({ value, settled: true, scanComplete: true })).toBe(true);
+    // 后台复核改变分数时，等新一轮滚分结束再接受点按。
+    expect(isGaugeResultReady({ value, settled: false, scanComplete: true })).toBe(false);
   });
 
   it('出分动画结束前保留读屏分数，0 分不等于无分', () => {
