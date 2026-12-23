@@ -143,80 +143,59 @@ function EnScoreGauge({
   );
 }
 
-function SkeletonWorkbench() {
+function SkeletonIdentity() {
   return (
-    <div
-      aria-hidden="true"
-      className="space-y-4"
-    >
+    <div aria-hidden="true" className="min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="h-9 w-56 max-w-full animate-pulse rounded-lg"
+          style={{ background: 'var(--bg-subtle)' }}
+        />
+        <div className="flex gap-2">
+          <div
+            className="h-8 w-20 animate-pulse rounded-lg"
+            style={{ background: 'var(--bg-subtle)' }}
+          />
+          <div
+            className="h-8 w-20 animate-pulse rounded-lg"
+            style={{ background: 'var(--bg-subtle)' }}
+          />
+        </div>
+      </div>
       <div
-        className="rounded-2xl border p-5 sm:p-6"
+        className="h-4 w-3/4 animate-pulse rounded"
+        style={{ background: 'var(--bg-subtle)' }}
+      />
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        {EN_FACT_LABELS.map((item) => (
+          <div
+            key={item.key}
+            className="h-16 animate-pulse rounded-xl"
+            style={{ background: 'var(--bg-subtle)' }}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SkeletonReportDetails() {
+  return (
+    <div aria-hidden="true" className="grid gap-4 md:grid-cols-2">
+      <div
+        className="h-56 animate-pulse rounded-2xl border"
         style={{
           borderColor: 'var(--border-hairline)',
           background: 'var(--bg-paper)',
         }}
-      >
-        <div className="grid gap-6 md:grid-cols-[240px_1fr]">
-          <div className="flex flex-col items-center justify-center gap-3">
-            <div
-              className="h-36 w-48 animate-pulse rounded-xl"
-              style={{ background: 'var(--bg-subtle)' }}
-            />
-            <div
-              className="h-6 w-28 animate-pulse rounded-full"
-              style={{ background: 'var(--bg-subtle)' }}
-            />
-          </div>
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div
-                className="h-9 w-56 animate-pulse rounded-lg"
-                style={{ background: 'var(--bg-subtle)' }}
-              />
-              <div className="flex gap-2">
-                <div
-                  className="h-8 w-20 animate-pulse rounded-lg"
-                  style={{ background: 'var(--bg-subtle)' }}
-                />
-                <div
-                  className="h-8 w-20 animate-pulse rounded-lg"
-                  style={{ background: 'var(--bg-subtle)' }}
-                />
-              </div>
-            </div>
-            <div
-              className="h-4 w-3/4 animate-pulse rounded"
-              style={{ background: 'var(--bg-subtle)' }}
-            />
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {EN_FACT_LABELS.map((item) => (
-                <div
-                  key={item.key}
-                  className="h-16 animate-pulse rounded-xl"
-                  style={{ background: 'var(--bg-subtle)' }}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <div
-          className="h-56 animate-pulse rounded-2xl border"
-          style={{
-            borderColor: 'var(--border-hairline)',
-            background: 'var(--bg-paper)',
-          }}
-        />
-        <div
-          className="h-56 animate-pulse rounded-2xl border"
-          style={{
-            borderColor: 'var(--border-hairline)',
-            background: 'var(--bg-paper)',
-          }}
-        />
-      </div>
+      />
+      <div
+        className="h-56 animate-pulse rounded-2xl border"
+        style={{
+          borderColor: 'var(--border-hairline)',
+          background: 'var(--bg-paper)',
+        }}
+      />
     </div>
   );
 }
@@ -585,7 +564,8 @@ export function EnPurityWorkbench({
       : liveReport?.neighborPtr;
 
   const scanLoading = state.phase !== 'complete' && state.phase !== 'error';
-  const isLoading = !mounted || (scanLoading && !liveReport);
+  const showScanError = mounted && !liveReport && state.phase === 'error';
+  const isLoading = !mounted || (scanLoading && view.scoreValue === null);
   const tierIndex = liveReport ? tierIndexOfGrade(liveReport.score.grade) : null;
   const isInsufficient = liveReport?.score.grade === 'insufficient';
   const displayIp = liveReport
@@ -752,9 +732,51 @@ export function EnPurityWorkbench({
         )}
       </div>
 
-      {/* SSR-safe skeleton before client mount */}
-      {!mounted ? (
-        <SkeletonWorkbench />
+      {showScanError ? (
+        <div
+          data-nosnippet
+          data-replay-block=""
+          className="rounded-2xl border p-6 text-center"
+          style={{
+            borderColor: 'var(--border-default)',
+            background: 'var(--bg-paper)',
+          }}
+        >
+          <AlertTriangle
+            className="mx-auto mb-2 h-6 w-6 text-amber-500"
+            aria-hidden="true"
+          />
+          <p className="text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+            Unable to complete this IP check
+          </p>
+          <p className="mt-1 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
+            {state.error || 'Network probe request failed.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              const retryIp = state.targetIp ?? initialIp;
+              trackEvent('retest_click', {
+                page: 'en_home',
+                lang: 'en',
+                mode: retryIp ? 'lookup' : state.mode,
+              });
+              if (retryIp) {
+                lookupIp(retryIp);
+              } else {
+                rescan();
+              }
+            }}
+            className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-semibold"
+            style={{
+              background: 'var(--bg-inverse)',
+              color: 'var(--ink-inverse)',
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry Check
+          </button>
+        </div>
       ) : (
         <div data-nosnippet data-replay-block="" className="space-y-5">
           {/* Previous vs Current Exit Comparison Banner (Self-Check only) */}
@@ -800,115 +822,72 @@ export function EnPurityWorkbench({
           )}
 
           {/* Hero Identity & Score Card */}
-          {!liveReport ? (
-            state.phase === 'error' ? (
+          <div
+            className="rounded-2xl border p-4 sm:p-6"
+            style={{
+              borderColor: 'var(--border-hairline)',
+              background: 'var(--bg-paper)',
+            }}
+          >
+            <div className="grid gap-6 md:grid-cols-[248px_1fr] md:items-center">
+              {/* Left Column: Gauge + Risk Index + Tier */}
               <div
-                className="rounded-2xl border p-6 text-center"
+                className="flex flex-col items-center rounded-2xl border p-4"
                 style={{
-                  borderColor: 'var(--border-default)',
-                  background: 'var(--bg-paper)',
+                  borderColor: 'var(--border-hairline)',
+                  background: 'var(--bg-subtle)',
                 }}
               >
-                <AlertTriangle
-                  className="mx-auto mb-2 h-6 w-6 text-amber-500"
-                  aria-hidden="true"
+                <EnScoreGauge
+                  value={view.scoreValue}
+                  tierIndex={tierIndex}
+                  runKey={runKey}
+                  tierName={isLoading ? 'Checking IP…' : view.gradeLabel}
+                  loading={isLoading}
                 />
-                <p className="text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                  Unable to complete this IP check
-                </p>
-                <p className="mt-1 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
-                  {state.error || 'Network probe request failed.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const retryIp = state.targetIp ?? initialIp;
-                    trackEvent('retest_click', {
-                      page: 'en_home',
-                      lang: 'en',
-                      mode: retryIp ? 'lookup' : state.mode,
-                    });
-                    if (retryIp) {
-                      lookupIp(retryIp);
-                    } else {
-                      rescan();
-                    }
-                  }}
-                  className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-semibold"
-                  style={{
-                    background: 'var(--bg-inverse)',
-                    color: 'var(--ink-inverse)',
-                  }}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Retry Check
-                </button>
-              </div>
-            ) : (
-              <SkeletonWorkbench />
-            )
-          ) : (
-            <div
-              className="rounded-2xl border p-4 sm:p-6"
-              style={{
-                borderColor: 'var(--border-hairline)',
-                background: 'var(--bg-paper)',
-              }}
-            >
-              <div className="grid gap-6 md:grid-cols-[248px_1fr] md:items-center">
-                {/* Left Column: Gauge + Risk Index + Tier */}
-                <div
-                  className="flex flex-col items-center rounded-2xl border p-4"
-                  style={{
-                    borderColor: 'var(--border-hairline)',
-                    background: 'var(--bg-subtle)',
-                  }}
-                >
-                  <EnScoreGauge
-                    value={view.scoreValue}
-                    tierIndex={tierIndex}
-                    runKey={runKey}
-                    tierName={view.gradeLabel}
-                    loading={isLoading}
-                  />
 
-                  <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold ${toneBadgeClass(
-                        tierIndex === null
-                          ? 'neutral'
-                          : tierIndex >= 4
-                            ? 'ok'
-                            : tierIndex >= 2
-                              ? 'warn'
-                              : 'bad',
-                      )}`}
-                    >
-                      {view.riskLabel}
-                    </span>
-                    {view.riskIndex !== null && (
+                {liveReport && (
+                  <>
+                    <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
                       <span
-                        className="font-mono-qc inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium"
-                        style={{
-                          borderColor: 'var(--border-default)',
-                          background: 'var(--bg-paper)',
-                          color: 'var(--ink-secondary)',
-                        }}
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold ${toneBadgeClass(
+                          tierIndex === null
+                            ? 'neutral'
+                            : tierIndex >= 4
+                              ? 'ok'
+                              : tierIndex >= 2
+                                ? 'warn'
+                                : 'bad',
+                        )}`}
                       >
-                        Risk Index {view.riskIndex}
+                        {view.riskLabel}
                       </span>
-                    )}
-                  </div>
+                      {view.riskIndex !== null && (
+                        <span
+                          className="font-mono-qc inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            background: 'var(--bg-paper)',
+                            color: 'var(--ink-secondary)',
+                          }}
+                        >
+                          Risk Index {view.riskIndex}
+                        </span>
+                      )}
+                    </div>
 
-                  <p
-                    className="mt-2.5 text-center text-[12px] leading-relaxed"
-                    style={{ color: 'var(--ink-secondary)' }}
-                  >
-                    {view.gradeSummary}
-                  </p>
-                </div>
+                    <p
+                      className="mt-2.5 text-center text-[12px] leading-relaxed"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      {view.gradeSummary}
+                    </p>
+                  </>
+                )}
+              </div>
 
-                {/* Right Column: IP Identity + Actions + 6-Fact Strip */}
+              {/* Right Column: IP Identity + Actions + 6-Fact Strip */}
+              {liveReport ? (
                 <div className="min-w-0 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -1174,9 +1153,13 @@ export function EnPurityWorkbench({
                     )}
                   </div>
                 </div>
-              </div>
+              ) : (
+                <SkeletonIdentity />
+              )}
             </div>
-          )}
+          </div>
+
+          {!liveReport && <SkeletonReportDetails />}
 
           {/* Main Audit Grid when liveReport is ready */}
           {liveReport && (
@@ -1645,7 +1628,7 @@ export function EnPurityWorkbench({
                         {view.anonHeadline}
                       </span>
                     </div>
-                    <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                    <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                       {view.anonRows.map((ar) => (
                         <div
                           key={`${ar.groupLabel}-${ar.sourceLabel}`}
