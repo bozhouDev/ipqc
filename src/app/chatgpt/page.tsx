@@ -43,6 +43,9 @@ export async function generateMetadata({
     keywords: [
       'chatgpt ip检测',
       'gpt ip检测',
+      'gpt网络测试',
+      'gpt网络检测',
+      'openai检测',
       'ip纯净度检测 gpt',
       'chatgpt codex ip检测',
       'openai ip检测',
@@ -97,6 +100,10 @@ const CHATGPT_FAQS: FaqEntry[] = [
   {
     q: '做 Codex IP 检测时，重点需要核对哪些网络指标？',
     a: 'Codex CLI 与 OpenAI API 请求主要发往 api.openai.com，常与浏览器访问 chatgpt.com 走不同出口。核对 Codex 网络环境时建议重点关注三项：一是用本页或 /cli 终端对比功能确认命令行出口与浏览器出口一致；二是确认终端出口不在 OpenAI 受限地区名单内且 api.openai.com 合规探测有正常响应；三是排查出口是否命中黑名单、商业 VPN 或高污染 /24 机房网段。',
+  },
+  {
+    q: '做 GPT 网络测试和 OpenAI 检测时，应该按什么顺序判断连通性与风控？',
+    a: '建议按「边缘归属 → 合规接口 → 邻段与终端」三步核对：先看 chatgpt.com/cdn-cgi/trace 识别到的国家是否在 OpenAI 支持地区内；再看 api.openai.com/compliance/cookie_requirements 合规探测是否正常返回而非地区受限；最后核对所属 ASN 是否为高复用机房、同 /24 邻居污染是否偏高，以及 Codex CLI 与网页是否共用同一出口。三步拆分即可分清网络不通、地区受限与 Turnstile 挑战触发。',
   },
   {
     q: 'ChatGPT 网络环境检测里的浏览器只读特征会上传到服务器吗？',
@@ -214,8 +221,9 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
         >
           开展一次精准的 <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT IP 检测</strong>
           （也常搜作 <strong style={{ color: 'var(--ink-primary)' }}>GPT IP 检测</strong>、
-          <strong style={{ color: 'var(--ink-primary)' }}>Codex IP 检测</strong>、
-          <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT 网络环境检测</strong> 或{' '}
+          <strong style={{ color: 'var(--ink-primary)' }}>GPT 网络测试</strong>、
+          <strong style={{ color: 'var(--ink-primary)' }}>OpenAI 检测</strong>、
+          <strong style={{ color: 'var(--ink-primary)' }}>Codex IP 检测</strong> 或{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT IP 风险检测</strong>
           ），重点在于核查当前网络出口访问 OpenAI 网页与接口时的分流及风控诱因。IPQC 基于公开评分规则，针对{' '}
           <code className="font-mono-qc">chatgpt.com</code>、<code className="font-mono-qc">api.openai.com</code> 与{' '}

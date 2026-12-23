@@ -44,8 +44,11 @@ export async function generateMetadata({
     keywords: [
       'gemini ip检测',
       'gemini ip地址检测',
+      'gemini ip测试',
       'gemini检测',
       'gemini出口检测',
+      'gemini连接检测',
+      'gemini支持地区检测',
       'gemini双轨地区',
       'gemini ipv6检测',
       'gemini cli ip',
@@ -98,6 +101,10 @@ const GEMINI_FAQS: FaqEntry[] = [
   {
     q: '访问 Gemini 提示「系统检测到您的计算机网络中存在异常流量」，通常在工具里能看到什么信号？',
     a: '这类提示多与出口 IP 的网络信誉和共享密度有关，而非单纯的地区限制。在 IPQC 的检测报告中，通常对应以下可观测信号之一：出口归属高复用公共数据中心或 VPS 机房 ASN、同 /24 邻段存在大量被公开黑名单标记的扫描地址、命中商业 VPN 共享出口或实时 DNSBL，或同出口短时间内被大量并发请求共享。可先在上方核对 IP 类型、黑名单账单与 /24 邻居污染指标。',
+  },
+  {
+    q: '做 Gemini IP 测试和连接检测时，怎样核对当前出口是否在支持地区内？',
+    a: '先看本页顶部的双轨地区对照结果：Gemini 网页 App 与 Gemini API（AI Studio）各自维护独立地区名单，需要分别核验而非只看单一国家标签；其次检查 IPv6 是否与 IPv4 同属支持国家，避免 Google 优先走 IPv6 导致回落受限区；最后核对 generativelanguage.googleapis.com 的只读连通响应（到达鉴权层返回 HTTP 400 属正常网络可达），即可同时完成地区与连接层自查。',
   },
   {
     q: '如何核对 Gemini 网页登录地区与 API 出口是否出现分流？',
@@ -214,7 +221,9 @@ export default async function GeminiPage({ searchParams }: GeminiPageProps) {
           style={{ color: 'var(--ink-secondary)' }}
         >
           开展 <strong style={{ color: 'var(--ink-primary)' }}>Gemini IP 检测</strong>（也常搜作{' '}
-          <strong style={{ color: 'var(--ink-primary)' }}>Gemini IP 地址检测</strong> 或{' '}
+          <strong style={{ color: 'var(--ink-primary)' }}>Gemini IP 地址检测</strong>、
+          <strong style={{ color: 'var(--ink-primary)' }}>Gemini IP 测试</strong>、
+          <strong style={{ color: 'var(--ink-primary)' }}>Gemini 连接检测</strong> 或{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>Gemini 出口检测</strong>
           ），不能只看单一地理库返回的国家标签。IPQC 基于公开评分规则，分别对照 Google 面向消费级网页/App 与开发者 API（AI Studio）的{' '}
           <strong style={{ color: 'var(--ink-primary)' }}>双轨地区名单</strong>，同步核查{' '}

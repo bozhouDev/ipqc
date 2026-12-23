@@ -44,6 +44,11 @@ export const EN_HOME_FAQS: FaqEntry[] = [
     a: 'Under normal split-routing rules, connections to domestic STUN servers travel directly through your local ISP while international traffic uses your global exit. As long as global STUN servers observe the exact same public IP as your primary overseas HTTP exit, foreign websites cannot learn your direct local address through WebRTC, so IPQC deducts 0 points.',
   },
   {
+    id: 'faq-transparent-ip-fraud-score',
+    q: "How does IPQC's transparent IP fraud score compare with black-box IP risk scores?",
+    a: 'Conventional IP fraud score widgets often output a single 0–100 number without showing which blocklist or subnet signal caused the penalty. IPQC displays both a 0–100 Purity Score and a complementary 0–100 IP Risk Index (100 minus Purity Score, where 0 is cleanest and 100 is highest risk), and itemizes every active trigger across 9 live DNSBLs, direct RDAP subnet delegation, RIR country parity, /24 neighbor abuse density, and our 68-IP open benchmark dataset.',
+  },
+  {
     id: 'faq-purity-vs-claude',
     q: 'Should I also run the Claude & AI IP Risk check after checking IP purity?',
     a: 'Yes, if you plan to access Claude, ChatGPT, or Gemini. General IP purity measures network hygiene across DNSBLs, RIR records, and subnet neighbors, whereas our dedicated Claude IP check adds AI-specific risk weights including Anthropic supported-region checks, Cloudflare HTTP Bot Score telemetry, IPv4/IPv6 dual-stack parity, and browser timezone consistency.',
@@ -306,10 +311,16 @@ export default async function EnHomePage({
 
             <p className="text-[14.5px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
               Alongside the 0–100 Purity Score, each report shows a complementary{' '}
-              <strong style={{ color: 'var(--ink-primary)' }}>Risk Index (100 minus Purity Score)</strong>{' '}
-              so security teams used to traditional fraud scales can compare results side by side.
-              For example, a score of 85 translates to a Risk Index of 15 (Clean tier), whereas a
-              score of 25 translates to a Risk Index of 75 (Critical Risk tier). Inspect scored
+              <strong style={{ color: 'var(--ink-primary)' }}>
+                IP Risk Index (100 minus Purity Score)
+              </strong>{' '}
+              that aligns directly with the standard 0–100{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>IP fraud score</strong> and{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>IP risk score</strong> scale (0 =
+              cleanest, 100 = highest risk), so teams comparing against black-box fraud scoring
+              tools can read both scales side by side while auditing every single rulebook trigger.
+              For example, a purity score of 85 maps to a Risk / Fraud Index of 15 (Clean tier),
+              whereas a purity score of 25 maps to 75 (Critical Risk tier). Inspect scored
               reference samples in our{' '}
               <Link
                 href="/en/benchmarks"

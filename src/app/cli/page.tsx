@@ -25,6 +25,9 @@ export async function generateMetadata({ searchParams }: CliPageProps): Promise<
       'claude code ip检测',
       '终端出口对比',
       'curl ip检测',
+      'ip检测脚本',
+      'linux ip纯净度检测',
+      'vps ip检测脚本',
       'cli ip检测',
       'codex cli ip',
       'gemini cli ip',
@@ -73,6 +76,10 @@ const CLI_FAQS: FaqEntry[] = [
   {
     q: '为什么在 VPS 上直接运行 curl https://ipqc.cc 返回的是纯文本报告？',
     a: '本站按显式命令行 User-Agent 自动切换响应格式：浏览器访问返回完整交互网页，curl、wget、httpie、xh 等终端工具访问时直接输出带纯净度分数、网络类型与归属摘要的纯文本报告，方便服务器无浏览器自查。',
+  },
+  {
+    q: '在 Linux 或 VPS 上做 IP 纯净度检测，相比常见一键 IP 检测脚本有什么区别？',
+    a: '传统一键 IP 检测脚本往往通过管道直接下载并在本机执行远端 Shell 代码，存在权限与维护审计成本；运行 curl https://ipqc.cc（或分别指定 curl -4 / curl -6）仅发送一次只读 HTTP GET 请求，不下载也不执行任何脚本，直接返回纯净度分值、ASN 类型、RIR 原生/广播归属、9 项实时黑名单及同 /24 邻居统计，更适合新购 VPS 与生产服务器快速只读验收。',
   },
   {
     q: '网页和终端都显示同一干净出口，是否就能保证 CLI 工具不会触发平台限制？',
@@ -301,20 +308,28 @@ export default async function CliPage({ searchParams }: CliPageProps = {}) {
 
           <article className="panel-surface p-5 text-[13px] leading-[1.75]">
             <h3 className="font-serif-qc m-0 mb-2 text-[16px] font-bold">
-              服务器 / VPS 无浏览器场景：curl 纯文本报告用法
+              Linux / VPS 免安装 IP 检测脚本替代：一行 curl 纯净度报告
             </h3>
             <p className="m-0 mb-2.5" style={{ color: 'var(--ink-secondary)' }}>
-              在 SSH 登录云主机或无界面 Linux 服务器时，直接运行{' '}
-              <code className="font-mono-qc">curl https://ipqc.cc</code>，服务器识别到{' '}
+              在 SSH 登录云主机或无界面服务器做{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>Linux IP 纯净度检测</strong> 时，无需下载或执行第三方{' '}
+              <strong style={{ color: 'var(--ink-primary)' }}>IP 检测脚本</strong>。直接运行{' '}
+              <code className="font-mono-qc">curl https://ipqc.cc</code>（或用{' '}
+              <code className="font-mono-qc">curl -4 https://ipqc.cc</code> /{' '}
+              <code className="font-mono-qc">curl -6 https://ipqc.cc</code> 分别核查双栈），服务器识别到{' '}
               <code className="font-mono-qc">curl</code>、<code className="font-mono-qc">wget</code>、
               <code className="font-mono-qc">httpie</code>、<code className="font-mono-qc">xh</code>{' '}
-              等显式命令行 UA 后，会返回包含纯净度分值、风控等级、ASN 类型（家宽/机房）、RIR 原生/广播、黑名单与同{' '}
+              等显式命令行 UA 后，会零依赖返回纯净度分值、风控等级、ASN 类型（家宽/机房）、RIR 原生/广播、黑名单与同{' '}
               <code className="font-mono-qc">/24</code> 邻居污染的纯文本报告。
             </p>
             <p className="m-0" style={{ color: 'var(--ink-secondary)' }}>
               如需批量查其他地址，可直接附加参数：
               <code className="font-mono-qc">curl &quot;https://ipqc.cc/?ip=1.1.1.1&quot;</code>
-              ，免登录免验证，便于服务器部署前验收。
+              ，免登录免验证，也可结合{' '}
+              <Link href="/vps-ip-check" className="font-semibold underline underline-offset-3">
+                VPS IP 新机验收
+              </Link>{' '}
+              在网页侧核对完整交付证据。
             </p>
           </article>
 

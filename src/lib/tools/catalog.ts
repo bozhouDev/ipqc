@@ -75,6 +75,8 @@ export const tools = {
       '同 /24 邻居',
       '黑名单',
       '云服务器 IP 检测',
+      'vps ip检测脚本',
+      'linux ip纯净度检测',
       'ipqc',
     ] as const,
     group: 'address',

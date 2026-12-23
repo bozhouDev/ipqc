@@ -316,6 +316,10 @@ export const readings: Record<ReadingId, Reading> = {
         'IPv6 VPS 为什么不展示同 /24 邻居统计？',
         'IPv4 的 /24 网段只有 256 个地址，适合做邻近主机风险评估；而 IPv6 单一标准子网通常为 /64，地址数量极其庞大，不能直接沿用 IPv4 的 /24 统计口径。',
       ],
+      [
+        '新购 VPS 能在 Linux 终端直接做 IP 纯净度检测吗？需要下载第三方 IP 检测脚本吗？',
+        '不需要下载或执行第三方远程脚本。SSH 登录服务器后直接运行 curl -4 https://ipqc.cc 与 curl -6 https://ipqc.cc，即可通过单次只读 HTTP 请求获取当前主机的纯净度分值、机房归属、RIR 原生/广播状态与黑名单摘要，零依赖且不改动服务器任何文件；需要核对浏览器与终端出口差异时也可前往 /cli 页面对比。',
+      ],
     ],
     reference: ['查看各类网络的评分样本', '/guides/ip-purity-score-levels'],
   },
