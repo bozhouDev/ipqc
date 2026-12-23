@@ -52,7 +52,7 @@ function isValidStrictPriceAnchor(raw) {
 }
 const ALLOWED_STYLES = new Set(['card', 'compact', 'responsive']);
 const ALLOWED_PLACEMENTS = new Set(['after_card', 'after_todos']);
-const ALLOWED_TRIGGER_MODES = new Set(['issue_only', 'all', 'all_clean_ab']);
+const ALLOWED_TRIGGER_MODES = new Set(['issue_only', 'all', 'all_clean_ab', 'mobile_clean_ab']);
 const ALLOWED_COPY_MODES = new Set(['contextual', 'static']);
 const ALLOWED_CLEAN_ANGLES = new Set(['price', 'dedicated']);
 const ALLOWED_SCENARIO_IDS = [
@@ -268,7 +268,9 @@ function assertConfigShape(cfg) {
       isPromo &&
       s.enabled &&
       s.mode === 'ab' &&
-      (s.triggerMode === 'all_clean_ab' || !LEGACY_PROMO_RUN_IDS.has(s.runId))
+      (s.triggerMode === 'all_clean_ab' ||
+        s.triggerMode === 'mobile_clean_ab' ||
+        !LEGACY_PROMO_RUN_IDS.has(s.runId))
     ) {
       for (const armName of ['control', 'variant']) {
         const pa = s[armName].priceAnchor;
@@ -339,6 +341,47 @@ function assertConfigShape(cfg) {
       }
       if ((s.control.priceAnchor ?? '').trim() !== (s.variant.priceAnchor ?? '').trim()) {
         throw new Error('活跃 r004 两臂 priceAnchor 必须一致');
+      }
+    }
+    if (isPromo && s.triggerMode === 'mobile_clean_ab' && s.enabled) {
+      if (s.mode !== 'ab') {
+        throw new Error('活跃 r005 启用态必须为 mode=ab');
+      }
+      if (s.triggerMode !== 'mobile_clean_ab') {
+        throw new Error('活跃 r005 必须使用 triggerMode=mobile_clean_ab');
+      }
+      if (s.trafficPercent !== 100 || Math.abs(s.variantRatio - 0.5) > 1e-9) {
+        throw new Error('活跃 r005 必须保持 trafficPercent=100 且 variantRatio=0.5');
+      }
+      if (s.ttlDays !== 28) {
+        throw new Error('活跃 r005 必须锁定 ttlDays=28');
+      }
+      if (!s.control.visible || !s.variant.visible) {
+        throw new Error('活跃 r005 两臂 visible 均须为 true');
+      }
+      if (s.control.style !== 'compact' || s.variant.style !== 'card') {
+        throw new Error('活跃 r005 锁定 A 臂 compact、B 臂 card');
+      }
+      if (
+        (s.control.placement ?? 'after_card') !== 'after_card' ||
+        (s.variant.placement ?? 'after_card') !== 'after_card'
+      ) {
+        throw new Error('活跃 r005 两臂 placement 均须固定为 after_card');
+      }
+      if (s.control.copyMode === 'static' || s.variant.copyMode === 'static') {
+        throw new Error('活跃 r005 禁止 copyMode=static');
+      }
+      if (s.control.cleanAngle !== 'price' || s.variant.cleanAngle !== 'price') {
+        throw new Error('活跃 r005 两臂均须锁定 cleanAngle=price');
+      }
+      if (s.control.onlyWhenScoreBelow !== 0 || s.variant.onlyWhenScoreBelow !== 0) {
+        throw new Error('活跃 r005 onlyWhenScoreBelow 必须为 0');
+      }
+      if (s.control.href !== DEFAULT_IPSTEADY_HREF || s.variant.href !== DEFAULT_IPSTEADY_HREF) {
+        throw new Error('活跃 r005 禁止臂级 href 覆盖定价承接页');
+      }
+      if ((s.control.priceAnchor ?? '').trim() !== (s.variant.priceAnchor ?? '').trim()) {
+        throw new Error('活跃 r005 两臂 priceAnchor 必须一致');
       }
     }
   }

@@ -2493,8 +2493,8 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     const t0 = Date.parse('2026-12-21T16:15:00+08:00');
     const windows = computeWindows(t0 + 4 * 3_600_000, t0, 5);
     const activePromoSpec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
-    expect(activePromoSpec.runId).toBe('r004');
-    expect(activePromoSpec.triggerMode).toBe('all_clean_ab');
+    expect(activePromoSpec.runId).toBe('r005');
+    expect(activePromoSpec.triggerMode).toBe('mobile_clean_ab');
     expect(activePromoSpec.attributionMode).toBe('strict');
     expect((activePromoSpec.attachmentChecks.find((c: any) => c.eventName === 'promo_view') as any)?.controlMustBeZero).toBe(false);
 
@@ -2778,7 +2778,17 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     const cohortScope = '2026-12-promo-r004';
     const t0 = Date.parse('2026-12-22T17:00:00+08:00');
     const windows = computeWindows(t0 + 4 * 3_600_000, t0, 5);
-    const r004Spec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+    const basePromoSpec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+    const r004Spec = {
+      ...basePromoSpec,
+      experimentKey: 'ipsteady_promo_ab_r004',
+      runId: 'r004',
+      triggerMode: 'all_clean_ab',
+      cohortScope: '2026-12-promo-r004',
+      targetSamplePerArm: 1500,
+      t0Iso: '2026-12-22T17:00:00+08:00',
+      earliestAssignmentAtIso: '2026-12-22T17:00:00+08:00',
+    };
 
     // 1) cache.mjs 清洗往返：scenario_group、region_group 与 creative v4（及历史 v3）必须完整保留，不被置 [redacted]
     const cleanEnter = sanitizeEventForCache(
@@ -2922,7 +2932,17 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
   it('r004 P0-4/P0-5 推广诊断严格分层、跨臂/快点/早于入组分离、无效入组拒收、公开 JSON+Markdown 脱敏输出与探索期 runtimeConfig 强校验', () => {
     const t0 = Date.parse('2026-12-22T17:00:00+08:00');
     const windows = computeWindows(t0 + 4 * 3_600_000, t0, 5);
-    const r004Spec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+    const basePromoSpec = structuredClone(DEFAULT_EXPERIMENT_SPECS.find((s) => s.id === 'ipsteady_promo')!);
+    const r004Spec = {
+      ...basePromoSpec,
+      experimentKey: 'ipsteady_promo_ab_r004',
+      runId: 'r004',
+      triggerMode: 'all_clean_ab',
+      cohortScope: '2026-12-promo-r004',
+      targetSamplePerArm: 1500,
+      t0Iso: '2026-12-22T17:00:00+08:00',
+      earliestAssignmentAtIso: '2026-12-22T17:00:00+08:00',
+    };
 
     const eventsByName: Record<string, any[]> = {
       experiment_enter: [],

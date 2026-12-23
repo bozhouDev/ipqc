@@ -128,12 +128,18 @@ export function evaluatePromoPresentation(input: PromoPresentationInput): {
     !isUnknownEligibility &&
     (input.triggerMode !== 'issue_only' || input.isIssueScenario !== false);
 
-  // r004 P1 §3.2：在 all_clean_ab 下拒绝缺失 presentationMode、baseline 配非 issue、或 experiment 配非 clean_eligible 等非法组合
+  // r004 / r005 分层保护：
+  // - all_clean_ab：baseline 仅配 issue，experiment 仅配 clean_eligible；
+  // - mobile_clean_ab：baseline 允许配 issue（全端问题常驻）与 clean_eligible（电脑端高分常驻），experiment 仅配 clean_eligible（手机高分 AB）。
   let passesPresentationMode = input.presentationMode !== 'hidden';
-  if (passesPresentationMode && input.triggerMode === 'all_clean_ab') {
+  if (
+    passesPresentationMode &&
+    (input.triggerMode === 'all_clean_ab' || input.triggerMode === 'mobile_clean_ab')
+  ) {
     if (!input.presentationMode) {
       passesPresentationMode = false;
     } else if (
+      input.triggerMode === 'all_clean_ab' &&
       input.presentationMode === 'baseline' &&
       input.eligibilityGroup !== 'issue'
     ) {

@@ -514,13 +514,13 @@ export const DEFAULT_EXPERIMENT_SPECS = [
   },
   {
     id: 'ipsteady_promo',
-    name: 'ipsteady 高分/合格人群策略包对照（50% 价格锚点比价 vs 50% 独享备线升维·问题层常驻响应式基线）',
-    experimentKey: 'ipsteady_promo_ab_r004',
-    runId: 'r004',
+    name: 'ipsteady 手机端高分样式单变量对照（50% 单行紧凑条 vs 50% 价格卡片·电脑高分与问题层常驻最优基线）',
+    experimentKey: 'ipsteady_promo_ab_r005',
+    runId: 'r005',
     runType: 'exploratory',
     attributionMode: 'strict',
-    triggerMode: 'all_clean_ab',
-    cohortScope: '2026-12-promo-r004',
+    triggerMode: 'mobile_clean_ab',
+    cohortScope: '2026-12-promo-r005',
     identityStatus: 'UNVERIFIED',
     aaGatePassed: false,
     variantRatio: 0.5,
@@ -528,7 +528,7 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     decisionEnabled: false,
     canShip: false,
     canStatisticalKill: false,
-    surface: '8 个中文页明确合格高分人群（问题层常驻响应式合规基线不入组；高分层全站统一响应式形态，对照价格锚点策略包 vs 独享备线策略包）',
+    surface: '8 个中文页手机端（<768px）明确合格高分人群（问题层全端常驻响应式、电脑高分常驻价格卡片均不入组；手机高分单变量对照紧凑条 vs 价格卡片，均落 /pricing）',
     entryPath: '',
     entryPaths: [
       '/',
@@ -540,14 +540,13 @@ export const DEFAULT_EXPERIMENT_SPECS = [
       '/native-ip-check',
       '/vps-ip-check',
     ],
-    t0Iso: '2026-12-22T17:00:00+08:00',
-    earliestAssignmentAtIso: '2026-12-22T17:00:00+08:00',
+    t0Iso: '2026-12-23T17:20:00+08:00',
+    earliestAssignmentAtIso: '2026-12-23T17:20:00+08:00',
     assignmentTtlHours: 672,
     cacheRetentionDays: 35,
     minDurationHours: 168,
     maxDurationHours: 336,
-    // 探索期观测门槛（按 1.5% -> 2.0% 确证约需 10,795/臂；1,500/臂仅能检验约 +1.52pp 大幅差异，严禁自动宣胜）
-    targetSamplePerArm: 1500,
+    targetSamplePerArm: 1000,
     attributionWindowMs: 3_600_000,
     expectedCoreEvents: ['promo_view'],
     attachmentChecks: [
@@ -557,7 +556,7 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     fastSignals: [
       {
         id: 'promo_view_clean_ipsteady',
-        label: '高分合格场景 ipsteady 有效曝光率（>=1s 可见，核验两臂曝光对等）',
+        label: '手机端高分合格场景 ipsteady 有效曝光率（>=1s 可见，核验卡片 vs 紧凑条曝光对等）',
         direction: 'higher_is_better',
         denominator: 'entered_sessions',
         decisionRole: 'fast_signal',
@@ -569,14 +568,14 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     ],
     primary: {
       id: 'promo_click_clean_after_view_60m',
-      label: '60m 内高分合格场景有效曝光后 ipsteady 点击率（比价策略包 vs 独享备线策略包）',
+      label: '60m 内手机端高分有效曝光后 ipsteady 点击率（单行紧凑条 vs 价格卡片）',
       direction: 'higher_is_better',
       denominator: 'matured_entered_sessions',
       nonInferiorityMargin: null,
-      minimumBusinessLift: 0.005,
-      minimumSamplePerArm: 1500,
+      minimumBusinessLift: 0.008,
+      minimumSamplePerArm: 1000,
       minimumExposureHours: 168,
-      baselineRate: 0.015,
+      baselineRate: 0.005,
       decisionRole: 'primary',
       successPredicate: {
         eventName: 'promo_click',
@@ -586,7 +585,7 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     secondary: [
       {
         id: 'promo_click_clean_any_60m',
-        label: '次指标：60m 内高分合格场景总点击率（含 1s 内快速点击）',
+        label: '次指标：60m 内手机端高分总点击率（含 1s 内快速点击）',
         direction: 'higher_is_better',
         denominator: 'matured_entered_sessions',
         decisionRole: 'secondary',
@@ -610,13 +609,13 @@ export const DEFAULT_EXPERIMENT_SPECS = [
     guardrails: [
       {
         id: 'promo_post_tool_engagement',
-        label: '口碑护栏：入组后主动点击站内工具/AI 专页探索率（监控相对差异；无损需另行无广告抽检）',
+        label: '口碑护栏：入组后主动点击站内工具/AI 专页探索率（监控卡片高度是否影响手机端继续使用）',
         direction: 'higher_is_better',
         denominator: 'matured_entered_sessions',
         nonInferiorityMargin: 0.015,
-        minimumSamplePerArm: 1500,
+        minimumSamplePerArm: 1000,
         minimumExposureHours: 168,
-        baselineRate: 0.15,
+        baselineRate: 0.18,
         decisionRole: 'required_guardrail',
         successPredicate: {
           anyOf: [
@@ -631,7 +630,7 @@ export const DEFAULT_EXPERIMENT_SPECS = [
         direction: 'lower_is_better',
         denominator: 'matured_entered_sessions',
         nonInferiorityMargin: 0.015,
-        minimumSamplePerArm: 1500,
+        minimumSamplePerArm: 1000,
         minimumExposureHours: 168,
         baselineRate: 0.015,
         decisionRole: 'required_guardrail',

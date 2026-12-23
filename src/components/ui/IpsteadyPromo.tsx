@@ -319,7 +319,10 @@ export function IpsteadyPromo({
     spec.mode === 'aa' || spec.mode === 'ab'
       ? formatExperimentKey('ipsteady_promo', spec.mode, spec.runId)
       : null;
-  const r004ModeGuardOk = !(spec.runId === 'r004' && spec.mode !== 'ab');
+  const r004ModeGuardOk = !(
+    (spec.runId === 'r004' || spec.runId === 'r005') &&
+    spec.mode !== 'ab'
+  );
   const experimentBatchMatches =
     exp.presentationMode !== 'experiment' ||
     (r004ModeGuardOk &&
@@ -505,7 +508,7 @@ export function IpsteadyPromo({
         className={`inline-flex shrink-0 items-center gap-1.5 justify-self-start font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${
           effectiveCompact
             ? 'text-[var(--tone-tier4)] hover:underline max-md:ml-auto md:ml-auto'
-            : 'rounded-lg bg-[var(--ink-primary)] px-3 py-2 text-[13px] text-[var(--bg-paper)] hover:opacity-85 md:col-start-3 md:row-span-3 md:row-start-1 md:mr-5 md:rounded-[10px] md:px-4 md:py-[11px] md:text-sm'
+            : 'rounded-lg bg-[var(--ink-primary)] px-3 py-2 text-[13px] text-[var(--bg-paper)] hover:opacity-85 max-md:col-span-full max-md:mt-1 max-md:w-full max-md:justify-center max-md:py-2.5 md:col-start-3 md:row-span-3 md:row-start-1 md:mr-5 md:rounded-[10px] md:px-4 md:py-[11px] md:text-sm'
         }`}
       >
         {effectiveCompact ? compactCta : cta}

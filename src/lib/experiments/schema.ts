@@ -20,7 +20,7 @@ export type ExperimentTestId = (typeof EXPERIMENT_TEST_IDS)[number];
 export type ExperimentMode = 'off' | 'aa' | 'ab';
 export type ExperimentParamScalar = string | number | boolean;
 export type ExperimentArmParams = Record<string, unknown>;
-export type IpsteadyTriggerMode = 'issue_only' | 'all' | 'all_clean_ab';
+export type IpsteadyTriggerMode = 'issue_only' | 'all' | 'all_clean_ab' | 'mobile_clean_ab';
 export type IpsteadyStyleMode = 'card' | 'compact' | 'responsive';
 
 export const MAX_EXPERIMENTS_CONFIG_BYTES = 16_384;
@@ -123,7 +123,7 @@ export const ipsteadyPromoSpecSchema = z
   .object({
     ...makeBaseExperimentShape('ipsteady_promo', ipsteadyPromoArmSchema),
     enabled: z.boolean(),
-    triggerMode: z.enum(['issue_only', 'all', 'all_clean_ab']).optional(),
+    triggerMode: z.enum(['issue_only', 'all', 'all_clean_ab', 'mobile_clean_ab']).optional(),
   })
   .strict()
   .superRefine((spec, ctx) => {
@@ -178,11 +178,13 @@ export const ipsteadyPromoSpecSchema = z
       }
     }
 
-    // 非历史活跃批次及所有 all_clean_ab 启用态均强制校验严格结构化正数价格与白名单优惠枚举（保留历史 r001-r003 与关闭态可读取/关停）
+    // 非历史活跃批次及所有 all_clean_ab / mobile_clean_ab 启用态均强制校验严格结构化正数价格与白名单优惠枚举
     const requireStrictPriceAnchor =
       spec.enabled &&
       spec.mode === 'ab' &&
-      (spec.triggerMode === 'all_clean_ab' || !LEGACY_PROMO_RUN_IDS.has(spec.runId));
+      (spec.triggerMode === 'all_clean_ab' ||
+        spec.triggerMode === 'mobile_clean_ab' ||
+        !LEGACY_PROMO_RUN_IDS.has(spec.runId));
     if (requireStrictPriceAnchor) {
       for (const armName of ['control', 'variant'] as const) {
         const pa = spec[armName].priceAnchor;
@@ -201,6 +203,18 @@ export const ipsteadyPromoSpecSchema = z
     if (spec.runId === 'r004' && spec.enabled) {
       const r004Errors = collectActiveR004SpecErrors(spec);
       for (const err of r004Errors) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: err.path,
+          message: err.message,
+        });
+      }
+    }
+
+    // mobile_clean_ab 启用态专用锁：手机端高分单变量样式对照（control=compact vs variant=card，双臂锁定 price 角度与定价页）
+    if (spec.triggerMode === 'mobile_clean_ab' && spec.enabled) {
+      const r005Errors = collectActiveR005SpecErrors(spec);
+      for (const err of r005Errors) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: err.path,
@@ -474,6 +488,25 @@ export type RuntimeExperimentSpec =
   | z.infer<typeof ipsteadyPromoSpecSchema>;
 
 /**
+ * 电脑端高分人群常驻基线独立参数（r004 胜出的价格锚点卡片，供 mobile_clean_ab 下电脑端高分直通展示不入组）。
+ */
+export const CLEAN_DESKTOP_PRICE_BASELINE_PARAMS: IpsteadyPromoArmParams = Object.freeze({
+  visible: true,
+  href: DEFAULT_IPSTEADY_HREF,
+  style: 'card',
+  placement: 'after_card',
+  copyMode: 'contextual',
+  cleanAngle: 'price',
+  priceAnchor: DEFAULT_IPSTEADY_PRICE_ANCHOR,
+  headline: '',
+  body: '',
+  compactBody: '',
+  cta: '',
+  compactCta: '',
+  onlyWhenScoreBelow: 0,
+});
+
+/**
  * 问题人群常驻基线独立参数（与实验臂 control/variant 解耦，防止热改实验臂意外覆盖问题层表现）。
  * 仅受 ipsteady_promo.enabled 与 fail-closed 总控约束。
  */
@@ -637,6 +670,242 @@ export function buildR004ActivationConfig(
       placement: 'after_card',
       copyMode: 'contextual',
       cleanAngle: 'dedicated',
+      priceAnchor,
+      headline: '',
+      body: '',
+      compactBody: '',
+      cta: '',
+      compactCta: '',
+      onlyWhenScoreBelow: 0,
+    },
+  };
+  return runtimeExperimentsConfigSchema.parse(next);
+}
+
+function collectActiveR005SpecErrors(spec: {
+  runId: string;
+  enabled: boolean;
+  mode: ExperimentMode;
+  triggerMode?: IpsteadyTriggerMode;
+  trafficPercent: number;
+  variantRatio: number;
+  ttlDays: number;
+  control: {
+    visible: boolean;
+    href: string;
+    headline: string;
+    body: string;
+    compactBody: string;
+    cta: string;
+    compactCta: string;
+    style?: IpsteadyStyleMode;
+    placement?: 'after_card' | 'after_todos';
+    copyMode?: 'contextual' | 'static';
+    cleanAngle?: 'price' | 'dedicated';
+    priceAnchor?: string;
+    scenarioOverrides?: Record<string, unknown>;
+    onlyWhenScoreBelow: number;
+  };
+  variant: {
+    visible: boolean;
+    href: string;
+    headline: string;
+    body: string;
+    compactBody: string;
+    cta: string;
+    compactCta: string;
+    style?: IpsteadyStyleMode;
+    placement?: 'after_card' | 'after_todos';
+    copyMode?: 'contextual' | 'static';
+    cleanAngle?: 'price' | 'dedicated';
+    priceAnchor?: string;
+    scenarioOverrides?: Record<string, unknown>;
+    onlyWhenScoreBelow: number;
+  };
+}): Array<{ path: string[]; message: string }> {
+  const errors: Array<{ path: string[]; message: string }> = [];
+  if (spec.mode !== 'ab') {
+    errors.push({ path: ['mode'], message: '活跃 r005 启用态必须为 mode=ab' });
+  }
+  if (spec.triggerMode !== 'mobile_clean_ab') {
+    errors.push({ path: ['triggerMode'], message: '活跃 r005 必须使用 triggerMode=mobile_clean_ab' });
+  }
+  if (spec.trafficPercent !== 100) {
+    errors.push({ path: ['trafficPercent'], message: '活跃 r005 必须保持 trafficPercent=100' });
+  }
+  if (Math.abs(spec.variantRatio - 0.5) > 1e-9) {
+    errors.push({ path: ['variantRatio'], message: '活跃 r005 必须保持 50/50（variantRatio=0.5）' });
+  }
+  if (spec.ttlDays !== 28) {
+    errors.push({ path: ['ttlDays'], message: '活跃 r005 必须锁定 ttlDays=28' });
+  }
+  if (!spec.control.visible || !spec.variant.visible) {
+    errors.push({ path: ['control', 'visible'], message: '活跃 r005 两臂 visible 均必须为 true' });
+  }
+  if (spec.control.style !== 'compact' || spec.variant.style !== 'card') {
+    errors.push({
+      path: ['variant', 'style'],
+      message: '活跃 r005 锁定 A 臂 style=compact（单行小条）、B 臂 style=card（价格卡片）',
+    });
+  }
+  if (
+    (spec.control.placement ?? 'after_card') !== 'after_card' ||
+    (spec.variant.placement ?? 'after_card') !== 'after_card'
+  ) {
+    errors.push({ path: ['control', 'placement'], message: '活跃 r005 两臂 placement 均须为 after_card' });
+  }
+  if (spec.control.copyMode === 'static' || spec.variant.copyMode === 'static') {
+    errors.push({ path: ['control', 'copyMode'], message: '活跃 r005 禁止 copyMode=static' });
+  }
+  if (spec.control.cleanAngle !== 'price' || spec.variant.cleanAngle !== 'price') {
+    errors.push({
+      path: ['variant', 'cleanAngle'],
+      message: '活跃 r005 两臂均须锁定 cleanAngle=price（单变量只测样式）',
+    });
+  }
+  if (spec.control.onlyWhenScoreBelow !== 0 || spec.variant.onlyWhenScoreBelow !== 0) {
+    errors.push({ path: ['control', 'onlyWhenScoreBelow'], message: '活跃 r005 onlyWhenScoreBelow 必须为 0' });
+  }
+  if (spec.control.href !== DEFAULT_IPSTEADY_HREF || spec.variant.href !== DEFAULT_IPSTEADY_HREF) {
+    errors.push({ path: ['control', 'href'], message: '活跃 r005 禁止臂级 href 覆盖定价承接页' });
+  }
+  for (const armName of ['control', 'variant'] as const) {
+    const arm = spec[armName];
+    const pa = (arm.priceAnchor ?? '').trim();
+    if (pa !== '' && !isValidIpsteadyPriceAnchor(pa)) {
+      errors.push({
+        path: [armName, 'priceAnchor'],
+        message: '活跃 r005 priceAnchor 须为正数金额或加经审核渠道优惠枚举',
+      });
+    }
+  }
+  if ((spec.control.priceAnchor ?? '').trim() !== (spec.variant.priceAnchor ?? '').trim()) {
+    errors.push({ path: ['variant', 'priceAnchor'], message: '活跃 r005 两臂 priceAnchor 必须一致' });
+  }
+  return errors;
+}
+
+/** 校验给定完整运行时配置是否为合法的活跃 r005 发布快照（手机高分单变量样式对照：compact vs card） */
+export function validateActiveR005ReleaseConfig(cfg: RuntimeExperimentsConfig): {
+  valid: boolean;
+  errors: string[];
+  resolvedDestinations: Array<{
+    page: IpsteadyPromoPage;
+    controlHref: AllowedIpsteadyHref;
+    variantHref: AllowedIpsteadyHref;
+  }>;
+} {
+  const errors: string[] = [];
+  const parsed = runtimeExperimentsConfigSchema.safeParse(cfg);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      errors.push(`${issue.path.join('.')}: ${issue.message}`);
+    }
+    return { valid: false, errors, resolvedDestinations: [] };
+  }
+  const promo = parsed.data.experiments.ipsteady_promo;
+  if (promo.runId !== 'r005' || !promo.enabled || promo.mode !== 'ab') {
+    errors.push('ipsteady_promo 当前未处于活跃 r005（enabled=true, mode=ab, runId=r005）状态');
+  } else {
+    for (const e of collectActiveR005SpecErrors(promo)) {
+      errors.push(`${e.path.join('.')}: ${e.message}`);
+    }
+  }
+  const probeReport = {
+    ip: '198.51.100.10',
+    ipVersion: 4,
+    isPrivate: false,
+    queriedAt: '2026-12-23T09:00:00.000Z',
+    ipType: 'residential',
+    ipTypeConfidence: 'high',
+    ipTypeLabel: '住宅 IP',
+    geo: { primary: { countryCode: 'US', countryName: '美国', region: 'CA', city: 'LA' }, sources: [], consistent: true, discrepancies: [] },
+    asn: { asn: 7922, org: 'Comcast', type: 'isp' },
+    dnsbl: { checked: 0, listed: 0, listings: [], status: 'clean' },
+    flags: { isProxy: false, isVpn: false, isTor: false, isDatacenter: false, isAbuser: false, isBogon: false, isMobile: false, isSatellite: false, blacklistHitCount: 0 },
+    score: { value: 94, grade: 'A', label: '优秀', tone: 'tier5', summary: 'ok', breakdown: [] },
+    dataFreshness: { degraded: false, sources: [] },
+  } as unknown as IpReport;
+  const probeRes = { verdict: '真住宅' } as unknown as ResidentialEvaluationResult;
+  const resolvedDestinations: Array<{
+    page: IpsteadyPromoPage;
+    controlHref: AllowedIpsteadyHref;
+    variantHref: AllowedIpsteadyHref;
+  }> = [];
+  for (const page of IPSTEADY_PROMO_PAGES) {
+    const ctx = {
+      page,
+      mode: 'self' as const,
+      report: probeReport,
+      residentialResult: page === 'residential_ip_check' ? probeRes : undefined,
+    };
+    const cDec = resolveIpsteadyPromoDecision(ctx, {
+      cleanAngle: promo.control.cleanAngle ?? 'price',
+      priceAnchor: promo.control.priceAnchor,
+    });
+    const vDec = resolveIpsteadyPromoDecision(ctx, {
+      cleanAngle: promo.variant.cleanAngle ?? 'price',
+      priceAnchor: promo.variant.priceAnchor,
+    });
+    const expectedHref: AllowedIpsteadyHref = 'https://ipsteady.com/pricing?c=ipqc';
+    if (cDec.href !== expectedHref) {
+      errors.push(`${page} A 臂落地页=${cDec.href}，预期=${expectedHref}`);
+    }
+    if (vDec.href !== expectedHref) {
+      errors.push(`${page} B 臂落地页=${vDec.href}，预期=${expectedHref}`);
+    }
+    resolvedDestinations.push({ page, controlHref: cDec.href, variantHref: vDec.href });
+  }
+  return { valid: errors.length === 0, errors, resolvedDestinations };
+}
+
+/** 基于既有线上基线构建 r005 原子激活配置（手机端高分 compact vs card；电脑端高分与问题层走常驻基线，version +1） */
+export function buildR005ActivationConfig(
+  base: RuntimeExperimentsConfig = buildDefaultRuntimeConfig(),
+  options: { nowIso?: string; priceAnchor?: string; incrementVersion?: boolean } = {},
+): RuntimeExperimentsConfig {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  const rawPriceAnchor = options.priceAnchor?.trim() || '';
+  const priceAnchor =
+    rawPriceAnchor && isValidIpsteadyPriceAnchor(rawPriceAnchor)
+      ? rawPriceAnchor
+      : DEFAULT_IPSTEADY_PRICE_ANCHOR;
+  if (rawPriceAnchor && !isValidIpsteadyPriceAnchor(rawPriceAnchor)) {
+    throw new Error('r005 priceAnchor 须为正数金额 `$X.XX/月起` 或加经审核渠道优惠枚举');
+  }
+  next.experiments.ipsteady_promo = {
+    id: 'ipsteady_promo',
+    enabled: true,
+    runId: 'r005',
+    mode: 'ab',
+    triggerMode: 'mobile_clean_ab',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: 28,
+    control: {
+      visible: true,
+      href: DEFAULT_IPSTEADY_HREF,
+      style: 'compact',
+      placement: 'after_card',
+      copyMode: 'contextual',
+      cleanAngle: 'price',
+      priceAnchor,
+      headline: '',
+      body: '',
+      compactBody: '',
+      cta: '',
+      compactCta: '',
+      onlyWhenScoreBelow: 0,
+    },
+    variant: {
+      visible: true,
+      href: DEFAULT_IPSTEADY_HREF,
+      style: 'card',
+      placement: 'after_card',
+      copyMode: 'contextual',
+      cleanAngle: 'price',
       priceAnchor,
       headline: '',
       body: '',

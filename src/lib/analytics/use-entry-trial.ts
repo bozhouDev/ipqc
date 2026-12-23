@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
+  CLEAN_DESKTOP_PRICE_BASELINE_PARAMS,
   ISSUE_BASELINE_PROMO_PARAMS,
   type ExperimentArmParams,
 } from '@/lib/experiments/schema';
@@ -106,17 +107,20 @@ function resolveNormalizedEligibility(
   return test === 'ipsteady_promo' ? 'excluded_or_unknown' : 'issue';
 }
 
-function resolveBaselinePromoParams(spec: ReturnType<typeof getActiveExperimentSpec<'ipsteady_promo'>>): ExperimentArmParams {
-  // 常驻问题基线与实验臂（cleanAngle/文案/CTA/样式）完全解耦；仅当两臂一致调价时允许同步站内统一价格锚点
+function resolveBaselinePromoParams(
+  spec: ReturnType<typeof getActiveExperimentSpec<'ipsteady_promo'>>,
+  baseParams: typeof ISSUE_BASELINE_PROMO_PARAMS = ISSUE_BASELINE_PROMO_PARAMS,
+): ExperimentArmParams {
+  // 常驻基线与实验臂（cleanAngle/文案/CTA/样式）完全解耦；仅当两臂一致调价时允许同步站内统一价格锚点
   const cPrice = typeof spec.control.priceAnchor === 'string' ? spec.control.priceAnchor.trim() : '';
   const vPrice = typeof spec.variant.priceAnchor === 'string' ? spec.variant.priceAnchor.trim() : '';
-  if (cPrice && cPrice === vPrice && cPrice !== ISSUE_BASELINE_PROMO_PARAMS.priceAnchor) {
+  if (cPrice && cPrice === vPrice && cPrice !== baseParams.priceAnchor) {
     return {
-      ...ISSUE_BASELINE_PROMO_PARAMS,
+      ...baseParams,
       priceAnchor: cPrice,
     };
   }
-  return ISSUE_BASELINE_PROMO_PARAMS;
+  return baseParams;
 }
 
 /**
@@ -215,8 +219,9 @@ export function createExperimentController(
       ['localhost', '127.0.0.1'].includes(window.location.hostname);
 
     const needsViewportCheck = test === 'home_mobile' || test === 'claude_desktop';
+    const observeViewportMedia = needsViewportCheck || test === 'ipsteady_promo';
     const media =
-      needsViewportCheck && typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      observeViewportMedia && typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? (() => {
             try {
               return window.matchMedia('(min-width: 768px)');
@@ -334,11 +339,13 @@ export function createExperimentController(
         return;
       }
 
-      // 2) all_clean_ab：问题人群走独立常驻基线（baseline），不写 localStorage、不发 experiment_enter，
-      //    与实验臂 control 热配完全解耦，仅受 spec.enabled 与 fail-closed 总控。
+      // 2) all_clean_ab / mobile_clean_ab：
+      //    - 问题人群全端走独立常驻基线（baseline，responsive），不写 localStorage、不发 experiment_enter；
+      //    - mobile_clean_ab 下，电脑端（>=768px）高分人群直接常驻胜出的价格卡片基线（不入组、不浪费电脑端高分流量），
+      //      仅手机端（<768px）高分人群进入 50/50 样式对照实验！
       if (
         test === 'ipsteady_promo' &&
-        promoTriggerMode === 'all_clean_ab' &&
+        (promoTriggerMode === 'all_clean_ab' || promoTriggerMode === 'mobile_clean_ab') &&
         eligibilityGroup === 'issue'
       ) {
         commit(myEvalSeq, {
@@ -349,19 +356,47 @@ export function createExperimentController(
           isVariant: false,
           arm: 'off',
           experimentKey: null,
-          params: resolveBaselinePromoParams(getActiveExperimentSpec('ipsteady_promo')),
+          params: resolveBaselinePromoParams(
+            getActiveExperimentSpec('ipsteady_promo'),
+            ISSUE_BASELINE_PROMO_PARAMS,
+          ),
         });
         return;
       }
 
+      if (
+        test === 'ipsteady_promo' &&
+        promoTriggerMode === 'mobile_clean_ab' &&
+        eligibilityGroup === 'clean_eligible'
+      ) {
+        const isMobileViewport = resolveExperimentViewport() === 'mobile';
+        if (!isMobileViewport) {
+          commit(myEvalSeq, {
+            ready: true,
+            failed: false,
+            presentationMode: 'baseline',
+            enrolled: false,
+            isVariant: false,
+            arm: 'off',
+            experimentKey: null,
+            params: resolveBaselinePromoParams(
+              getActiveExperimentSpec('ipsteady_promo'),
+              CLEAN_DESKTOP_PRICE_BASELINE_PARAMS,
+            ),
+          });
+          return;
+        }
+      }
+
       // 3) 非实验常驻态（mode='off' 但 enabled=true）：仅在 issue_only / all 允许走非实验常驻基线；
-      //    在 all_clean_ab 下 mode='off' 时高分层必须 hidden（防未入组漏展 A 臂）
+      //    在 all_clean_ab / mobile_clean_ab 下 mode='off' 时实验层必须 hidden（防未入组漏展 A 臂）
       if (!isSpecAllocatable(spec)) {
         if (
           test === 'ipsteady_promo' &&
           spec.mode === 'off' &&
           promoEnabled &&
-          promoTriggerMode !== 'all_clean_ab'
+          promoTriggerMode !== 'all_clean_ab' &&
+          promoTriggerMode !== 'mobile_clean_ab'
         ) {
           commit(myEvalSeq, {
             ready: true,

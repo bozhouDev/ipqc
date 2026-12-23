@@ -810,8 +810,11 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     if (arm !== 'control' && arm !== 'variant') continue;
     allTargetEnteredSessions.add(ev.sessionKey);
 
-    // r004 P0-4：all_clean_ab 下高分实验入组仅允许 scenario_group === 'clean'，错误或缺失单列告警且绝不悄悄纳入有效分母
-    if (spec.id === 'ipsteady_promo' && spec.triggerMode === 'all_clean_ab') {
+    // r004/r005：all_clean_ab / mobile_clean_ab 下高分实验入组仅允许 scenario_group === 'clean'
+    if (
+      spec.id === 'ipsteady_promo' &&
+      (spec.triggerMode === 'all_clean_ab' || spec.triggerMode === 'mobile_clean_ab')
+    ) {
       const sg = ev.props?.scenario_group;
       if (sg === 'issue') {
         invalidScenarioGroupEnterCount += 1;
@@ -896,9 +899,11 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   }
   const enterWithoutFollowupCount = cleanSessions.size - enteredWithAnyFollowup.size;
 
-  // issue_only / all_clean_ab 推广实验下，未纳入实验分层的扫描本就不应入组，不能把全部未入组扫描算作漏采
+  // issue_only / all_clean_ab / mobile_clean_ab 推广实验下，未纳入实验分层的扫描本就不应入组
   const targetPageResults =
-    spec.triggerMode === 'issue_only' || spec.triggerMode === 'all_clean_ab'
+    spec.triggerMode === 'issue_only' ||
+    spec.triggerMode === 'all_clean_ab' ||
+    spec.triggerMode === 'mobile_clean_ab'
       ? []
       : (clippedEvents.scan_result ?? []).filter(
           (ev) => ev.urlPath === spec.entryPath && ev.props?.mode === 'self',
@@ -1546,7 +1551,10 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   }
   const runtimeConfigVerified = runtimeConfigVerificationStatus === 'VERIFIED';
 
-  if (spec.id === 'ipsteady_promo' && spec.triggerMode === 'all_clean_ab') {
+  if (
+    spec.id === 'ipsteady_promo' &&
+    (spec.triggerMode === 'all_clean_ab' || spec.triggerMode === 'mobile_clean_ab')
+  ) {
     if (invalidScenarioGroupEnterCount > 0) {
       gateFailReasons.push(
         `all_clean_ab 检出 ${invalidScenarioGroupEnterCount} 条 scenario_group=issue 非法入组（已剔除有效分母）`,

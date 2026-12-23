@@ -40,6 +40,7 @@ import { createExperimentController } from '../use-entry-trial';
 import {
   buildDefaultRuntimeConfig,
   buildR004ActivationConfig,
+  buildR005ActivationConfig,
 } from '@/lib/experiments/schema';
 import { resolveIpsteadyPromoDecision } from '@/lib/promo/ipsteady-scenarios';
 import type { IpReport } from '@/types/ipqc';
@@ -1627,6 +1628,122 @@ it('R3 阻断项全覆盖：AI 固定分流不增代次、新标签/过期确认
     expect(dblHopEv).toBeDefined();
     expect(dblHopEv?.data?.experiment).toBeUndefined();
     expect(dblHopEv?.data?.arm).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('r005 手机端高分样式 AB（mobile_clean_ab）：仅手机高分入组对照 compact vs card；电脑高分直通价格卡片基线、问题层直通响应式基线且均零入组', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+    const cfgR005 = buildR005ActivationConfig(buildDefaultRuntimeConfig(), { incrementVersion: false });
+    const makeWindow = (db: Storage, sess: Storage, isDesktop: boolean) => {
+      vi.stubGlobal('window', {
+        location: { hostname: 'ipqc.cc', host: 'ipqc.cc', pathname: '/', search: '', href: 'https://ipqc.cc/' },
+        localStorage: db,
+        sessionStorage: sess,
+        matchMedia: () => ({ matches: isDesktop, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+        screen: { width: isDesktop ? 1440 : 390, height: isDesktop ? 900 : 844 },
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+      vi.stubGlobal('document', { cookie: '', hidden: false, visibilityState: 'visible', addEventListener: vi.fn(), removeEventListener: vi.fn() });
+      vi.stubGlobal('navigator', { sendBeacon: vi.fn(() => true), webdriver: false, language: 'zh-CN' });
+    };
+
+    const enterEvents: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/experiments') {
+          return Promise.resolve(new Response(JSON.stringify(cfgR005), { status: 200 }));
+        }
+        if (url === '/api/e' && typeof init?.body === 'string') {
+          const b = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+          if (b.name === 'experiment_enter' && b.data) enterEvents.push(b.data);
+        }
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c-r005' }), { status: 200 }));
+      }),
+    );
+
+    // 1) 电脑端高分：直通价格卡片基线，不入组、不写 localStorage、不发 experiment_enter
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const dbDesk = memory();
+    makeWindow(dbDesk, memory(), true);
+    const cDesk = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(cDesk.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'baseline',
+      enrolled: false,
+      experimentKey: null,
+    });
+    expect(cDesk.getDecision().params.style).toBe('card');
+    expect(cDesk.getDecision().params.cleanAngle).toBe('price');
+    expect(dbDesk.getItem(ENTRY_TRIAL_STORAGE_KEY)).toBeNull();
+    expect(enterEvents).toHaveLength(0);
+    cDesk.dispose();
+
+    // 2) 手机端问题层：直通响应式基线，不入组、不发 experiment_enter
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    const dbMobIssue = memory();
+    makeWindow(dbMobIssue, memory(), false);
+    const cMobIssue = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'issue',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(cMobIssue.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'baseline',
+      enrolled: false,
+      experimentKey: null,
+    });
+    expect(cMobIssue.getDecision().params.style).toBe('responsive');
+    expect(enterEvents).toHaveLength(0);
+    cMobIssue.dispose();
+
+    // 3) 手机端高分：进入 r005 AB（固定 variant -> style=card, cleanAngle=price）
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    vi.spyOn(Math, 'random').mockReturnValue(0.8);
+    const dbMobClean = memory();
+    makeWindow(dbMobClean, memory(), false);
+    const cMobClean = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'clean_eligible',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(cMobClean.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'experiment',
+      enrolled: true,
+      arm: 'variant',
+      experimentKey: 'ipsteady_promo_ab_r005',
+      runId: 'r005',
+    });
+    expect(cMobClean.getDecision().params.style).toBe('card');
+    expect(cMobClean.getDecision().params.cleanAngle).toBe('price');
+    expect(enterEvents).toHaveLength(1);
+    expect(enterEvents[0]).toMatchObject({
+      experiment: 'ipsteady_promo_ab_r005',
+      arm: 'variant',
+      viewport: 'mobile',
+      scenario_group: 'clean',
+    });
+    cMobClean.dispose();
   } finally {
     vi.useRealTimers();
   }

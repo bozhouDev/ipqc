@@ -7,9 +7,11 @@ import { GET, PUT } from '@/app/api/experiments/route';
 import {
   buildDefaultRuntimeConfig,
   buildR004ActivationConfig,
+  buildR005ActivationConfig,
   MAX_EXPERIMENTS_CONFIG_BYTES,
   runtimeExperimentsConfigSchema,
   validateActiveR004ReleaseConfig,
+  validateActiveR005ReleaseConfig,
 } from '@/lib/experiments/schema';
 import {
   ConfigVersionConflictError,
@@ -76,6 +78,26 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     const releaseCheck = validateActiveR004ReleaseConfig(activated);
     expect(releaseCheck.valid).toBe(true);
     expect(releaseCheck.resolvedDestinations).toHaveLength(8);
+
+    // r005 手机高分样式单变量对照（compact vs card，双臂均为 price 落 /pricing）
+    const r005Activated = buildR005ActivationConfig(body);
+    expect(r005Activated.version).toBe(2);
+    expect(r005Activated.experiments.ipsteady_promo.runId).toBe('r005');
+    expect(r005Activated.experiments.ipsteady_promo.triggerMode).toBe('mobile_clean_ab');
+    expect(r005Activated.experiments.ipsteady_promo.control.style).toBe('compact');
+    expect(r005Activated.experiments.ipsteady_promo.variant.style).toBe('card');
+    expect(r005Activated.experiments.ipsteady_promo.control.cleanAngle).toBe('price');
+    expect(r005Activated.experiments.ipsteady_promo.variant.cleanAngle).toBe('price');
+    const r005Check = validateActiveR005ReleaseConfig(r005Activated);
+    expect(r005Check.valid).toBe(true);
+    expect(r005Check.resolvedDestinations).toHaveLength(8);
+    expect(
+      r005Check.resolvedDestinations.every(
+        (d) =>
+          d.controlHref === 'https://ipsteady.com/pricing?c=ipqc' &&
+          d.variantHref === 'https://ipsteady.com/pricing?c=ipqc',
+      ),
+    ).toBe(true);
   });
 
   it('r004 策略包锁与回滚兼容：Zod 与 apply-experiments-config.mjs 双端拒绝反转/隐藏单臂/静默覆盖/非法调价；--enable-r004 / --verify-r004 / --kill 全链路通过', () => {

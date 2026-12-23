@@ -16,10 +16,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildR004ActivationConfig,
+  buildR005ActivationConfig,
   DEFAULT_IPSTEADY_HREF,
   EXPERIMENT_TEST_IDS,
   runtimeExperimentsConfigSchema,
   validateActiveR004ReleaseConfig,
+  validateActiveR005ReleaseConfig,
 } from '../src/lib/experiments/schema.ts';
 import {
   getRuntimeExperimentsConfig,
@@ -35,6 +37,8 @@ function parseArgs(argv) {
     validate: null,
     verifyR004: false,
     enableR004: false,
+    verifyR005: false,
+    enableR005: false,
     file: null,
     applyLocal: null,
     kill: null,
@@ -58,6 +62,10 @@ function parseArgs(argv) {
       out.verifyR004 = true;
     } else if (a === '--enable-r004') {
       out.enableR004 = true;
+    } else if (a === '--verify-r005') {
+      out.verifyR005 = true;
+    } else if (a === '--enable-r005') {
+      out.enableR005 = true;
     } else if (a === '--file' && argv[i + 1]) {
       out.file = argv[++i];
     } else if (a === '--apply-local' && argv[i + 1]) {
@@ -234,6 +242,102 @@ async function main() {
     return;
   }
 
+  if (args.verifyR005) {
+    let targetCfg;
+    let sourceLabel;
+    if (args.fromProd) {
+      targetCfg = await fetchProdBaseline();
+      sourceLabel = 'prod';
+    } else if (args.file) {
+      targetCfg = JSON.parse(fs.readFileSync(args.file, 'utf8'));
+      sourceLabel = path.resolve(args.file);
+    } else {
+      const localState = getRuntimeExperimentsConfig({ forceReload: true });
+      targetCfg = localState.config;
+      sourceLabel = localState.source;
+    }
+    const check = validateActiveR005ReleaseConfig(targetCfg);
+    console.log(
+      JSON.stringify(
+        {
+          ok: check.valid,
+          source: sourceLabel,
+          version: targetCfg?.version ?? null,
+          configUpdatedAt: targetCfg?.updatedAt ?? null,
+          observedAtIso: new Date().toISOString(),
+          errors: check.errors,
+          resolvedDestinations: check.resolvedDestinations,
+        },
+        null,
+        2,
+      ),
+    );
+    if (!check.valid) process.exitCode = 1;
+    return;
+  }
+
+  if (args.enableR005) {
+    let cur;
+    let baselineSource;
+    if (args.fromProd) {
+      cur = await fetchProdBaseline();
+      baselineSource = 'prod';
+    } else if (args.baseFile) {
+      cur = runtimeExperimentsConfigSchema.parse(
+        JSON.parse(fs.readFileSync(args.baseFile, 'utf8')),
+      );
+      baselineSource = 'base_file';
+    } else {
+      console.error('拒绝执行 --enable-r005：必须显式指定 --from-prod 或 --base-file <json> 以及 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    if (!args.outFile) {
+      console.error('拒绝执行 --enable-r005：请配合 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    const activeCanonical = canonicalTargetPath(resolveExperimentsConfigPath());
+    const outCanonical = canonicalTargetPath(args.outFile);
+    if (outCanonical === activeCanonical) {
+      console.error('拒绝写入：--out 目标禁止指向正在生效的 experiments.json。');
+      process.exitCode = 1;
+      return;
+    }
+    const next = buildR005ActivationConfig(cur);
+    const check = validateActiveR005ReleaseConfig(next);
+    if (!check.valid) {
+      console.error(`r005 发布校验失败：\n${check.errors.map((e) => `- ${e}`).join('\n')}`);
+      process.exitCode = 1;
+      return;
+    }
+    const outAbs = path.resolve(args.outFile);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpOut, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpOut, outAbs);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          action: 'enable_r005',
+          baselineSource,
+          expectedVersion: cur.version,
+          nextVersion: next.version,
+          updatedAt: next.updatedAt,
+          outFile: outAbs,
+          resolvedDestinations: check.resolvedDestinations,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   if (args.validate) {
     const raw = JSON.parse(fs.readFileSync(args.validate, 'utf8'));
     const parsed = runtimeExperimentsConfigSchema.safeParse(raw);
@@ -251,6 +355,16 @@ async function main() {
       if (!r004Check.valid) {
         console.error(
           'r004 策略包校验失败：\n' + r004Check.errors.map((e) => `- ${e}`).join('\n'),
+        );
+        process.exitCode = 1;
+        return;
+      }
+    }
+    if (promo.runId === 'r005' && promo.enabled) {
+      const r005Check = validateActiveR005ReleaseConfig(parsed.data);
+      if (!r005Check.valid) {
+        console.error(
+          'r005 策略校验失败：\n' + r005Check.errors.map((e) => `- ${e}`).join('\n'),
         );
         process.exitCode = 1;
         return;
