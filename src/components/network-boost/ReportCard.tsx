@@ -1,17 +1,17 @@
 'use client';
 
-import { ArrowDown, Check, ChevronDown, Share2, Shield, Sparkles } from 'lucide-react';
+import { ArrowDown, Check, ChevronDown, ChevronRight, Share2, Shield, Sparkles } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePrefersReducedMotion } from '@/components/purity/motion';
 import { OrbCanvas } from '@/components/purity/OrbCanvas';
 import { easeOutCubic } from '@/lib/purity/gauge';
 import {
-  computeReferencePercentile,
   formatSafetyOverallBadge,
   getDimensionTone,
   getScoreTier,
   isHighScoreCelebration,
 } from '@/lib/scoring/network-boost-rules';
+import { comparisonBasis, getScoreReadout } from '@/lib/tools/network-boost-readout';
 import { getGuideForReport, getSymptomOption } from '@/lib/tools/network-boost-presets';
 import type {
   BoostBrowser,
@@ -251,15 +251,14 @@ export function ReportCard({
   const activeReport = retest ? retest.after : report;
   const targetScore = activeReport.totalScore ?? 0;
   const beforeScore = retest?.before.totalScore ?? 0;
-  const comparable = !retest?.basis || retest.basis === 'same';
+  const comparable = !retest || comparisonBasis(retest) === 'same';
   const outcome = comparable ? retest?.outcome ?? null : null;
   const isRetest = Boolean(retest);
   const isImproved = outcome === 'improved' || outcome === 'partial';
-  const isHealthy = activeReport.bottleneck === 'healthy' && activeReport.scenarioId === 'healthy';
+  const isHealthy = activeReport.bottleneck === 'healthy' && activeReport.scenarioId === 'healthy' && activeReport.primaryKey !== 'bandwidth';
 
   const tierInfo = getScoreTier(targetScore);
   const tierVars = tierColorVars(targetScore);
-  const beforeTierInfo = getScoreTier(beforeScore);
   const beforeVars = tierColorVars(beforeScore);
 
   const spineColor =
@@ -286,15 +285,6 @@ export function ReportCard({
     retestOutcome: outcome,
     totalDelta: isRetest ? delta : null,
   });
-
-  const currentPct =
-    activeReport.percentile?.percentile ??
-    (activeReport.totalScore !== null ? computeReferencePercentile(activeReport.totalScore) : null);
-  const beforePct =
-    retest?.beforePercentile ??
-    (retest?.before.totalScore != null ? computeReferencePercentile(retest.before.totalScore) : null);
-  const afterPct = retest?.afterPercentile ?? currentPct;
-  const percentileBasisLabel = activeReport.percentile?.basisLabel ?? '参考公开体验分布';
 
   const runSig = `${activeReport.id}|${outcome ?? 'initial'}|${targetScore}|${activeReport.measuredCount}|${activeReport.manualBandwidth?.score ?? 0}`;
 
@@ -339,7 +329,7 @@ export function ReportCard({
       !isRetest &&
       Boolean(lastSigRef.current) &&
       lastSigRef.current.startsWith(`${activeReport.id}|initial|`);
-    const fromScore = isRetest ? beforeScore : sameReportUpdate ? prevScoreRef.current : 0;
+    const fromScore = isRetest && comparable ? beforeScore : sameReportUpdate ? prevScoreRef.current : 0;
     const keepTint = !isRetest && fromScore > 0;
     const shouldCelebrate =
       isCelebration &&
@@ -406,25 +396,26 @@ export function ReportCard({
       window.cancelAnimationFrame(raf);
       window.cancelAnimationFrame(barRaf);
     };
-  }, [runSig, targetScore, beforeScore, isRetest, activeReport.id, reduced, isCelebration]);
+  }, [runSig, targetScore, beforeScore, isRetest, comparable, activeReport.id, reduced, isCelebration]);
 
   const guide = getGuideForReport(activeReport);
   const symObj = getSymptomOption(symptom);
   const enterCls = animateStage && !reduced ? ` ${s.stageEnter}` : '';
 
-  const activeTierColor = tinted ? spineColor : isRetest ? beforeVars.color : 'var(--nb-neu)';
-  const activeTierInk = tinted ? spineInk : isRetest ? beforeVars.ink : 'var(--nb-sub)';
-  const shownTierLabel = tinted ? finalTierLabel : isRetest ? beforeTierInfo.label : '';
+  const activeTierColor = tinted ? spineColor : isRetest && comparable ? beforeVars.color : 'var(--nb-neu)';
+  const activeTierInk = tinted ? spineInk : isRetest && comparable ? beforeVars.ink : 'var(--nb-sub)';
   const scoreLabel = activeReport.totalScore === null
     ? '综合体检分：未完整评分'
     : `综合体检分 ${targetScore} 分，${finalTierLabel}`;
 
-  const kickerText = retest ? retest.kicker : activeReport.bottleneckLabel;
-  const mainHeadline = retest ? retest.headline : activeReport.headline;
-  const mainSummary = retest ? retest.summary : activeReport.summary;
+  const readout = getScoreReadout(activeReport, retest);
+  const mainHeadline = readout.headline ?? retest?.headline ?? activeReport.headline;
+  const mainSummary = readout.summary ?? retest?.summary ?? activeReport.summary;
+  const detailLink = isRetest
+    ? '查看复测明细'
+    : activeReport.measuredCount > 0 ? `查看 ${activeReport.measuredCount} 项得分` : '查看评分说明';
   const activeChart = retest ? retest.chart : activeReport.chart;
 
-  const deltaBadgeCls = isImproved ? s.badgeOk : outcome === 'worse' ? s.badgeBad : s.badgeNeu;
   const canReplayCelebration = isCelebration && !reduced;
   const showCelebrationFx = canReplayCelebration && celebrationSeq > 0;
   const scoreOrb = (
@@ -437,7 +428,7 @@ export function ReportCard({
       <span className={s.ringCenter} aria-hidden="true">
         <span className={s.ringNum}>{activeReport.totalScore === null ? '—' : displayScore}</span>
         <span className={`${s.ringSub}${tinted && !reduced ? ` ${s.ringSubPop}` : ''}`}>
-          {shownTierLabel}
+          网络评分
         </span>
       </span>
     </>
@@ -448,37 +439,12 @@ export function ReportCard({
     setCelebrationSeq((n) => n + 1);
   };
 
-  const showRetestPercentileJump =
-    isRetest && comparable && !isHealthy && beforePct !== null && afterPct !== null && beforePct !== afterPct;
-  const showTrophy = isCelebration && outcome !== 'no_change' && outcome !== 'worse';
-  const showOptimizeHint = !isRetest && targetScore < 75 && currentPct !== null;
-  const percentileVariantCls =
-    outcome === 'no_change' || outcome === 'worse'
-      ? s.percentileSoft
-      : isCelebration
-        ? `${s.percentileElite}${showCelebrationFx ? ` ${s.percentileShimmer}` : ''}`
-        : targetScore >= 75
-          ? s.percentileGood
-          : s.percentileSoft;
-  const percentileText = showRetestPercentileJump
-    ? (
-      <>
-        <span className={s.measurement}>超过 {beforePct}% →</span>{' '}
-        <span className={s.measurement}>超过 {afterPct}% 的用户</span>
-      </>
-    )
-    : currentPct !== null
-      ? `超过 ${currentPct}% 的用户`
-      : null;
-
   const isHotelReminder =
     isRetest &&
     isImproved &&
     (env === 'hotel' || (activeReport.scenarioId === 'hotel-dns' && !env));
 
   const isSpeedFailed = Boolean(activeReport.speedTestFailed);
-  const isSpeedSkipped =
-    Boolean(activeReport.speedTestSkipped) || (!activeReport.includesSpeedTest && !isSpeedFailed);
   const measuredDimensions = activeReport.dimensions.filter((d) => d.measured);
   const visibleDimensions =
     measuredDimensions.length > 0 ? measuredDimensions : activeReport.dimensions.slice(0, 3);
@@ -492,17 +458,6 @@ export function ReportCard({
           : visibleDimensions.length === 1
             ? ` ${s.dimsRow1}`
             : '';
-
-  const spineBasisText =
-    activeReport.measuredCount >= 5
-      ? '按已测 5/5 项折算'
-      : isSpeedFailed
-        ? `按已测 ${activeReport.measuredCount} 项折算`
-        : isSpeedSkipped
-          ? activeReport.manualBandwidth
-            ? '省流 + 手填 · 4 项折算'
-            : '省流模式 · 按 3 项折算'
-          : `按已测 ${activeReport.measuredCount} 项折算`;
 
   const safety = activeReport.safety;
   const safetyDelta = retest?.safetyDelta ?? null;
@@ -814,7 +769,7 @@ export function ReportCard({
 
       <section
         id="report-card"
-        className={`${s.card} ${s.reportCard}${enterCls}${revealing ? ` ${s.isRevealing}` : ''}`}
+        className={`${s.card} ${s.reportCard}${enterCls}`}
         style={{
           ['--enter-d' as string]: '45ms',
           ['--tier' as string]: activeTierColor,
@@ -823,20 +778,7 @@ export function ReportCard({
         aria-label={isRetest ? '网络复测对比报告' : '网络体检报告'}
       >
         <div className={s.reportTop}>
-          <HighScoreBurst
-            triggerSeq={showCelebrationFx ? celebrationSeq : 0}
-            originRef={ringWrapRef}
-            disabled={reduced}
-            className={s.burstCanvas}
-          />
-
           <div className={s.spine}>
-            {showCelebrationFx ? (
-              <div className={s.spineSheenLayer} aria-hidden="true">
-                <span key={`sheen-${celebrationSeq}`} className={s.spineSheenBeam} />
-              </div>
-            ) : null}
-
             {canReplayCelebration ? (
               <button
                 ref={(el) => {
@@ -848,6 +790,12 @@ export function ReportCard({
                 aria-label={`${scoreLabel}，点一下再放一次礼花`}
                 onClick={handleReplayCelebration}
               >
+                <HighScoreBurst
+                  triggerSeq={celebrationSeq}
+                  originRef={ringWrapRef}
+                  disabled={reduced}
+                  className={s.burstCanvas}
+                />
                 {showCelebrationFx ? (
                   <>
                     <span key={`r1-${celebrationSeq}`} className={s.ringRipple} aria-hidden="true" />
@@ -871,49 +819,16 @@ export function ReportCard({
             )}
 
             <div className={s.spineMeta}>
-              {isRetest && comparable && !isHealthy ? (
-                <div className={s.retestJump}>
-                  <span className={s.retestOld}>{beforeScore}</span>
-                  <span>→ {targetScore}</span>
-                  <span className={`${s.deltaBadge} ${deltaBadgeCls}`}>
-                    {delta >= 0 ? `+${delta}` : delta}
-                  </span>
-                </div>
-              ) : null}
-
-              {percentileText ? (
-                <div
-                  className={`${s.percentileBlock}${!tinted && !reduced ? ` ${s.percentilePending}` : ''}`}
-                >
-                  <span
-                    key={celebrationSeq > 1 ? `pct-${celebrationSeq}` : 'pct-main'}
-                    className={`${s.percentilePill} ${percentileVariantCls}${showRetestPercentileJump ? ` ${s.percentileCompact}` : ''}${tinted && !reduced ? ` ${s.percentilePop}` : ''}`}
-                    title={percentileBasisLabel}
-                  >
-                    {showTrophy ? (
-                      <i className={s.percentileTrophy} aria-hidden="true">
-                        🏆
-                      </i>
-                    ) : null}
-                    <span>{percentileText}</span>
-                  </span>
-                  {showOptimizeHint ? (
-                    <span className={s.percentileHint}>优化后可冲进前 20%</span>
-                  ) : null}
-                </div>
-              ) : null}
-
-              <div className={s.spineFoot}>
-                <span>{spineBasisText}</span>
-                <button type="button" className={s.spineFormula} onClick={onOpenMethod}>
-                  评分公式 ⓘ
-                </button>
-              </div>
+              <div className={s.scoreTitle}>{readout.title}</div>
+              <div className={s.scoreEvidence}>{keepMeasurementsTogether(readout.detail)}</div>
+              <button type="button" className={s.scoreDetails} onClick={onOpenMethod} aria-haspopup="dialog">
+                {detailLink}
+                <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />
+              </button>
             </div>
           </div>
 
           <div className={s.reportBody}>
-            <div className={s.kicker}>{kickerText}</div>
             <h1 className={s.verdictH}>{mainHeadline}</h1>
             <p className={s.verdictP}>{keepMeasurementsTogether(mainSummary)}</p>
             <ReportChart chart={activeChart} entering={revealing && !reduced} />

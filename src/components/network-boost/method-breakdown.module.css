@@ -1,0 +1,82 @@
+.dialog {
+  max-width: min(420px, calc(100vw - 32px));
+}
+
+.note {
+  margin: 8px 0;
+  color: var(--nb-sub);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.scores {
+  width: 100%;
+  margin: 12px 0 4px;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.scores th,
+.scores td {
+  padding: 8px 0 8px 6px;
+  text-align: right;
+}
+
+.scores th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.scores tr {
+  border-bottom: 1px solid var(--nb-edge);
+}
+
+.scores thead,
+.scores tbody td:nth-child(2) {
+  color: var(--nb-sub);
+}
+
+.scores tbody th {
+  font-weight: 500;
+}
+
+.scores tbody td,
+.scores tfoot td {
+  white-space: nowrap;
+}
+
+.scores tfoot {
+  font-weight: 650;
+}
+
+.scores tfoot td:last-child {
+  font-size: 16px;
+}
+
+.source {
+  display: block;
+  color: var(--nb-sub);
+  font-size: 11px;
+}
+
+.percentile {
+  margin-top: 12px;
+}
+
+.fold {
+  margin-top: 12px;
+  border-top: 1px solid var(--nb-edge);
+}
+
+.fold summary {
+  padding: 9px 0 2px;
+  color: var(--nb-sub);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.fold summary:focus-visible {
+  outline: 2px solid var(--nb-brand);
+  outline-offset: 2px;
+}

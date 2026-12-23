@@ -471,17 +471,6 @@
   }
 }
 
-@keyframes deltaSpring {
-  from {
-    opacity: 0;
-    transform: scale(0.72) translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @keyframes dimIn {
   from {
     opacity: 0;
@@ -571,40 +560,6 @@
   }
   100% {
     transform: scale(1);
-  }
-}
-
-@keyframes spineSheenSweep {
-  0% {
-    transform: translateX(-140%) skewX(-18deg);
-    opacity: 0;
-  }
-  14% {
-    opacity: 1;
-  }
-  85% {
-    opacity: 0.9;
-  }
-  100% {
-    transform: translateX(195%) skewX(-18deg);
-    opacity: 0;
-  }
-}
-
-@keyframes badgeMetallicShimmer {
-  0% {
-    transform: translateX(-150%) skewX(-22deg);
-    opacity: 0;
-  }
-  18% {
-    opacity: 1;
-  }
-  88% {
-    opacity: 0.9;
-  }
-  100% {
-    transform: translateX(230%) skewX(-22deg);
-    opacity: 0;
   }
 }
 
@@ -1245,9 +1200,10 @@
 
 .burstCanvas {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  inset: -6%;
+  width: 112%;
+  height: 112%;
+  mask-image: radial-gradient(circle, transparent 34%, #000 49%, #000 58%, transparent 71%);
   pointer-events: none;
   z-index: 4;
 }
@@ -1258,84 +1214,67 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 26px 16px;
+  padding: 18px 16px;
   border-right: 1px solid var(--nb-edge);
-  background-color: color-mix(in srgb, var(--tier) 10%, var(--nb-paper));
-  transition: background-color 0.42s var(--nb-ease-out);
+  background: radial-gradient(ellipse 110% 75% at 45% 20%, color-mix(in srgb, var(--tier) 8%, transparent), transparent), var(--nb-paper);
   text-align: center;
-  gap: 10px;
+  gap: 0;
 }
 
 :global([data-theme="dark"]) .spine,
 :global(.dark) .spine {
-  background-color: color-mix(in srgb, var(--tier) 8%, var(--nb-paper));
-}
-
-:global([data-theme="dark"]) .spine::before,
-:global(.dark) .spine::before {
-  background: radial-gradient(
-    175px 175px at 50% 42%,
-    color-mix(in srgb, var(--tier) 15%, transparent),
-    transparent 74%
-  );
-}
-
-.spine::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--nb-sheen);
-  pointer-events: none;
+  background: linear-gradient(145deg, #0e1013, var(--nb-paper));
 }
 
 .spine > * {
   position: relative;
 }
 
-.spineSheenLayer {
-  position: absolute !important;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 1;
-}
-
-.spineSheenBeam {
-  position: absolute;
-  top: -18%;
-  bottom: -18%;
-  left: 0;
-  width: 68%;
-  background: linear-gradient(
-    108deg,
-    transparent 16%,
-    rgba(255, 255, 255, 0.46) 46%,
-    rgba(245, 185, 66, 0.22) 56%,
-    transparent 82%
-  );
-  animation: spineSheenSweep 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  pointer-events: none;
-}
-
-:global([data-theme="dark"]) .spineSheenBeam,
-:global(.dark) .spineSheenBeam {
-  background: linear-gradient(
-    108deg,
-    transparent 16%,
-    rgba(52, 211, 153, 0.16) 46%,
-    rgba(245, 185, 66, 0.16) 56%,
-    transparent 82%
-  );
-}
-
 .spineMeta {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
   width: 100%;
   min-width: 0;
   z-index: 2;
+}
+
+.scoreTitle {
+  font-size: 21px;
+  font-weight: 650;
+  color: var(--nb-ink);
+  line-height: 1.35;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.scoreEvidence {
+  margin-top: 5px;
+  color: var(--nb-sub);
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.scoreEvidence .measurement {
+  font-weight: 560;
+  color: var(--nb-ink);
+}
+
+.root .scoreDetails {
+  gap: 4px;
+  justify-content: flex-start;
+  border-top: 1px solid var(--nb-edge);
+  padding: 4px 0 0;
+  margin-top: 12px;
+  min-height: 40px;
+  color: color-mix(in srgb, var(--tier-ink) 80%, var(--nb-ink));
+  font-size: 13px;
+  font-weight: 550;
+}
+.root .scoreDetails svg {
+  transition: transform .2s ease;
+}
+.root .scoreDetails:hover svg {
+  transform: translateX(3px);
 }
 
 .ringWrap {
@@ -1390,123 +1329,6 @@
   opacity: 0;
 }
 
-.percentileBlock {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  max-width: 100%;
-}
-
-.percentilePill {
-  position: relative;
-  overflow: hidden;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 4px 11px;
-  border-radius: 99px;
-  font-size: 12px;
-  font-weight: 640;
-  line-height: 1.35;
-  white-space: nowrap;
-  max-width: 100%;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
-}
-
-.percentilePop {
-  animation: badgePop 0.34s var(--nb-ease-spring) backwards;
-}
-
-.percentilePending {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.percentileCompact {
-  font-size: 11.5px;
-  padding: 4px 10px;
-}
-
-.percentileElite {
-  background:
-    linear-gradient(135deg, rgba(236, 253, 245, 0.97), rgba(255, 251, 235, 0.94)) padding-box,
-    linear-gradient(128deg, #059669 0%, #2ed9bd 46%, #f5b942 100%) border-box;
-  border: 1px solid transparent;
-  color: #046c4e;
-  box-shadow:
-    0 2px 10px -4px rgba(5, 150, 105, 0.28),
-    0 1px 4px -2px rgba(245, 185, 66, 0.22);
-}
-
-:global([data-theme="dark"]) .percentileElite,
-:global(.dark) .percentileElite {
-  background:
-    linear-gradient(135deg, rgba(11, 46, 36, 0.96), rgba(45, 34, 15, 0.9)) padding-box,
-    linear-gradient(128deg, #34d399 0%, #2ed9bd 46%, #f5b942 100%) border-box;
-  color: #a7f3d0;
-  box-shadow:
-    0 2px 12px -4px rgba(52, 211, 153, 0.26),
-    0 1px 5px -2px rgba(245, 185, 66, 0.24);
-}
-
-.percentileShimmer::after {
-  content: "";
-  position: absolute;
-  top: -10%;
-  bottom: -10%;
-  left: 0;
-  width: 52%;
-  background: linear-gradient(
-    110deg,
-    transparent 10%,
-    rgba(255, 255, 255, 0.72) 48%,
-    rgba(245, 185, 66, 0.34) 60%,
-    transparent 90%
-  );
-  animation: badgeMetallicShimmer 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.14s 1 forwards;
-  pointer-events: none;
-}
-
-:global([data-theme="dark"]) .percentileShimmer::after,
-:global(.dark) .percentileShimmer::after {
-  background: linear-gradient(
-    110deg,
-    transparent 10%,
-    rgba(255, 255, 255, 0.28) 48%,
-    rgba(245, 185, 66, 0.28) 60%,
-    transparent 90%
-  );
-}
-
-.percentileGood {
-  background: var(--nb-brand-soft);
-  border: 1px solid var(--nb-brand-edge);
-  color: var(--nb-brand);
-}
-
-.percentileSoft {
-  background: var(--nb-soft);
-  border: 1px solid var(--nb-edge-strong);
-  color: var(--nb-sub);
-}
-
-.percentileTrophy {
-  font-style: normal;
-  font-size: 12px;
-  line-height: 1;
-}
-
-.percentileHint {
-  font-size: 11.5px;
-  font-weight: 560;
-  line-height: 1.35;
-  color: var(--nb-brand);
-  letter-spacing: -0.01em;
-}
-
 .ringCenter {
   position: absolute;
   inset: 0 0 5%;
@@ -1534,6 +1356,7 @@
   margin-top: 5px;
   min-height: 1.25em;
   max-width: 64%;
+  letter-spacing: .07em;
   white-space: nowrap;
 }
 
@@ -1554,60 +1377,6 @@
   animation: badgePop 0.32s var(--nb-ease-spring) backwards;
 }
 
-.retestJump {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-family: var(--nb-mono);
-  font-weight: 620;
-  font-size: 13.5px;
-  color: var(--nb-sub);
-  margin-top: 2px;
-}
-
-.retestOld {
-  color: var(--nb-mute);
-  text-decoration: line-through;
-}
-
-.deltaBadge {
-  padding: 1px 8px;
-  border-radius: 99px;
-  font-family: var(--nb-mono);
-  font-weight: 680;
-  font-size: 12.5px;
-  animation: deltaSpring 0.36s var(--nb-ease-spring) backwards;
-}
-
-.isRevealing .deltaBadge {
-  animation-delay: 0.68s;
-}
-
-.spineFoot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  font-size: 13px;
-  color: var(--nb-mute);
-  margin-top: 2px;
-}
-
-.spineFormula {
-  font-size: 13px !important;
-  color: var(--nb-sub) !important;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  text-decoration-color: var(--nb-edge-strong);
-  padding: 2px 4px !important;
-}
-
-.spineFormula:hover {
-  color: var(--nb-ink) !important;
-  text-decoration-color: var(--nb-ink);
-}
-
 /* Right Verdict + Borderless Chart */
 .reportBody {
   padding: 28px 36px 24px;
@@ -1615,17 +1384,6 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-}
-
-.kicker {
-  font-size: 13px;
-  color: var(--nb-mute);
-  font-weight: 540;
-  margin-bottom: 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .verdictH {
@@ -3684,79 +3442,49 @@
     flex-direction: row;
     justify-content: flex-start;
     text-align: left;
-    padding: 10px 12px;
+    padding: 12px 4.2% 12px 2.6%;
     border-right: 0;
     border-bottom: 1px solid var(--nb-edge);
-    gap: clamp(6px, 2vw, 12px);
-    border-radius: 15px 15px 0 0;
-  }
-
-  .spineSheenLayer {
+    gap: clamp(12px, 4vw, 24px);
+    background: radial-gradient(ellipse 85% 116% at 15% 24%, color-mix(in srgb, var(--tier) 8%, transparent), transparent), var(--nb-paper);
     border-radius: 15px 15px 0 0;
   }
 
   .spineMeta {
     align-items: flex-start;
-    gap: 7px;
     flex: 1;
-    min-width: 0;
+    padding-top: 7px;
   }
 
   .ringWrap {
-    width: clamp(126px, 42vw, 178px);
+    width: clamp(130px, 42vw, 180px);
+    top: 4px;
   }
 
   .ringNum {
-    font-size: clamp(42px, 12vw, 52px);
+    font-size: clamp(40px, 13vw, 55px);
   }
 
-  .percentileBlock {
-    align-items: flex-start;
-    gap: 2px;
+  .scoreTitle {
+    font-size: clamp(17.5px, 5.35vw, 22px);
   }
 
-  .percentilePill {
-    font-size: 11.5px;
-    padding: 3px 9px;
+  .scoreEvidence {
+    font-size: clamp(12px, 3.5vw, 14px);
   }
 
-  .percentileCompact {
-    white-space: normal;
-    padding-inline: 6px;
-    border-radius: 12px;
-  }
-
-  .percentileHint {
-    font-size: 11.5px;
-  }
-
-  .spineFoot {
-    align-items: flex-start;
-    margin-top: 0;
-    gap: 2px;
-    font-size: 12px;
-  }
-
-  .spineFormula {
-    padding-inline: 0 !important;
-  }
-
-  .retestJump {
-    justify-content: flex-start;
-    margin-top: 0;
+  .root .scoreDetails {
+    min-width: min(100%, clamp(94px, 30vw, 122px));
+    margin-top: clamp(8px, 2.7vw, 12px);
+    font-size: clamp(12px, 3.3vw, 13px);
   }
 
   .reportBody {
-    padding: 14px 15px 12px;
-  }
-
-  .kicker {
-    margin-bottom: 4px;
-    font-size: 12px;
+    padding: 19px clamp(16px, 5.5vw, 25px) 16px;
   }
 
   .verdictH {
-    font-size: clamp(19px, 5.2vw, 21px);
+    font-size: clamp(16px, 4.55vw, 19px);
     margin-bottom: 6px;
     text-wrap: balance;
   }
@@ -4178,9 +3906,7 @@
 
   .ringRipple,
   .ringRippleOuter,
-  .spineSheenBeam,
-  .burstCanvas,
-  .percentileShimmer::after {
+  .burstCanvas {
     display: none !important;
   }
 }
