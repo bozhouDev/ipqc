@@ -991,3 +991,36 @@ export function buildP1ActivationConfig(
   };
   return runtimeExperimentsConfigSchema.parse(next);
 }
+
+/**
+ * 基于既有线上基线构建 P1（手机顶栏「住宅 IP」）收口全量放量配置：
+ * - mode=off（停止分流与入组）、control/variant.mobileTopSlot=residential（100% 手机端永久生效）；
+ * - 保留 ipsteady_promo 常驻与 claude_desktop，version 自动 +1，支持 Bot 零代码改动安全收口。
+ */
+export function buildP1ShipConfig(
+  base: RuntimeExperimentsConfig = buildDefaultRuntimeConfig(),
+  options: { nowIso?: string; incrementVersion?: boolean } = {},
+): RuntimeExperimentsConfig {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  next.experiments.home_mobile = {
+    id: 'home_mobile',
+    runId: 'p1_residential',
+    mode: 'off',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: 28,
+    control: {
+      showClaude: false,
+      cta: '检查 Claude 网络环境',
+      mobileTopSlot: 'residential',
+    },
+    variant: {
+      showClaude: false,
+      cta: '检查 Claude 网络环境',
+      mobileTopSlot: 'residential',
+    },
+  };
+  return runtimeExperimentsConfigSchema.parse(next);
+}

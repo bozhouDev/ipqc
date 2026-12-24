@@ -52,6 +52,7 @@ import {
   MAX_REQUEST_BUDGET,
   nextRevisionNumber,
   parseBudgetArg,
+  parseIntervalHours,
 } from './lib/ab/schedule-utils.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -69,6 +70,9 @@ function parseArgs(argv) {
     driftCheck: false,
     revise: false,
     runtimeConfigPath: null,
+    fetchProdConfig: false,
+    autoBackfill: false,
+    intervalHours: 3,
     budget: MAX_REQUEST_BUDGET,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -78,12 +82,16 @@ function parseArgs(argv) {
     else if (a === '--check-auth') args.checkAuth = true;
     else if (a === '--drift-check') args.driftCheck = true;
     else if (a === '--revise') args.revise = true;
+    else if (a === '--fetch-prod-config') args.fetchProdConfig = true;
+    else if (a === '--auto-backfill') args.autoBackfill = true;
     else if (a === '--mode' && argv[i + 1]) {
       args.mode = argv[++i];
     } else if (a === '--window-end' && argv[i + 1]) {
       args.windowEnd = argv[++i];
     } else if (a === '--runtime-config' && argv[i + 1]) {
       args.runtimeConfigPath = argv[++i];
+    } else if (a === '--interval-hours' && argv[i + 1]) {
+      args.intervalHours = parseIntervalHours(argv[++i]);
     } else if (a === '--budget' && argv[i + 1]) {
       args.budget = parseBudgetArg(argv[++i]);
     }
@@ -213,7 +221,7 @@ function buildOfflineDemoEvents(t0Ms) {
 }
 
 /** 仅向 registry.json 纯追加只读快照并单调推进连续完成水位（绝不截断历史、绝不修改预注册参数，回应 P1-09 / P1-R2-02） */
-function appendRegistrySnapshot(registryPath, snapshot, t0Ms) {
+function appendRegistrySnapshot(registryPath, snapshot, t0Ms, intervalHours = 3) {
   const current = loadRegistry(registryPath);
   const snapshots = Array.isArray(current.snapshots) ? [...current.snapshots] : [];
   snapshots.push(snapshot);
@@ -221,7 +229,9 @@ function appendRegistrySnapshot(registryPath, snapshot, t0Ms) {
     ...current,
     snapshots,
   };
-  nextRegistry.contiguousCompletedWatermarkMs = computeContiguousWatermarkMs(nextRegistry, t0Ms);
+  nextRegistry.contiguousCompletedWatermarkMs = computeContiguousWatermarkMs(nextRegistry, t0Ms, {
+    intervalHours,
+  });
   atomicWriteJson(registryPath, nextRegistry);
 }
 
@@ -396,7 +406,7 @@ async function main() {
     const actualRunMs = Date.now();
     const targetSlotMs = args.windowEnd
       ? Date.parse(args.windowEnd)
-      : floorToScheduledSlotUtc8(actualRunMs);
+      : floorToScheduledSlotUtc8(actualRunMs, args.intervalHours);
 
     if (!Number.isFinite(targetSlotMs)) {
       console.error(
@@ -476,6 +486,25 @@ async function main() {
     let runtimeConfig = null;
     if (args.runtimeConfigPath) {
       runtimeConfig = JSON.parse(fs.readFileSync(args.runtimeConfigPath, 'utf8'));
+    } else if (args.fetchProdConfig) {
+      try {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 5000);
+        try {
+          const res = await fetch('https://ipqc.cc/api/experiments', {
+            headers: { Accept: 'application/json' },
+            redirect: 'error',
+            signal: ac.signal,
+          });
+          if (res.ok) {
+            runtimeConfig = await res.json();
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        runtimeConfig = null;
+      }
     } else {
       const defaultRuntimePath = path.join(
         process.env.IPQC_CACHE_DIR?.trim() || path.join(REPO_ROOT, '.cache'),
@@ -486,7 +515,9 @@ async function main() {
       }
     }
 
-    const watermarkMs = computeContiguousWatermarkMs(registry, earliestT0Ms);
+    const watermarkMs = computeContiguousWatermarkMs(registry, earliestT0Ms, {
+      intervalHours: args.intervalHours,
+    });
     const completedWindowKeys = new Set(
       (registry.snapshots ?? [])
         .filter((s) => isArchivedCompleteSnapshot(s) && typeof s.scheduledWindowKey === 'string')
@@ -512,6 +543,7 @@ async function main() {
       slots = listScheduledWindowsToRun(watermarkMs, targetSlotMs, earliestT0Ms, {
         allowRevise: args.revise,
         completedWindowKeys,
+        intervalHours: args.intervalHours,
       });
       if (slots.length === 0) {
         console.log(
@@ -526,9 +558,50 @@ async function main() {
     }
 
     for (const scheduledRunMs of slots) {
-      const windows = computeWindows(scheduledRunMs, earliestT0Ms, 5);
+      const windows = computeWindows(scheduledRunMs, earliestT0Ms, 5, args.intervalHours);
       const windowKey = formatWindowKeyUtc8(scheduledRunMs);
       const revision = nextRevisionNumber(REPORTS_DIR, windowKey);
+
+      // 12h / 24h 长周期模式开启 --auto-backfill 时，自动执行最多 4 轮限额补拉（每轮 <=150 次请求）将小时桶拉齐再出报告
+      if (args.autoBackfill) {
+        for (let pass = 0; pass < 4; pass += 1) {
+          const bfClient = createRunMemoizedClient(
+            createUmamiClient({
+              baseUrl: creds.baseUrl,
+              websiteId: creds.websiteId,
+              apiToken: creds.apiToken,
+              requestBudget: args.budget,
+            }),
+          );
+          let passPending = false;
+          for (const [scope, scopeSpecs] of specsByScope.entries()) {
+            const scopeEvents = collectRequiredEventsForSpecs(scopeSpecs);
+            const scopeT0Ms = Math.min(...scopeSpecs.map((s) => Date.parse(s.t0Iso)));
+            const scopeRetentionDays = Math.min(
+              35,
+              ...scopeSpecs.map((s) => Number(s.cacheRetentionDays) || 35),
+            );
+            const bfSync = await syncEventsWithStatefulCache({
+              client: bfClient,
+              websiteId: creds.websiteId,
+              cohortScope: scope,
+              eventNames: scopeEvents,
+              t0Ms: scopeT0Ms,
+              cutoffExclusiveMs: windows.reliableCutoffMs,
+              cacheDir: DEFAULT_CACHE_DIR,
+              hmacKey,
+              nowMs: actualRunMs,
+              retentionDays: scopeRetentionDays,
+              skipDriftCheck: true,
+            });
+            if (bfSync.backfillPending) {
+              passPending = true;
+              break;
+            }
+          }
+          if (!passPending) break;
+        }
+      }
 
       const scopeSyncResults = new Map();
       let anyBackfillPending = false;
@@ -581,7 +654,7 @@ async function main() {
 
       const experiments = specs.map((spec) => {
         const specT0 = Date.parse(spec.t0Iso);
-        const specWindows = computeWindows(scheduledRunMs, specT0, 5);
+        const specWindows = computeWindows(scheduledRunMs, specT0, 5, args.intervalHours);
         const sync = scopeSyncResults.get(spec.cohortScope || 'default');
         const effectiveSpec =
           spec.runType === 'confirmatory'
@@ -649,6 +722,7 @@ async function main() {
             })),
           },
           earliestT0Ms,
+          args.intervalHours,
         );
       }
 

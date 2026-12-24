@@ -7,6 +7,7 @@ import { GET, PUT } from '@/app/api/experiments/route';
 import {
   buildDefaultRuntimeConfig,
   buildP1ActivationConfig,
+  buildP1ShipConfig,
   buildR004ActivationConfig,
   buildR005ActivationConfig,
   MAX_EXPERIMENTS_CONFIG_BYTES,
@@ -850,5 +851,25 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     expect(killed.experiments.home_mobile.control.mobileTopSlot).toBeUndefined();
     expect(killed.experiments.home_mobile.variant.mobileTopSlot).toBeUndefined();
     expect(killed.experiments.ipsteady_promo.enabled).toBe(true);
+
+    // P1 胜出全量放量（--ship-p1）：mode=off、control/variant.mobileTopSlot=residential、保留常驻广告
+    const shippedPath = path.join(cacheDir, 'v8-ship-p1.json');
+    const shipOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/ab-config.mjs', '--ship-p1', '--base-file', draftPath, '--out', shippedPath],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ),
+    );
+    expect(shipOut.ok).toBe(true);
+    expect(shipOut.nextVersion).toBe(8);
+    const shipped = JSON.parse(fs.readFileSync(shippedPath, 'utf8'));
+    expect(shipped.experiments.home_mobile.mode).toBe('off');
+    expect(shipped.experiments.home_mobile.runId).toBe('p1_residential');
+    expect(shipped.experiments.home_mobile.control.mobileTopSlot).toBe('residential');
+    expect(shipped.experiments.home_mobile.variant.mobileTopSlot).toBe('residential');
+    expect(shipped.experiments.ipsteady_promo.enabled).toBe(true);
+    expect(shipped.experiments.ipsteady_promo.runId).toBe('v4_price');
+    expect(buildP1ShipConfig(baseCfg).experiments.home_mobile.control.mobileTopSlot).toBe('residential');
   });
 });

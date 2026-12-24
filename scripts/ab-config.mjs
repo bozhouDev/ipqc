@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildP1ActivationConfig,
+  buildP1ShipConfig,
   buildR004ActivationConfig,
   buildR005ActivationConfig,
   DEFAULT_IPSTEADY_HREF,
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     enableR005: false,
     verifyP1: false,
     enableP1: false,
+    shipP1: false,
     file: null,
     applyLocal: null,
     kill: null,
@@ -74,6 +76,8 @@ function parseArgs(argv) {
       out.verifyP1 = true;
     } else if (a === '--enable-p1') {
       out.enableP1 = true;
+    } else if (a === '--ship-p1') {
+      out.shipP1 = true;
     } else if (a === '--file' && argv[i + 1]) {
       out.file = argv[++i];
     } else if (a === '--apply-local' && argv[i + 1]) {
@@ -427,6 +431,61 @@ async function main() {
         {
           ok: true,
           action: 'enable_p1',
+          baselineSource,
+          expectedVersion: cur.version,
+          nextVersion: next.version,
+          updatedAt: next.updatedAt,
+          outFile: outAbs,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (args.shipP1) {
+    let cur;
+    let baselineSource;
+    if (args.fromProd) {
+      cur = await fetchProdBaseline();
+      baselineSource = 'prod';
+    } else if (args.baseFile) {
+      cur = runtimeExperimentsConfigSchema.parse(
+        JSON.parse(fs.readFileSync(args.baseFile, 'utf8')),
+      );
+      baselineSource = 'base_file';
+    } else {
+      console.error('拒绝执行 --ship-p1：必须显式指定 --from-prod 或 --base-file <json> 以及 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    if (!args.outFile) {
+      console.error('拒绝执行 --ship-p1：请配合 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    const activeCanonical = canonicalTargetPath(resolveExperimentsConfigPath());
+    const outCanonical = canonicalTargetPath(args.outFile);
+    if (outCanonical === activeCanonical) {
+      console.error('拒绝写入：--out 目标禁止指向正在生效的 experiments.json。');
+      process.exitCode = 1;
+      return;
+    }
+    const next = buildP1ShipConfig(cur);
+    const outAbs = path.resolve(args.outFile);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpOut, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpOut, outAbs);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          action: 'ship_p1',
           baselineSource,
           expectedVersion: cur.version,
           nextVersion: next.version,

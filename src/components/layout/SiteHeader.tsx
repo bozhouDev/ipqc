@@ -2,7 +2,7 @@
 
 import {
   Activity, ArrowRightLeft, ArrowUpRight, Boxes, ChevronDown, Database, FileCheck2,
-  Fingerprint, Globe2, History, House, ListChecks, Moon, Network, Radio, Star,
+  Fingerprint, Globe2, History, House, ListChecks, Moon, Network, Radio, ScanSearch, Star,
   Sun, Terminal, Waypoints, Zap,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -18,6 +18,7 @@ import {
   readAssignment,
   subscribeActiveRuntimeConfig,
 } from '@/lib/analytics/entry-trial';
+import { preloadRuntimeExperiments } from '@/lib/analytics/runtime-experiments';
 import { useExperiment } from '@/lib/analytics/use-entry-trial';
 import { loadHistory } from '@/lib/probes/history';
 import styles from './navigation.module.css';
@@ -38,7 +39,7 @@ const TOOL_GROUPS = [
     ['/ip-blacklist-check', '黑名单'], ['/vps-ip-check', 'VPS 验收'],
   ]],
   ['网络排查', [
-    ['/network-boost', '网络提速'], ['/ip-outbound-test', '多站出口'], ['/ipv6-test', 'IPv6 检测'],
+    ['/network-boost', '网络提速'], ['/browser-fingerprint-test', '网站眼中的你'], ['/ip-outbound-test', '多站出口'], ['/ipv6-test', 'IPv6 检测'],
     ['/webrtc-leak-test', 'WebRTC'], ['/dns-leak-test', 'DNS 检测'], ['/compare', '对比变化'],
   ]],
 ] as const;
@@ -46,13 +47,15 @@ const TOOL_GROUPS = [
 const menuIcons = {
   '/claude': Activity, '/chatgpt': Boxes, '/gemini': Radio, '/cli': Terminal,
   '/residential-ip-check': House, '/native-ip-check': Globe2, '/ip-blacklist-check': ListChecks,
-  '/vps-ip-check': FileCheck2, '/network-boost': Zap, '/ip-outbound-test': Waypoints,
+  '/vps-ip-check': FileCheck2, '/network-boost': Zap, '/browser-fingerprint-test': ScanSearch,
+  '/ip-outbound-test': Waypoints,
   '/ipv6-test': Network, '/webrtc-leak-test': Fingerprint, '/dns-leak-test': Database,
   '/compare': ArrowRightLeft,
 };
 
 const TOOL_NAV_ROUTES = new Set([
   '/tools',
+  '/browser-fingerprint-test',
   '/residential-ip-check',
   '/native-ip-check',
   '/ip-blacklist-check',
@@ -82,6 +85,7 @@ export function SiteHeader() {
 
   useEffect(() => {
     setClientReady(true);
+    void preloadRuntimeExperiments();
     return subscribeActiveRuntimeConfig(() => setConfigTick((n) => n + 1));
   }, []);
 
@@ -93,6 +97,13 @@ export function SiteHeader() {
   const homeMobileTrial = useExperiment('home_mobile', homeMobileEligible);
 
   const showMobileResidentialSlot = (() => {
+    if (clientReady && !isRuntimeConfigFailed()) {
+      const liveSpec = getActiveExperimentSpec('home_mobile');
+      // P1 收口全量放量模式（mode=off 且 control.mobileTopSlot=residential）：所有手机端访客稳定展示「住宅 IP」，无需改代码
+      if (liveSpec.mode === 'off' && liveSpec.control.mobileTopSlot === 'residential') {
+        return true;
+      }
+    }
     if (homeMobileTrial.ready && homeMobileTrial.enrolled) {
       return homeMobileTrial.params.mobileTopSlot === 'residential';
     }

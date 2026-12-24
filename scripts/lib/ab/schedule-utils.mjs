@@ -4,11 +4,23 @@
 
 import fs from 'node:fs';
 
-const THREE_HOURS_MS = 3 * 3_600_000;
+const ONE_HOUR_MS = 3_600_000;
+const VALID_INTERVAL_HOURS = new Set([3, 6, 12, 24]);
 
-// 将任意时间向下对齐到 Asia/Shanghai 的每 3 小时第 55 分（00:55 / 03:55 / ... / 21:55）计划触发点
-export function floorToScheduledSlotUtc8(nowMs) {
-  const offsetMs = 8 * 3_600_000;
+export function parseIntervalHours(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !VALID_INTERVAL_HOURS.has(n)) return 3;
+  return n;
+}
+
+// 将任意时间向下对齐到 Asia/Shanghai 对应周期的第 55 分计划触发点：
+// - 3h（默认）: 00:55 / 03:55 / 06:55 / 09:55 / 12:55 / 15:55 / 18:55 / 21:55
+// - 6h: 03:55 / 09:55 / 15:55 / 21:55
+// - 12h（每日 2 次）: 09:55 / 21:55
+// - 24h（每日 1 次）: 21:55
+export function floorToScheduledSlotUtc8(nowMs, intervalHours = 3) {
+  const interval = parseIntervalHours(intervalHours);
+  const offsetMs = 8 * ONE_HOUR_MS;
   const localMs = nowMs + offsetMs;
   const d = new Date(localMs);
   const year = d.getUTCFullYear();
@@ -17,12 +29,30 @@ export function floorToScheduledSlotUtc8(nowMs) {
   const hour = d.getUTCHours();
   const minute = d.getUTCMinutes();
 
-  let slotHour = Math.floor(hour / 3) * 3;
-  if (hour % 3 === 0 && minute < 55) {
-    slotHour -= 3;
+  if (interval === 3) {
+    let slotHour = Math.floor(hour / 3) * 3;
+    if (hour % 3 === 0 && minute < 55) {
+      slotHour -= 3;
+    }
+    const slotLocalMs = Date.UTC(year, month, day, slotHour, 55, 0, 0);
+    return slotLocalMs - offsetMs;
   }
-  const slotLocalMs = Date.UTC(year, month, day, slotHour, 55, 0, 0);
-  return slotLocalMs - offsetMs;
+
+  const anchors =
+    interval === 6 ? [3, 9, 15, 21] : interval === 12 ? [9, 21] : [21];
+  let chosenHour = null;
+  for (let i = anchors.length - 1; i >= 0; i -= 1) {
+    const h = anchors[i];
+    if (hour > h || (hour === h && minute >= 55)) {
+      chosenHour = h;
+      break;
+    }
+  }
+  if (chosenHour !== null) {
+    return Date.UTC(year, month, day, chosenHour, 55, 0, 0) - offsetMs;
+  }
+  const prevHour = anchors[anchors.length - 1];
+  return Date.UTC(year, month, day - 1, prevHour, 55, 0, 0) - offsetMs;
 }
 
 /** 格式化计划窗口幂等键（Asia/Shanghai：YYYY-MM-DD-HHmm） */
@@ -41,15 +71,17 @@ export function formatWindowKeyUtc8(ms) {
  * @param {number | null | undefined} lastCompletedSlotMs
  * @param {number} currentSlotMs
  * @param {number} t0Ms
- * @param {{ allowRevise?: boolean; completedWindowKeys?: Set<string> | null }} [options]
+ * @param {{ allowRevise?: boolean; completedWindowKeys?: Set<string> | null; intervalHours?: number }} [options]
  */
 export function listScheduledWindowsToRun(
   lastCompletedSlotMs,
   currentSlotMs,
   t0Ms,
-  { allowRevise = false, completedWindowKeys = null } = {},
+  { allowRevise = false, completedWindowKeys = null, intervalHours = 3 } = {},
 ) {
   if (!Number.isFinite(currentSlotMs)) return [];
+  const interval = parseIntervalHours(intervalHours);
+  const stepMs = interval * ONE_HOUR_MS;
   const skipDone = (slots) => {
     if (allowRevise || !completedWindowKeys || completedWindowKeys.size === 0) return slots;
     return slots.filter((s) => !completedWindowKeys.has(formatWindowKeyUtc8(s)));
@@ -58,19 +90,21 @@ export function listScheduledWindowsToRun(
     if (lastCompletedSlotMs >= currentSlotMs) {
       return allowRevise ? [currentSlotMs] : [];
     }
+    const baseSlot = floorToScheduledSlotUtc8(lastCompletedSlotMs, interval);
+    const firstNext = baseSlot > lastCompletedSlotMs ? baseSlot : baseSlot + stepMs;
     const slots = [];
-    for (let s = lastCompletedSlotMs + THREE_HOURS_MS; s <= currentSlotMs; s += THREE_HOURS_MS) {
+    for (let s = firstNext; s <= currentSlotMs; s += stepMs) {
       if (s > t0Ms) slots.push(s);
     }
     return skipDone(slots);
   }
-  const firstSlot = floorToScheduledSlotUtc8(t0Ms);
-  const startSlot = firstSlot > t0Ms ? firstSlot : firstSlot + THREE_HOURS_MS;
+  const firstSlot = floorToScheduledSlotUtc8(t0Ms, interval);
+  const startSlot = firstSlot > t0Ms ? firstSlot : firstSlot + stepMs;
   if (startSlot > currentSlotMs) {
     return currentSlotMs > t0Ms ? skipDone([currentSlotMs]) : [];
   }
   const slots = [];
-  for (let s = startSlot; s <= currentSlotMs; s += THREE_HOURS_MS) {
+  for (let s = startSlot; s <= currentSlotMs; s += stepMs) {
     slots.push(s);
   }
   return skipDone(slots);
@@ -117,7 +151,9 @@ export function isArchivedCompleteSnapshot(s) {
  * - 数据已 100% 完整但实验自身为历史 GATE_FAIL（dataIntegrityOk === true）的窗口正常推进水位，不原地死循环重跑
  * - 绝不因手工修订较早历史窗口成功而导致水位回退
  */
-export function computeContiguousWatermarkMs(registry, t0Ms) {
+export function computeContiguousWatermarkMs(registry, t0Ms, { intervalHours = 3 } = {}) {
+  const interval = parseIntervalHours(intervalHours);
+  const stepMs = interval * ONE_HOUR_MS;
   const okSlots = new Set(
     (registry?.snapshots ?? [])
       .filter((s) => isArchivedCompleteSnapshot(s) && Number.isFinite(Number(s.scheduledRunMs)))
@@ -131,13 +167,16 @@ export function computeContiguousWatermarkMs(registry, t0Ms) {
 
   if (okSlots.size === 0) return storedWatermark;
 
-  const firstExpectedBase = floorToScheduledSlotUtc8(t0Ms);
+  const firstExpectedBase = floorToScheduledSlotUtc8(t0Ms, interval);
   const firstExpectedSlot =
-    firstExpectedBase > t0Ms ? firstExpectedBase : firstExpectedBase + THREE_HOURS_MS;
+    firstExpectedBase > t0Ms ? firstExpectedBase : firstExpectedBase + stepMs;
 
-  let cursor = storedWatermark !== null ? storedWatermark : firstExpectedSlot - THREE_HOURS_MS;
-  while (okSlots.has(cursor + THREE_HOURS_MS)) {
-    cursor += THREE_HOURS_MS;
+  let cursor = storedWatermark !== null ? storedWatermark : firstExpectedSlot - stepMs;
+  const cursorBase = floorToScheduledSlotUtc8(cursor, interval);
+  let nextSlot = cursorBase > cursor ? cursorBase : cursorBase + stepMs;
+  while (okSlots.has(nextSlot)) {
+    cursor = nextSlot;
+    nextSlot += stepMs;
   }
 
   if (storedWatermark !== null) {

@@ -3398,5 +3398,32 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(res.primary.control).toMatchObject({ hits: 1, total: 1 });
     expect(res.primary.variant).toMatchObject({ hits: 1, total: 2 });
     expect(res.fastSignals[0].variant).toMatchObject({ hits: 1, total: 2 });
+
+    // 12 小时周期（09:55 / 21:55）槽位对齐及 3h->12h 历史水位平滑衔接
+    const slot0955 = Date.parse('2026-12-24T09:55:00+08:00');
+    const slot2155 = Date.parse('2026-12-24T21:55:00+08:00');
+    const prev2155 = Date.parse('2026-12-23T21:55:00+08:00');
+    expect(floorToScheduledSlotUtc8(Date.parse('2026-12-24T17:15:00+08:00'), 12)).toBe(slot0955);
+    expect(floorToScheduledSlotUtc8(Date.parse('2026-12-24T22:00:00+08:00'), 12)).toBe(slot2155);
+    expect(floorToScheduledSlotUtc8(Date.parse('2026-12-24T08:30:00+08:00'), 12)).toBe(prev2155);
+
+    // 历史 3h 水位停在 12:55，切到 12h 周期后在 21:55 仅生成 1 份 21:55 窗口（不补吐 15:55 / 18:55 碎报告）
+    const legacyWatermark1255 = Date.parse('2026-12-24T12:55:00+08:00');
+    expect(
+      listScheduledWindowsToRun(legacyWatermark1255, slot2155, t0, { intervalHours: 12 }),
+    ).toEqual([slot2155]);
+    expect(
+      computeContiguousWatermarkMs(
+        {
+          contiguousCompletedWatermarkMs: legacyWatermark1255,
+          snapshots: [{ scheduledRunMs: slot2155, runStatus: 'OK', dataIntegrityOk: true }],
+        },
+        t0,
+        { intervalHours: 12 },
+      ),
+    ).toBe(slot2155);
+
+    const w12 = computeWindows(slot2155, t0, 5, 12);
+    expect(w12.windowHours).toBe(12);
   });
 });

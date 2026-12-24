@@ -611,18 +611,21 @@ export function normalizePivotRow(row) {
   };
 }
 
-/** 左闭右开连续逻辑窗口计算 */
-export function computeWindows(scheduledRunMs, t0Ms, lagMinutes = 5) {
+/** 左闭右开连续逻辑窗口计算（支持 3h / 6h / 12h / 24h 观测周期，默认 3h 兼容旧口径） */
+export function computeWindows(scheduledRunMs, t0Ms, lagMinutes = 5, windowHours = 3) {
+  const safeHours = Number.isFinite(windowHours) && windowHours > 0 ? windowHours : 3;
+  const stepMs = safeHours * ONE_HOUR_MS;
   const reliableCutoffMs = scheduledRunMs - lagMinutes * 60_000;
-  const instantStartMs = Math.max(t0Ms, reliableCutoffMs - THREE_HOURS_MS);
+  const instantStartMs = Math.max(t0Ms, reliableCutoffMs - stepMs);
   const newlyMaturedEndMs = reliableCutoffMs - ONE_HOUR_MS;
-  const newlyMaturedStartMs = Math.max(t0Ms, reliableCutoffMs - FOUR_HOURS_MS);
+  const newlyMaturedStartMs = Math.max(t0Ms, newlyMaturedEndMs - stepMs);
   const cumulativeMaturedEndMs = Math.max(t0Ms, newlyMaturedEndMs);
   const immatureStartMs = Math.max(t0Ms, reliableCutoffMs - ONE_HOUR_MS);
 
   return {
     scheduledRunMs,
     t0Ms,
+    windowHours: safeHours,
     reliableCutoffMs,
     instant: { startMs: instantStartMs, endMs: reliableCutoffMs },
     newlyMatured: {
@@ -874,7 +877,9 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
 
   const effectiveMatureEndMs = Math.max(T0, Math.min(windows.cumulativeMatured.endMs, W - attWindowMs));
   const effectiveNewMatEndMs = Math.max(T0, Math.min(windows.newlyMatured.endMs, W - attWindowMs));
-  const effectiveNewMatStartMs = Math.max(T0, effectiveNewMatEndMs - THREE_HOURS_MS);
+  const stepHours =
+    Number.isFinite(windows.windowHours) && windows.windowHours > 0 ? windows.windowHours : 3;
+  const effectiveNewMatStartMs = Math.max(T0, effectiveNewMatEndMs - stepHours * ONE_HOUR_MS);
 
   const cumAllCohort = cohortSlice(T0, W);
   const cumMaturedCohort = cohortSlice(T0, effectiveMatureEndMs);
@@ -2490,8 +2495,12 @@ function fmtUtc8(ms) {
 /** 渲染 1 页只读中文简报（零明文 sessionId、零凭证、严格基于公开脱敏报告渲染） */
 export function renderExperimentMarkdownReport(rawReport) {
   const report = buildSanitizedPublicReport(rawReport, SMALL_CELL_THRESHOLD);
+  const windowHours =
+    Number.isFinite(report.windows?.windowHours) && report.windows.windowHours > 0
+      ? report.windows.windowHours
+      : 3;
   const lines = [];
-  lines.push(`# IPQC 3 小时只读实验观测简报${report.demo ? '（离线演示）' : ''}`);
+  lines.push(`# IPQC ${windowHours} 小时只读实验观测简报${report.demo ? '（离线演示）' : ''}`);
   lines.push('');
   lines.push(
     `- **计划窗口键（Asia/Shanghai）**：\`${report.scheduledWindowKey}\`（修订 \`r${report.revision}\`）`,
@@ -2509,7 +2518,7 @@ export function renderExperimentMarkdownReport(rawReport) {
   lines.push('');
 
   if (report.siteStats) {
-    lines.push('## 一、站内基础流量快照（本 3h 窗，不乘 240 预测月访问）');
+    lines.push(`## 一、站内基础流量快照（本 ${windowHours}h 窗，不乘换算预测月访问）`);
     lines.push('');
     lines.push(
       `- Umami \`stats\`（含 pageview 口径）：访问 **${report.siteStats.visits}** · 匿名访客 **${report.siteStats.visitors}** · PV **${report.siteStats.pageviews}**（与自定义事件去重会话分开解释）`,
