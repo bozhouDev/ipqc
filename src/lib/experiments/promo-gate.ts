@@ -88,6 +88,8 @@ export function isAddressToolEligibleForPromo(input: AddressToolPromoEligibility
 export interface PromoPresentationInput {
   ready: boolean;
   score: number | null;
+  /** 允许无数字评分的网络专项页（查分流 / DNS / WebRTC）凭有效实测信号放行 */
+  allowWithoutScore?: boolean;
   compact: boolean;
   /** 当前视口是否为移动端（<768px），供 style='responsive' 解析真实物理样式 */
   isMobileViewport?: boolean;
@@ -116,6 +118,7 @@ export function evaluatePromoPresentation(input: PromoPresentationInput): {
   effectiveStyle: 'card' | 'compact';
 } {
   const hasFiniteScore = typeof input.score === 'number' && Number.isFinite(input.score);
+  const hasScoreOrAllowed = hasFiniteScore || Boolean(input.allowWithoutScore);
   const scoreThreshold =
     typeof input.params.onlyWhenScoreBelow === 'number' &&
     Number.isFinite(input.params.onlyWhenScoreBelow)
@@ -163,7 +166,7 @@ export function evaluatePromoPresentation(input: PromoPresentationInput): {
 
   const shouldRender =
     input.ready &&
-    hasFiniteScore &&
+    hasScoreOrAllowed &&
     input.expReady &&
     !input.expFailed &&
     input.specEnabled === true &&

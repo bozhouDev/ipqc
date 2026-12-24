@@ -168,7 +168,7 @@ describe('API route handlers & middleware integration', () => {
     expect(mdText).toContain('| 黑名单 |');
     expect(mdText).toContain('| 匿名网络 |');
     expect(mdText).toContain('| 判定依据 |');
-    expect(mdText).toContain('[IPQC 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(mdText).toContain('[用 IPQC 测测自己的网络](https://ipqc.cc/)');
     expect(mdText).not.toContain('/?ip=');
     expect(mdText).not.toMatch(/api\.anthropic\.com|Anthropic|Claude|OpenAI|Gemini/i);
     expect(mdText).not.toMatch(/v\d+\.\d+|ai-v\d+/i);

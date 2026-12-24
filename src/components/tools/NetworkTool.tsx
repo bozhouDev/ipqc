@@ -1,10 +1,15 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { formatDisplayIp, maskIpsInText } from '@/components/ui/theme-tokens';
 import { trackEvent } from '@/lib/analytics/client';
 import { resolveDnsProviderName } from '@/lib/probes/dns';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
+import {
+  networkToolIdToPromoPage,
+  type IpsteadyNetworkSignal,
+} from '@/lib/promo/ipsteady-scenarios';
 import type { ToolId } from '@/lib/tools/catalog';
 import { groupExits, networkReport, type NetworkResult } from '@/lib/tools/network';
 import { Fact, Finding, PrivateSummary, Retry } from './Controls';
@@ -72,6 +77,25 @@ export function NetworkTool({ id }: { id: ToolId }) {
   ]
     .filter(Boolean)
     .join('\n');
+  const promoPage = en ? null : networkToolIdToPromoPage(id);
+  const networkSignal: IpsteadyNetworkSignal | null = (() => {
+    if (!promoPage || !mounted || busy || error || !data) return null;
+    if (id === 'ip-outbound-test') {
+      if (!egress) return null;
+      const summaryExits = groupExits(egress, false);
+      if (summaryExits.measured === 0) return null;
+      return { kind: summaryExits.different ? 'outbound_split' : 'outbound_clean' };
+    }
+    if (id === 'dns-leak-test') {
+      if (!dns || dns.resolvers.length === 0) return null;
+      return { kind: dns.hasLeak && Boolean(country) ? 'leak_risk' : 'leak_clean' };
+    }
+    if (id === 'webrtc-leak-test') {
+      if (!rtc || (!address && !egress)) return null;
+      return { kind: rtc.status === 'critical' ? 'leak_risk' : 'leak_clean' };
+    }
+    return null;
+  })();
   return (
     <div className={s.panel} data-nosnippet data-replay-block="">
       <div className={s.toolbar}>
@@ -231,6 +255,16 @@ export function NetworkTool({ id }: { id: ToolId }) {
       )}
       {!busy && !error && id !== 'ip-outbound-test' && (
         <PrivateSummary text={summary} tool={id} en={en} />
+      )}
+      {promoPage && !busy && !error && data && (
+        <IpsteadyPromo
+          page={promoPage}
+          ready={Boolean(networkSignal)}
+          scanRoundKey={`net-${round}`}
+          score={null}
+          networkSignal={networkSignal}
+          placement="after_result"
+        />
       )}
     </div>
   );

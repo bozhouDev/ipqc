@@ -42,6 +42,7 @@ import {
 import {
   appendSafePromoUtm,
   isIpsteadyIssueScenario,
+  networkToolIdToPromoPage,
   resolveIpsteadyDestination,
   resolveIpsteadyPromoDecision,
   resolveIpsteadyScenario,
@@ -1602,6 +1603,152 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       nextRoundCleanup();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('网络专项工具页（查分流 / DNS / WebRTC）无数字分时按实测信号合规展示，无信号时 fail-closed 拦截', () => {
+    expect(networkToolIdToPromoPage('ip-outbound-test')).toBe('ip_outbound_test');
+    expect(networkToolIdToPromoPage('dns-leak-test')).toBe('dns_leak_test');
+    expect(networkToolIdToPromoPage('webrtc-leak-test')).toBe('webrtc_leak_test');
+    expect(networkToolIdToPromoPage('ipv6-test')).toBeNull();
+    expect(networkToolIdToPromoPage('en/ip-leak-test')).toBeNull();
+
+    // 无 networkSignal 时一律判 excluded_or_unknown，且组件不得渲染
+    for (const page of ['ip_outbound_test', 'dns_leak_test', 'webrtc_leak_test'] as const) {
+      const noSignal = resolveIpsteadyPromoDecision({ page, report: null, score: null });
+      expect(noSignal.eligibilityGroup).toBe('excluded_or_unknown');
+      expect(
+        evaluatePromoPresentation({
+          ready: true,
+          score: null,
+          allowWithoutScore: false,
+          compact: false,
+          expReady: true,
+          expFailed: false,
+          specEnabled: true,
+          presentationMode: 'baseline',
+          triggerMode: 'all',
+          eligibilityGroup: noSignal.eligibilityGroup,
+          isIssueScenario: noSignal.isIssueScenario,
+          params: buildDefaultRuntimeConfig().experiments.ipsteady_promo.control,
+        }).shouldRender,
+      ).toBe(false);
+    }
+
+    const cases = [
+      {
+        page: 'ip_outbound_test' as const,
+        kind: 'outbound_split' as const,
+        expectedScenario: 'retest_hopping',
+        expectedGroup: 'issue',
+        expectedDest: 'static_residential',
+      },
+      {
+        page: 'ip_outbound_test' as const,
+        kind: 'outbound_clean' as const,
+        expectedScenario: 'clean_price',
+        expectedGroup: 'clean_eligible',
+        expectedDest: 'pricing',
+      },
+      {
+        page: 'dns_leak_test' as const,
+        kind: 'leak_risk' as const,
+        expectedScenario: 'general_risk',
+        expectedGroup: 'issue',
+        expectedDest: 'static_residential',
+      },
+      {
+        page: 'dns_leak_test' as const,
+        kind: 'leak_clean' as const,
+        expectedScenario: 'clean_price',
+        expectedGroup: 'clean_eligible',
+        expectedDest: 'pricing',
+      },
+      {
+        page: 'webrtc_leak_test' as const,
+        kind: 'leak_risk' as const,
+        expectedScenario: 'general_risk',
+        expectedGroup: 'issue',
+        expectedDest: 'static_residential',
+      },
+      {
+        page: 'webrtc_leak_test' as const,
+        kind: 'leak_clean' as const,
+        expectedScenario: 'clean_price',
+        expectedGroup: 'clean_eligible',
+        expectedDest: 'pricing',
+      },
+    ];
+
+    const cfg = buildDefaultRuntimeConfig();
+    cfg.experiments.ipsteady_promo.enabled = true;
+    cfg.experiments.ipsteady_promo.mode = 'off';
+    cfg.experiments.ipsteady_promo.runId = 'v4_price';
+    cfg.experiments.ipsteady_promo.triggerMode = 'all';
+    cfg.experiments.ipsteady_promo.control.visible = true;
+    cfg.experiments.ipsteady_promo.control.style = 'responsive';
+    setActiveRuntimeConfig(cfg);
+
+    for (const c of cases) {
+      const decision = resolveIpsteadyPromoDecision({
+        page: c.page,
+        report: null,
+        score: null,
+        networkSignal: { kind: c.kind },
+      });
+      expect(decision.scenarioId).toBe(c.expectedScenario);
+      expect(decision.eligibilityGroup).toBe(c.expectedGroup);
+      expect(decision.destination).toBe(c.expectedDest);
+      expect(decision.headline.length).toBeLessThanOrEqual(120);
+      expect(decision.body.length).toBeLessThanOrEqual(120);
+      expect(decision.compactBody.length).toBeLessThanOrEqual(120);
+      expect(decision.body).toContain('需自备境外网络');
+      expect(decision.compactBody).toContain('需自备境外网络');
+      expect(decision.headline + decision.body + decision.compactBody).not.toMatch(/[<>]/);
+      if (c.kind === 'leak_risk') {
+        expect(decision.body).toContain('调好本机代理与 DNS 规则后');
+      }
+
+      const gate = evaluatePromoPresentation({
+        ready: true,
+        score: null,
+        allowWithoutScore: true,
+        compact: false,
+        expReady: true,
+        expFailed: false,
+        specEnabled: true,
+        presentationMode: 'baseline',
+        triggerMode: 'all',
+        eligibilityGroup: decision.eligibilityGroup,
+        isIssueScenario: decision.isIssueScenario,
+        params: cfg.experiments.ipsteady_promo.control,
+      });
+      expect(gate.shouldRender).toBe(true);
+
+      const html = renderToStaticMarkup(
+        createElement(IpsteadyPromo, {
+          page: c.page,
+          ready: true,
+          scanRoundKey: 'net-0',
+          score: null,
+          networkSignal: { kind: c.kind },
+          placement: 'after_result',
+          decisionOverride: {
+            arm: 'control',
+            isVariant: false,
+            enrolled: false,
+            ready: true,
+            failed: false,
+            presentationMode: 'baseline',
+            experimentKey: null,
+            runId: 'v4_price',
+            params: cfg.experiments.ipsteady_promo.control,
+          },
+        }),
+      );
+      expect(html).toContain('ipsteady');
+      expect(html).toContain('推广');
+      expect(html).toContain(`data-promo-scenario="${c.expectedScenario}"`);
     }
   });
 });

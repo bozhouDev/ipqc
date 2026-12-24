@@ -26,7 +26,21 @@ export const IPSTEADY_PROMO_PAGES = [
   'vps_ip_check',
 ] as const;
 
-export type IpsteadyPromoPage = (typeof IPSTEADY_PROMO_PAGES)[number];
+export const IPSTEADY_NETWORK_PROMO_PAGES = [
+  'ip_outbound_test',
+  'dns_leak_test',
+  'webrtc_leak_test',
+] as const;
+
+export type IpsteadyNetworkPromoPage = (typeof IPSTEADY_NETWORK_PROMO_PAGES)[number];
+
+export type IpsteadyPromoPage =
+  | (typeof IPSTEADY_PROMO_PAGES)[number]
+  | IpsteadyNetworkPromoPage;
+
+export interface IpsteadyNetworkSignal {
+  kind: 'outbound_split' | 'outbound_clean' | 'leak_risk' | 'leak_clean';
+}
 
 export const IPSTEADY_SCENARIO_IDS = [
   'ai_risk',
@@ -309,6 +323,8 @@ export interface IpsteadyScenarioContext {
   hasManualRetest?: boolean;
   /** 细分：最近两次本机自检出口 IP 发生变化 */
   hasExitChange?: boolean;
+  /** 网络类工具页（查分流 / DNS / WebRTC）完成后的本机低基数结论信号 */
+  networkSignal?: IpsteadyNetworkSignal | null;
 }
 
 export interface IpsteadyScenarioCopy {
@@ -355,6 +371,24 @@ const TOOL_SLUG_TO_PROMO_PAGE: Record<string, IpsteadyPromoPage> = {
 
 export function toolIdToPromoPage(toolId: string): IpsteadyPromoPage | null {
   return TOOL_SLUG_TO_PROMO_PAGE[toolId] ?? null;
+}
+
+const NETWORK_TOOL_SLUG_TO_PROMO_PAGE: Record<string, IpsteadyNetworkPromoPage> = {
+  'ip-outbound-test': 'ip_outbound_test',
+  'dns-leak-test': 'dns_leak_test',
+  'webrtc-leak-test': 'webrtc_leak_test',
+};
+
+export function networkToolIdToPromoPage(toolId: string): IpsteadyNetworkPromoPage | null {
+  return NETWORK_TOOL_SLUG_TO_PROMO_PAGE[toolId] ?? null;
+}
+
+export function isNetworkPromoPage(page: IpsteadyPromoPage): page is IpsteadyNetworkPromoPage {
+  return (
+    page === 'ip_outbound_test' ||
+    page === 'dns_leak_test' ||
+    page === 'webrtc_leak_test'
+  );
 }
 
 function isAiPage(page: IpsteadyPromoPage): page is 'claude' | 'chatgpt' | 'gemini' {
@@ -468,6 +502,37 @@ interface ScenarioAndEligibility {
  */
 function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEligibility {
   const { page, report, residentialResult, aiAssessment } = ctx;
+
+  // 0. 网络类工具页（/ip-outbound-test /dns-leak-test /webrtc-leak-test）无数字评分，仅凭本机实测信号决策
+  if (isNetworkPromoPage(page)) {
+    const kind = ctx.networkSignal?.kind;
+    if (!kind) {
+      return {
+        scenarioId: 'clean_price',
+        trigger: 'clean_default',
+        eligibilityGroup: 'excluded_or_unknown',
+      };
+    }
+    if (kind === 'outbound_split') {
+      return {
+        scenarioId: 'retest_hopping',
+        trigger: 'exit_changed',
+        eligibilityGroup: 'issue',
+      };
+    }
+    if (kind === 'leak_risk') {
+      return {
+        scenarioId: 'general_risk',
+        trigger: 'risk_score',
+        eligibilityGroup: 'issue',
+      };
+    }
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'clean_eligible',
+    };
+  }
 
   // 无有效非降级非私网完整报告时：一律 excluded_or_unknown，严禁仅凭裸分数兜底放行（回应 Codex R2 §3.2）
   if (!isEligibleReport(report)) {
@@ -766,6 +831,17 @@ function buildDefaultCopyForScenario(
       };
 
     case 'retest_hopping':
+      if (ctx.page === 'ip_outbound_test') {
+        return {
+          scenarioId,
+          href: 'https://ipsteady.com/static-residential?c=ipqc',
+          headline: '多站出口不一致？可为常用业务固定一条独享静态家宽',
+          body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，10 Mbps 不限流量，含小火箭/Clash 教程；美区 ${priceWithTerms}，需自备境外网络。`,
+          compactBody: `多站出口不一致？ipsteady 独享静态家宽美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+          cta: '了解固定独享家宽',
+          compactCta: '了解固定家宽',
+        };
+      }
       return {
         scenarioId,
         href: 'https://ipsteady.com/static-residential?c=ipqc',
@@ -799,6 +875,17 @@ function buildDefaultCopyForScenario(
       };
 
     case 'general_risk':
+      if (ctx.page === 'dns_leak_test' || ctx.page === 'webrtc_leak_test') {
+        return {
+          scenarioId,
+          href: 'https://ipsteady.com/static-residential?c=ipqc',
+          headline: '排查完链路后需要稳定出口？了解独享原生静态家宽',
+          body: `调好本机代理与 DNS 规则后，可配 ipsteady 独享静态住宅 IP：按时续费保留原 IP，含小火箭/Clash 教程；美区 ${priceWithTerms}，需自备境外网络。`,
+          compactBody: `调好本机规则后需稳定出口？ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+          cta: '了解独享静态家宽',
+          compactCta: '了解静态家宽',
+        };
+      }
       return {
         scenarioId,
         href: 'https://ipsteady.com/static-residential?c=ipqc',
@@ -835,6 +922,29 @@ function buildDefaultCopyForScenario(
 
     case 'clean_price':
     default: {
+      if (isNetworkPromoPage(ctx.page)) {
+        const netPrefix = ctx.page === 'ip_outbound_test' ? '出口核对完成' : '本次检测完成';
+        if (cleanAngle === 'dedicated') {
+          return {
+            scenarioId: 'clean_price',
+            href: 'https://ipsteady.com/static-residential?c=ipqc',
+            headline: `${netPrefix}，主力账号可备一条固定独享家宽`,
+            body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，含小火箭/Clash 及 AdsPower/比特配置文本；美区 ${priceWithTerms}，需自备境外网络。`,
+            compactBody: `${netPrefix}，备线可配 ipsteady 固定家宽：按时续费保留原 IP，美区 ${priceWithTerms}，需自备境外网络。`,
+            cta: '了解固定独享家宽',
+            compactCta: '了解独享家宽',
+          };
+        }
+        return {
+          scenarioId: 'clean_price',
+          href: 'https://ipsteady.com/pricing?c=ipqc',
+          headline: `${netPrefix}，美区原生静态家宽 ${rate}`,
+          body: `ipsteady 多国及地区可选、10 Mbps 不限流量，单账户独享、按时续费保留原 IP；${discount}（以结算为准），需自备境外网络。`,
+          compactBody: `${netPrefix}，美区独享家宽 ${priceWithTerms}，多国可选 10 Mbps 不限流量，需自备境外网络。`,
+          cta: '查看价格与可选地区',
+          compactCta: `看 ${priceNum} 报价`,
+        };
+      }
       if (cleanAngle === 'dedicated') {
         if (isAiPage(ctx.page)) {
           const platform = aiPlatformDisplayName(ctx.page);

@@ -18,6 +18,7 @@ import { useUi } from '@/components/layout/ToastProvider';
 import { trackEvent } from '@/lib/analytics/client';
 import { readBaseline, setBaseline } from '@/lib/probes/history';
 import { snapshot } from '@/lib/tools/comparison';
+import { groupExits } from '@/lib/tools/network';
 import type { FullScanState } from '@/types/ipqc';
 import s from './tasks.module.css';
 
@@ -47,6 +48,9 @@ export function HomeTasks({
   }, [report?.ip, state.mode]);
   if (!report || report.isPrivate) return null;
   const listed = !!(report.dnsblStats?.listed || report.flags.blacklistHitCount);
+  const hasOutboundDiff = Boolean(
+    !lookup && state.egress?.data && groupExits(state.egress.data, false).different,
+  );
   function action(tool: string) {
     trackEvent('home_task_click', { tool, mode: state.mode });
   }
@@ -103,7 +107,7 @@ export function HomeTasks({
           <>
             <Link href="/ip-outbound-test" onClick={() => action('outbound')}>
               <Waypoints />
-              查分流
+              {hasOutboundDiff ? '哪些站的出口不同？' : '查分流'}
             </Link>
             {!saved ? (
               <button

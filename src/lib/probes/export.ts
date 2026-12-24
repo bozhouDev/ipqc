@@ -706,13 +706,13 @@ export function generateMarkdownCard(
     state.mode !== 'lookup' && options.focusPlatform
       ? `${siteUrl}/${options.focusPlatform}`
       : `${siteUrl}/`;
-  const sourceLabel =
+  const ctaLabel =
     state.mode !== 'lookup' && options.focusPlatform
-      ? `ipqc.cc ${platformDisplayName(options.focusPlatform)} IP 检测`
-      : 'ipqc.cc 中文 IP 纯净度质检';
+      ? `用 IPQC 测测自己的 ${platformDisplayName(options.focusPlatform)} 网络`
+      : '用 IPQC 测测自己的网络';
 
   lines.push(
-    `> 检测来源：[${sourceLabel}](${targetLink})（公开规则 · 地理数据 DB-IP · 评分中立）`,
+    `> 检测来源：ipqc.cc（公开规则 · 地理数据 DB-IP · 评分中立） · [${ctaLabel}](${targetLink})`,
   );
 
   return lines.join('\n');

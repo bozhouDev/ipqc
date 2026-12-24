@@ -230,7 +230,7 @@ describe('export', () => {
     expect(md).toContain('公开规则 · 地理数据 DB-IP · 评分中立');
     expect(md).not.toMatch(/\b(?:ai-)?v\d+\.\d+/i);
     expect(md).toContain('DB-IP');
-    expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(md).toContain('[用 IPQC 测测自己的网络](https://ipqc.cc/)');
     expect(md).not.toContain('能用');
 
     const selfMd = generateMarkdownCard(makeSampleState({ mode: 'self' }), {
@@ -365,7 +365,7 @@ describe('export', () => {
     expect(md).toContain('网页 420ms / API 3.20s（出口一致）');
     expect(md).toContain('多域名排障提示');
     expect(md).not.toContain('203.0.113.42');
-    expect(md).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(md).toContain('[用 IPQC 测测自己的网络](https://ipqc.cc/)');
     expect(md).not.toContain('能用');
 
     const summary = generateStructuredSummary(state);
@@ -433,7 +433,7 @@ describe('export', () => {
     expect(md).not.toContain('198.51.100.240');
     expect(md).toContain('203.0.113.***');
     expect(md).toContain('198.51.100.***');
-    expect(md).toContain('[ipqc.cc Claude IP 检测](https://ipqc.cc/claude)');
+    expect(md).toContain('[用 IPQC 测测自己的 Claude 网络](https://ipqc.cc/claude)');
     expect(md).not.toContain('能用');
 
     // Even when maskPrimaryIp=false, secondary IP inside risk factor MUST stay masked
@@ -483,7 +483,7 @@ describe('export', () => {
       focusPlatform: 'claude',
       maskPrimaryIp: false,
     });
-    expect(claudeSelfMd).toContain('[ipqc.cc Claude IP 检测](https://ipqc.cc/claude)');
+    expect(claudeSelfMd).toContain('[用 IPQC 测测自己的 Claude 网络](https://ipqc.cc/claude)');
     expect(claudeSelfMd).not.toContain('/?ip=');
 
     const chatgptMaskedLookupMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
@@ -491,7 +491,7 @@ describe('export', () => {
       focusPlatform: 'chatgpt',
       maskPrimaryIp: true,
     });
-    expect(chatgptMaskedLookupMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(chatgptMaskedLookupMd).toContain('[用 IPQC 测测自己的网络](https://ipqc.cc/)');
     expect(chatgptMaskedLookupMd).not.toContain('/chatgpt');
     expect(chatgptMaskedLookupMd).not.toContain('/?ip=');
     expect(chatgptMaskedLookupMd).not.toContain('AI 平台（网络层）');
@@ -506,7 +506,7 @@ describe('export', () => {
       siteUrl: 'https://ipqc.cc',
       focusPlatform: 'gemini',
     });
-    expect(geminiSelfMd).toContain('[ipqc.cc Gemini IP 检测](https://ipqc.cc/gemini)');
+    expect(geminiSelfMd).toContain('[用 IPQC 测测自己的 Gemini 网络](https://ipqc.cc/gemini)');
     expect(geminiSelfMd).not.toContain('/?ip=');
 
     const plainLookupClaudeMd = generateMarkdownCard(makeSampleState({ mode: 'lookup' }), {
@@ -514,7 +514,7 @@ describe('export', () => {
       focusPlatform: 'claude',
       maskPrimaryIp: false,
     });
-    expect(plainLookupClaudeMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(plainLookupClaudeMd).toContain('[用 IPQC 测测自己的网络](https://ipqc.cc/)');
     expect(plainLookupClaudeMd).not.toContain('/claude');
     expect(plainLookupClaudeMd).not.toContain('/?ip=');
 
@@ -522,7 +522,7 @@ describe('export', () => {
       siteUrl: 'https://ipqc.cc',
       maskPrimaryIp: false,
     });
-    expect(plainLookupHomeMd).toContain('[ipqc.cc 中文 IP 纯净度质检](https://ipqc.cc/)');
+    expect(plainLookupHomeMd).toContain('[用 IPQC 测测自己的网络](https://ipqc.cc/)');
     expect(plainLookupHomeMd).not.toContain('/?ip=');
   });
 

@@ -17,10 +17,12 @@ import {
   DEFAULT_IPSTEADY_CREATIVE,
   DEFAULT_IPSTEADY_PRICE_ANCHOR,
   isAllowedIpsteadyHref,
+  isNetworkPromoPage,
   resolveIpsteadyDestination,
   resolveIpsteadyPromoDecision,
   type AllowedIpsteadyHref,
   type IpsteadyCleanAngle,
+  type IpsteadyNetworkSignal,
   type IpsteadyPromoPage,
   type IpsteadyScenarioId,
   type IpsteadyScenarioOverride,
@@ -59,6 +61,8 @@ export interface IpsteadyPromoProps {
   hasManualRetest?: boolean;
   /** 细分：最近两次本机自检出口 IP 变化（仅用于本机场景匹配与防漏报 enter，绝不上传） */
   hasExitChange?: boolean;
+  /** 网络类工具页（查分流 / DNS / WebRTC）本机实测结论信号（仅用于本机场景匹配，绝不上传） */
+  networkSignal?: IpsteadyNetworkSignal | null;
   /** 可选：由父容器统一调用一次 useExperiment 后透传决策，避免单页多版位重复入组 */
   decisionOverride?: ExperimentDecision;
 }
@@ -282,11 +286,13 @@ export function IpsteadyPromo({
   hasRetestOrExitChange = false,
   hasManualRetest = false,
   hasExitChange = false,
+  networkSignal = null,
   decisionOverride,
 }: IpsteadyPromoProps) {
   const effectiveScore = score ?? report?.score?.value ?? null;
   const hasFiniteScore = typeof effectiveScore === 'number' && Number.isFinite(effectiveScore);
-  const eligible = ready && hasFiniteScore;
+  const allowWithoutScore = isNetworkPromoPage(page) && Boolean(networkSignal);
+  const eligible = ready && (hasFiniteScore || allowWithoutScore);
   const scenarioCtx = {
     page,
     mode,
@@ -297,6 +303,7 @@ export function IpsteadyPromo({
     hasRetestOrExitChange,
     hasManualRetest,
     hasExitChange,
+    networkSignal,
   };
   const preDecision = resolveIpsteadyPromoDecision(scenarioCtx);
 
@@ -334,6 +341,7 @@ export function IpsteadyPromo({
     evaluatePromoPresentation({
       ready,
       score: effectiveScore,
+      allowWithoutScore,
       compact,
       isMobileViewport,
       expReady: exp.ready,

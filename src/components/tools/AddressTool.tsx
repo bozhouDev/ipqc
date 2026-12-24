@@ -349,7 +349,9 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
                 }
               }}
             >
-              {tools[slug].name}
+              {id === 'residential-ip-check' && slug === 'native-ip-check'
+                ? '登记地和定位一致吗？'
+                : tools[slug].name}
             </Link>
           ))}
         </nav>
