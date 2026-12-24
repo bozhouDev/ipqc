@@ -27,7 +27,7 @@ const PRIMARY = [
   ['/', 'IP 纯净度'],
   ['/claude', 'Claude'],
   ['/residential-ip-check', '住宅 IP'],
-  ['/ip-outbound-test', '多站出口'],
+  ['/browser-fingerprint-test', '网站眼中的你'],
 ] as const;
 const PLATFORMS = [
   ['/claude', 'Claude'], ['/chatgpt', 'ChatGPT'], ['/gemini', 'Gemini'], ['/cli', '终端对比'],

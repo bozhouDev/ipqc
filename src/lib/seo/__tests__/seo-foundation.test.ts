@@ -412,10 +412,10 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const html = renderToStaticMarkup(React.createElement(UiProvider, null, React.createElement(SiteHeader)));
       const primary = html.split('aria-label="主导航"')[1].split('id="ipqc-tool-menu"')[0];
       const getLinks = (part: string) => [...part.matchAll(/href="([^"]+)"/g)].map(m => m[1]);
-      expect(getLinks(primary)).toEqual(['/', '/claude', '/residential-ip-check', '/ip-outbound-test']);
+      expect(getLinks(primary)).toEqual(['/', '/claude', '/residential-ip-check', '/browser-fingerprint-test']);
       expect(primary).toContain('aria-expanded="false"');
       const menu = html.split('id="ipqc-tool-menu"')[1].split('</nav>')[0];
-      expect(getLinks(menu)).toEqual(expect.arrayContaining(['/cli','/chatgpt','/gemini','/tools','/dns-leak-test']));
+      expect(getLinks(menu)).toEqual(expect.arrayContaining(['/cli','/chatgpt','/gemini','/tools','/dns-leak-test','/ip-outbound-test']));
       const tabs = html.split('aria-label="AI 与终端切换"')[1];
       if (route === '/' || route === '/tools') expect(tabs).toBeUndefined();
       else expect(getLinks(tabs)).toEqual(['/claude','/chatgpt','/gemini','/cli']);

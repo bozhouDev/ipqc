@@ -189,7 +189,7 @@
     font-size: 13px;
   }
 }
-@media (max-width: 880px) {
+@media (max-width: 940px) {
   .primary > a:nth-child(4) {
     display: none;
   }
