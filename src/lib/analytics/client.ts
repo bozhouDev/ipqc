@@ -99,6 +99,8 @@ export type AnalyticsPageId =
   | 'dns_leak_test'
   | 'ipv6_test'
   | 'network_boost'
+  | 'browser_fingerprint_test'
+  | 'en_browser_fingerprint_test'
   | 'en_residential_ip_check'
   | 'en_ip_blacklist_check'
   | 'en_ip_fraud_score'
@@ -173,6 +175,10 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'ipv6_test';
     case '/network-boost':
       return 'network_boost';
+    case '/browser-fingerprint-test':
+      return 'browser_fingerprint_test';
+    case '/en/browser-fingerprint-test':
+      return 'en_browser_fingerprint_test';
     case '/en/residential-ip-check':
       return 'en_residential_ip_check';
     case '/en/ip-blacklist-check':

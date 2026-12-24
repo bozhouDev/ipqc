@@ -7,6 +7,7 @@ const NETWORK_BOOST_UPDATE = '2026-12-14';
 const GUIDE_UPDATE = '2026-12-15';
 const KYC_GUIDE_UPDATE = '2026-12-16';
 const FRAUD_SCORE_UPDATE = '2026-12-23';
+const FINGERPRINT_UPDATE = '2026-12-24';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const slugs = [...new Set([...toolPages, 'en/benchmarks'])];
@@ -69,6 +70,32 @@ export default function sitemap(): MetadataRoute.Sitemap {
       lastModified: NETWORK_BOOST_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.85,
+    },
+    {
+      url: 'https://ipqc.cc/browser-fingerprint-test',
+      lastModified: FINGERPRINT_UPDATE,
+      changeFrequency: 'weekly',
+      priority: 0.85,
+      alternates: {
+        languages: {
+          'zh-CN': 'https://ipqc.cc/browser-fingerprint-test',
+          en: 'https://ipqc.cc/en/browser-fingerprint-test',
+          'x-default': 'https://ipqc.cc/browser-fingerprint-test',
+        },
+      },
+    },
+    {
+      url: 'https://ipqc.cc/en/browser-fingerprint-test',
+      lastModified: FINGERPRINT_UPDATE,
+      changeFrequency: 'weekly',
+      priority: 0.85,
+      alternates: {
+        languages: {
+          'zh-CN': 'https://ipqc.cc/browser-fingerprint-test',
+          en: 'https://ipqc.cc/en/browser-fingerprint-test',
+          'x-default': 'https://ipqc.cc/browser-fingerprint-test',
+        },
+      },
     },
     {
       url: 'https://ipqc.cc/chatgpt',

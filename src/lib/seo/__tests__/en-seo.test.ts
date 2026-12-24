@@ -13,6 +13,12 @@ vi.mock('next/navigation', () => ({
 
 import { GET as getCliTextEn } from '@/app/api/cli-text/en/route';
 import { GET as getCliText } from '@/app/api/cli-text/route';
+import EnBrowserFingerprintTestPage, {
+  metadata as enBrowserFingerprintMetadata,
+} from '@/app/en/browser-fingerprint-test/page';
+import EnBrowserFingerprintOgImage from '@/app/en/browser-fingerprint-test/opengraph-image';
+import EnBrowserFingerprintTwitterImage from '@/app/en/browser-fingerprint-test/twitter-image';
+import { metadata as zhBrowserFingerprintMetadata } from '@/app/browser-fingerprint-test/page';
 import EnClaudeOgImage from '@/app/en/claude/opengraph-image';
 import EnClaudePage, {
   generateMetadata as generateEnClaudeMetadata,
@@ -362,12 +368,25 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
       en: 'https://ipqc.cc/en/benchmarks',
       'x-default': 'https://ipqc.cc/benchmarks',
     });
+    expect(byUrl.get('https://ipqc.cc/browser-fingerprint-test')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/browser-fingerprint-test',
+      en: 'https://ipqc.cc/en/browser-fingerprint-test',
+      'x-default': 'https://ipqc.cc/browser-fingerprint-test',
+    });
+    expect(byUrl.get('https://ipqc.cc/en/browser-fingerprint-test')?.alternates?.languages).toEqual({
+      'zh-CN': 'https://ipqc.cc/browser-fingerprint-test',
+      en: 'https://ipqc.cc/en/browser-fingerprint-test',
+      'x-default': 'https://ipqc.cc/browser-fingerprint-test',
+    });
 
     const headerSrc = fs.readFileSync(
       path.join(process.cwd(), 'src', 'components', 'layout', 'SiteHeader.tsx'),
       'utf8',
     );
     expect(headerSrc).toContain("pathname.startsWith('/claude') ? '/en/claude' : '/en'");
+    expect(headerSrc).toContain(
+      "pathname === '/browser-fingerprint-test' ? '/en/browser-fingerprint-test'",
+    );
     expect(headerSrc).toContain("pathname === '/residential-ip-check' ? '/en/residential-ip-check'");
     expect(headerSrc).toContain("pathname === '/ip-blacklist-check' ? '/en/ip-blacklist-check'");
     expect(headerSrc).toContain("pathname === '/ipv6-test' ? '/en/ipv6-test'");
@@ -384,6 +403,7 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
       }),
     );
     expect(shellHtml).toContain('href="/en/benchmarks"');
+    expect(shellHtml).toContain('href="/en/browser-fingerprint-test"');
     expect(shellHtml).toContain('href="/en/ip-blacklist-check"');
     expect(shellHtml).toContain('href="/en/ip-fraud-score"');
     expect(shellHtml).toContain('href="/en/ipv6-test"');
@@ -1266,5 +1286,40 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     expect(insuffHtml).toContain('Not Scored');
     expect(insuffHtml).toContain('Insufficient Evidence');
     expect(insuffHtml).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('/en/browser-fingerprint-test emits bidirectional hreflang, canonical, JSON-LD, eye-free OG/Twitter PNGs, zero CJK in SSR, and zh switcher', async () => {
+    expect(enBrowserFingerprintMetadata.alternates?.canonical).toBe('/en/browser-fingerprint-test');
+    expect(enBrowserFingerprintMetadata.alternates?.languages).toEqual({
+      en: '/en/browser-fingerprint-test',
+      'zh-CN': '/browser-fingerprint-test',
+      'x-default': '/browser-fingerprint-test',
+    });
+    expect(zhBrowserFingerprintMetadata.alternates?.canonical).toBe('/browser-fingerprint-test');
+    expect(zhBrowserFingerprintMetadata.alternates?.languages).toEqual({
+      'zh-CN': '/browser-fingerprint-test',
+      en: '/en/browser-fingerprint-test',
+      'x-default': '/browser-fingerprint-test',
+    });
+    expect(enBrowserFingerprintMetadata.openGraph?.locale).toBe('en_US');
+
+    const html = renderToStaticMarkup(React.createElement(EnBrowserFingerprintTestPage));
+    expect(html).toContain('href="/browser-fingerprint-test"');
+    expect(html).toContain('What Websites See');
+    expect(html).toContain('Browser Fingerprint Test');
+    expect(html).toContain('FAQPage');
+    expect(html).toContain('href="/en/ip-leak-test"');
+    expect(html).toContain('href="/en/residential-ip-check"');
+    expect(html.replace(/>中文</g, '><')).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const fn of [EnBrowserFingerprintOgImage, EnBrowserFingerprintTwitterImage]) {
+      const res = await fn();
+      expect(res.status).toBe(200);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      expect(bytes.byteLength).toBeGreaterThan(5_000);
+      expect(bytes.subarray(0, 8).equals(pngMagic)).toBe(true);
+      expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1200, 630]);
+    }
   });
 });

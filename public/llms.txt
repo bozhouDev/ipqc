@@ -21,6 +21,7 @@
 ## 专项工具
 
 - [全部工具](https://ipqc.cc/tools)
+- [网站眼中的你 · 浏览器指纹检测](https://ipqc.cc/browser-fingerprint-test) · [英文](https://ipqc.cc/en/browser-fingerprint-test): 纯本地免授权实时读取设备、屏幕、显卡、字体与估算信息熵（0 字节指纹上传，F12 可验），同步对照两地时钟、15+ 源 IP 纯净度与 WebRTC/DNS 泄露，支持 1200×900 默认脱敏晒图与无后端 `#vs=` 跨浏览器对比。
 - [住宅 IP 检测](https://ipqc.cc/residential-ip-check) · [英文](https://ipqc.cc/en/residential-ip-check)
 - [原生 IP 检测](https://ipqc.cc/native-ip-check) · [IP 黑名单](https://ipqc.cc/ip-blacklist-check) · [IP blacklist check (EN)](https://ipqc.cc/en/ip-blacklist-check) · [IP fraud score (EN)](https://ipqc.cc/en/ip-fraud-score) · [VPS 验收](https://ipqc.cc/vps-ip-check)
 - [多站出口对比](https://ipqc.cc/ip-outbound-test) · [IPv6](https://ipqc.cc/ipv6-test) · [IPv6 test (EN)](https://ipqc.cc/en/ipv6-test)
@@ -39,4 +40,5 @@
 - [IP Purity Scoring Benchmarks (English)](https://ipqc.cc/en/benchmarks): Transparent offline benchmark audit across 68 public IP samples in 14 network categories (residential ISP, mobile carrier, datacenter hosting, Tier-1 backbone transit, VPN/Tor, and Anycast) calibrated against the public IPQC scoring rulebook and reproducible via `scripts/benchmark-summary.ts`.
 - [IP Blacklist Check (English)](https://ipqc.cc/en/ip-blacklist-check): Live DNSBL and daily offline threat-list lookup across 9 core DoH DNSBLs (plus Spamhaus ZEN and SpamRATS Auth via Unbound) and 4 daily open-source feeds (IPsum, Bitwire, Spamhaus DROP, Spamhaus ASN-DROP), separating mail policy notices from abuse hits and marking lookup failures explicitly.
 - [IP Fraud Score Check (English)](https://ipqc.cc/en/ip-fraud-score): Free 0–100 IP fraud risk score audit (0 = cleanest, 100 = highest risk, complementary to the IPQC Purity Score) with itemized risk triggers, hard risk floors, Spamhaus PBL zero-penalty distinction, /24 neighbor abuse density, and 68-IP open benchmark calibration.
+- [Browser Fingerprint Test (English)](https://ipqc.cc/en/browser-fingerprint-test): 100% local permission-free inspection of 40+ device, display, GPU, font, and entropy signals with zero fingerprint upload (verifiable in DevTools), paired with same-instant dual-clock comparison, 15+ source IP purity & WebRTC/DNS leak summary, 1200×900 redacted Canvas share cards, and zero-backend `#vs=` cross-browser comparison.
 - Scope note: All platform checks reflect observable network-exit and browser-environment signals only; they do not evaluate account history, verification status, payment methods, or usage behavior, and provide no guarantee against account restrictions. No proxy configuration or restriction-bypass instructions are provided.

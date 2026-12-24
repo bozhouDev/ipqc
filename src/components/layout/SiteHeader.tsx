@@ -376,7 +376,8 @@ export function SiteHeader() {
 
           <Link
             href={
-              pathname === '/residential-ip-check' ? '/en/residential-ip-check'
+              pathname === '/browser-fingerprint-test' ? '/en/browser-fingerprint-test'
+                : pathname === '/residential-ip-check' ? '/en/residential-ip-check'
                 : pathname === '/ip-blacklist-check' ? '/en/ip-blacklist-check'
                 : pathname === '/ipv6-test' ? '/en/ipv6-test'
                 : pathname === '/benchmarks' ? '/en/benchmarks'

@@ -77,7 +77,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(37);
+    expect(entries).toHaveLength(39);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -85,6 +85,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { url: 'https://ipqc.cc/en', priority: 0.9, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/en/claude', priority: 0.9, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/network-boost', priority: 0.85, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/browser-fingerprint-test', priority: 0.85, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/en/browser-fingerprint-test', priority: 0.85, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/chatgpt', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/gemini', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/cli', priority: 0.8, changeFrequency: 'weekly' },
@@ -130,6 +132,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
 
     expect(entries.map((item) => item.url)).toEqual(expected.map((item) => item.url));
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/network-boost');
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/browser-fingerprint-test');
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/browser-fingerprint-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/dns-leak-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ip-blacklist-check');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ip-fraud-score');
@@ -160,17 +164,19 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const entry = entries[i];
       const pathname = new URL(entry.url).pathname;
       const expectedLastModified =
-        pathname === '/en/ip-fraud-score'
-          ? '2026-12-23'
-          : pathname === '/guides/claude-kyc-verification'
-            ? '2026-12-16'
-            : pathname === '/guides/google-unusual-traffic-check'
-              ? '2026-12-15'
-              : pathname === '/network-boost'
-                ? '2026-12-14'
-                : i >= 20 || refreshed.has(pathname)
-                  ? '2026-12-13'
-                  : '2026-12-11';
+        pathname === '/browser-fingerprint-test' || pathname === '/en/browser-fingerprint-test'
+          ? '2026-12-24'
+          : pathname === '/en/ip-fraud-score'
+            ? '2026-12-23'
+            : pathname === '/guides/claude-kyc-verification'
+              ? '2026-12-16'
+              : pathname === '/guides/google-unusual-traffic-check'
+                ? '2026-12-15'
+                : pathname === '/network-boost'
+                  ? '2026-12-14'
+                  : i >= 22 || refreshed.has(pathname)
+                    ? '2026-12-13'
+                    : '2026-12-11';
       expect(entry.lastModified).toBe(expectedLastModified);
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
@@ -468,6 +474,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     const switcherCases = [
       { from: '/', expectedEnHref: '/en' },
       { from: '/claude', expectedEnHref: '/en/claude' },
+      { from: '/browser-fingerprint-test', expectedEnHref: '/en/browser-fingerprint-test' },
       { from: '/residential-ip-check', expectedEnHref: '/en/residential-ip-check' },
       { from: '/ip-blacklist-check', expectedEnHref: '/en/ip-blacklist-check' },
       { from: '/benchmarks', expectedEnHref: '/en/benchmarks' },

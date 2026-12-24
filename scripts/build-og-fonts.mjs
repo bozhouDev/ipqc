@@ -15,6 +15,7 @@ const ROOT_DIR = join(__dirname, '..');
 const OUT_DIR = join(ROOT_DIR, 'src', 'lib', 'og', 'fonts');
 
 const RENDER_OG_PATH = join(ROOT_DIR, 'src', 'lib', 'og', 'render-og.tsx');
+const FINGERPRINT_OG_PATH = join(ROOT_DIR, 'src', 'app', 'browser-fingerprint-test', 'opengraph-image.tsx');
 const SCORE_PREVIEW_PATH = join(ROOT_DIR, 'src', 'lib', 'og', 'score-preview.tsx');
 const RULES_META_PATH = join(ROOT_DIR, 'src', 'lib', 'scoring', 'rules-metadata.ts');
 const AI_RULES_PATH = join(ROOT_DIR, 'src', 'lib', 'scoring', 'ai-risk-rules.ts');
@@ -90,12 +91,14 @@ function parseTtfUrls(css) {
 }
 
 async function main() {
-  const [renderOgSource, scorePreviewSource, rulesMetaSource, aiRulesSource] = await Promise.all([
-    readFile(RENDER_OG_PATH, 'utf8'),
-    readFile(SCORE_PREVIEW_PATH, 'utf8'),
-    readFile(RULES_META_PATH, 'utf8'),
-    readFile(AI_RULES_PATH, 'utf8'),
-  ]);
+  const [renderOgSource, fingerprintOgSource, scorePreviewSource, rulesMetaSource, aiRulesSource] =
+    await Promise.all([
+      readFile(RENDER_OG_PATH, 'utf8'),
+      readFile(FINGERPRINT_OG_PATH, 'utf8'),
+      readFile(SCORE_PREVIEW_PATH, 'utf8'),
+      readFile(RULES_META_PATH, 'utf8'),
+      readFile(AI_RULES_PATH, 'utf8'),
+    ]);
   const scoringTiersSection = extractSection(
     rulesMetaSource,
     'export const SCORING_TIERS',
@@ -106,7 +109,13 @@ async function main() {
     'export const AI_RISK_TIERS',
     '] as const;',
   );
-  const text = collectRequiredText([renderOgSource, scorePreviewSource, scoringTiersSection, aiTiersSection]);
+  const text = collectRequiredText([
+    renderOgSource,
+    fingerprintOgSource,
+    scorePreviewSource,
+    scoringTiersSection,
+    aiTiersSection,
+  ]);
   console.log(`Collected ${text.length} unique characters for Noto Sans SC subset.`);
 
   const css = await fetchSubsetCss(text);
