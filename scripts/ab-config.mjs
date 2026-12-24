@@ -15,11 +15,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildP1ActivationConfig,
   buildR004ActivationConfig,
   buildR005ActivationConfig,
   DEFAULT_IPSTEADY_HREF,
   EXPERIMENT_TEST_IDS,
   runtimeExperimentsConfigSchema,
+  validateActiveP1ReleaseConfig,
   validateActiveR004ReleaseConfig,
   validateActiveR005ReleaseConfig,
 } from '../src/lib/experiments/schema.ts';
@@ -39,6 +41,8 @@ function parseArgs(argv) {
     enableR004: false,
     verifyR005: false,
     enableR005: false,
+    verifyP1: false,
+    enableP1: false,
     file: null,
     applyLocal: null,
     kill: null,
@@ -66,6 +70,10 @@ function parseArgs(argv) {
       out.verifyR005 = true;
     } else if (a === '--enable-r005') {
       out.enableR005 = true;
+    } else if (a === '--verify-p1') {
+      out.verifyP1 = true;
+    } else if (a === '--enable-p1') {
+      out.enableP1 = true;
     } else if (a === '--file' && argv[i + 1]) {
       out.file = argv[++i];
     } else if (a === '--apply-local' && argv[i + 1]) {
@@ -338,6 +346,100 @@ async function main() {
     return;
   }
 
+  if (args.verifyP1) {
+    let targetCfg;
+    let sourceLabel;
+    if (args.fromProd) {
+      targetCfg = await fetchProdBaseline();
+      sourceLabel = 'prod';
+    } else if (args.file) {
+      targetCfg = JSON.parse(fs.readFileSync(args.file, 'utf8'));
+      sourceLabel = path.resolve(args.file);
+    } else {
+      const localState = getRuntimeExperimentsConfig({ forceReload: true });
+      targetCfg = localState.config;
+      sourceLabel = localState.source;
+    }
+    const check = validateActiveP1ReleaseConfig(targetCfg);
+    console.log(
+      JSON.stringify(
+        {
+          ok: check.valid,
+          source: sourceLabel,
+          version: targetCfg?.version ?? null,
+          configUpdatedAt: targetCfg?.updatedAt ?? null,
+          observedAtIso: new Date().toISOString(),
+          errors: check.errors,
+        },
+        null,
+        2,
+      ),
+    );
+    if (!check.valid) process.exitCode = 1;
+    return;
+  }
+
+  if (args.enableP1) {
+    let cur;
+    let baselineSource;
+    if (args.fromProd) {
+      cur = await fetchProdBaseline();
+      baselineSource = 'prod';
+    } else if (args.baseFile) {
+      cur = runtimeExperimentsConfigSchema.parse(
+        JSON.parse(fs.readFileSync(args.baseFile, 'utf8')),
+      );
+      baselineSource = 'base_file';
+    } else {
+      console.error('拒绝执行 --enable-p1：必须显式指定 --from-prod 或 --base-file <json> 以及 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    if (!args.outFile) {
+      console.error('拒绝执行 --enable-p1：请配合 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    const activeCanonical = canonicalTargetPath(resolveExperimentsConfigPath());
+    const outCanonical = canonicalTargetPath(args.outFile);
+    if (outCanonical === activeCanonical) {
+      console.error('拒绝写入：--out 目标禁止指向正在生效的 experiments.json。');
+      process.exitCode = 1;
+      return;
+    }
+    const next = buildP1ActivationConfig(cur);
+    const check = validateActiveP1ReleaseConfig(next);
+    if (!check.valid) {
+      console.error(`P1 发布校验失败：\n${check.errors.map((e) => `- ${e}`).join('\n')}`);
+      process.exitCode = 1;
+      return;
+    }
+    const outAbs = path.resolve(args.outFile);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpOut, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpOut, outAbs);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          action: 'enable_p1',
+          baselineSource,
+          expectedVersion: cur.version,
+          nextVersion: next.version,
+          updatedAt: next.updatedAt,
+          outFile: outAbs,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   if (args.validate) {
     const raw = JSON.parse(fs.readFileSync(args.validate, 'utf8'));
     const parsed = runtimeExperimentsConfigSchema.safeParse(raw);
@@ -431,6 +533,10 @@ async function main() {
     next.version = cur.version + 1;
     next.updatedAt = new Date().toISOString();
     next.experiments[args.kill].mode = 'off';
+    if (args.kill === 'home_mobile') {
+      delete next.experiments.home_mobile.control.mobileTopSlot;
+      delete next.experiments.home_mobile.variant.mobileTopSlot;
+    }
     if (args.kill === 'ipsteady_promo') {
       const promo = next.experiments.ipsteady_promo;
       promo.enabled = false;

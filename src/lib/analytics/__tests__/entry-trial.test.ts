@@ -39,6 +39,7 @@ import {
 import { createExperimentController } from '../use-entry-trial';
 import {
   buildDefaultRuntimeConfig,
+  buildP1ActivationConfig,
   buildR004ActivationConfig,
   buildR005ActivationConfig,
 } from '@/lib/experiments/schema';
@@ -1744,6 +1745,109 @@ it('r005 手机端高分样式 AB（mobile_clean_ab）：仅手机高分入组�
       scenario_group: 'clean',
     });
     cMobClean.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('P1（home_mobile r002）：仅 <768px 手机入组、电脑端不入组，且 tool_action 与 boost_scan_done 自动附着实验字段', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+  try {
+    const base = buildDefaultRuntimeConfig();
+    const cfg = buildP1ActivationConfig(base);
+    const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/experiments') {
+        return Promise.resolve(
+          new Response(JSON.stringify(cfg), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/e' && typeof init?.body === 'string') {
+        const body = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+        sent.push(body);
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'p1-ok' }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    });
+    vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+    vi.stubGlobal('document', {
+      cookie: '',
+      hidden: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const makeWin = (db: Storage, ss: Storage, isDesktop: boolean) => {
+      vi.stubGlobal('window', {
+        location: { hostname: 'ipqc.cc', pathname: '/', search: '', href: 'https://ipqc.cc/', host: 'ipqc.cc' },
+        screen: { width: isDesktop ? 1440 : 390, height: 844 },
+        matchMedia: () => ({
+          matches: isDesktop,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }),
+        localStorage: db,
+        sessionStorage: ss,
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+        addEventListener: vi.fn(),
+      });
+    };
+
+    // 1) 电脑端 (>=768px) 绝不入组
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    makeWin(memory(), memory(), true);
+    const desk = createExperimentController('home_mobile', true);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(desk.getDecision().enrolled).toBe(false);
+    expect(sent).toHaveLength(0);
+    desk.dispose();
+
+    // 2) 手机端 (<768px) 正常入组到 variant -> mobileTopSlot='residential'，后续 tool_action 与 boost_scan_done 自动带实验臂
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    vi.spyOn(Math, 'random').mockReturnValue(0.8);
+    makeWin(memory(), memory(), false);
+    const mob = createExperimentController('home_mobile', true);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(mob.getDecision()).toMatchObject({
+      ready: true,
+      enrolled: true,
+      arm: 'variant',
+      experimentKey: 'home_mobile_ab_r002',
+      runId: 'r002',
+    });
+    expect(mob.getDecision().params.mobileTopSlot).toBe('residential');
+    expect(mob.getDecision().params.showClaude).toBe(false);
+
+    trackEvent('tool_action', { tool: 'residential-ip-check', action: 'header', from: 'home' });
+    trackEvent('boost_scan_done', { origin: 'live', tier: 'good', bottleneck: 'none', measured_count: 5 });
+    await vi.advanceTimersByTimeAsync(25);
+
+    const navEv = sent.find((e) => e.name === 'tool_action');
+    const boostEv = sent.find((e) => e.name === 'boost_scan_done');
+    expect(navEv?.data).toMatchObject({
+      tool: 'residential-ip-check',
+      action: 'header',
+      from: 'home',
+      experiment: 'home_mobile_ab_r002',
+      arm: 'variant',
+    });
+    expect(boostEv?.data).toMatchObject({
+      origin: 'live',
+      experiment: 'home_mobile_ab_r002',
+      arm: 'variant',
+    });
+    mob.dispose();
   } finally {
     vi.useRealTimers();
   }

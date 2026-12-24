@@ -11,6 +11,14 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 
 import { flushSync } from 'react-dom';
 import { useUi } from '@/components/layout/ToastProvider';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
+import {
+  getActiveExperimentSpec,
+  getPinnedDocumentAssignment,
+  isRuntimeConfigFailed,
+  readAssignment,
+  subscribeActiveRuntimeConfig,
+} from '@/lib/analytics/entry-trial';
+import { useExperiment } from '@/lib/analytics/use-entry-trial';
 import { loadHistory } from '@/lib/probes/history';
 import styles from './navigation.module.css';
 
@@ -67,8 +75,54 @@ export function SiteHeader() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [historyCount, setHistoryCount] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [clientReady, setClientReady] = useState(false);
+  const [, setConfigTick] = useState(0);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setClientReady(true);
+    return subscribeActiveRuntimeConfig(() => setConfigTick((n) => n + 1));
+  }, []);
+
+  const hasIpQuery =
+    clientReady &&
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).has('ip');
+  const homeMobileEligible = clientReady && pathname === '/' && !hasIpQuery;
+  const homeMobileTrial = useExperiment('home_mobile', homeMobileEligible);
+
+  const showMobileResidentialSlot = (() => {
+    if (homeMobileTrial.ready && homeMobileTrial.enrolled) {
+      return homeMobileTrial.params.mobileTopSlot === 'residential';
+    }
+    if (
+      clientReady &&
+      !homeMobileEligible &&
+      !isRuntimeConfigFailed() &&
+      typeof window !== 'undefined'
+    ) {
+      try {
+        const spec = getActiveExperimentSpec('home_mobile');
+        if (spec.mode === 'ab' && spec.variant.mobileTopSlot === 'residential') {
+          const existing =
+            getPinnedDocumentAssignment() ?? readAssignment(window.localStorage, Date.now());
+          if (
+            existing &&
+            existing.test === 'home_mobile' &&
+            existing.mode === 'ab' &&
+            existing.runId === spec.runId &&
+            existing.arm === 'variant'
+          ) {
+            return true;
+          }
+        }
+      } catch {
+        // 忽略受限存储异常
+      }
+    }
+    return false;
+  })();
 
   useEffect(() => {
     const isDark =
@@ -251,13 +305,24 @@ export function SiteHeader() {
           </div>
           <Link
             href="/network-boost"
-            className={styles.boostLink}
+            className={`${styles.boostLink}${showMobileResidentialSlot ? ` ${styles.hideOnMobile}` : ''}`}
             aria-current={pathname === '/network-boost' ? 'page' : undefined}
             onClick={() => onNavigate('/network-boost', 'header')}
           >
             <Zap size={14} strokeWidth={2} aria-hidden />
             网络提速
           </Link>
+          {showMobileResidentialSlot && (
+            <Link
+              href="/residential-ip-check"
+              className={styles.mobileResidentialLink}
+              aria-current={pathname === '/residential-ip-check' ? 'page' : undefined}
+              onClick={() => onNavigate('/residential-ip-check', 'header')}
+            >
+              <House size={14} strokeWidth={2} aria-hidden />
+              住宅 IP
+            </Link>
+          )}
         </nav>
 
         {/* Right Utility Controls */}

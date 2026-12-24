@@ -10,7 +10,11 @@ import {
   publicAddress,
   summarizeLists,
 } from '@/lib/tools/address';
-import { observeSelfScanExitForRound, trackEvent } from '@/lib/analytics/client';
+import {
+  observeSelfScanExitForRound,
+  resolveAnalyticsPage,
+  trackEvent,
+} from '@/lib/analytics/client';
 import { tools, type ToolId } from '@/lib/tools/catalog';
 import { queryBrowserRdap } from '@/lib/probes/rdap';
 import { countryCodeToEnName, formatPurityGradeEn } from '@/lib/en/formatters';
@@ -344,6 +348,11 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
                   : '/' + slug
               }
               onClick={() => {
+                trackEvent('tool_action', {
+                  tool: slug,
+                  action: 'related',
+                  from: resolveAnalyticsPage('/' + id),
+                });
                 if (target && report && effectiveMaskIp) {
                   ui?.requestInPageLookup(report.ip, '/' + slug);
                 }

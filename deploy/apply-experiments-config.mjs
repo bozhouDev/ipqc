@@ -102,9 +102,16 @@ function assertExactKeys(obj, requiredKeys, optionalKeys, label) {
 
 function assertArmShape(id, arm, label) {
   if (id === 'home_mobile') {
-    assertExactKeys(arm, ['showClaude', 'cta'], [], label);
+    assertExactKeys(arm, ['showClaude', 'cta'], ['mobileTopSlot'], label);
     if (typeof arm.showClaude !== 'boolean') throw new Error(`${label}.showClaude 必须为布尔值`);
     assertSafeText(arm.cta, `${label}.cta`);
+    if (
+      arm.mobileTopSlot !== undefined &&
+      arm.mobileTopSlot !== 'network_boost' &&
+      arm.mobileTopSlot !== 'residential'
+    ) {
+      throw new Error(`${label}.mobileTopSlot 不合法`);
+    }
     return;
   }
   if (id === 'claude_desktop') {

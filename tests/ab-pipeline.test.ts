@@ -1244,8 +1244,8 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     expect(r20Conf.decisionState).toBe('READY_TO_SHIP');
   });
 
-  it('#23 / 第五节预算：全量 18 事件 24 小时在单轮 150 预算下多轮断点续拉完整补齐；2 入口实验拉 14 事件，含推广实验共拉 18 事件', async () => {
-    expect(REQUIRED_EXPERIMENT_EVENTS.length).toBe(18);
+  it('#23 / 第五节预算：全量 20 事件 24 小时在单轮 150 预算下多轮断点续拉完整补齐；2 入口实验拉 14 事件，含推广实验共拉 18 事件', async () => {
+    expect(REQUIRED_EXPERIMENT_EVENTS.length).toBe(20);
     expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS.slice(0, 2)).length).toBe(14);
     expect(collectRequiredEventsForSpecs(DEFAULT_EXPERIMENT_SPECS).length).toBe(18);
 
@@ -3262,5 +3262,141 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     const ctMd = renderExperimentMarkdownReport({ ...rawReport, experiments: [ctRes] });
     expect(ctMd).toContain('`after_view` 未知/缺失');
     expect(ctMd).toContain('残缺标签曝光');
+  });
+
+  it('P1（home_mobile r002）缓存清洗与统计闭环：保留 tool_action(header/tools_menu) 与 boost_scan_done(origin=live)，主指标对同会话双完成严格去重', () => {
+    const t0 = Date.parse('2026-12-24T12:00:00+08:00');
+    const windows = computeWindows(t0 + 3 * 3_600_000, t0);
+    const hmacKey = 'c'.repeat(64);
+    const cleanedHeader = sanitizeEventForCache(
+      {
+        eventId: 'p1-nav',
+        sessionId: 'sess-1',
+        eventName: 'tool_action',
+        urlPath: '/',
+        createdAt: t0 + 10_000,
+        props: {
+          tool: 'residential-ip-check',
+          action: 'header',
+          from: 'home',
+          experiment: 'home_mobile_ab_r002',
+          arm: 'variant',
+        },
+      },
+      hmacKey,
+    );
+    expect(cleanedHeader?.props).toMatchObject({
+      tool: 'residential-ip-check',
+      action: 'header',
+      from: 'home',
+      experiment: 'home_mobile_ab_r002',
+      arm: 'variant',
+    });
+
+    const cleanedBoost = sanitizeEventForCache(
+      {
+        eventId: 'p1-boost',
+        sessionId: 'sess-1',
+        eventName: 'boost_scan_done',
+        urlPath: '/network-boost',
+        createdAt: t0 + 20_000,
+        props: {
+          origin: 'live',
+          tier: 'good',
+          experiment: 'home_mobile_ab_r002',
+          arm: 'variant',
+        },
+      },
+      hmacKey,
+    );
+    expect(cleanedBoost?.props).toMatchObject({
+      origin: 'live',
+      experiment: 'home_mobile_ab_r002',
+      arm: 'variant',
+    });
+
+    const p1Spec = {
+      id: 'home_mobile',
+      name: 'P1 手机顶栏',
+      experimentKey: 'home_mobile_ab_r002',
+      runId: 'r002',
+      runType: 'exploratory',
+      cohortScope: 'p1-test',
+      variantRatio: 0.5,
+      entryPath: '/',
+      t0Iso: new Date(t0).toISOString(),
+      earliestAssignmentAtIso: new Date(t0).toISOString(),
+      assignmentTtlHours: 672,
+      cacheRetentionDays: 35,
+      minDurationHours: 168,
+      maxDurationHours: 336,
+      targetSamplePerArm: 4987,
+      attributionWindowMs: 3_600_000,
+      attachmentChecks: [{ eventName: 'tool_action', urlPath: '/' }],
+      fastSignals: [
+        {
+          id: 'header_residential_click',
+          label: '顶栏点住宅 IP',
+          direction: 'higher_is_better',
+          denominator: 'entered_sessions',
+          decisionRole: 'fast_signal',
+          successPredicate: {
+            urlPath: '/',
+            eventName: 'tool_action',
+            where: { tool: 'residential-ip-check', action: 'header' },
+          },
+        },
+      ],
+      primary: {
+        id: 'p1_res_or_boost_complete_60m',
+        label: '60m 内完成住宅自检或真实网络体检（去重）',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        minimumBusinessLift: 0.015,
+        minimumSamplePerArm: 4987,
+        minimumExposureHours: 168,
+        baselineRate: 0.07,
+        decisionRole: 'primary',
+        successPredicate: {
+          anyOf: [
+            {
+              eventName: 'tool_result',
+              where: { tool: 'residential-ip-check', mode: 'self', state: 'ready' },
+            },
+            {
+              eventName: 'boost_scan_done',
+              where: { origin: 'live' },
+            },
+          ],
+        },
+      },
+      secondary: [],
+      guardrails: [],
+      diagnostics: [],
+    };
+
+    const eventsByName: Record<string, TestEvent[]> = {
+      experiment_enter: [
+        { eventId: 'e-c1', sessionKey: 'c1', eventName: 'experiment_enter', urlPath: '/', ts: t0 + 1000, props: { experiment: 'home_mobile_ab_r002', arm: 'control' } },
+        { eventId: 'e-v1', sessionKey: 'v1', eventName: 'experiment_enter', urlPath: '/', ts: t0 + 1000, props: { experiment: 'home_mobile_ab_r002', arm: 'variant' } },
+        { eventId: 'e-v2', sessionKey: 'v2', eventName: 'experiment_enter', urlPath: '/', ts: t0 + 1000, props: { experiment: 'home_mobile_ab_r002', arm: 'variant' } },
+      ],
+      tool_action: [
+        { eventId: 'ta-v1', sessionKey: 'v1', eventName: 'tool_action', urlPath: '/', ts: t0 + 5000, props: { tool: 'residential-ip-check', action: 'header', from: 'home', experiment: 'home_mobile_ab_r002', arm: 'variant' } },
+      ],
+      tool_result: [
+        // v1 同时完成了住宅自检与真实网络体检，主指标必须只计 1 次！
+        { eventId: 'tr-v1', sessionKey: 'v1', eventName: 'tool_result', urlPath: '/residential-ip-check', ts: t0 + 15000, props: { tool: 'residential-ip-check', mode: 'self', state: 'ready', experiment: 'home_mobile_ab_r002', arm: 'variant' } },
+      ],
+      boost_scan_done: [
+        { eventId: 'bs-v1', sessionKey: 'v1', eventName: 'boost_scan_done', urlPath: '/network-boost', ts: t0 + 30000, props: { origin: 'live', experiment: 'home_mobile_ab_r002', arm: 'variant' } },
+        { eventId: 'bs-c1', sessionKey: 'c1', eventName: 'boost_scan_done', urlPath: '/network-boost', ts: t0 + 30000, props: { origin: 'live', experiment: 'home_mobile_ab_r002', arm: 'control' } },
+      ],
+    };
+
+    const res = evaluateExperiment(p1Spec, eventsByName, windows);
+    expect(res.primary.control).toMatchObject({ hits: 1, total: 1 });
+    expect(res.primary.variant).toMatchObject({ hits: 1, total: 2 });
+    expect(res.fastSignals[0].variant).toMatchObject({ hits: 1, total: 2 });
   });
 });

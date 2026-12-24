@@ -38,6 +38,7 @@ const homeMobileArmSchema = z
   .object({
     showClaude: z.boolean(),
     cta: safeTextSchema,
+    mobileTopSlot: z.enum(['network_boost', 'residential']).optional(),
   })
   .strict();
 
@@ -913,6 +914,79 @@ export function buildR005ActivationConfig(
       cta: '',
       compactCta: '',
       onlyWhenScoreBelow: 0,
+    },
+  };
+  return runtimeExperimentsConfigSchema.parse(next);
+}
+
+export interface P1ReleaseValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
+/**
+ * 校验即将生效的 P1（home_mobile r002：手机首页顶栏「网络提速」vs「住宅 IP」）发布配置：
+ * - home_mobile 处于 ab、runId=r002、100% 流量 50/50、ttlDays=28；
+ * - 两臂 showClaude=false（单变量对照，不混入旧底部 Claude 入口）；
+ * - A 臂 mobileTopSlot=network_boost、B 臂 mobileTopSlot=residential；
+ * - ipsteady_promo 不处于 ab/aa（避免跨实验争抢手机首页流量）。
+ */
+export function validateActiveP1ReleaseConfig(config: unknown): P1ReleaseValidationResult {
+  const parsed = runtimeExperimentsConfigSchema.safeParse(config);
+  if (!parsed.success) {
+    return {
+      valid: false,
+      errors: parsed.error.issues.map((i) => `${i.path.join('.') || 'root'}: ${i.message}`),
+    };
+  }
+  const errors: string[] = [];
+  const hm = parsed.data.experiments.home_mobile;
+  const promo = parsed.data.experiments.ipsteady_promo;
+  if (hm.mode !== 'ab') errors.push(`home_mobile.mode 必须为 ab，当前=${hm.mode}`);
+  if (hm.runId !== 'r002') errors.push(`home_mobile.runId 必须为 r002，当前=${hm.runId}`);
+  if (hm.trafficPercent !== 100 || Math.abs(hm.variantRatio - 0.5) > 1e-9) {
+    errors.push('home_mobile 必须保持 trafficPercent=100 且 variantRatio=0.5');
+  }
+  if (hm.ttlDays !== 28) errors.push(`home_mobile.ttlDays 必须锁定 28，当前=${hm.ttlDays}`);
+  if (hm.control.showClaude !== false || hm.variant.showClaude !== false) {
+    errors.push('P1 必须保持两臂 showClaude=false，避免混入旧 Claude 底部入口');
+  }
+  if ((hm.control.mobileTopSlot ?? 'network_boost') !== 'network_boost') {
+    errors.push('P1 A 臂（control）mobileTopSlot 必须为 network_boost');
+  }
+  if (hm.variant.mobileTopSlot !== 'residential') {
+    errors.push('P1 B 臂（variant）mobileTopSlot 必须为 residential');
+  }
+  if (promo.mode !== 'off') {
+    errors.push(`P1 运行期间 ipsteady_promo.mode 应保持 off（常驻基线），当前=${promo.mode}`);
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/** 基于既有线上基线构建 P1（home_mobile r002）原子激活配置（保留 ipsteady_promo 常驻与 claude_desktop，version +1） */
+export function buildP1ActivationConfig(
+  base: RuntimeExperimentsConfig = buildDefaultRuntimeConfig(),
+  options: { nowIso?: string; incrementVersion?: boolean } = {},
+): RuntimeExperimentsConfig {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  next.experiments.home_mobile = {
+    id: 'home_mobile',
+    runId: 'r002',
+    mode: 'ab',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: 28,
+    control: {
+      showClaude: false,
+      cta: '检查 Claude 网络环境',
+      mobileTopSlot: 'network_boost',
+    },
+    variant: {
+      showClaude: false,
+      cta: '检查 Claude 网络环境',
+      mobileTopSlot: 'residential',
     },
   };
   return runtimeExperimentsConfigSchema.parse(next);

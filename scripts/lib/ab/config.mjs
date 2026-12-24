@@ -26,13 +26,15 @@ export const CANONICAL_REQUIRED_GUARDRAILS_BY_EXPERIMENT = {
   ],
 };
 
-/** 源码 entry-trial.ts 中自动附着 experiment/arm 的 17 个白名单事件 */
+/** 源码 entry-trial.ts 中自动附着 experiment/arm 的白名单事件 */
 export const RELATED_EVENTS = [
   'scan_result',
   'scan_error',
   'ai_nav_click',
   'home_task_click',
+  'tool_action',
   'tool_result',
+  'boost_scan_done',
   'connectivity_pack_import',
   'workbench_tab_switch',
   'cli_cmd_copy',
@@ -732,7 +734,7 @@ export const DEFAULT_EXPERIMENT_SPECS = [
 export function ensureSpecCheckMetadata(spec) {
   const warnings = [];
   const defaultMatch = DEFAULT_EXPERIMENT_SPECS.find(
-    (d) => d.id === spec?.id && (d.id !== 'ipsteady_promo' || d.runId === spec?.runId),
+    (d) => d.id === spec?.id && d.runId === spec?.runId,
   );
   const out = structuredClone(spec);
   if (!Array.isArray(out.attachmentChecks) || out.attachmentChecks.length === 0) {

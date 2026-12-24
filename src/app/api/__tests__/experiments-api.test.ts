@@ -6,10 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, PUT } from '@/app/api/experiments/route';
 import {
   buildDefaultRuntimeConfig,
+  buildP1ActivationConfig,
   buildR004ActivationConfig,
   buildR005ActivationConfig,
   MAX_EXPERIMENTS_CONFIG_BYTES,
   runtimeExperimentsConfigSchema,
+  validateActiveP1ReleaseConfig,
   validateActiveR004ReleaseConfig,
   validateActiveR005ReleaseConfig,
 } from '@/lib/experiments/schema';
@@ -766,5 +768,87 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
         ),
       ).toThrow();
     }
+  });
+
+  it('P1（home_mobile r002）全链路：--enable-p1 / --verify-p1 / apply-experiments-config / --kill 兼容与单变量锁', () => {
+    const cacheDir = makeTempCache();
+    const repoRoot = path.resolve(process.cwd());
+    const baseCfg = buildDefaultRuntimeConfig();
+    baseCfg.version = 6;
+    baseCfg.experiments.ipsteady_promo.enabled = true;
+    baseCfg.experiments.ipsteady_promo.mode = 'off';
+    baseCfg.experiments.ipsteady_promo.runId = 'v4_price';
+    baseCfg.experiments.ipsteady_promo.triggerMode = 'all';
+    baseCfg.experiments.ipsteady_promo.control.visible = true;
+    baseCfg.experiments.ipsteady_promo.control.style = 'responsive';
+    baseCfg.experiments.ipsteady_promo.control.cleanAngle = 'price';
+
+    const p1 = buildP1ActivationConfig(baseCfg);
+    expect(p1.version).toBe(7);
+    expect(validateActiveP1ReleaseConfig(p1).valid).toBe(true);
+    expect(p1.experiments.home_mobile.runId).toBe('r002');
+    expect(p1.experiments.home_mobile.control.mobileTopSlot).toBe('network_boost');
+    expect(p1.experiments.home_mobile.variant.mobileTopSlot).toBe('residential');
+    expect(p1.experiments.home_mobile.control.showClaude).toBe(false);
+    expect(p1.experiments.home_mobile.variant.showClaude).toBe(false);
+    expect(p1.experiments.ipsteady_promo.runId).toBe('v4_price');
+    expect(p1.experiments.ipsteady_promo.enabled).toBe(true);
+
+    // 冲突校验：若 ipsteady_promo 同时开启 ab 或反转槽位，validateActiveP1ReleaseConfig 必须拒绝
+    const conflictPromo = structuredClone(p1);
+    conflictPromo.experiments.ipsteady_promo.mode = 'ab';
+    expect(validateActiveP1ReleaseConfig(conflictPromo).valid).toBe(false);
+
+    const flipped = structuredClone(p1);
+    flipped.experiments.home_mobile.variant.mobileTopSlot = 'network_boost';
+    expect(validateActiveP1ReleaseConfig(flipped).valid).toBe(false);
+
+    // CLI + deploy/apply-experiments-config.mjs 原子部署与回滚全链路
+    const basePath = path.join(cacheDir, 'v6.json');
+    const draftPath = path.join(cacheDir, 'v7-p1.json');
+    const killedPath = path.join(cacheDir, 'v8-kill.json');
+    const targetPath = path.join(cacheDir, 'experiments.json');
+    fs.writeFileSync(basePath, JSON.stringify(baseCfg, null, 2), 'utf8');
+    fs.writeFileSync(targetPath, JSON.stringify(baseCfg, null, 2), 'utf8');
+
+    const enableOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/ab-config.mjs', '--enable-p1', '--base-file', basePath, '--out', draftPath],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ),
+    );
+    expect(enableOut.ok).toBe(true);
+    expect(enableOut.nextVersion).toBe(7);
+
+    const verifyOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/ab-config.mjs', '--verify-p1', '--file', draftPath],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ),
+    );
+    expect(verifyOut.ok).toBe(true);
+
+    execFileSync(
+      process.execPath,
+      ['deploy/apply-experiments-config.mjs', '--file', draftPath, '--expected-version', '6', '--target', targetPath],
+      { cwd: repoRoot, stdio: 'pipe' },
+    );
+    const liveV7 = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+    expect(liveV7.version).toBe(7);
+    expect(liveV7.experiments.home_mobile.variant.mobileTopSlot).toBe('residential');
+
+    execFileSync(
+      process.execPath,
+      ['--import', 'tsx', 'scripts/ab-config.mjs', '--kill', 'home_mobile', '--base-file', draftPath, '--out', killedPath],
+      { cwd: repoRoot, stdio: 'pipe' },
+    );
+    const killed = JSON.parse(fs.readFileSync(killedPath, 'utf8'));
+    expect(killed.version).toBe(8);
+    expect(killed.experiments.home_mobile.mode).toBe('off');
+    expect(killed.experiments.home_mobile.control.mobileTopSlot).toBeUndefined();
+    expect(killed.experiments.home_mobile.variant.mobileTopSlot).toBeUndefined();
+    expect(killed.experiments.ipsteady_promo.enabled).toBe(true);
   });
 });
