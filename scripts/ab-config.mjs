@@ -8,6 +8,10 @@
  *   npx tsx scripts/ab-config.mjs --validate <file.json>
  *   npx tsx scripts/ab-config.mjs --verify-r004 [--from-prod | --file <file.json>]
  *   npx tsx scripts/ab-config.mjs --enable-r004 [--from-prod | --base-file <file.json>] --out <file.json>
+ *   npx tsx scripts/ab-config.mjs --verify-c1 [--from-prod | --file <file.json>]
+ *   npx tsx scripts/ab-config.mjs --enable-c1 [--from-prod | --base-file <file.json>] --out <file.json>
+ *   npx tsx scripts/ab-config.mjs --ship-c1 [--from-prod | --base-file <file.json>] --out <file.json>
+ *   npx tsx scripts/ab-config.mjs --kill-c1 [--from-prod | --base-file <file.json>] --out <file.json>
  *   npx tsx scripts/ab-config.mjs --apply-local <file.json> --expected-version <N>
  *   npx tsx scripts/ab-config.mjs --kill <testId> [--from-prod | --base-file <file.json>] [--out <file.json>]
  */
@@ -15,13 +19,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildC1ActivationConfig,
+  buildC1ShipConfig,
   buildP1ActivationConfig,
   buildP1ShipConfig,
   buildR004ActivationConfig,
   buildR005ActivationConfig,
+  buildV4PriceBaselineConfig,
   DEFAULT_IPSTEADY_HREF,
   EXPERIMENT_TEST_IDS,
   runtimeExperimentsConfigSchema,
+  validateActiveC1ReleaseConfig,
   validateActiveP1ReleaseConfig,
   validateActiveR004ReleaseConfig,
   validateActiveR005ReleaseConfig,
@@ -45,6 +53,10 @@ function parseArgs(argv) {
     verifyP1: false,
     enableP1: false,
     shipP1: false,
+    verifyC1: false,
+    enableC1: false,
+    shipC1: false,
+    killC1: false,
     file: null,
     applyLocal: null,
     kill: null,
@@ -78,6 +90,14 @@ function parseArgs(argv) {
       out.enableP1 = true;
     } else if (a === '--ship-p1') {
       out.shipP1 = true;
+    } else if (a === '--verify-c1') {
+      out.verifyC1 = true;
+    } else if (a === '--enable-c1') {
+      out.enableC1 = true;
+    } else if (a === '--ship-c1') {
+      out.shipC1 = true;
+    } else if (a === '--kill-c1' || a === '--restore-v4-price') {
+      out.killC1 = true;
     } else if (a === '--file' && argv[i + 1]) {
       out.file = argv[++i];
     } else if (a === '--apply-local' && argv[i + 1]) {
@@ -499,6 +519,218 @@ async function main() {
     return;
   }
 
+  if (args.verifyC1) {
+    let targetCfg;
+    let sourceLabel;
+    if (args.fromProd) {
+      targetCfg = await fetchProdBaseline();
+      sourceLabel = 'prod';
+    } else if (args.file) {
+      targetCfg = JSON.parse(fs.readFileSync(args.file, 'utf8'));
+      sourceLabel = path.resolve(args.file);
+    } else {
+      const localState = getRuntimeExperimentsConfig({ forceReload: true });
+      targetCfg = localState.config;
+      sourceLabel = localState.source;
+    }
+    const check = validateActiveC1ReleaseConfig(targetCfg);
+    console.log(
+      JSON.stringify(
+        {
+          ok: check.valid,
+          source: sourceLabel,
+          version: targetCfg?.version ?? null,
+          configUpdatedAt: targetCfg?.updatedAt ?? null,
+          observedAtIso: new Date().toISOString(),
+          errors: check.errors,
+          resolvedAiPages: check.resolvedAiPages,
+        },
+        null,
+        2,
+      ),
+    );
+    if (!check.valid) process.exitCode = 1;
+    return;
+  }
+
+  if (args.enableC1) {
+    let cur;
+    let baselineSource;
+    if (args.fromProd) {
+      cur = await fetchProdBaseline();
+      baselineSource = 'prod';
+    } else if (args.baseFile) {
+      cur = runtimeExperimentsConfigSchema.parse(
+        JSON.parse(fs.readFileSync(args.baseFile, 'utf8')),
+      );
+      baselineSource = 'base_file';
+    } else {
+      console.error('拒绝执行 --enable-c1：必须显式指定 --from-prod 或 --base-file <json> 以及 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    if (!args.outFile) {
+      console.error('拒绝执行 --enable-c1：请配合 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    const activeCanonical = canonicalTargetPath(resolveExperimentsConfigPath());
+    const outCanonical = canonicalTargetPath(args.outFile);
+    if (outCanonical === activeCanonical) {
+      console.error('拒绝写入：--out 目标禁止指向正在生效的 experiments.json。');
+      process.exitCode = 1;
+      return;
+    }
+    const next = buildC1ActivationConfig(cur);
+    const check = validateActiveC1ReleaseConfig(next);
+    if (!check.valid) {
+      console.error(`C1 发布校验失败：\n${check.errors.map((e) => `- ${e}`).join('\n')}`);
+      process.exitCode = 1;
+      return;
+    }
+    const outAbs = path.resolve(args.outFile);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpOut, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpOut, outAbs);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          action: 'enable_c1',
+          baselineSource,
+          expectedVersion: cur.version,
+          nextVersion: next.version,
+          updatedAt: next.updatedAt,
+          outFile: outAbs,
+          resolvedAiPages: check.resolvedAiPages,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (args.shipC1) {
+    let cur;
+    let baselineSource;
+    if (args.fromProd) {
+      cur = await fetchProdBaseline();
+      baselineSource = 'prod';
+    } else if (args.baseFile) {
+      cur = runtimeExperimentsConfigSchema.parse(
+        JSON.parse(fs.readFileSync(args.baseFile, 'utf8')),
+      );
+      baselineSource = 'base_file';
+    } else {
+      console.error('拒绝执行 --ship-c1：必须显式指定 --from-prod 或 --base-file <json> 以及 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    if (!args.outFile) {
+      console.error('拒绝执行 --ship-c1：请配合 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    const activeCanonical = canonicalTargetPath(resolveExperimentsConfigPath());
+    const outCanonical = canonicalTargetPath(args.outFile);
+    if (outCanonical === activeCanonical) {
+      console.error('拒绝写入：--out 目标禁止指向正在生效的 experiments.json。');
+      process.exitCode = 1;
+      return;
+    }
+    const next = buildC1ShipConfig(cur);
+    const outAbs = path.resolve(args.outFile);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpOut, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpOut, outAbs);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          action: 'ship_c1',
+          baselineSource,
+          expectedVersion: cur.version,
+          nextVersion: next.version,
+          updatedAt: next.updatedAt,
+          outFile: outAbs,
+          promoEnabled: next.experiments.ipsteady_promo.enabled,
+          triggerMode: next.experiments.ipsteady_promo.triggerMode,
+          runId: next.experiments.ipsteady_promo.runId,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (args.killC1) {
+    let cur;
+    let baselineSource;
+    if (args.fromProd) {
+      cur = await fetchProdBaseline();
+      baselineSource = 'prod';
+    } else if (args.baseFile) {
+      cur = runtimeExperimentsConfigSchema.parse(
+        JSON.parse(fs.readFileSync(args.baseFile, 'utf8')),
+      );
+      baselineSource = 'base_file';
+    } else {
+      console.error('拒绝执行 --kill-c1：必须显式指定 --from-prod 或 --base-file <json> 以及 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    if (!args.outFile) {
+      console.error('拒绝执行 --kill-c1：请配合 --out <draft.json>');
+      process.exitCode = 1;
+      return;
+    }
+    const activeCanonical = canonicalTargetPath(resolveExperimentsConfigPath());
+    const outCanonical = canonicalTargetPath(args.outFile);
+    if (outCanonical === activeCanonical) {
+      console.error('拒绝写入：--out 目标禁止指向正在生效的 experiments.json。');
+      process.exitCode = 1;
+      return;
+    }
+    const next = buildV4PriceBaselineConfig(cur);
+    const outAbs = path.resolve(args.outFile);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpOut, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpOut, outAbs);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          action: 'kill_c1_restore_v4_price',
+          baselineSource,
+          expectedVersion: cur.version,
+          nextVersion: next.version,
+          updatedAt: next.updatedAt,
+          outFile: outAbs,
+          promoEnabled: next.experiments.ipsteady_promo.enabled,
+          triggerMode: next.experiments.ipsteady_promo.triggerMode,
+          runId: next.experiments.ipsteady_promo.runId,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   if (args.validate) {
     const raw = JSON.parse(fs.readFileSync(args.validate, 'utf8'));
     const parsed = runtimeExperimentsConfigSchema.safeParse(raw);
@@ -526,6 +758,16 @@ async function main() {
       if (!r005Check.valid) {
         console.error(
           'r005 策略校验失败：\n' + r005Check.errors.map((e) => `- ${e}`).join('\n'),
+        );
+        process.exitCode = 1;
+        return;
+      }
+    }
+    if ((promo.runId === 'r006' || promo.triggerMode === 'ai_risk_ab') && promo.enabled) {
+      const c1Check = validateActiveC1ReleaseConfig(parsed.data);
+      if (!c1Check.valid) {
+        console.error(
+          'C1 策略校验失败：\n' + c1Check.errors.map((e) => `- ${e}`).join('\n'),
         );
         process.exitCode = 1;
         return;

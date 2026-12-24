@@ -139,6 +139,8 @@ export function PurityHome(props: PurityHomeProps) {
     eligibilityGroup: homePromoDecisionState.eligibilityGroup,
     isIssueScenario: homePromoDecisionState.isIssueScenario,
     regionGroup: homePromoDecisionState.regionGroup,
+    promoPage: 'home',
+    scenarioId: homePromoDecisionState.scenarioId,
   });
   const homePromoPlacement =
     homePromoDecision.params.placement === 'after_todos' ? 'after_todos' : 'after_card';

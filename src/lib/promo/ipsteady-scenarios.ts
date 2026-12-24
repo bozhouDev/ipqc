@@ -26,6 +26,14 @@ export const IPSTEADY_PROMO_PAGES = [
   'vps_ip_check',
 ] as const;
 
+export const IPSTEADY_AI_PROMO_PAGES = ['claude', 'chatgpt', 'gemini'] as const;
+
+export type IpsteadyAiPromoPage = (typeof IPSTEADY_AI_PROMO_PAGES)[number];
+
+/** C1 实验组（B 臂）单变量按钮文案常量：严格保留推广标识、不承诺保活/不封、不出现第三方代理客户端名 */
+export const C1_AI_RISK_VARIANT_CTA = '查看 AI 线路选型表' as const;
+export const C1_AI_RISK_VARIANT_COMPACT_CTA = '看线路选型' as const;
+
 export const IPSTEADY_NETWORK_PROMO_PAGES = [
   'ip_outbound_test',
   'dns_leak_test',
@@ -393,6 +401,23 @@ export function isNetworkPromoPage(page: IpsteadyPromoPage): page is IpsteadyNet
 
 function isAiPage(page: IpsteadyPromoPage): page is 'claude' | 'chatgpt' | 'gemini' {
   return page === 'claude' || page === 'chatgpt' || page === 'gemini';
+}
+
+/**
+ * 判定是否属于 C1（ai_risk_ab）实验入组目标：
+ * 仅中文 /claude、/chatgpt、/gemini 三个 AI 专页命中 ai_risk 且资格为 issue 的报告。
+ */
+export function isAiRiskPromoTarget(
+  page: IpsteadyPromoPage | undefined,
+  scenarioId: IpsteadyScenarioId | undefined,
+  eligibilityGroup: IpsteadyEligibilityGroup | undefined,
+): boolean {
+  return (
+    page !== undefined &&
+    isAiPage(page) &&
+    scenarioId === 'ai_risk' &&
+    eligibilityGroup === 'issue'
+  );
 }
 
 function aiPlatformDisplayName(page: 'claude' | 'chatgpt' | 'gemini'): string {

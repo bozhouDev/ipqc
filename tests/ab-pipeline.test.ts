@@ -3426,4 +3426,185 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     const w12 = computeWindows(slot2155, t0, 5, 12);
     expect(w12.windowHours).toBe(12);
   });
+
+  it('C1（ipsteady_promo r006 / ai_risk_ab）：严格校验 scenario_group=issue、线上配置核验 VERIFIED/FAILED、非目标 clean_price 零误报', () => {
+    const t0 = Date.parse('2026-12-25T01:30:00+08:00');
+    const scheduled = Date.parse('2026-12-25T09:55:00+08:00');
+    const windows = computeWindows(scheduled, t0, 5, 12);
+
+    const c1Spec = {
+      id: 'ipsteady_promo',
+      name: 'C1：AI 页广告按钮改选型表',
+      experimentKey: 'ipsteady_promo_ab_r006',
+      runId: 'r006',
+      runType: 'exploratory',
+      attributionMode: 'strict',
+      triggerMode: 'ai_risk_ab',
+      cohortScope: '2026-12-promo-c1-r006',
+      identityStatus: 'UNVERIFIED',
+      aaGatePassed: false,
+      variantRatio: 0.5,
+      interimKillCalibrated: false,
+      decisionEnabled: false,
+      canShip: false,
+      canStatisticalKill: false,
+      surface: '中文 /claude、/chatgpt、/gemini 命中 ai_risk 的报告',
+      entryPath: '',
+      entryPaths: ['/claude', '/chatgpt', '/gemini'],
+      t0Iso: '2026-12-25T01:30:00+08:00',
+      earliestAssignmentAtIso: '2026-12-25T01:30:00+08:00',
+      assignmentTtlHours: 672,
+      cacheRetentionDays: 35,
+      minDurationHours: 168,
+      maxDurationHours: 336,
+      targetSamplePerArm: 3826,
+      attributionWindowMs: 3_600_000,
+      expectedCoreEvents: ['promo_view'],
+      attachmentChecks: [
+        { eventName: 'promo_view', armScope: 'both', controlMustBeZero: false },
+        { eventName: 'promo_click', armScope: 'both', controlMustBeZero: false },
+      ],
+      fastSignals: [
+        {
+          id: 'promo_view_ai_risk_ipsteady',
+          label: 'AI 问题场景有效曝光率',
+          direction: 'higher_is_better',
+          denominator: 'entered_sessions',
+          decisionRole: 'fast_signal',
+          successPredicate: {
+            eventName: 'promo_view',
+            where: { promo: 'ipsteady', scenario: 'ai_risk' },
+          },
+        },
+      ],
+      primary: {
+        id: 'promo_click_ai_risk_after_view_60m',
+        label: '60m 内 ai_risk 有效曝光后点击率',
+        direction: 'higher_is_better',
+        denominator: 'matured_entered_sessions',
+        minimumBusinessLift: 0.01,
+        minimumSamplePerArm: 3826,
+        minimumExposureHours: 168,
+        baselineRate: 0.02,
+        decisionRole: 'primary',
+        successPredicate: {
+          eventName: 'promo_click',
+          where: { promo: 'ipsteady', after_view: true, scenario: 'ai_risk' },
+        },
+      },
+      secondary: [],
+      guardrails: [],
+      diagnostics: [
+        {
+          id: 'promo_click_claude_ai_risk',
+          label: '分页面点击：/claude',
+          direction: 'higher_is_better',
+          denominator: 'matured_entered_sessions',
+          decisionRole: 'diagnostic',
+          successPredicate: {
+            eventName: 'promo_click',
+            where: { promo: 'ipsteady', page: 'claude', scenario: 'ai_risk' },
+          },
+        },
+        {
+          id: 'promo_click_mobile_compact',
+          label: '分端点击：移动端紧凑条',
+          direction: 'higher_is_better',
+          denominator: 'matured_entered_sessions',
+          decisionRole: 'diagnostic',
+          successPredicate: {
+            eventName: 'promo_click',
+            where: { promo: 'ipsteady', style: 'compact', scenario: 'ai_risk' },
+          },
+        },
+      ],
+    };
+
+    const validRuntimeConfig = {
+      version: 9,
+      updatedAt: '2026-12-25T01:30:00+08:00',
+      experiments: {
+        ipsteady_promo: {
+          id: 'ipsteady_promo',
+          runId: 'r006',
+          enabled: true,
+          mode: 'ab',
+          triggerMode: 'ai_risk_ab',
+          trafficPercent: 100,
+          variantRatio: 0.5,
+          ttlDays: 28,
+          control: {
+            visible: true,
+            href: 'https://ipsteady.com/?c=ipqc',
+            headline: '',
+            body: '',
+            compactBody: '',
+            cta: '',
+            compactCta: '',
+            style: 'responsive',
+            placement: 'after_card',
+            copyMode: 'contextual',
+            cleanAngle: 'price',
+            priceAnchor: '$3.90/月起·本渠道注册新客首单月付首条可享95折',
+            onlyWhenScoreBelow: 0,
+          },
+          variant: {
+            visible: true,
+            href: 'https://ipsteady.com/?c=ipqc',
+            headline: '',
+            body: '',
+            compactBody: '',
+            cta: '',
+            compactCta: '',
+            style: 'responsive',
+            placement: 'after_card',
+            copyMode: 'contextual',
+            cleanAngle: 'price',
+            priceAnchor: '$3.90/月起·本渠道注册新客首单月付首条可享95折',
+            scenarioOverrides: {
+              ai_risk: {
+                cta: '查看 AI 线路选型表',
+                compactCta: '看线路选型',
+              },
+            },
+            onlyWhenScoreBelow: 0,
+          },
+        },
+      },
+    };
+
+    const events: Record<string, TestEvent[]> = {
+      experiment_enter: [
+        { eventId: 'e1', sessionKey: 'c1', eventName: 'experiment_enter', urlPath: '/claude', ts: t0 + 1000, props: { experiment: 'ipsteady_promo_ab_r006', arm: 'control', scenario_group: 'issue', viewport: 'desktop' } },
+        { eventId: 'e2', sessionKey: 'v1', eventName: 'experiment_enter', urlPath: '/claude', ts: t0 + 1000, props: { experiment: 'ipsteady_promo_ab_r006', arm: 'variant', scenario_group: 'issue', viewport: 'mobile' } },
+        // 非法 clean 入组必须被剔除
+        { eventId: 'e3', sessionKey: 'bad-clean', eventName: 'experiment_enter', urlPath: '/claude', ts: t0 + 1000, props: { experiment: 'ipsteady_promo_ab_r006', arm: 'variant', scenario_group: 'clean', viewport: 'desktop' } },
+      ],
+      promo_view: [
+        { eventId: 'pv1', sessionKey: 'c1', eventName: 'promo_view', urlPath: '/claude', ts: t0 + 3000, props: { page: 'claude', placement: 'after_availability', promo: 'ipsteady', style: 'card', scenario: 'ai_risk', mode: 'self', trigger: 'ai_network', creative: 'v4', destination: 'use_cases_ai', experiment: 'ipsteady_promo_ab_r006', arm: 'control' } },
+        { eventId: 'pv2', sessionKey: 'v1', eventName: 'promo_view', urlPath: '/claude', ts: t0 + 3000, props: { page: 'claude', placement: 'after_availability', promo: 'ipsteady', style: 'compact', scenario: 'ai_risk', mode: 'self', trigger: 'ai_network', creative: 'v4', destination: 'use_cases_ai', experiment: 'ipsteady_promo_ab_r006', arm: 'variant' } },
+        // 首页高分无标签基线曝光不应误记为目标场景无标签
+        { eventId: 'pv-base', sessionKey: 'other-home', eventName: 'promo_view', urlPath: '/', ts: t0 + 4000, props: { page: 'home', placement: 'after_card', promo: 'ipsteady', style: 'card', scenario: 'clean_price', mode: 'self', trigger: 'clean_default', creative: 'v4', destination: 'pricing' } },
+      ],
+      promo_click: [
+        { eventId: 'pc2', sessionKey: 'v1', eventName: 'promo_click', urlPath: '/claude', ts: t0 + 8000, props: { page: 'claude', placement: 'after_availability', promo: 'ipsteady', style: 'compact', scenario: 'ai_risk', mode: 'self', trigger: 'ai_network', creative: 'v4', destination: 'use_cases_ai', after_view: true, experiment: 'ipsteady_promo_ab_r006', arm: 'variant' } },
+      ],
+    };
+
+    const res = evaluateExperiment(c1Spec, events, windows, { runtimeConfig: validRuntimeConfig });
+    expect(res.gate0.runtimeConfigVerificationStatus).toBe('VERIFIED');
+    expect(res.sample.cumulativeMatured).toMatchObject({ control: 1, variant: 1 });
+    expect(res.primary.control.hits).toBe(0);
+    expect(res.primary.variant.hits).toBe(1);
+    expect(res.diagnostics[0].variant.hits).toBe(1);
+    expect(res.diagnostics[1].variant.hits).toBe(1);
+    expect(res.gate0.promoIntegrityDiagnostics.invalidScenarioGroupEnterCount).toBe(1);
+    expect(res.gate0.promoIntegrityDiagnostics.unlabeledCleanViewsWithoutEnter).toBe(0);
+
+    // 篡改线上 B 臂按钮文案必须判 FAILED
+    const badRuntime = structuredClone(validRuntimeConfig);
+    badRuntime.experiments.ipsteady_promo.variant.scenarioOverrides.ai_risk.cta = '错文案';
+    const resBad = evaluateExperiment(c1Spec, events, windows, { runtimeConfig: badRuntime });
+    expect(resBad.gate0.runtimeConfigVerificationStatus).toBe('FAILED');
+  });
 });

@@ -36,11 +36,14 @@ import {
   isScanEligibleForPromo,
 } from '@/lib/experiments/promo-gate';
 import {
+  buildC1ActivationConfig,
   buildDefaultRuntimeConfig,
   buildR004ActivationConfig,
 } from '@/lib/experiments/schema';
 import {
   appendSafePromoUtm,
+  C1_AI_RISK_VARIANT_COMPACT_CTA,
+  C1_AI_RISK_VARIANT_CTA,
   isIpsteadyIssueScenario,
   networkToolIdToPromoPage,
   resolveIpsteadyDestination,
@@ -1750,5 +1753,220 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       expect(html).toContain('推广');
       expect(html).toContain(`data-promo-scenario="${c.expectedScenario}"`);
     }
+  });
+
+  it('C1（ipsteady_promo r006 / ai_risk_ab）：A/B 臂在 /claude /chatgpt /gemini 仅改按钮文案（含桌面卡片与 360/390px 窄屏短版），非 ai_risk 与其余页面 100% 维持 v4_price 常驻', () => {
+    const cfg = buildC1ActivationConfig(buildDefaultRuntimeConfig());
+    setActiveRuntimeConfig(cfg);
+
+    const dcReport = makeReport({
+      ipType: 'datacenter',
+      flags: { ...makeReport().flags, isDatacenter: true },
+      score: { ...makeReport().score, value: 62 },
+    });
+    const cleanReport = makeReport({
+      ipType: 'residential',
+      flags: { ...makeReport().flags, isDatacenter: false },
+      score: { ...makeReport().score, value: 94 },
+    });
+    const aiNetworkAssessment = {
+      score: 62,
+      tier: 'moderate',
+      factors: [{ id: 'dc', category: 'ip', impact: -25, label: '机房段' }],
+      checks: [],
+      priorityActions: [],
+    } as unknown as AiEnvironmentAssessment;
+    const aiOtherAssessment = {
+      score: 72,
+      tier: 'moderate',
+      factors: [{ id: 'tz', category: 'browser', impact: -12, label: '时区不一致' }],
+      checks: [],
+      priorityActions: [],
+    } as unknown as AiEnvironmentAssessment;
+
+    for (const page of ['claude', 'chatgpt', 'gemini'] as const) {
+      for (const viewport of [
+        { label: 'desktop', isMobile: false, expectedStyle: 'card', expectedUtmPrefix: 'card_v4' },
+        { label: 'mobile-360', isMobile: true, expectedStyle: 'compact', expectedUtmPrefix: 'compact_v4' },
+      ] as const) {
+        vi.stubGlobal('window', {
+          location: {
+            href: `https://ipqc.cc/${page}`,
+            origin: 'https://ipqc.cc',
+            pathname: `/${page}`,
+          },
+          matchMedia: () => ({
+            matches: !viewport.isMobile,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }),
+          screen: { width: viewport.isMobile ? 360 : 1440, height: 800 },
+        });
+
+        const htmlA = renderToStaticMarkup(
+          createElement(IpsteadyPromo, {
+            page,
+            ready: true,
+            scanRoundKey: `c1-${page}-a-${viewport.label}`,
+            score: 62,
+            report: dcReport,
+            aiAssessment: aiNetworkAssessment,
+            placement: page === 'claude' ? 'after_availability' : 'after_env',
+            decisionOverride: {
+              ready: true,
+              failed: false,
+              presentationMode: 'experiment',
+              enrolled: true,
+              isVariant: false,
+              arm: 'control',
+              experimentKey: 'ipsteady_promo_ab_r006',
+              runId: 'r006',
+              params: cfg.experiments.ipsteady_promo.control,
+            },
+          }),
+        );
+        const htmlB = renderToStaticMarkup(
+          createElement(IpsteadyPromo, {
+            page,
+            ready: true,
+            scanRoundKey: `c1-${page}-b-${viewport.label}`,
+            score: 62,
+            report: dcReport,
+            aiAssessment: aiNetworkAssessment,
+            placement: page === 'claude' ? 'after_availability' : 'after_env',
+            decisionOverride: {
+              ready: true,
+              failed: false,
+              presentationMode: 'experiment',
+              enrolled: true,
+              isVariant: true,
+              arm: 'variant',
+              experimentKey: 'ipsteady_promo_ab_r006',
+              runId: 'r006',
+              params: cfg.experiments.ipsteady_promo.variant,
+            },
+          }),
+        );
+
+        expect(htmlA).toContain(`data-promo-style="${viewport.expectedStyle}"`);
+        expect(htmlB).toContain(`data-promo-style="${viewport.expectedStyle}"`);
+        expect(htmlA).toContain('推广');
+        expect(htmlB).toContain('推广');
+        expect(htmlA).toContain('rel="sponsored noopener noreferrer"');
+        expect(htmlB).toContain('rel="sponsored noopener noreferrer"');
+
+        if (viewport.isMobile) {
+          expect(htmlA).toContain('看 AI 独享');
+          expect(htmlB).toContain(C1_AI_RISK_VARIANT_COMPACT_CTA);
+          expect(htmlB).not.toContain('看 AI 独享');
+          // 360/390px 窄屏紧凑条防溢出布局保护：头部 flex-wrap + 短版 whitespace-nowrap + 正文折行占满宽
+          expect(htmlB).toContain('flex-wrap');
+          expect(htmlB).toContain('whitespace-nowrap');
+          expect(htmlB).toContain('max-md:order-last max-md:w-full max-md:flex-none');
+          expect(C1_AI_RISK_VARIANT_COMPACT_CTA.length).toBeLessThanOrEqual(6);
+        } else {
+          expect(htmlA).toContain('查看 AI 独享方案');
+          expect(htmlB).toContain(C1_AI_RISK_VARIANT_CTA);
+          expect(htmlB).not.toContain('查看 AI 独享方案');
+        }
+
+        // B 臂文案合规红线：不承诺保活/不封、不出现第三方代理客户端名
+        expect(C1_AI_RISK_VARIANT_CTA + C1_AI_RISK_VARIANT_COMPACT_CTA).not.toMatch(
+          /保活|不封|必过|Clash|小火箭|Shadowrocket|Mihomo|V2Ray/i,
+        );
+
+        // 两臂落地页均为 /use-cases/ai?c=ipqc + 对应 UTM
+        const urlA = new URL(htmlA.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'));
+        const urlB = new URL(htmlB.match(/href="([^"]+)"/)![1].replace(/&amp;/g, '&'));
+        expect(urlA.origin + urlA.pathname).toBe('https://ipsteady.com/use-cases/ai');
+        expect(urlB.origin + urlB.pathname).toBe('https://ipsteady.com/use-cases/ai');
+        expect(urlA.searchParams.get('c')).toBe('ipqc');
+        expect(urlB.searchParams.get('c')).toBe('ipqc');
+        expect(urlA.searchParams.get('utm_campaign')).toBe('promo_r006');
+        expect(urlB.searchParams.get('utm_campaign')).toBe('promo_r006');
+        expect(urlA.searchParams.get('utm_content')).toBe(`${viewport.expectedUtmPrefix}_a`);
+        expect(urlB.searchParams.get('utm_content')).toBe(`${viewport.expectedUtmPrefix}_b`);
+
+        // 单变量检验：把按钮文案与 utm_content 归一化后，两臂 DOM 必须完全一致
+        const normalizeC1Html = (h: string) =>
+          h
+            .replace(/utm_content=(card|compact)_v4_[ab]/g, 'utm_content=$1_v4_X')
+            .replace(C1_AI_RISK_VARIANT_CTA, 'CTA_SLOT')
+            .replace('查看 AI 独享方案', 'CTA_SLOT')
+            .replace(C1_AI_RISK_VARIANT_COMPACT_CTA, 'CTA_SLOT')
+            .replace('看 AI 独享', 'CTA_SLOT');
+        expect(normalizeC1Html(htmlB)).toBe(normalizeC1Html(htmlA));
+      }
+
+      // ai_other 场景：A 臂保持「了解 AI 独享方案」，B 臂同样切换为选型表文案
+      const aiOtherDecisionA = resolveIpsteadyPromoDecision(
+        { page, mode: 'self', report: cleanReport, aiAssessment: aiOtherAssessment },
+        { scenarioOverrides: cfg.experiments.ipsteady_promo.control.scenarioOverrides },
+      );
+      const aiOtherDecisionB = resolveIpsteadyPromoDecision(
+        { page, mode: 'self', report: cleanReport, aiAssessment: aiOtherAssessment },
+        { scenarioOverrides: cfg.experiments.ipsteady_promo.variant.scenarioOverrides },
+      );
+      expect(aiOtherDecisionA.scenarioId).toBe('ai_risk');
+      expect(aiOtherDecisionA.cta).toBe('了解 AI 独享方案');
+      expect(aiOtherDecisionA.compactCta).toBe('了解 AI 独享');
+      expect(aiOtherDecisionB.cta).toBe(C1_AI_RISK_VARIANT_CTA);
+      expect(aiOtherDecisionB.compactCta).toBe(C1_AI_RISK_VARIANT_COMPACT_CTA);
+    }
+
+    // 对称分层门控：ai_risk_ab 下禁止 baseline 误展给 ai_risk，也禁止 experiment 误展给非 ai_risk（clean_price / home / residential）
+    expect(
+      evaluatePromoPresentation({
+        ready: true,
+        score: 62,
+        compact: false,
+        expReady: true,
+        expFailed: false,
+        specEnabled: true,
+        presentationMode: 'baseline',
+        triggerMode: 'ai_risk_ab',
+        eligibilityGroup: 'issue',
+        isIssueScenario: true,
+        page: 'claude',
+        scenarioId: 'ai_risk',
+        params: cfg.experiments.ipsteady_promo.control,
+      }).shouldRender,
+    ).toBe(false);
+
+    expect(
+      evaluatePromoPresentation({
+        ready: true,
+        score: 94,
+        compact: false,
+        expReady: true,
+        expFailed: false,
+        specEnabled: true,
+        presentationMode: 'experiment',
+        triggerMode: 'ai_risk_ab',
+        eligibilityGroup: 'clean_eligible',
+        isIssueScenario: false,
+        page: 'claude',
+        scenarioId: 'clean_price',
+        params: cfg.experiments.ipsteady_promo.variant,
+      }).shouldRender,
+    ).toBe(false);
+
+    expect(
+      evaluatePromoPresentation({
+        ready: true,
+        score: 94,
+        compact: false,
+        expReady: true,
+        expFailed: false,
+        specEnabled: true,
+        presentationMode: 'baseline',
+        triggerMode: 'ai_risk_ab',
+        eligibilityGroup: 'clean_eligible',
+        isIssueScenario: false,
+        page: 'home',
+        scenarioId: 'clean_price',
+        params: cfg.experiments.ipsteady_promo.control,
+      }).shouldRender,
+    ).toBe(true);
   });
 });

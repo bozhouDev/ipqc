@@ -38,6 +38,7 @@ import {
 } from '../runtime-experiments';
 import { createExperimentController } from '../use-entry-trial';
 import {
+  buildC1ActivationConfig,
   buildDefaultRuntimeConfig,
   buildP1ActivationConfig,
   buildR004ActivationConfig,
@@ -1848,6 +1849,162 @@ it('P1（home_mobile r002）：仅 <768px 手机入组、电脑端不入组，�
       arm: 'variant',
     });
     mob.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('C1（ipsteady_promo r006 / ai_risk_ab）：仅 AI 专页 ai_risk 入组 50/50 且跨刷新保持同臂；首页、住宅页与 AI 高分 100% 走 v4_price 基线零入组', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://ipqc.cc');
+  try {
+    const cfg = buildC1ActivationConfig(buildDefaultRuntimeConfig());
+    const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/experiments') {
+        return Promise.resolve(
+          new Response(JSON.stringify(cfg), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/e' && typeof init?.body === 'string') {
+        const body = JSON.parse(init.body) as { name: string; data?: Record<string, unknown> };
+        sent.push(body);
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, cache: 'c1-ok' }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    });
+    vi.stubGlobal('navigator', { webdriver: false, language: 'zh-CN' });
+    vi.stubGlobal('document', {
+      cookie: '',
+      hidden: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const makeWin = (db: Storage, ss: Storage, pathname: string, isDesktop: boolean) => {
+      vi.stubGlobal('window', {
+        location: {
+          hostname: 'ipqc.cc',
+          pathname,
+          search: '',
+          href: `https://ipqc.cc${pathname}`,
+          host: 'ipqc.cc',
+        },
+        screen: { width: isDesktop ? 1440 : 390, height: 844 },
+        matchMedia: () => ({
+          matches: isDesktop,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }),
+        localStorage: db,
+        sessionStorage: ss,
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+        addEventListener: vi.fn(),
+      });
+    };
+
+    // 1) 非目标页面与非 ai_risk 场景（首页 clean_price、住宅页 res_fail、AI 页 clean_price、AI 页 general_risk）全部直通 v4_price 基线，零写入、零入组
+    for (const nonTarget of [
+      { pathname: '/', promoPage: 'home' as const, scenarioId: 'clean_price' as const, group: 'clean_eligible' as const },
+      { pathname: '/residential-ip-check', promoPage: 'residential_ip_check' as const, scenarioId: 'res_fail' as const, group: 'issue' as const },
+      { pathname: '/claude', promoPage: 'claude' as const, scenarioId: 'clean_price' as const, group: 'clean_eligible' as const },
+      { pathname: '/gemini', promoPage: 'gemini' as const, scenarioId: 'general_risk' as const, group: 'issue' as const },
+    ]) {
+      resetEntryTrialStateForTests();
+      resetAnalyticsEventQueueForTests();
+      resetRuntimeExperimentsLoaderForTests();
+      const db = memory();
+      makeWin(db, memory(), nonTarget.pathname, true);
+      const ctrl = createExperimentController('ipsteady_promo', true, {
+        eligibilityGroup: nonTarget.group,
+        promoPage: nonTarget.promoPage,
+        scenarioId: nonTarget.scenarioId,
+        regionGroup: 'non_cn',
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(ctrl.getDecision()).toMatchObject({
+        ready: true,
+        failed: false,
+        presentationMode: 'baseline',
+        enrolled: false,
+        arm: 'off',
+        experimentKey: null,
+      });
+      expect(ctrl.getDecision().params.style).toBe('responsive');
+      expect(ctrl.getDecision().params.cleanAngle).toBe('price');
+      expect(db.getItem(ENTRY_TRIAL_STORAGE_KEY)).toBeNull();
+      expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(0);
+      ctrl.dispose();
+    }
+
+    // 2) /claude 命中 ai_risk：进入 C1 AB（variant），发 experiment_enter(scenario_group=issue)，同浏览器跨 /chatgpt 维持 variant 且不重发 enter
+    resetEntryTrialStateForTests();
+    resetAnalyticsEventQueueForTests();
+    resetRuntimeExperimentsLoaderForTests();
+    vi.spyOn(Math, 'random').mockReturnValue(0.8);
+    const sharedDb = memory();
+    const sharedSs = memory();
+    makeWin(sharedDb, sharedSs, '/claude', false);
+    const claudeCtrl = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'issue',
+      promoPage: 'claude',
+      scenarioId: 'ai_risk',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(claudeCtrl.getDecision()).toMatchObject({
+      ready: true,
+      failed: false,
+      presentationMode: 'experiment',
+      enrolled: true,
+      isVariant: true,
+      arm: 'variant',
+      experimentKey: 'ipsteady_promo_ab_r006',
+      runId: 'r006',
+    });
+    expect(
+      (claudeCtrl.getDecision().params.scenarioOverrides as Record<string, { cta?: string; compactCta?: string }>)
+        ?.ai_risk,
+    ).toEqual({
+      cta: '查看 AI 线路选型表',
+      compactCta: '看线路选型',
+    });
+    const enters = sent.filter((e) => e.name === 'experiment_enter');
+    expect(enters).toHaveLength(1);
+    expect(enters[0].data).toMatchObject({
+      experiment: 'ipsteady_promo_ab_r006',
+      arm: 'variant',
+      viewport: 'mobile',
+      scenario_group: 'issue',
+      region_group: 'non_cn',
+    });
+    claudeCtrl.dispose();
+
+    // 同浏览器切到 /chatgpt 且命中 ai_risk（即使随机数变 0.1），仍保持 variant 且不重复发 experiment_enter
+    vi.spyOn(Math, 'random').mockReturnValue(0.1);
+    makeWin(sharedDb, sharedSs, '/chatgpt', true);
+    const chatgptCtrl = createExperimentController('ipsteady_promo', true, {
+      eligibilityGroup: 'issue',
+      promoPage: 'chatgpt',
+      scenarioId: 'ai_risk',
+      regionGroup: 'non_cn',
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(chatgptCtrl.getDecision()).toMatchObject({
+      ready: true,
+      presentationMode: 'experiment',
+      enrolled: true,
+      arm: 'variant',
+      experimentKey: 'ipsteady_promo_ab_r006',
+    });
+    expect(sent.filter((e) => e.name === 'experiment_enter')).toHaveLength(1);
+    chatgptCtrl.dispose();
   } finally {
     vi.useRealTimers();
   }

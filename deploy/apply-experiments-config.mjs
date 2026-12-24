@@ -52,7 +52,15 @@ function isValidStrictPriceAnchor(raw) {
 }
 const ALLOWED_STYLES = new Set(['card', 'compact', 'responsive']);
 const ALLOWED_PLACEMENTS = new Set(['after_card', 'after_todos']);
-const ALLOWED_TRIGGER_MODES = new Set(['issue_only', 'all', 'all_clean_ab', 'mobile_clean_ab']);
+const ALLOWED_TRIGGER_MODES = new Set([
+  'issue_only',
+  'all',
+  'all_clean_ab',
+  'mobile_clean_ab',
+  'ai_risk_ab',
+]);
+const C1_AI_RISK_VARIANT_CTA = '查看 AI 线路选型表';
+const C1_AI_RISK_VARIANT_COMPACT_CTA = '看线路选型';
 const ALLOWED_COPY_MODES = new Set(['contextual', 'static']);
 const ALLOWED_CLEAN_ANGLES = new Set(['price', 'dedicated']);
 const ALLOWED_SCENARIO_IDS = [
@@ -277,6 +285,7 @@ function assertConfigShape(cfg) {
       s.mode === 'ab' &&
       (s.triggerMode === 'all_clean_ab' ||
         s.triggerMode === 'mobile_clean_ab' ||
+        s.triggerMode === 'ai_risk_ab' ||
         !LEGACY_PROMO_RUN_IDS.has(s.runId))
     ) {
       for (const armName of ['control', 'variant']) {
@@ -389,6 +398,80 @@ function assertConfigShape(cfg) {
       }
       if ((s.control.priceAnchor ?? '').trim() !== (s.variant.priceAnchor ?? '').trim()) {
         throw new Error('活跃 r005 两臂 priceAnchor 必须一致');
+      }
+    }
+    if (isPromo && (s.triggerMode === 'ai_risk_ab' || s.runId === 'r006') && s.enabled) {
+      if (s.mode !== 'ab') {
+        throw new Error('活跃 C1（ai_risk_ab）启用态必须为 mode=ab');
+      }
+      if (s.triggerMode !== 'ai_risk_ab') {
+        throw new Error('活跃 C1 必须使用 triggerMode=ai_risk_ab');
+      }
+      if (s.trafficPercent !== 100 || Math.abs(s.variantRatio - 0.5) > 1e-9) {
+        throw new Error('活跃 C1 必须保持 trafficPercent=100 且 variantRatio=0.5');
+      }
+      if (s.ttlDays !== 28) {
+        throw new Error('活跃 C1 必须锁定 ttlDays=28（对齐预注册 672 小时）');
+      }
+      if (!s.control.visible || !s.variant.visible) {
+        throw new Error('活跃 C1 两臂 visible 均须为 true');
+      }
+      if (s.control.style !== 'responsive' || s.variant.style !== 'responsive') {
+        throw new Error('活跃 C1 两臂均须固定为 style=responsive');
+      }
+      if (
+        (s.control.placement ?? 'after_card') !== 'after_card' ||
+        (s.variant.placement ?? 'after_card') !== 'after_card'
+      ) {
+        throw new Error('活跃 C1 两臂 placement 均须固定为 after_card');
+      }
+      if (s.control.copyMode === 'static' || s.variant.copyMode === 'static') {
+        throw new Error('活跃 C1 禁止 copyMode=static');
+      }
+      if (s.control.cleanAngle !== 'price' || s.variant.cleanAngle !== 'price') {
+        throw new Error('活跃 C1 两臂均须保持 cleanAngle=price');
+      }
+      if (s.control.onlyWhenScoreBelow !== 0 || s.variant.onlyWhenScoreBelow !== 0) {
+        throw new Error('活跃 C1 onlyWhenScoreBelow 必须为 0');
+      }
+      if (s.control.href !== DEFAULT_IPSTEADY_HREF || s.variant.href !== DEFAULT_IPSTEADY_HREF) {
+        throw new Error('活跃 C1 禁止臂级 href 覆盖 /use-cases/ai 默认落地页');
+      }
+      for (const armName of ['control', 'variant']) {
+        const arm = s[armName];
+        for (const fk of ['headline', 'body', 'compactBody', 'cta', 'compactCta']) {
+          if (arm[fk].trim() !== '') {
+            throw new Error(`活跃 C1 禁止通过臂级静态文案 ${armName}.${fk} 覆盖全站文案`);
+          }
+        }
+        const pa = (arm.priceAnchor ?? '').trim();
+        if (pa !== '' && !isValidStrictPriceAnchor(pa)) {
+          throw new Error(`活跃 C1 ${armName}.priceAnchor 须为正数金额或加经审核渠道优惠枚举`);
+        }
+      }
+      if ((s.control.priceAnchor ?? '').trim() !== (s.variant.priceAnchor ?? '').trim()) {
+        throw new Error('活跃 C1 两臂 priceAnchor 必须一致');
+      }
+      if (s.control.scenarioOverrides && Object.keys(s.control.scenarioOverrides).length > 0) {
+        throw new Error('活跃 C1 A 臂（control）禁止配置 scenarioOverrides');
+      }
+      const vOv = s.variant.scenarioOverrides;
+      const vKeys = vOv ? Object.keys(vOv) : [];
+      if (!vOv || vKeys.length !== 1 || vKeys[0] !== 'ai_risk' || !vOv.ai_risk) {
+        throw new Error('活跃 C1 B 臂（variant）必须且仅允许配置 scenarioOverrides.ai_risk');
+      }
+      for (const disallowed of ['href', 'headline', 'body', 'compactBody']) {
+        if (vOv.ai_risk[disallowed] !== undefined && String(vOv.ai_risk[disallowed]).trim() !== '') {
+          throw new Error(`活跃 C1 单变量实验禁止覆写 ai_risk.${disallowed}`);
+        }
+      }
+      if (
+        vOv.ai_risk.cta !== C1_AI_RISK_VARIANT_CTA ||
+        vOv.ai_risk.compactCta !== C1_AI_RISK_VARIANT_COMPACT_CTA
+      ) {
+        throw new Error(
+          `活跃 C1 B 臂按钮文案必须为「${C1_AI_RISK_VARIANT_CTA}」/「${C1_AI_RISK_VARIANT_COMPACT_CTA}」`,
+        );
       }
     }
   }

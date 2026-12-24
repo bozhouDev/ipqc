@@ -814,17 +814,22 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     allTargetEnteredSessions.add(ev.sessionKey);
 
     // r004/r005：all_clean_ab / mobile_clean_ab 下高分实验入组仅允许 scenario_group === 'clean'
+    // C1（r006）：ai_risk_ab 下 AI 问题实验入组仅允许 scenario_group === 'issue'
     if (
       spec.id === 'ipsteady_promo' &&
-      (spec.triggerMode === 'all_clean_ab' || spec.triggerMode === 'mobile_clean_ab')
+      (spec.triggerMode === 'all_clean_ab' ||
+        spec.triggerMode === 'mobile_clean_ab' ||
+        spec.triggerMode === 'ai_risk_ab')
     ) {
       const sg = ev.props?.scenario_group;
-      if (sg === 'issue') {
+      const expectedGroup = spec.triggerMode === 'ai_risk_ab' ? 'issue' : 'clean';
+      const forbiddenGroup = spec.triggerMode === 'ai_risk_ab' ? 'clean' : 'issue';
+      if (sg === forbiddenGroup) {
         invalidScenarioGroupEnterCount += 1;
         invalidScenarioEnterSessionKeys.add(ev.sessionKey);
         continue;
       }
-      if (sg !== 'clean') {
+      if (sg !== expectedGroup) {
         missingScenarioGroupEnterCount += 1;
         invalidScenarioEnterSessionKeys.add(ev.sessionKey);
         continue;
@@ -904,11 +909,12 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   }
   const enterWithoutFollowupCount = cleanSessions.size - enteredWithAnyFollowup.size;
 
-  // issue_only / all_clean_ab / mobile_clean_ab 推广实验下，未纳入实验分层的扫描本就不应入组
+  // issue_only / all_clean_ab / mobile_clean_ab / ai_risk_ab 推广实验下，未纳入实验分层的扫描本就不应入组
   const targetPageResults =
     spec.triggerMode === 'issue_only' ||
     spec.triggerMode === 'all_clean_ab' ||
-    spec.triggerMode === 'mobile_clean_ab'
+    spec.triggerMode === 'mobile_clean_ab' ||
+    spec.triggerMode === 'ai_risk_ab'
       ? []
       : (clippedEvents.scan_result ?? []).filter(
           (ev) => ev.urlPath === spec.entryPath && ev.props?.mode === 'self',
@@ -1146,6 +1152,11 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
   // 严格按「无目标 enter / 跨臂剔除 / 无效入组剔除 / 早于入组 / 窗外 / 窗内」互斥分层，
   // 区分正常 after_view=false 快点与异常 after_view=true 孤立点击，并暴露无标签高分事件可见性。
   const CLEAN_SCENARIO_SET = new Set(['clean_price', 'res_pass_price']);
+  const AI_RISK_PAGE_SET = new Set(['claude', 'chatgpt', 'gemini']);
+  const isTargetPromoScenarioEvent = (ev) =>
+    spec.triggerMode === 'ai_risk_ab'
+      ? ev.props?.scenario === 'ai_risk' && AI_RISK_PAGE_SET.has(ev.props?.page)
+      : CLEAN_SCENARIO_SET.has(ev.props?.scenario);
   let totalPromoClicksInVariant = 0;
   let totalPromoClicksInControl = 0;
   let orphanPromoClickCount = 0;
@@ -1184,7 +1195,7 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     const isTargetLabeled =
       pv.props?.experiment === spec.experimentKey &&
       (pv.props?.arm === 'control' || pv.props?.arm === 'variant');
-    const isCleanScenario = CLEAN_SCENARIO_SET.has(pv.props?.scenario);
+    const isCleanScenario = isTargetPromoScenarioEvent(pv);
 
     if (!allTargetEnteredSessions.has(pv.sessionKey)) {
       if (isTargetLabeled) {
@@ -1242,7 +1253,7 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     const isTargetLabeled =
       click.props?.experiment === spec.experimentKey &&
       (click.props?.arm === 'control' || click.props?.arm === 'variant');
-    const isCleanScenario = CLEAN_SCENARIO_SET.has(click.props?.scenario);
+    const isCleanScenario = isTargetPromoScenarioEvent(click);
 
     if (!allTargetEnteredSessions.has(click.sessionKey)) {
       if (isTargetLabeled) {
@@ -1550,6 +1561,119 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
           }
         }
       }
+      if (spec.id === 'ipsteady_promo' && spec.triggerMode === 'ai_risk_ab') {
+        const C1_CTA = '查看 AI 线路选型表';
+        const C1_COMPACT_CTA = '看线路选型';
+        const defaultRootHref = 'https://ipsteady.com/?c=ipqc';
+        if (runtimeSpec.enabled !== true || runtimeSpec.mode !== 'ab') {
+          gateFailReasons.push(
+            `C1 运行配置未处于活跃 ab 态：enabled=${String(runtimeSpec.enabled)}, mode=${String(runtimeSpec.mode)}`,
+          );
+          publicGateFailReasons.push('C1 运行配置未处于活跃推广实验状态');
+        }
+        if (runtimeSpec.trafficPercent !== 100) {
+          gateFailReasons.push(`C1 trafficPercent=${String(runtimeSpec.trafficPercent)} !== 100`);
+          publicGateFailReasons.push('C1 流量比例与预注册不一致');
+        }
+        if (runtimeSpec.ttlDays !== 28) {
+          gateFailReasons.push(`C1 ttlDays=${String(runtimeSpec.ttlDays)} !== 28`);
+          publicGateFailReasons.push('C1 分组有效期非 28 天');
+        }
+        if (runtimeSpec.control?.visible !== true || runtimeSpec.variant?.visible !== true) {
+          gateFailReasons.push('C1 运行配置存在单臂 visible !== true');
+          publicGateFailReasons.push('C1 运行配置存在实验臂不可见');
+        }
+        if (
+          runtimeSpec.control?.style !== 'responsive' ||
+          runtimeSpec.variant?.style !== 'responsive'
+        ) {
+          gateFailReasons.push('C1 两臂 style 必须为 responsive');
+          publicGateFailReasons.push('C1 两臂样式非 responsive');
+        }
+        if (
+          (runtimeSpec.control?.placement ?? 'after_card') !== 'after_card' ||
+          (runtimeSpec.variant?.placement ?? 'after_card') !== 'after_card'
+        ) {
+          gateFailReasons.push('C1 两臂 placement 必须固定为 after_card');
+          publicGateFailReasons.push('C1 两臂版位与预注册不一致');
+        }
+        if (
+          runtimeSpec.control?.copyMode === 'static' ||
+          runtimeSpec.variant?.copyMode === 'static'
+        ) {
+          gateFailReasons.push('C1 禁止 copyMode=static 覆盖场景文案');
+          publicGateFailReasons.push('C1 存在静态文案覆盖');
+        }
+        if (
+          runtimeSpec.control?.cleanAngle !== 'price' ||
+          runtimeSpec.variant?.cleanAngle !== 'price'
+        ) {
+          gateFailReasons.push('C1 两臂 cleanAngle 均须保持 price');
+          publicGateFailReasons.push('C1 两臂常驻基线角度与预注册不一致');
+        }
+        if (
+          (runtimeSpec.control?.onlyWhenScoreBelow ?? 0) !== 0 ||
+          (runtimeSpec.variant?.onlyWhenScoreBelow ?? 0) !== 0
+        ) {
+          gateFailReasons.push('C1 两臂 onlyWhenScoreBelow 必须为 0');
+          publicGateFailReasons.push('C1 存在非法分数阈值过滤');
+        }
+        if (
+          runtimeSpec.control?.href !== defaultRootHref ||
+          runtimeSpec.variant?.href !== defaultRootHref
+        ) {
+          gateFailReasons.push('C1 禁止臂级 href 覆盖 /use-cases/ai 承接页');
+          publicGateFailReasons.push('C1 臂级链接覆盖破坏单变量约束');
+        }
+        for (const armName of ['control', 'variant']) {
+          const armObj = runtimeSpec[armName] ?? {};
+          for (const fk of ['headline', 'body', 'compactBody', 'cta', 'compactCta']) {
+            if (typeof armObj[fk] === 'string' && armObj[fk].trim() !== '') {
+              gateFailReasons.push(`C1 禁止通过臂级静态文案 ${armName}.${fk} 覆盖全站文案`);
+              publicGateFailReasons.push('C1 存在臂级静态文案覆盖');
+            }
+          }
+          const pa = typeof armObj.priceAnchor === 'string' ? armObj.priceAnchor.trim() : '';
+          if (pa !== '' && !isValidStrictPriceAnchor(pa)) {
+            gateFailReasons.push(`C1 ${armName}.priceAnchor 不符合正数金额与经审核优惠枚举`);
+            publicGateFailReasons.push('C1 价格锚点不符合合规枚举');
+          }
+        }
+        const cPrice =
+          typeof runtimeSpec.control?.priceAnchor === 'string'
+            ? runtimeSpec.control.priceAnchor.trim()
+            : '';
+        const vPrice =
+          typeof runtimeSpec.variant?.priceAnchor === 'string'
+            ? runtimeSpec.variant.priceAnchor.trim()
+            : '';
+        if (cPrice !== vPrice) {
+          gateFailReasons.push('C1 两臂 priceAnchor 不一致');
+          publicGateFailReasons.push('C1 两臂价格锚点不一致');
+        }
+        const cOv = runtimeSpec.control?.scenarioOverrides;
+        if (cOv && Object.keys(cOv).length > 0) {
+          gateFailReasons.push('C1 A 臂禁止配置 scenarioOverrides');
+          publicGateFailReasons.push('C1 A 臂存在非法文案覆写');
+        }
+        const vOv = runtimeSpec.variant?.scenarioOverrides;
+        const vKeys = vOv ? Object.keys(vOv) : [];
+        if (!vOv || vKeys.length !== 1 || vKeys[0] !== 'ai_risk' || !vOv.ai_risk) {
+          gateFailReasons.push('C1 B 臂必须且仅允许配置 scenarioOverrides.ai_risk');
+          publicGateFailReasons.push('C1 B 臂场景覆写范围不符合单变量约束');
+        } else {
+          for (const fk of ['href', 'headline', 'body', 'compactBody']) {
+            if (vOv.ai_risk[fk] !== undefined && String(vOv.ai_risk[fk]).trim() !== '') {
+              gateFailReasons.push(`C1 单变量实验禁止覆写 ai_risk.${fk}`);
+              publicGateFailReasons.push('C1 B 臂存在按钮以外的文案/链接覆写');
+            }
+          }
+          if (vOv.ai_risk.cta !== C1_CTA || vOv.ai_risk.compactCta !== C1_COMPACT_CTA) {
+            gateFailReasons.push('C1 B 臂按钮文案与预注册选型表文案不一致');
+            publicGateFailReasons.push('C1 B 臂按钮文案与预注册不一致');
+          }
+        }
+      }
     }
     runtimeConfigVerificationStatus =
       gateFailReasons.length === rtFailStart ? 'VERIFIED' : 'FAILED';
@@ -1558,19 +1682,27 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
 
   if (
     spec.id === 'ipsteady_promo' &&
-    (spec.triggerMode === 'all_clean_ab' || spec.triggerMode === 'mobile_clean_ab')
+    (spec.triggerMode === 'all_clean_ab' ||
+      spec.triggerMode === 'mobile_clean_ab' ||
+      spec.triggerMode === 'ai_risk_ab')
   ) {
+    const modeLabel = spec.triggerMode;
+    const forbiddenGroup = spec.triggerMode === 'ai_risk_ab' ? 'clean' : 'issue';
     if (invalidScenarioGroupEnterCount > 0) {
       gateFailReasons.push(
-        `all_clean_ab 检出 ${invalidScenarioGroupEnterCount} 条 scenario_group=issue 非法入组（已剔除有效分母）`,
+        `${modeLabel} 检出 ${invalidScenarioGroupEnterCount} 条 scenario_group=${forbiddenGroup} 非法入组（已剔除有效分母）`,
       );
-      publicGateFailReasons.push('高分实验检出问题人群非法入组事件（已剔除有效分母）');
+      publicGateFailReasons.push(
+        spec.triggerMode === 'ai_risk_ab'
+          ? 'AI 问题实验检出高分人群非法入组事件（已剔除有效分母）'
+          : '高分实验检出问题人群非法入组事件（已剔除有效分母）',
+      );
     }
     if (missingScenarioGroupEnterCount > 0) {
       gateFailReasons.push(
-        `all_clean_ab 检出 ${missingScenarioGroupEnterCount} 条缺失或未知 scenario_group 入组（已剔除有效分母）`,
+        `${modeLabel} 检出 ${missingScenarioGroupEnterCount} 条缺失或未知 scenario_group 入组（已剔除有效分母）`,
       );
-      publicGateFailReasons.push('高分实验检出缺失场景分层标签的入组事件（已剔除有效分母）');
+      publicGateFailReasons.push('分层实验检出缺失场景分层标签的入组事件（已剔除有效分母）');
     }
   }
 
@@ -1874,6 +2006,7 @@ export function evaluateExperiment(spec, eventsByName, windows, opts = {}) {
     experimentKey: spec.experimentKey,
     runId: spec.runId,
     runType: spec.runType,
+    ...(spec.triggerMode ? { triggerMode: spec.triggerMode } : {}),
     cohortScope: spec.cohortScope,
     identityStatus,
     proxyBadge: identityStatus !== 'VALIDATED' ? '匿名访客代理估计（Proxy Estimate）' : null,
@@ -2248,6 +2381,7 @@ export function buildSanitizedPublicReport(report, threshold = SMALL_CELL_THRESH
         experimentKey: exp.experimentKey,
         runId: exp.runId,
         runType: exp.runType,
+        ...(exp.triggerMode ? { triggerMode: exp.triggerMode } : {}),
         cohortScope: exp.cohortScope,
         identityStatus: exp.identityStatus,
         proxyBadge: exp.proxyBadge,
@@ -2628,18 +2762,21 @@ export function renderExperimentMarkdownReport(rawReport) {
       lines.push(
         `- 点击先行曝光核查：\`after_view=true\` 孤立点击 ${fmtPair(pd.orphanAfterViewClicks)} · \`after_view=false\` 正常快点 ${fmtPair(pd.fastClicksWithoutView)} · \`after_view\` 未知/缺失 ${fmtPair(pd.unknownAfterViewClicksWithoutView)}`,
       );
+      const isAiRiskAb = exp.triggerMode === 'ai_risk_ab';
+      const targetLayerLabel = isAiRiskAb ? 'AI 目标场景' : '高分';
+      const forbiddenSgLabel = isAiRiskAb ? 'scenario_group=clean' : 'scenario_group=issue';
       lines.push(
-        `- 无标签/残缺标签高分事件（无入组）：无标签曝光 ${pd.unlabeledCleanViewsWithoutEnter} / 点击 ${pd.unlabeledCleanClicksWithoutEnter} · 残缺标签曝光 ${pd.malformedLabelCleanViewsWithoutEnter} / 点击 ${pd.malformedLabelCleanClicksWithoutEnter}`,
+        `- 无标签/残缺标签${targetLayerLabel}事件（无入组）：无标签曝光 ${pd.unlabeledCleanViewsWithoutEnter} / 点击 ${pd.unlabeledCleanClicksWithoutEnter} · 残缺标签曝光 ${pd.malformedLabelCleanViewsWithoutEnter} / 点击 ${pd.malformedLabelCleanClicksWithoutEnter}`,
       );
       lines.push(
-        `- 窗内无标签高分事件：曝光 ${fmtPair(pd.unlabeledCleanInWindowViews)} · 点击 ${fmtPair(pd.unlabeledCleanInWindowClicks)}`,
+        `- 窗内无标签${targetLayerLabel}事件：曝光 ${fmtPair(pd.unlabeledCleanInWindowViews)} · 点击 ${fmtPair(pd.unlabeledCleanInWindowClicks)}`,
       );
       lines.push(
-        `- 高分场景专属附着：曝光 ${fmtCleanAtt(pd.cleanScenarioViewAttachment)} · 点击 ${fmtCleanAtt(pd.cleanScenarioClickAttachment)}`,
+        `- ${targetLayerLabel}场景专属附着：曝光 ${fmtCleanAtt(pd.cleanScenarioViewAttachment)} · 点击 ${fmtCleanAtt(pd.cleanScenarioClickAttachment)}`,
       );
       if (pd.invalidScenarioGroupEnterCount !== 0 || pd.missingScenarioGroupEnterCount !== 0) {
         lines.push(
-          `- ⚠️ **入组场景分层异常（已剔除有效分母）**：\`scenario_group=issue\` ${pd.invalidScenarioGroupEnterCount} 条 · 缺失/未知 ${pd.missingScenarioGroupEnterCount} 条`,
+          `- ⚠️ **入组场景分层异常（已剔除有效分母）**：\`${forbiddenSgLabel}\` ${pd.invalidScenarioGroupEnterCount} 条 · 缺失/未知 ${pd.missingScenarioGroupEnterCount} 条`,
         );
       }
       lines.push('');

@@ -1,11 +1,15 @@
 import { z } from 'zod';
 import {
   ALLOWED_IPSTEADY_HREFS,
+  C1_AI_RISK_VARIANT_COMPACT_CTA,
+  C1_AI_RISK_VARIANT_CTA,
   DEFAULT_IPSTEADY_PRICE_ANCHOR,
+  IPSTEADY_AI_PROMO_PAGES,
   IPSTEADY_PROMO_PAGES,
   isValidIpsteadyPriceAnchor,
   resolveIpsteadyPromoDecision,
   type AllowedIpsteadyHref,
+  type IpsteadyAiPromoPage,
   type IpsteadyPromoPage,
 } from '@/lib/promo/ipsteady-scenarios';
 import type { IpReport, ResidentialEvaluationResult } from '@/types/ipqc';
@@ -20,7 +24,12 @@ export type ExperimentTestId = (typeof EXPERIMENT_TEST_IDS)[number];
 export type ExperimentMode = 'off' | 'aa' | 'ab';
 export type ExperimentParamScalar = string | number | boolean;
 export type ExperimentArmParams = Record<string, unknown>;
-export type IpsteadyTriggerMode = 'issue_only' | 'all' | 'all_clean_ab' | 'mobile_clean_ab';
+export type IpsteadyTriggerMode =
+  | 'issue_only'
+  | 'all'
+  | 'all_clean_ab'
+  | 'mobile_clean_ab'
+  | 'ai_risk_ab';
 export type IpsteadyStyleMode = 'card' | 'compact' | 'responsive';
 
 export const MAX_EXPERIMENTS_CONFIG_BYTES = 16_384;
@@ -124,7 +133,9 @@ export const ipsteadyPromoSpecSchema = z
   .object({
     ...makeBaseExperimentShape('ipsteady_promo', ipsteadyPromoArmSchema),
     enabled: z.boolean(),
-    triggerMode: z.enum(['issue_only', 'all', 'all_clean_ab', 'mobile_clean_ab']).optional(),
+    triggerMode: z
+      .enum(['issue_only', 'all', 'all_clean_ab', 'mobile_clean_ab', 'ai_risk_ab'])
+      .optional(),
   })
   .strict()
   .superRefine((spec, ctx) => {
@@ -179,12 +190,13 @@ export const ipsteadyPromoSpecSchema = z
       }
     }
 
-    // 非历史活跃批次及所有 all_clean_ab / mobile_clean_ab 启用态均强制校验严格结构化正数价格与白名单优惠枚举
+    // 非历史活跃批次及所有 all_clean_ab / mobile_clean_ab / ai_risk_ab 启用态均强制校验严格结构化正数价格与白名单优惠枚举
     const requireStrictPriceAnchor =
       spec.enabled &&
       spec.mode === 'ab' &&
       (spec.triggerMode === 'all_clean_ab' ||
         spec.triggerMode === 'mobile_clean_ab' ||
+        spec.triggerMode === 'ai_risk_ab' ||
         !LEGACY_PROMO_RUN_IDS.has(spec.runId));
     if (requireStrictPriceAnchor) {
       for (const armName of ['control', 'variant'] as const) {
@@ -216,6 +228,18 @@ export const ipsteadyPromoSpecSchema = z
     if (spec.triggerMode === 'mobile_clean_ab' && spec.enabled) {
       const r005Errors = collectActiveR005SpecErrors(spec);
       for (const err of r005Errors) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: err.path,
+          message: err.message,
+        });
+      }
+    }
+
+    // ai_risk_ab（C1 / r006）启用态专用单变量锁：仅改 AI 页 ai_risk 按钮文案，其余位置/样式/标题/正文/落地页与全站 v4_price 基线完全锁定
+    if ((spec.triggerMode === 'ai_risk_ab' || spec.runId === 'r006') && spec.enabled) {
+      const c1Errors = collectActiveC1SpecErrors(spec);
+      for (const err of c1Errors) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: err.path,
@@ -487,6 +511,26 @@ export type RuntimeExperimentSpec =
   | z.infer<typeof homeMobileSpecSchema>
   | z.infer<typeof claudeDesktopSpecSchema>
   | z.infer<typeof ipsteadyPromoSpecSchema>;
+
+/**
+ * 全站 v4_price 清爽响应式常驻基线（桌面卡片 + 手机无图紧凑条 + 高分价格锚点），
+ * 供 ai_risk_ab 等局部单场景实验期间，全站其余页面与非目标场景 100% 维持常驻广告、不降级、不入组。
+ */
+export const V4_PRICE_BASELINE_PROMO_PARAMS: IpsteadyPromoArmParams = Object.freeze({
+  visible: true,
+  href: DEFAULT_IPSTEADY_HREF,
+  style: 'responsive',
+  placement: 'after_card',
+  copyMode: 'contextual',
+  cleanAngle: 'price',
+  priceAnchor: DEFAULT_IPSTEADY_PRICE_ANCHOR,
+  headline: '',
+  body: '',
+  compactBody: '',
+  cta: '',
+  compactCta: '',
+  onlyWhenScoreBelow: 0,
+});
 
 /**
  * 电脑端高分人群常驻基线独立参数（r004 胜出的价格锚点卡片，供 mobile_clean_ab 下电脑端高分直通展示不入组）。
@@ -992,6 +1036,7 @@ export function buildP1ActivationConfig(
   return runtimeExperimentsConfigSchema.parse(next);
 }
 
+
 /**
  * 基于既有线上基线构建 P1（手机顶栏「住宅 IP」）收口全量放量配置：
  * - mode=off（停止分流与入组）、control/variant.mobileTopSlot=residential（100% 手机端永久生效）；
@@ -1021,6 +1066,450 @@ export function buildP1ShipConfig(
       cta: '检查 Claude 网络环境',
       mobileTopSlot: 'residential',
     },
+  };
+  return runtimeExperimentsConfigSchema.parse(next);
+}
+
+function collectActiveC1SpecErrors(spec: {
+  runId: string;
+  enabled: boolean;
+  mode: ExperimentMode;
+  triggerMode?: IpsteadyTriggerMode;
+  trafficPercent: number;
+  variantRatio: number;
+  ttlDays: number;
+  control: {
+    visible: boolean;
+    href: string;
+    headline: string;
+    body: string;
+    compactBody: string;
+    cta: string;
+    compactCta: string;
+    style?: IpsteadyStyleMode;
+    placement?: 'after_card' | 'after_todos';
+    copyMode?: 'contextual' | 'static';
+    cleanAngle?: 'price' | 'dedicated';
+    priceAnchor?: string;
+    scenarioOverrides?: Record<string, Record<string, unknown> | undefined>;
+    onlyWhenScoreBelow: number;
+  };
+  variant: {
+    visible: boolean;
+    href: string;
+    headline: string;
+    body: string;
+    compactBody: string;
+    cta: string;
+    compactCta: string;
+    style?: IpsteadyStyleMode;
+    placement?: 'after_card' | 'after_todos';
+    copyMode?: 'contextual' | 'static';
+    cleanAngle?: 'price' | 'dedicated';
+    priceAnchor?: string;
+    scenarioOverrides?: Record<string, Record<string, unknown> | undefined>;
+    onlyWhenScoreBelow: number;
+  };
+}): Array<{ path: string[]; message: string }> {
+  const errors: Array<{ path: string[]; message: string }> = [];
+  if (spec.mode !== 'ab') {
+    errors.push({ path: ['mode'], message: '活跃 C1（ai_risk_ab）启用态必须为 mode=ab' });
+  }
+  if (spec.triggerMode !== 'ai_risk_ab') {
+    errors.push({ path: ['triggerMode'], message: '活跃 C1 必须使用 triggerMode=ai_risk_ab' });
+  }
+  if (spec.trafficPercent !== 100) {
+    errors.push({ path: ['trafficPercent'], message: '活跃 C1 必须保持 trafficPercent=100' });
+  }
+  if (Math.abs(spec.variantRatio - 0.5) > 1e-9) {
+    errors.push({ path: ['variantRatio'], message: '活跃 C1 必须保持 50/50（variantRatio=0.5）' });
+  }
+  if (spec.ttlDays !== 28) {
+    errors.push({ path: ['ttlDays'], message: '活跃 C1 必须锁定 ttlDays=28（对齐预注册 672 小时）' });
+  }
+  if (!spec.control.visible || !spec.variant.visible) {
+    errors.push({ path: ['control', 'visible'], message: '活跃 C1 两臂 visible 均必须为 true' });
+  }
+  if (spec.control.style !== 'responsive' || spec.variant.style !== 'responsive') {
+    errors.push({ path: ['variant', 'style'], message: '活跃 C1 两臂均须固定为 style=responsive' });
+  }
+  if (
+    (spec.control.placement ?? 'after_card') !== 'after_card' ||
+    (spec.variant.placement ?? 'after_card') !== 'after_card'
+  ) {
+    errors.push({ path: ['control', 'placement'], message: '活跃 C1 两臂 placement 均须固定为 after_card' });
+  }
+  if (spec.control.copyMode === 'static' || spec.variant.copyMode === 'static') {
+    errors.push({ path: ['control', 'copyMode'], message: '活跃 C1 禁止 copyMode=static' });
+  }
+  if (spec.control.cleanAngle !== 'price' || spec.variant.cleanAngle !== 'price') {
+    errors.push({
+      path: ['variant', 'cleanAngle'],
+      message: '活跃 C1 两臂均须保持 cleanAngle=price（与全站 v4_price 基线一致）',
+    });
+  }
+  if (spec.control.onlyWhenScoreBelow !== 0 || spec.variant.onlyWhenScoreBelow !== 0) {
+    errors.push({ path: ['control', 'onlyWhenScoreBelow'], message: '活跃 C1 onlyWhenScoreBelow 必须为 0' });
+  }
+  if (spec.control.href !== DEFAULT_IPSTEADY_HREF || spec.variant.href !== DEFAULT_IPSTEADY_HREF) {
+    errors.push({ path: ['control', 'href'], message: '活跃 C1 禁止通过臂级 href 覆盖 /use-cases/ai 默认落地页' });
+  }
+  for (const armName of ['control', 'variant'] as const) {
+    const arm = spec[armName];
+    for (const f of ['headline', 'body', 'compactBody', 'cta', 'compactCta'] as const) {
+      if (arm[f].trim() !== '') {
+        errors.push({
+          path: [armName, f],
+          message: `活跃 C1 禁止通过臂级静态文案 ${f} 覆盖全站文案（须仅通过 variant.scenarioOverrides.ai_risk 改按钮）`,
+        });
+      }
+    }
+    const pa = (arm.priceAnchor ?? '').trim();
+    if (pa !== '' && !isValidIpsteadyPriceAnchor(pa)) {
+      errors.push({
+        path: [armName, 'priceAnchor'],
+        message: '活跃 C1 priceAnchor 须为正数金额或加经审核渠道优惠枚举',
+      });
+    }
+  }
+  if ((spec.control.priceAnchor ?? '').trim() !== (spec.variant.priceAnchor ?? '').trim()) {
+    errors.push({ path: ['variant', 'priceAnchor'], message: '活跃 C1 两臂 priceAnchor 必须一致' });
+  }
+  const cOv = spec.control.scenarioOverrides;
+  if (cOv && Object.keys(cOv).length > 0) {
+    errors.push({
+      path: ['control', 'scenarioOverrides'],
+      message: '活跃 C1 A 臂（control）禁止配置 scenarioOverrides（须 100% 保持现有按钮文案）',
+    });
+  }
+  const vOv = spec.variant.scenarioOverrides;
+  const vOvKeys = vOv ? Object.keys(vOv) : [];
+  if (!vOv || vOvKeys.length !== 1 || vOvKeys[0] !== 'ai_risk' || !vOv.ai_risk) {
+    errors.push({
+      path: ['variant', 'scenarioOverrides'],
+      message: '活跃 C1 B 臂（variant）必须且仅允许配置 scenarioOverrides.ai_risk',
+    });
+  } else {
+    const aiOv = vOv.ai_risk;
+    for (const disallowed of ['href', 'headline', 'body', 'compactBody'] as const) {
+      if (aiOv[disallowed] !== undefined && String(aiOv[disallowed]).trim() !== '') {
+        errors.push({
+          path: ['variant', 'scenarioOverrides', 'ai_risk', disallowed],
+          message: `活跃 C1 单变量实验禁止覆写 ai_risk.${disallowed}（仅改按钮文案）`,
+        });
+      }
+    }
+    if (aiOv.cta !== C1_AI_RISK_VARIANT_CTA) {
+      errors.push({
+        path: ['variant', 'scenarioOverrides', 'ai_risk', 'cta'],
+        message: `活跃 C1 B 臂 cta 必须为「${C1_AI_RISK_VARIANT_CTA}」`,
+      });
+    }
+    if (aiOv.compactCta !== C1_AI_RISK_VARIANT_COMPACT_CTA) {
+      errors.push({
+        path: ['variant', 'scenarioOverrides', 'ai_risk', 'compactCta'],
+        message: `活跃 C1 B 臂 compactCta 必须为「${C1_AI_RISK_VARIANT_COMPACT_CTA}」`,
+      });
+    }
+  }
+  return errors;
+}
+
+/** 校验给定完整运行时配置是否为合法的活跃 C1（ipsteady_promo r006 / ai_risk_ab）发布快照，并核对全部 3 个 AI 专页按钮文案与落地页 */
+export function validateActiveC1ReleaseConfig(cfg: unknown): {
+  valid: boolean;
+  errors: string[];
+  resolvedAiPages: Array<{
+    page: IpsteadyAiPromoPage;
+    href: AllowedIpsteadyHref;
+    controlCta: string;
+    controlCompactCta: string;
+    variantCta: string;
+    variantCompactCta: string;
+  }>;
+} {
+  const errors: string[] = [];
+  const parsed = runtimeExperimentsConfigSchema.safeParse(cfg);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      errors.push(`${issue.path.join('.') || 'root'}: ${issue.message}`);
+    }
+    return { valid: false, errors, resolvedAiPages: [] };
+  }
+  const promo = parsed.data.experiments.ipsteady_promo;
+  if (promo.runId !== 'r006' || !promo.enabled || promo.mode !== 'ab') {
+    errors.push('ipsteady_promo 当前未处于活跃 C1（enabled=true, mode=ab, runId=r006）状态');
+  } else {
+    for (const e of collectActiveC1SpecErrors(promo)) {
+      errors.push(`${e.path.join('.')}: ${e.message}`);
+    }
+  }
+
+  const probeDcReport = {
+    ip: '198.51.100.20',
+    ipVersion: 4,
+    isPrivate: false,
+    queriedAt: '2026-12-25T01:00:00.000Z',
+    ipType: 'datacenter',
+    ipTypeConfidence: 'high',
+    ipTypeLabel: '机房 IP',
+    geo: {
+      primary: { countryCode: 'US', countryName: '美国', region: 'CA', city: 'LA' },
+      sources: [],
+      consistent: true,
+      discrepancies: [],
+    },
+    asn: { asn: 14061, org: 'DigitalOcean', type: 'hosting' },
+    dnsbl: { checked: 0, listed: 0, listings: [], status: 'clean' },
+    flags: {
+      isProxy: false,
+      isVpn: false,
+      isTor: false,
+      isDatacenter: true,
+      isAbuser: false,
+      isBogon: false,
+      isMobile: false,
+      isSatellite: false,
+      blacklistHitCount: 0,
+    },
+    score: { value: 62, grade: 'C', label: '中等', tone: 'tier3', summary: 'dc', breakdown: [] },
+    dataFreshness: { degraded: false, sources: [] },
+  } as unknown as IpReport;
+  const probeAiAssessment = {
+    score: 62,
+    tier: 'moderate',
+    factors: [{ id: 'dc', category: 'ip', impact: -25, label: '机房段' }],
+    checks: [],
+    priorityActions: [],
+  } as unknown as Parameters<typeof resolveIpsteadyPromoDecision>[0]['aiAssessment'];
+
+  const resolvedAiPages: Array<{
+    page: IpsteadyAiPromoPage;
+    href: AllowedIpsteadyHref;
+    controlCta: string;
+    controlCompactCta: string;
+    variantCta: string;
+    variantCompactCta: string;
+  }> = [];
+
+  for (const page of IPSTEADY_AI_PROMO_PAGES) {
+    const ctx = {
+      page,
+      mode: 'self' as const,
+      report: probeDcReport,
+      aiAssessment: probeAiAssessment,
+    };
+    const cDec = resolveIpsteadyPromoDecision(ctx, {
+      cleanAngle: promo.control.cleanAngle ?? 'price',
+      priceAnchor: promo.control.priceAnchor,
+      scenarioOverrides: promo.control.scenarioOverrides,
+    });
+    const vDec = resolveIpsteadyPromoDecision(ctx, {
+      cleanAngle: promo.variant.cleanAngle ?? 'price',
+      priceAnchor: promo.variant.priceAnchor,
+      scenarioOverrides: promo.variant.scenarioOverrides,
+    });
+    const expectedHref: AllowedIpsteadyHref = 'https://ipsteady.com/use-cases/ai?c=ipqc';
+    if (cDec.scenarioId !== 'ai_risk' || vDec.scenarioId !== 'ai_risk') {
+      errors.push(`${page} 探测样本未命中 ai_risk`);
+    }
+    if (cDec.href !== expectedHref || vDec.href !== expectedHref) {
+      errors.push(`${page} 落地页不匹配预期 ${expectedHref}`);
+    }
+    if (cDec.headline !== vDec.headline || cDec.body !== vDec.body || cDec.compactBody !== vDec.compactBody) {
+      errors.push(`${page} 两臂标题或正文不一致，违反单变量仅改按钮约束`);
+    }
+    if (vDec.cta !== C1_AI_RISK_VARIANT_CTA || vDec.compactCta !== C1_AI_RISK_VARIANT_COMPACT_CTA) {
+      errors.push(`${page} B 臂按钮解析值不符合 C1 规格`);
+    }
+    resolvedAiPages.push({
+      page,
+      href: vDec.href,
+      controlCta: cDec.cta,
+      controlCompactCta: cDec.compactCta,
+      variantCta: vDec.cta,
+      variantCompactCta: vDec.compactCta,
+    });
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    resolvedAiPages,
+  };
+}
+
+/**
+ * 基于既有线上基线构建 C1（ipsteady_promo r006 / ai_risk_ab）原子激活配置：
+ * - 仅 /claude、/chatgpt、/gemini 命中 ai_risk 时 50/50 对照按钮文案；
+ * - 全站其余页面与非 ai_risk 场景通过 V4_PRICE_BASELINE_PROMO_PARAMS 100% 维持 v4_price 响应式常驻广告。
+ */
+export function buildC1ActivationConfig(
+  base: RuntimeExperimentsConfig = buildDefaultRuntimeConfig(),
+  options: { nowIso?: string; priceAnchor?: string; incrementVersion?: boolean } = {},
+): RuntimeExperimentsConfig {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  const rawPriceAnchor = options.priceAnchor?.trim() || '';
+  const priceAnchor =
+    rawPriceAnchor && isValidIpsteadyPriceAnchor(rawPriceAnchor)
+      ? rawPriceAnchor
+      : DEFAULT_IPSTEADY_PRICE_ANCHOR;
+  if (rawPriceAnchor && !isValidIpsteadyPriceAnchor(rawPriceAnchor)) {
+    throw new Error('C1 priceAnchor 须为正数金额 `$X.XX/月起` 或加经审核渠道优惠枚举');
+  }
+  next.experiments.ipsteady_promo = {
+    id: 'ipsteady_promo',
+    enabled: true,
+    runId: 'r006',
+    mode: 'ab',
+    triggerMode: 'ai_risk_ab',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: 28,
+    control: {
+      visible: true,
+      href: DEFAULT_IPSTEADY_HREF,
+      style: 'responsive',
+      placement: 'after_card',
+      copyMode: 'contextual',
+      cleanAngle: 'price',
+      priceAnchor,
+      headline: '',
+      body: '',
+      compactBody: '',
+      cta: '',
+      compactCta: '',
+      onlyWhenScoreBelow: 0,
+    },
+    variant: {
+      visible: true,
+      href: DEFAULT_IPSTEADY_HREF,
+      style: 'responsive',
+      placement: 'after_card',
+      copyMode: 'contextual',
+      cleanAngle: 'price',
+      priceAnchor,
+      scenarioOverrides: {
+        ai_risk: {
+          cta: C1_AI_RISK_VARIANT_CTA,
+          compactCta: C1_AI_RISK_VARIANT_COMPACT_CTA,
+        },
+      },
+      headline: '',
+      body: '',
+      compactBody: '',
+      cta: '',
+      compactCta: '',
+      onlyWhenScoreBelow: 0,
+    },
+  };
+  return runtimeExperimentsConfigSchema.parse(next);
+}
+
+/**
+ * C1 胜出收口零代码永久放量配置：
+ * - mode=off（停止分流与入组）、enabled=true、triggerMode='all'、runId='v5_ai_cta'；
+ * - 全站保持 v4_price 响应式常驻广告，且 ai_risk 场景永久使用「查看 AI 线路选型表 / 看线路选型」。
+ */
+export function buildC1ShipConfig(
+  base: RuntimeExperimentsConfig = buildDefaultRuntimeConfig(),
+  options: { nowIso?: string; priceAnchor?: string; incrementVersion?: boolean } = {},
+): RuntimeExperimentsConfig {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  const rawPriceAnchor = options.priceAnchor?.trim() || '';
+  const priceAnchor =
+    rawPriceAnchor && isValidIpsteadyPriceAnchor(rawPriceAnchor)
+      ? rawPriceAnchor
+      : DEFAULT_IPSTEADY_PRICE_ANCHOR;
+  if (rawPriceAnchor && !isValidIpsteadyPriceAnchor(rawPriceAnchor)) {
+    throw new Error('ship-c1 priceAnchor 须为正数金额 `$X.XX/月起` 或加经审核渠道优惠枚举');
+  }
+  const shippedArm: IpsteadyPromoArmParams = {
+    visible: true,
+    href: DEFAULT_IPSTEADY_HREF,
+    style: 'responsive',
+    placement: 'after_card',
+    copyMode: 'contextual',
+    cleanAngle: 'price',
+    priceAnchor,
+    scenarioOverrides: {
+      ai_risk: {
+        cta: C1_AI_RISK_VARIANT_CTA,
+        compactCta: C1_AI_RISK_VARIANT_COMPACT_CTA,
+      },
+    },
+    headline: '',
+    body: '',
+    compactBody: '',
+    cta: '',
+    compactCta: '',
+    onlyWhenScoreBelow: 0,
+  };
+  next.experiments.ipsteady_promo = {
+    id: 'ipsteady_promo',
+    enabled: true,
+    runId: 'v5_ai_cta',
+    mode: 'off',
+    triggerMode: 'all',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: 28,
+    control: structuredClone(shippedArm),
+    variant: structuredClone(shippedArm),
+  };
+  return runtimeExperimentsConfigSchema.parse(next);
+}
+
+/**
+ * C1 未通过或止损回退原版配置：
+ * - 切回全站 v4_price 清爽响应式常驻基线（mode='off', enabled=true, triggerMode='all', runId='v4_price'）；
+ * - 清除 ai_risk 按钮覆写，确保 ipsteady_promo 绝不被误关。
+ */
+export function buildV4PriceBaselineConfig(
+  base: RuntimeExperimentsConfig = buildDefaultRuntimeConfig(),
+  options: { nowIso?: string; priceAnchor?: string; incrementVersion?: boolean } = {},
+): RuntimeExperimentsConfig {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  const rawPriceAnchor = options.priceAnchor?.trim() || '';
+  const priceAnchor =
+    rawPriceAnchor && isValidIpsteadyPriceAnchor(rawPriceAnchor)
+      ? rawPriceAnchor
+      : DEFAULT_IPSTEADY_PRICE_ANCHOR;
+  if (rawPriceAnchor && !isValidIpsteadyPriceAnchor(rawPriceAnchor)) {
+    throw new Error('v4_price priceAnchor 须为正数金额 `$X.XX/月起` 或加经审核渠道优惠枚举');
+  }
+  const baselineArm: IpsteadyPromoArmParams = {
+    visible: true,
+    href: DEFAULT_IPSTEADY_HREF,
+    style: 'responsive',
+    placement: 'after_card',
+    copyMode: 'contextual',
+    cleanAngle: 'price',
+    priceAnchor,
+    headline: '',
+    body: '',
+    compactBody: '',
+    cta: '',
+    compactCta: '',
+    onlyWhenScoreBelow: 0,
+  };
+  next.experiments.ipsteady_promo = {
+    id: 'ipsteady_promo',
+    enabled: true,
+    runId: 'v4_price',
+    mode: 'off',
+    triggerMode: 'all',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: 28,
+    control: structuredClone(baselineArm),
+    variant: structuredClone(baselineArm),
   };
   return runtimeExperimentsConfigSchema.parse(next);
 }

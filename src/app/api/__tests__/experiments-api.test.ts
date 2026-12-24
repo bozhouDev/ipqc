@@ -5,13 +5,17 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, PUT } from '@/app/api/experiments/route';
 import {
+  buildC1ActivationConfig,
+  buildC1ShipConfig,
   buildDefaultRuntimeConfig,
   buildP1ActivationConfig,
   buildP1ShipConfig,
   buildR004ActivationConfig,
   buildR005ActivationConfig,
+  buildV4PriceBaselineConfig,
   MAX_EXPERIMENTS_CONFIG_BYTES,
   runtimeExperimentsConfigSchema,
+  validateActiveC1ReleaseConfig,
   validateActiveP1ReleaseConfig,
   validateActiveR004ReleaseConfig,
   validateActiveR005ReleaseConfig,
@@ -871,5 +875,166 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     expect(shipped.experiments.ipsteady_promo.enabled).toBe(true);
     expect(shipped.experiments.ipsteady_promo.runId).toBe('v4_price');
     expect(buildP1ShipConfig(baseCfg).experiments.home_mobile.control.mobileTopSlot).toBe('residential');
+  });
+
+  it('C1（ipsteady_promo r006 / ai_risk_ab）全链路：--enable-c1 / --verify-c1 / --validate / apply-experiments-config / --ship-c1 / --kill-c1 回退 v4_price 不关广告', () => {
+    const cacheDir = makeTempCache();
+    const repoRoot = process.cwd();
+    const baseCfg = buildV4PriceBaselineConfig(buildDefaultRuntimeConfig(), {
+      incrementVersion: false,
+    });
+    baseCfg.version = 8;
+
+    const c1 = buildC1ActivationConfig(baseCfg);
+    expect(c1.version).toBe(9);
+    expect(c1.experiments.ipsteady_promo.enabled).toBe(true);
+    expect(c1.experiments.ipsteady_promo.mode).toBe('ab');
+    expect(c1.experiments.ipsteady_promo.runId).toBe('r006');
+    expect(c1.experiments.ipsteady_promo.triggerMode).toBe('ai_risk_ab');
+    expect(c1.experiments.ipsteady_promo.control.style).toBe('responsive');
+    expect(c1.experiments.ipsteady_promo.variant.style).toBe('responsive');
+    expect(c1.experiments.ipsteady_promo.control.scenarioOverrides).toBeUndefined();
+    expect(c1.experiments.ipsteady_promo.variant.scenarioOverrides).toEqual({
+      ai_risk: {
+        cta: '查看 AI 线路选型表',
+        compactCta: '看线路选型',
+      },
+    });
+    const c1Check = validateActiveC1ReleaseConfig(c1);
+    expect(c1Check.valid).toBe(true);
+    expect(c1Check.resolvedAiPages).toHaveLength(3);
+    for (const row of c1Check.resolvedAiPages) {
+      expect(row.href).toBe('https://ipsteady.com/use-cases/ai?c=ipqc');
+      expect(row.controlCta).toBe('查看 AI 独享方案');
+      expect(row.controlCompactCta).toBe('看 AI 独享');
+      expect(row.variantCta).toBe('查看 AI 线路选型表');
+      expect(row.variantCompactCta).toBe('看线路选型');
+    }
+
+    // 篡改单变量锁必须被 Zod 与 apply-experiments-config.mjs 双端拦截
+    const invalidMutators: Array<(x: typeof c1) => void> = [
+      (x) => {
+        x.experiments.ipsteady_promo.variant.scenarioOverrides!.ai_risk!.headline = '改标题违规';
+      },
+      (x) => {
+        x.experiments.ipsteady_promo.variant.scenarioOverrides!.clean_price = { cta: '越界改高分' };
+      },
+      (x) => {
+        x.experiments.ipsteady_promo.control.scenarioOverrides = { ai_risk: { cta: '篡改 A 臂' } };
+      },
+      (x) => {
+        x.experiments.ipsteady_promo.variant.scenarioOverrides!.ai_risk!.cta = '乱写文案';
+      },
+      (x) => {
+        x.experiments.ipsteady_promo.variant.style = 'card';
+      },
+    ];
+    for (const [idx, mutate] of invalidMutators.entries()) {
+      const bad = structuredClone(c1);
+      mutate(bad);
+      expect(runtimeExperimentsConfigSchema.safeParse(bad).success).toBe(false);
+      const badPath = path.join(cacheDir, `bad-c1-${idx}.json`);
+      fs.writeFileSync(badPath, JSON.stringify(bad, null, 2), 'utf8');
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          ['deploy/apply-experiments-config.mjs', '--file', badPath, '--expected-version', '8', '--target', path.join(cacheDir, 'never.json')],
+          { cwd: repoRoot, stdio: 'pipe' },
+        ),
+      ).toThrow();
+    }
+
+    // CLI 全链路：基线 v8 -> --enable-c1 -> --verify-c1 -> --validate -> apply-experiments-config -> --ship-c1 -> --kill-c1
+    const basePath = path.join(cacheDir, 'v8-base.json');
+    const c1DraftPath = path.join(cacheDir, 'v9-c1.json');
+    const shippedPath = path.join(cacheDir, 'v10-ship-c1.json');
+    const restoredPath = path.join(cacheDir, 'v10-restore-v4.json');
+    const targetPath = path.join(cacheDir, 'experiments.json');
+    fs.writeFileSync(basePath, JSON.stringify(baseCfg, null, 2), 'utf8');
+    fs.writeFileSync(targetPath, JSON.stringify(baseCfg, null, 2), 'utf8');
+
+    const enableOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/ab-config.mjs', '--enable-c1', '--base-file', basePath, '--out', c1DraftPath],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ),
+    );
+    expect(enableOut.ok).toBe(true);
+    expect(enableOut.nextVersion).toBe(9);
+    expect(enableOut.resolvedAiPages).toHaveLength(3);
+
+    const verifyOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/ab-config.mjs', '--verify-c1', '--file', c1DraftPath],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ),
+    );
+    expect(verifyOut.ok).toBe(true);
+
+    execFileSync(
+      process.execPath,
+      ['--import', 'tsx', 'scripts/ab-config.mjs', '--validate', c1DraftPath],
+      { cwd: repoRoot, stdio: 'pipe' },
+    );
+
+    execFileSync(
+      process.execPath,
+      ['deploy/apply-experiments-config.mjs', '--file', c1DraftPath, '--expected-version', '8', '--target', targetPath],
+      { cwd: repoRoot, stdio: 'pipe' },
+    );
+    const liveV9 = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+    expect(liveV9.version).toBe(9);
+    expect(liveV9.experiments.ipsteady_promo.triggerMode).toBe('ai_risk_ab');
+    expect(liveV9.experiments.ipsteady_promo.runId).toBe('r006');
+
+    // --ship-c1：零代码永久放量，全站常驻且 ai_risk 永久用新选型表按钮
+    const shipOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/ab-config.mjs', '--ship-c1', '--base-file', c1DraftPath, '--out', shippedPath],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ),
+    );
+    expect(shipOut.ok).toBe(true);
+    expect(shipOut.nextVersion).toBe(10);
+    const shipped = JSON.parse(fs.readFileSync(shippedPath, 'utf8'));
+    expect(shipped.experiments.ipsteady_promo.enabled).toBe(true);
+    expect(shipped.experiments.ipsteady_promo.mode).toBe('off');
+    expect(shipped.experiments.ipsteady_promo.triggerMode).toBe('all');
+    expect(shipped.experiments.ipsteady_promo.runId).toBe('v5_ai_cta');
+    expect(shipped.experiments.ipsteady_promo.control.style).toBe('responsive');
+    expect(shipped.experiments.ipsteady_promo.control.cleanAngle).toBe('price');
+    expect(shipped.experiments.ipsteady_promo.control.scenarioOverrides).toEqual({
+      ai_risk: { cta: '查看 AI 线路选型表', compactCta: '看线路选型' },
+    });
+    expect(buildC1ShipConfig(baseCfg).experiments.ipsteady_promo.runId).toBe('v5_ai_cta');
+
+    // --kill-c1：保留原版切回 v4_price 全站常驻基线，绝不误关 ipsteady_promo
+    const killOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/ab-config.mjs', '--kill-c1', '--base-file', c1DraftPath, '--out', restoredPath],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ),
+    );
+    expect(killOut.ok).toBe(true);
+    expect(killOut.promoEnabled).toBe(true);
+    const restored = JSON.parse(fs.readFileSync(restoredPath, 'utf8'));
+    expect(restored.version).toBe(10);
+    expect(restored.experiments.ipsteady_promo.enabled).toBe(true);
+    expect(restored.experiments.ipsteady_promo.mode).toBe('off');
+    expect(restored.experiments.ipsteady_promo.triggerMode).toBe('all');
+    expect(restored.experiments.ipsteady_promo.runId).toBe('v4_price');
+    expect(restored.experiments.ipsteady_promo.control.style).toBe('responsive');
+    expect(restored.experiments.ipsteady_promo.control.cleanAngle).toBe('price');
+    expect(restored.experiments.ipsteady_promo.control.scenarioOverrides).toBeUndefined();
+    expect(restored.experiments.ipsteady_promo.variant.scenarioOverrides).toBeUndefined();
+    execFileSync(
+      process.execPath,
+      ['--import', 'tsx', 'scripts/ab-config.mjs', '--validate', restoredPath],
+      { cwd: repoRoot, stdio: 'pipe' },
+    );
   });
 });

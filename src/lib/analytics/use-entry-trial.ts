@@ -4,12 +4,16 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CLEAN_DESKTOP_PRICE_BASELINE_PARAMS,
   ISSUE_BASELINE_PROMO_PARAMS,
+  V4_PRICE_BASELINE_PROMO_PARAMS,
   type ExperimentArmParams,
 } from '@/lib/experiments/schema';
 import type { PromoPresentationMode } from '@/lib/experiments/promo-gate';
-import type {
-  IpsteadyEligibilityGroup,
-  IpsteadyTargetRegionGroup,
+import {
+  isAiRiskPromoTarget,
+  type IpsteadyEligibilityGroup,
+  type IpsteadyPromoPage,
+  type IpsteadyScenarioId,
+  type IpsteadyTargetRegionGroup,
 } from '@/lib/promo/ipsteady-scenarios';
 import {
   ensureExperimentEnterConfirmed,
@@ -72,6 +76,9 @@ export interface ExperimentControllerOptions {
   isIssueScenario?: boolean;
   /** 仅用于 ipsteady_promo：自检被测出口归属（cn / non_cn / unknown） */
   regionGroup?: IpsteadyTargetRegionGroup;
+  /** 仅用于 ipsteady_promo：当前页面与命中场景（用于 ai_risk_ab 等单场景精准入组隔离） */
+  promoPage?: IpsteadyPromoPage;
+  scenarioId?: IpsteadyScenarioId;
   /** 可选动态读取器：在异步 Web Lock 或新报告到达时始终获取当前最新地区归属 */
   getRegionGroup?: () => IpsteadyTargetRegionGroup;
 }
@@ -143,6 +150,8 @@ export function createExperimentController(
   let cleanupRun: (() => void) | null = null;
   const listeners = new Set<(d: ExperimentDecision) => void>();
   const eligibilityGroup = resolveNormalizedEligibility(test, options);
+  const promoPage = options?.promoPage;
+  const scenarioId = options?.scenarioId;
   const readRegionGroup = (): IpsteadyTargetRegionGroup =>
     options?.getRegionGroup ? options.getRegionGroup() : (options?.regionGroup ?? 'unknown');
 
@@ -314,6 +323,25 @@ export function createExperimentController(
             return;
           }
         }
+        if (test === 'ipsteady_promo' && promoTriggerMode === 'ai_risk_ab') {
+          const isAiRiskTarget = isAiRiskPromoTarget(promoPage, scenarioId, eligibilityGroup);
+          if (!isAiRiskTarget || preview === 'baseline') {
+            commit(myEvalSeq, {
+              ready: true,
+              failed: false,
+              presentationMode: 'preview',
+              enrolled: false,
+              isVariant: false,
+              arm: 'off',
+              experimentKey: null,
+              params: resolveBaselinePromoParams(
+                getActiveExperimentSpec('ipsteady_promo'),
+                V4_PRICE_BASELINE_PROMO_PARAMS,
+              ),
+            });
+            return;
+          }
+        }
         const isVar = preview === 'variant';
         commit(myEvalSeq, {
           ready: true,
@@ -388,15 +416,38 @@ export function createExperimentController(
         }
       }
 
+      // 2b) ai_risk_ab（C1）：仅中文 /claude、/chatgpt、/gemini 命中 ai_risk（issue）进入 50/50 按钮文案实验；
+      //     全站其余页面与其他场景（含首页、住宅页、工具页、AI 页高分 clean_price 或 general_risk）
+      //     100% 走 v4_price 响应式常驻基线（baseline），不写 localStorage、不发 experiment_enter！
+      if (test === 'ipsteady_promo' && promoTriggerMode === 'ai_risk_ab') {
+        if (!isAiRiskPromoTarget(promoPage, scenarioId, eligibilityGroup)) {
+          commit(myEvalSeq, {
+            ready: true,
+            failed: false,
+            presentationMode: 'baseline',
+            enrolled: false,
+            isVariant: false,
+            arm: 'off',
+            experimentKey: null,
+            params: resolveBaselinePromoParams(
+              getActiveExperimentSpec('ipsteady_promo'),
+              V4_PRICE_BASELINE_PROMO_PARAMS,
+            ),
+          });
+          return;
+        }
+      }
+
       // 3) 非实验常驻态（mode='off' 但 enabled=true）：仅在 issue_only / all 允许走非实验常驻基线；
-      //    在 all_clean_ab / mobile_clean_ab 下 mode='off' 时实验层必须 hidden（防未入组漏展 A 臂）
+      //    在 all_clean_ab / mobile_clean_ab / ai_risk_ab 下 mode='off' 时实验层必须 hidden（防未入组漏展 A 臂）
       if (!isSpecAllocatable(spec)) {
         if (
           test === 'ipsteady_promo' &&
           spec.mode === 'off' &&
           promoEnabled &&
           promoTriggerMode !== 'all_clean_ab' &&
-          promoTriggerMode !== 'mobile_clean_ab'
+          promoTriggerMode !== 'mobile_clean_ab' &&
+          promoTriggerMode !== 'ai_risk_ab'
         ) {
           commit(myEvalSeq, {
             ready: true,
@@ -609,6 +660,8 @@ interface HookDecisionState {
   forTest: EntryTest;
   forEligible: boolean;
   forGroup: IpsteadyEligibilityGroup;
+  forPage: IpsteadyPromoPage | undefined;
+  forScenario: IpsteadyScenarioId | undefined;
   forEpoch: number;
   decision: ExperimentDecision;
 }
@@ -619,6 +672,8 @@ export function useExperiment(
   options?: ExperimentControllerOptions,
 ): ExperimentDecision {
   const eligibilityGroup = resolveNormalizedEligibility(test, options);
+  const promoPage = options?.promoPage;
+  const scenarioId = options?.scenarioId;
   const enterEpoch = getEnterConfirmationEpoch();
   const regionGroupRef = useRef<IpsteadyTargetRegionGroup>(options?.regionGroup ?? 'unknown');
   regionGroupRef.current = options?.regionGroup ?? 'unknown';
@@ -627,6 +682,8 @@ export function useExperiment(
     forTest: test,
     forEligible: false,
     forGroup: eligibilityGroup,
+    forPage: promoPage,
+    forScenario: scenarioId,
     forEpoch: enterEpoch,
     decision: unreadyExperimentDecision(test),
   }));
@@ -637,6 +694,8 @@ export function useExperiment(
         forTest: test,
         forEligible: false,
         forGroup: eligibilityGroup,
+        forPage: promoPage,
+        forScenario: scenarioId,
         forEpoch: enterEpoch,
         decision: unreadyExperimentDecision(test),
       });
@@ -645,6 +704,8 @@ export function useExperiment(
 
     const controller = createExperimentController(test, true, {
       eligibilityGroup,
+      promoPage,
+      scenarioId,
       getRegionGroup: () => regionGroupRef.current,
     });
     const syncState = (next: ExperimentDecision) => {
@@ -652,6 +713,8 @@ export function useExperiment(
         forTest: test,
         forEligible: true,
         forGroup: eligibilityGroup,
+        forPage: promoPage,
+        forScenario: scenarioId,
         forEpoch: enterEpoch,
         decision: next,
       });
@@ -662,13 +725,15 @@ export function useExperiment(
       unsub();
       controller.dispose();
     };
-  }, [test, eligible, eligibilityGroup, enterEpoch]);
+  }, [test, eligible, eligibilityGroup, promoPage, scenarioId, enterEpoch]);
 
   if (
     !eligible ||
     state.forTest !== test ||
     state.forEligible !== eligible ||
     state.forGroup !== eligibilityGroup ||
+    state.forPage !== promoPage ||
+    state.forScenario !== scenarioId ||
     state.forEpoch !== enterEpoch
   ) {
     return unreadyExperimentDecision(test);

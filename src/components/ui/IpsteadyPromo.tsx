@@ -311,6 +311,8 @@ export function IpsteadyPromo({
     eligibilityGroup: preDecision.eligibilityGroup,
     isIssueScenario: preDecision.isIssueScenario,
     regionGroup: preDecision.regionGroup,
+    promoPage: page,
+    scenarioId: preDecision.scenarioId,
   });
   const exp = decisionOverride ?? ownExp;
   const rootRef = useRef<HTMLElement>(null);
@@ -327,7 +329,7 @@ export function IpsteadyPromo({
       ? formatExperimentKey('ipsteady_promo', spec.mode, spec.runId)
       : null;
   const r004ModeGuardOk = !(
-    (spec.runId === 'r004' || spec.runId === 'r005') &&
+    (spec.runId === 'r004' || spec.runId === 'r005' || spec.runId === 'r006') &&
     spec.mode !== 'ab'
   );
   const experimentBatchMatches =
@@ -351,6 +353,8 @@ export function IpsteadyPromo({
       triggerMode: spec.triggerMode,
       eligibilityGroup: preDecision.eligibilityGroup,
       isIssueScenario: preDecision.isIssueScenario,
+      page,
+      scenarioId: preDecision.scenarioId,
       params,
     });
   const shouldRender = baseShouldRender && experimentBatchMatches;

@@ -4,8 +4,11 @@
 
 import type { IpReport } from '@/types/ipqc';
 import {
+  isAiRiskPromoTarget,
   toolIdToPromoPage,
   type IpsteadyEligibilityGroup,
+  type IpsteadyPromoPage,
+  type IpsteadyScenarioId,
 } from '@/lib/promo/ipsteady-scenarios';
 import type {
   ExperimentArmParams,
@@ -101,6 +104,9 @@ export interface PromoPresentationInput {
   triggerMode?: IpsteadyTriggerMode;
   eligibilityGroup?: IpsteadyEligibilityGroup;
   isIssueScenario?: boolean;
+  /** 可选页面与场景标识（供 ai_risk_ab 等单场景实验执行对称分层门控） */
+  page?: IpsteadyPromoPage;
+  scenarioId?: IpsteadyScenarioId;
   params: ExperimentArmParams | IpsteadyPromoArmParams;
 }
 
@@ -131,16 +137,30 @@ export function evaluatePromoPresentation(input: PromoPresentationInput): {
     !isUnknownEligibility &&
     (input.triggerMode !== 'issue_only' || input.isIssueScenario !== false);
 
-  // r004 / r005 分层保护：
+  // r004 / r005 / C1 分层保护：
   // - all_clean_ab：baseline 仅配 issue，experiment 仅配 clean_eligible；
-  // - mobile_clean_ab：baseline 允许配 issue（全端问题常驻）与 clean_eligible（电脑端高分常驻），experiment 仅配 clean_eligible（手机高分 AB）。
+  // - mobile_clean_ab：baseline 允许配 issue（全端问题常驻）与 clean_eligible（电脑端高分常驻），experiment 仅配 clean_eligible（手机高分 AB）；
+  // - ai_risk_ab（C1）：仅 AI 专页命中 ai_risk（issue）走 experiment，全站其余页面与非 ai_risk 场景一律走 baseline（v4_price 常驻）。
   let passesPresentationMode = input.presentationMode !== 'hidden';
   if (
     passesPresentationMode &&
-    (input.triggerMode === 'all_clean_ab' || input.triggerMode === 'mobile_clean_ab')
+    (input.triggerMode === 'all_clean_ab' ||
+      input.triggerMode === 'mobile_clean_ab' ||
+      input.triggerMode === 'ai_risk_ab')
   ) {
     if (!input.presentationMode) {
       passesPresentationMode = false;
+    } else if (input.triggerMode === 'ai_risk_ab') {
+      const isAiRiskTarget = isAiRiskPromoTarget(
+        input.page,
+        input.scenarioId,
+        input.eligibilityGroup,
+      );
+      if (input.presentationMode === 'baseline' && isAiRiskTarget) {
+        passesPresentationMode = false;
+      } else if (input.presentationMode === 'experiment' && !isAiRiskTarget) {
+        passesPresentationMode = false;
+      }
     } else if (
       input.triggerMode === 'all_clean_ab' &&
       input.presentationMode === 'baseline' &&
