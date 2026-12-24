@@ -1,24 +1,87 @@
 'use client';
 
-import { Moon, Sun } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  ChevronDown,
+  Fingerprint,
+  House,
+  ListChecks,
+  Moon,
+  Network,
+  ScanSearch,
+  ShieldAlert,
+  Sun,
+} from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   useEffect,
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
   type ReactNode,
 } from 'react';
 import { flushSync } from 'react-dom';
+import styles from '@/components/layout/navigation.module.css';
 import { UiProvider, useUi } from '@/components/layout/ToastProvider';
 import { ContactEmail } from '@/components/ui/ContactEmail';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 
-const EN_NAV_LINKS = [
-  { href: '/en', label: 'IP Purity' },
-  { href: '/en/claude', label: 'Claude Check' },
+const EN_PRIMARY = [
+  ['/en', 'IP Purity'],
+  ['/en/claude', 'Claude'],
+  ['/en/residential-ip-check', 'Residential IP'],
+  ['/en/browser-fingerprint-test', 'What Sites See'],
 ] as const;
+
+const EN_TOOL_GROUPS = [
+  [
+    'Address & Risk',
+    [
+      ['/en/residential-ip-check', 'Residential IP'],
+      ['/en/ip-fraud-score', 'IP Fraud Score'],
+      ['/en/ip-blacklist-check', 'IP Blacklist'],
+    ],
+  ],
+  [
+    'Privacy & Leaks',
+    [
+      ['/en/browser-fingerprint-test', 'What Websites See'],
+      ['/en/ip-leak-test', 'IP Leak Test'],
+      ['/en/ipv6-test', 'IPv6 Test'],
+    ],
+  ],
+  [
+    'AI & Reference',
+    [
+      ['/en/claude', 'Claude Check'],
+      ['/en/benchmarks', 'Benchmarks'],
+    ],
+  ],
+] as const;
+
+const EN_MENU_ICONS = {
+  '/en/residential-ip-check': House,
+  '/en/ip-fraud-score': ShieldAlert,
+  '/en/ip-blacklist-check': ListChecks,
+  '/en/browser-fingerprint-test': ScanSearch,
+  '/en/ip-leak-test': Fingerprint,
+  '/en/ipv6-test': Network,
+  '/en/claude': Activity,
+  '/en/benchmarks': BarChart3,
+} as const;
+
+const EN_TOOL_ROUTES = new Set([
+  '/en/residential-ip-check',
+  '/en/ip-fraud-score',
+  '/en/ip-blacklist-check',
+  '/en/browser-fingerprint-test',
+  '/en/ip-leak-test',
+  '/en/ipv6-test',
+  '/en/benchmarks',
+]);
 
 const EN_FOOTER_LINKS = [
   { href: '/en/browser-fingerprint-test', label: 'Browser fingerprint' },
@@ -42,6 +105,9 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
   const pathname = usePathname() || '/en';
   const { showToast } = useUi();
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const isDark =
@@ -53,6 +119,40 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
   useEffect(() => {
     document.documentElement.lang = 'en';
   }, [pathname]);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const onNavigate = (href: string, source: 'header' | 'tools_menu') => {
+    setMenuOpen(false);
+    if (href === '/en' || href === pathname) return;
+    const from = resolveAnalyticsPage(pathname);
+    if (href === '/en/claude') {
+      trackEvent('ai_nav_click', { from, to: 'en/claude', source });
+    } else {
+      trackEvent('tool_action', { tool: href.slice(1), action: source, from });
+    }
+  };
 
   const toggleTheme = (e?: ReactMouseEvent<HTMLButtonElement>) => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -86,6 +186,7 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
   };
 
   const targetZhHref = zhHref ?? '/';
+  const inTools = EN_TOOL_ROUTES.has(pathname);
 
   return (
     <header
@@ -97,7 +198,7 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
         WebkitBackdropFilter: 'saturate(180%) blur(14px)',
       }}
     >
-      <div className="ipqc-container flex h-[50px] items-center gap-2 max-[380px]:px-3 sm:gap-3 md:h-[56px] md:gap-5">
+      <div className="ipqc-container relative flex h-[50px] items-center gap-1.5 max-[380px]:px-3 sm:gap-2.5 md:h-[56px] md:gap-4">
         <Link
           href="/en"
           aria-label="IPQC English Home"
@@ -128,34 +229,95 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
               style={{ stroke: 'var(--vivid-tier1)' }}
             />
           </svg>
-          <span className="font-mono-qc max-[380px]:hidden text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
-            IPQC
+          <span className="font-mono-qc max-[410px]:hidden text-[14.5px] font-bold tracking-[-0.03em] sm:text-[17px]">
+            ipqc<span className="max-[430px]:hidden" style={{ color: 'var(--ink-muted)' }}>.cc</span>
           </span>
         </Link>
 
-        <nav aria-label="Primary navigation" className="ml-1 flex min-w-0 items-center gap-0.5 sm:gap-1">
-          {EN_NAV_LINKS.map((item) => {
-            const active =
-              item.href === '/en' ? pathname === '/en' : pathname.startsWith(item.href);
+        <nav className={styles.primary} aria-label="Primary navigation">
+          {EN_PRIMARY.map(([href, label]) => {
+            const active = href === '/en' ? pathname === '/en' : pathname === href;
             return (
               <Link
-                key={item.href}
-                href={item.href}
+                key={href}
+                href={href}
                 aria-current={active ? 'page' : undefined}
-                className="relative whitespace-nowrap rounded-full px-1.5 py-1 text-[12px] transition-colors duration-150 hover:text-[var(--ink-primary)] sm:px-3.5 sm:py-1.5 sm:text-[14px]"
-                style={{
-                  background: active ? 'var(--bg-subtle)' : 'transparent',
-                  color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)',
-                  fontWeight: active ? 600 : 500,
-                }}
+                onClick={() => onNavigate(href, 'header')}
               >
-                {item.label}
+                {href === '/en' ? (
+                  <>
+                    <span className={styles.wide}>IP </span>Purity
+                  </>
+                ) : (
+                  label
+                )}
               </Link>
             );
           })}
+
+          <div
+            ref={menuRef}
+            onBlur={(e) => {
+              if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+                setMenuOpen(false);
+              }
+            }}
+          >
+            <button
+              ref={triggerRef}
+              type="button"
+              aria-expanded={menuOpen}
+              aria-controls="ipqc-en-tool-menu"
+              className={styles.trigger}
+              data-tool={inTools}
+              onClick={() => {
+                if (!menuOpen) {
+                  trackEvent('tool_menu_open', { from: resolveAnalyticsPage(pathname) });
+                }
+                setMenuOpen(!menuOpen);
+              }}
+            >
+              <span>
+                <span className={styles.wide}>All </span>Tools
+              </span>
+              <ChevronDown size={14} aria-hidden />
+            </button>
+            <div id="ipqc-en-tool-menu" className={styles.menu} hidden={!menuOpen}>
+              {EN_TOOL_GROUPS.map(([heading, items]) => (
+                <section key={heading}>
+                  <strong>{heading}</strong>
+                  {items.map(([href, label]) => {
+                    const Icon = EN_MENU_ICONS[href];
+                    return (
+                      <Link
+                        key={href}
+                        href={href}
+                        prefetch={false}
+                        aria-current={pathname === href ? 'page' : undefined}
+                        onClick={() => onNavigate(href, 'tools_menu')}
+                      >
+                        <Icon size={16} strokeWidth={1.8} aria-hidden />
+                        {label}
+                      </Link>
+                    );
+                  })}
+                </section>
+              ))}
+            </div>
+          </div>
+
+          <Link
+            href="/en/residential-ip-check"
+            className={styles.mobileResidentialLink}
+            aria-current={pathname === '/en/residential-ip-check' ? 'page' : undefined}
+            onClick={() => onNavigate('/en/residential-ip-check', 'header')}
+          >
+            <House size={14} strokeWidth={2} aria-hidden />
+            Residential
+          </Link>
         </nav>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <Link
             href={targetZhHref}
             hrefLang="zh-CN"
@@ -168,7 +330,7 @@ function EnSiteHeader({ zhHref }: { zhHref?: string }) {
                 to_lang: 'zh',
               })
             }
-            className="inline-flex h-9 min-w-9 items-center justify-center rounded-full border px-3 text-[12px] font-medium whitespace-nowrap transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]"
+            className="inline-flex h-9 min-w-9 items-center justify-center rounded-full border px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] sm:px-3"
             style={{
               borderColor: 'var(--border-default)',
               background: 'var(--bg-paper)',

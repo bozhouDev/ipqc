@@ -404,6 +404,15 @@ describe('English SEO & GEO launch (/en & /en/claude)', () => {
     );
     expect(shellHtml).toContain('href="/en/benchmarks"');
     expect(shellHtml).toContain('href="/en/browser-fingerprint-test"');
+    expect(shellHtml).toContain('id="ipqc-en-tool-menu"');
+    const enPrimaryNav = shellHtml.split('aria-label="Primary navigation"')[1].split('id="ipqc-en-tool-menu"')[0];
+    const enPrimaryLinks = [...enPrimaryNav.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+    expect(enPrimaryLinks).toEqual([
+      '/en',
+      '/en/claude',
+      '/en/residential-ip-check',
+      '/en/browser-fingerprint-test',
+    ]);
     expect(shellHtml).toContain('href="/en/ip-blacklist-check"');
     expect(shellHtml).toContain('href="/en/ip-fraud-score"');
     expect(shellHtml).toContain('href="/en/ipv6-test"');
