@@ -706,6 +706,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     ];
 
     const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let homePreview: Buffer | undefined;
     for (const { name, fn } of handlers) {
       const response = await fn();
       expect(response.status, `${name} status`).toBe(200);
@@ -715,6 +716,9 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const bytes = Buffer.from(await response.arrayBuffer());
       expect(bytes.byteLength, `${name} byteLength`).toBeGreaterThan(5_000);
       expect(bytes.subarray(0, 8).equals(pngMagic), `${name} PNG magic`).toBe(true);
+      expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], name).toEqual([1200, 630]);
+      if (name === 'home-og') homePreview = bytes;
+      if (name === 'home-twitter') expect(homePreview?.equals(bytes), name).toBe(true);
     }
   }, 20_000);
 

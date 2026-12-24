@@ -5,8 +5,7 @@ import {
 } from '@/lib/en/render-en-og';
 
 export const runtime = 'nodejs';
-export const alt =
-  'IPQC — Free IP Purity Check, Fraud Score & Residential vs. Datacenter Audit';
+export const alt = 'IPQC sample IP purity report — 100 out of 100, US residential IP, no blocklist hits';
 export const size = EN_OG_SIZE;
 export const contentType = EN_OG_CONTENT_TYPE;
 

@@ -6,8 +6,8 @@ import {
   AI_RISK_TIERS,
   type AiRiskColorToken,
 } from '@/lib/scoring/ai-risk-rules';
-import { CLEAN_BACKBONE_SCORE, SCORING_CONSTANTS, SCORING_TIERS } from '@/lib/scoring/rules-metadata';
-import type { ScoreGrade } from '@/types/ipqc';
+import { CLEAN_BACKBONE_SCORE, SCORING_CONSTANTS } from '@/lib/scoring/rules-metadata';
+import { HomePreview, ScoreOrb } from '@/lib/og/score-preview';
 
 export const OG_IMAGE_SIZE = {
   width: 1200,
@@ -42,15 +42,6 @@ function loadOgFonts(): Promise<OgFonts> {
   }
   return cachedFontsPromise;
 }
-
-const SCORING_TIER_COLORS: Record<Exclude<ScoreGrade, 'insufficient'>, string> = {
-  extremely_clean: '#10B981',
-  clean: '#14B8A6',
-  moderate: '#0EA5E9',
-  mild_risk: '#F59E0B',
-  risky: '#F97316',
-  high_risk: '#EF4444',
-};
 
 const AI_TIER_COLORS: Record<AiRiskColorToken, { bar: string; label: string }> = {
   ok: { bar: '#10B981', label: '极低' },
@@ -104,89 +95,6 @@ function IpqcLogoMark() {
           strokeLinecap="round"
         />
       </svg>
-    </div>
-  );
-}
-
-function ScoreRing({
-  score,
-  color,
-}: {
-  score: number;
-  color: string;
-}) {
-  const radius = 38;
-  const circumference = 2 * Math.PI * radius;
-  const arcLen = circumference * (Math.max(0, Math.min(100, score)) / 100);
-
-  return (
-    <div
-      style={{
-        position: 'relative',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 96,
-        height: 96,
-      }}
-    >
-      <svg
-        width="96"
-        height="96"
-        viewBox="0 0 96 96"
-        style={{ position: 'absolute', top: 0, left: 0 }}
-      >
-        <circle
-          cx="48"
-          cy="48"
-          r={radius}
-          fill="none"
-          stroke="#E6E8EC"
-          strokeWidth="8"
-        />
-        <circle
-          cx="48"
-          cy="48"
-          r={radius}
-          fill="none"
-          stroke={color}
-          strokeWidth="8"
-          strokeLinecap="round"
-          strokeDasharray={`${arcLen} ${circumference}`}
-          transform="rotate(-90 48 48)"
-        />
-      </svg>
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            fontSize: 30,
-            fontWeight: 700,
-            lineHeight: 1,
-            color: '#0B0C0E',
-          }}
-        >
-          {score}
-        </div>
-        <div
-          style={{
-            display: 'flex',
-            fontSize: 11,
-            fontWeight: 500,
-            marginTop: 3,
-            color: '#6B7280',
-          }}
-        >
-          / {SCORING_CONSTANTS.baseScore}
-        </div>
-      </div>
     </div>
   );
 }
@@ -395,297 +303,7 @@ async function createOgPng(element: ReactElement): Promise<ImageResponse> {
 }
 
 export async function renderHomeOgImage(): Promise<ImageResponse> {
-  const topTier = SCORING_TIERS[0];
-  const sampleScore = 92;
-  const sampleRisk = SCORING_CONSTANTS.baseScore - sampleScore;
-
-  return createOgPng(
-    <OgShell
-      accentGlow="rgba(20, 184, 166, 0.14)"
-      left={{
-        pathLabel: 'ipqc.cc',
-        badgeText: '公开算法 · 免验证',
-        badgeBg: '#ECFDF5',
-        badgeColor: '#047857',
-        badgeBorder: '#A7F3D0',
-        badgeDot: '#10B981',
-        title: 'IP 纯净度检测与查询',
-        subtitle: '全透明公开评分规则 · 打开即测免验证',
-        pills: [
-          { dotColor: '#10B981', label: '家宽 / 骨干 / 机房' },
-          { dotColor: '#14B8A6', label: '原生 / 广播' },
-          { dotColor: '#0EA5E9', label: '同 /24 污染' },
-          { dotColor: '#F59E0B', label: 'WebRTC / DNS' },
-        ],
-        footnote: `打开即测 · 扣分逐笔溯源 · 证据不足不出分（< ${SCORING_CONSTANTS.minEvidenceCount} 源）`,
-      }}
-      right={
-        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-          {/* Card Header */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
-                出口 IP 质检报告
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  fontSize: 18,
-                  fontWeight: 700,
-                  color: '#0B0C0E',
-                  marginTop: 2,
-                }}
-              >
-                203.0.113.** · 美国 · 已确认家宽
-              </div>
-            </div>
-            <div
-              style={{
-                display: 'flex',
-                padding: '4px 10px',
-                borderRadius: 8,
-                backgroundColor: '#F3F4F6',
-                color: '#4B5563',
-                fontSize: 12,
-                fontWeight: 700,
-              }}
-            >
-              公开规则
-            </div>
-          </div>
-
-          {/* Score Panel */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginTop: 18,
-              padding: 16,
-              borderRadius: 16,
-              backgroundColor: '#F9FAFB',
-              border: '1px solid #EAEDF1',
-            }}
-          >
-            <ScoreRing score={sampleScore} color="#10B981" />
-
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                flex: 1,
-                marginLeft: 18,
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
-                  IP 纯净度
-                </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    padding: '3px 9px',
-                    borderRadius: 8,
-                    backgroundColor: '#FFFFFF',
-                    border: '1px solid #E5E7EB',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color: '#374151',
-                  }}
-                >
-                  风控值 {sampleRisk}
-                </div>
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  alignSelf: 'flex-start',
-                  gap: 6,
-                  marginTop: 8,
-                  padding: '5px 12px',
-                  borderRadius: 999,
-                  backgroundColor: '#ECFDF5',
-                  color: '#047857',
-                  fontSize: 14,
-                  fontWeight: 700,
-                }}
-              >
-                <div
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: 999,
-                    backgroundColor: '#10B981',
-                  }}
-                />
-                <span>
-                  {sampleScore} {topTier.label}
-                </span>
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'row',
-                  gap: 8,
-                  marginTop: 10,
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    padding: '4px 10px',
-                    borderRadius: 8,
-                    backgroundColor: '#FFFFFF',
-                    border: '1px solid #E5E7EB',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    color: '#4B5563',
-                  }}
-                >
-                  RIR 原生一致
-                </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    padding: '4px 10px',
-                    borderRadius: 8,
-                    backgroundColor: '#FFFFFF',
-                    border: '1px solid #E5E7EB',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    color: '#4B5563',
-                  }}
-                >
-                  0 黑名单
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Six-Tier Scale */}
-          <div style={{ display: 'flex', flexDirection: 'column', marginTop: 18 }}>
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'row',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                fontSize: 12,
-              }}
-            >
-              <div style={{ display: 'flex', gap: 4 }}>
-                <span style={{ color: '#6B7280', fontWeight: 500 }}>
-                  {SCORING_TIERS.length} 档纯净度标尺 ·
-                </span>
-                <span style={{ color: '#047857', fontWeight: 700 }}>
-                  {topTier.label} ({topTier.range})
-                </span>
-              </div>
-              <span style={{ color: '#6B7280', fontWeight: 500 }}>{topTier.riskLabel}</span>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'row',
-                gap: 4,
-                marginTop: 8,
-              }}
-            >
-              {SCORING_TIERS.map((tier) => (
-                <div
-                  key={tier.grade}
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    flex: 1,
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '100%',
-                      height: 8,
-                      borderRadius: 999,
-                      backgroundColor: SCORING_TIER_COLORS[tier.grade],
-                    }}
-                  />
-                  <div
-                    style={{
-                      display: 'flex',
-                      fontSize: 11,
-                      fontWeight: tier.grade === 'extremely_clean' ? 700 : 500,
-                      color: tier.grade === 'extremely_clean' ? '#047857' : '#6B7280',
-                      marginTop: 5,
-                    }}
-                  >
-                    {tier.shortLabel}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Evidence Summary Rows */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              marginTop: 18,
-              borderTop: '1px solid #EAEDF1',
-              paddingTop: 12,
-              gap: 10,
-              fontSize: 13,
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'row',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
-            >
-              <span style={{ color: '#6B7280', fontWeight: 500 }}>公开黑名单 &amp; 同 /24 邻段</span>
-              <span style={{ color: '#047857', fontWeight: 700 }}>
-                ipsum / DROP 0 命中 · 邻段洁净
-              </span>
-            </div>
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'row',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
-            >
-              <span style={{ color: '#6B7280', fontWeight: 500 }}>传输泄露探测 (WebRTC / DNS)</span>
-              <span style={{ color: '#0B0C0E', fontWeight: 700 }}>无跨区泄露 · 时区语言自洽</span>
-            </div>
-          </div>
-        </div>
-      }
-    />,
-  );
+  return createOgPng(<HomePreview locale="zh" />);
 }
 
 export async function renderClaudeOgImage(): Promise<ImageResponse> {
@@ -730,7 +348,7 @@ export async function renderClaudeOgImage(): Promise<ImageResponse> {
             }}
           >
             <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
-              <ScoreRing score={sampleScore} color="#0F766E" />
+              <ScoreOrb score={sampleScore} />
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
                   Claude 综合环境评分
@@ -938,7 +556,7 @@ export async function renderChatGptOgImage(): Promise<ImageResponse> {
         badgeColor: '#0369A1',
         badgeBorder: '#BAE6FD',
         title: 'ChatGPT IP 检测',
-        subtitle: 'Cloudflare 网页 vs Azure API/Codex 分流 · Turnstile 诱因排查',
+        subtitle: '网页与 API / Codex 分流 · Turnstile 诱因排查',
         pills: [
           { dotColor: '#0EA5E9', label: 'Cloudflare 边缘' },
           { dotColor: '#10B981', label: 'Azure API / Codex' },
@@ -959,7 +577,7 @@ export async function renderChatGptOgImage(): Promise<ImageResponse> {
             }}
           >
             <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
-              <ScoreRing score={sampleScore} color="#0EA5E9" />
+              <ScoreOrb score={sampleScore} sky />
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
                   ChatGPT 环境评分
@@ -1148,7 +766,7 @@ export async function renderGeminiOgImage(): Promise<ImageResponse> {
             }}
           >
             <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
-              <ScoreRing score={sampleScore} color="#0F766E" />
+              <ScoreOrb score={sampleScore} />
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
                   Gemini 环境评分
