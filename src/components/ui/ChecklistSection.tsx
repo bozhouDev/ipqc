@@ -3,6 +3,7 @@
 import { motion } from 'framer-motion';
 import { Check, ChevronDown, Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { maskIpsInText } from '@/components/ui/theme-tokens';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
 import type { FixSuggestion, FullScanState } from '@/types/ipqc';
@@ -316,7 +317,7 @@ export function ChecklistSection({
                       className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-2 py-1 text-[11.5px] whitespace-nowrap transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
                       style={{ color: 'var(--ink-muted)' }}
                     >
-                      <span>{isOpen ? '收起' : '详情'}</span>
+                      <span>{isOpen ? '收起' : item.guide ? '怎么改' : '详情'}</span>
                       <ChevronDown
                         className="h-3.5 w-3.5 transition-transform duration-220"
                         style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
@@ -348,7 +349,7 @@ export function ChecklistSection({
                                 {whenToCare}
                               </div>
                             ) : null}
-                            {howToVerify ? (
+                            {!item.guide && howToVerify ? (
                               <div>
                                 <strong style={{ color: 'var(--ink-primary)' }}>怎么复测：</strong>
                                 {howToVerify}
@@ -358,6 +359,15 @@ export function ChecklistSection({
                         ) : (
                           <div>{displayDetail}</div>
                         )}
+                        {item.guide ? (
+                          <ActionGuideTrigger
+                            title={displayTitle}
+                            guide={item.guide}
+                            tone={isSevere ? 'bad' : 'warn'}
+                            observed={observed}
+                            whenToCare={whenToCare}
+                          />
+                        ) : null}
                         <div
                           className="font-mono-qc mt-1.5 text-[10.5px]"
                           style={{ color: 'var(--ink-muted)' }}

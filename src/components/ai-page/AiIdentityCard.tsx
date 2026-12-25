@@ -172,22 +172,22 @@ export function AiIdentityCard({
         />
         <div className="qc-side">
           {phase === 'loading' ? (
-            `${platformName} 环境分 · 正在检测`
+            <span className="qc-scale-caption">{platformName} 环境分 · 正在检测</span>
           ) : scoring ? (
-            '等全部探测完成后打分'
+            <span className="qc-scale-caption">等全部探测完成后打分</span>
           ) : phase === 'ready' && tierMeta ? (
             <>
               <span className="qc-scale-caption">
                 <span>满分 100</span>
+                <span aria-hidden="true">·</span>
                 <span className="qc-band">当前档 {tierMeta.range}</span>
               </span>
-              <br />
               <button type="button" className="qc-why" onClick={onWhy}>
                 为什么是 {value} 分 ↓
               </button>
             </>
           ) : (
-            `${platformName} 环境分 · 满分 100`
+            <span className="qc-scale-caption">{platformName} 环境分 · 满分 100</span>
           )}
         </div>
       </div>

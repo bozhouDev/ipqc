@@ -124,6 +124,8 @@ export interface DedicatedRenderContext {
   onClearPlatformStability?: (platform?: AiPlatformKey) => void;
   /** 工具条状态文字（"检测完成" / "正在识别公网出口…"），身份页布局的专页自己画工具条时用 */
   statusLine?: { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' };
+  /** 极轻「历史对比」入口（收进状态行尾，不占独立高度） */
+  historyCompareSlot?: ReactNode;
   /** 推广位严格准入（仅实时自检全部正常结束后为 true，排除缓存恢复/降级/出错/空分/指定查询） */
   promoEligible?: boolean;
   /** 本次检测轮次的本地去重键（仅限前端去重，绝不上报） */
@@ -1485,6 +1487,24 @@ export function InspectionWorkbench({
     exitObservationState.changed;
   const hasRetestOrExitChange = hasManualRetest || hasExitChange;
 
+  // 历史对比是次要信息：不占顶部独立卡片位，收进状态行末尾用极轻小字触发本地对比抽屉
+  const historyCompareTrigger =
+    state.phase === 'complete' && unifiedHistoryDiff ? (
+      <button
+        type="button"
+        onClick={openHistory}
+        title={unifiedHistoryDiff.summary}
+        aria-label={`历史对比：${unifiedHistoryDiff.summary}`}
+        data-nosnippet
+        data-replay-block=""
+        data-l1-auto-diff={unifiedHistoryDiff.source === 'auto' ? 'true' : undefined}
+        className="qc-history-link"
+      >
+        <History aria-hidden="true" />
+        <span>历史对比</span>
+      </button>
+    ) : null;
+
   // 专页主体的上下文：旧卡片和身份页两种布局共用
   const dedicatedCtx: DedicatedRenderContext = {
     state,
@@ -1506,6 +1526,7 @@ export function InspectionWorkbench({
     onUpdateCliLinkage: updateCliLinkage,
     onClearPlatformStability: clearPlatformStability,
     statusLine: mounted ? statusLine : undefined,
+    historyCompareSlot: historyCompareTrigger,
     promoEligible,
     scanRoundKey: promoScanRoundKey,
   };
@@ -1593,35 +1614,6 @@ export function InspectionWorkbench({
           </div>
         </section>
 
-        {/* 历史摘要长度随检测结果变化，单独排版，避免挤压标题和操作按钮。
-            L1 自动对照摘要放在主卡与广告位之后渲染，彻底杜绝首屏 CLS 跳动与挤压广告位。 */}
-        {state.phase === 'complete' &&
-        unifiedHistoryDiff &&
-        !(isHome && unifiedHistoryDiff.source === 'auto') ? (
-          <button
-            type="button"
-            onClick={openHistory}
-            title="查看本地检测历史对比"
-            data-replay-block=""
-            className="lift-hover mb-2.5 flex w-full cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-left text-[12px] leading-relaxed"
-            style={{
-              background: 'var(--bg-glass)',
-              borderColor: 'var(--border-default)',
-              color: 'var(--ink-secondary)',
-            }}
-          >
-            <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
-            <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
-              {unifiedHistoryDiff.summary.match(/[^，]+，?/gu)?.map((part, index) => (
-                <span key={index} className="max-sm:inline-block max-sm:max-w-full">{part}</span>
-              ))}
-            </span>
-            <span className="shrink-0 font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              对比 →
-            </span>
-          </button>
-        ) : null}
-
         {/* ==================== Primary Result Card ==================== */}
         {isHome ? (
           <PurityHome
@@ -1643,35 +1635,10 @@ export function InspectionWorkbench({
             onBackToSelf={handleBackToSelf}
             onLookupIp={handleLookupExitIp}
             onOpenSearch={openSearch}
+            historyCompareSlot={historyCompareTrigger}
             taskSlot={
               mounted && report ? (
                 <HomeTasks state={state} showClaude={showClaude} claudeCta={claudeCta} />
-              ) : null
-            }
-            autoBaselineDiffSlot={
-              state.phase === 'complete' && unifiedHistoryDiff?.source === 'auto' ? (
-                <button
-                  type="button"
-                  onClick={openHistory}
-                  title="查看本机自动对照变化"
-                  data-nosnippet
-                  data-replay-block=""
-                  data-l1-auto-diff="true"
-                  className="lift-hover mt-2.5 flex w-full cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-left text-[0.75rem] leading-relaxed"
-                  style={{
-                    background: 'var(--bg-elevated)',
-                    borderColor: 'var(--border-default)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
-                  <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
-                    {unifiedHistoryDiff.summary}
-                  </span>
-                  <span className="shrink-0 font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                    对比 →
-                  </span>
-                </button>
               ) : null
             }
             searchSlot={searchArea}
@@ -1777,6 +1744,10 @@ export function InspectionWorkbench({
                       <ArrowLeft className="h-3 w-3" />
                       回到我的 IP
                     </button>
+                  ) : null}
+
+                  {historyCompareTrigger ? (
+                    <span className="ml-auto">{historyCompareTrigger}</span>
                   ) : null}
                 </div>
 

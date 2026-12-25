@@ -9,6 +9,7 @@
  * 本机有没有跨界泄露（本机环境）。逐项证据默认折叠在最下面。
  */
 import { useMemo, type CSSProperties, type ReactNode } from 'react';
+import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { countryCodeToFlag, maskIpsInText } from '@/components/ui/theme-tokens';
 import { useExperiment } from '@/lib/analytics/use-entry-trial';
@@ -50,6 +51,7 @@ export interface PurityHomeProps {
   /** 完整证据明细（DetailsSection） */
   detailsSlot: ReactNode;
   taskSlot?: ReactNode;
+  historyCompareSlot?: ReactNode;
   autoBaselineDiffSlot?: ReactNode;
   detailsOpen: boolean;
   onToggleDetails: () => void;
@@ -148,25 +150,28 @@ export function PurityHome(props: PurityHomeProps) {
 
   return (
     <div className="qc-home" data-seo-protect="ipqc-identity">
-      {/* ---- 工具条：左边状态（或回到自查），右边查其他 IP ---- */}
+      {/* ---- 工具条：左边状态（或回到自查）+ 极轻历史对比，右边查其他 IP ---- */}
       <div className="qc-toolbar">
-        {isLookup ? (
-          <span className="qc-status">
-            <button type="button" className="qc-back" onClick={props.onBackToSelf}>
-              ← 回到检测我的 IP
-            </button>
-          </span>
-        ) : (
-          <span className="qc-status" data-nosnippet data-replay-block="">
-            <span
-              className={`qc-status-dot ${mounted && !isScanning ? TONE_CLASS[status.tone] : ''}${
-                mounted && isScanning ? ' is-live' : ''
-              }`}
-              aria-hidden="true"
-            />
-            <span>{mounted ? status.text : '正在准备检测…'}</span>
-          </span>
-        )}
+        <div className="qc-toolbar-status">
+          {isLookup ? (
+            <span className="qc-status">
+              <button type="button" className="qc-back" onClick={props.onBackToSelf}>
+                ← 回到检测我的 IP
+              </button>
+            </span>
+          ) : (
+            <span className="qc-status" data-nosnippet data-replay-block="">
+              <span
+                className={`qc-status-dot ${mounted && !isScanning ? TONE_CLASS[status.tone] : ''}${
+                  mounted && isScanning ? ' is-live' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>{mounted ? status.text : '正在准备检测…'}</span>
+            </span>
+          )}
+          {props.historyCompareSlot ?? null}
+        </div>
         {props.searchSlot ? (
           <div className="qc-search" data-replay-block="">
             {props.searchSlot}
@@ -283,8 +288,17 @@ export function PurityHome(props: PurityHomeProps) {
                   {t.observed && t.action ? (
                     <div className="qc-todo-dd">{maskIpsInText(t.action, maskIp)}</div>
                   ) : null}
-                  {/* 原清单里的"什么时候需要管 / 怎么复测 / 原理"折叠在这里，首屏不展开 */}
-                  {t.whenToCare || t.howToVerify || t.detail ? (
+                  {/* 有结构化分步指引时用轻量弹窗承接，保持首页极度紧凑；无指引项保留原折叠详情 */}
+                  {t.guide ? (
+                    <ActionGuideTrigger
+                      title={maskIpsInText(t.title, maskIp)}
+                      guide={t.guide}
+                      tone={t.severity === 'medium' ? 'warn' : 'bad'}
+                      observed={t.observed ? maskIpsInText(t.observed, maskIp) : null}
+                      whenToCare={t.whenToCare ? maskIpsInText(t.whenToCare, maskIp) : null}
+                      onRetest={props.onRetest}
+                    />
+                  ) : t.whenToCare || t.howToVerify || t.detail ? (
                     <details className="qc-todo-more">
                       <summary>什么时候需要管 · 怎么复测</summary>
                       {t.whenToCare ? <p>{maskIpsInText(t.whenToCare, maskIp)}</p> : null}

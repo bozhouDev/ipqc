@@ -59,8 +59,22 @@ describe('dns', () => {
     ]);
   });
 
-  it('flags critical leak for Chinese ISP DNS on overseas exit and distinguishes DNS server from user IP', () => {
-    const report = evaluateDnsResolvers(
+  it('flags critical leak when all resolvers are Chinese ISP DNS on overseas exit, and downgrades mixed overseas+CN resolvers to notice (mixed_split)', () => {
+    const allCnReport = evaluateDnsResolvers(
+      [
+        { ip: '221.12.1.227', country: 'CN', isp: 'China Unicom Zhejiang', source: 'browserleaks.net (v4)' },
+        { ip: '202.96.209.5', country: 'CN', isp: 'China Telecom', source: 'IPQC DNS' },
+      ],
+      { exitCountry: 'US' },
+    );
+
+    expect(allCnReport.status).toBe('critical');
+    expect(allCnReport.hasLeak).toBe(true);
+    expect(allCnReport.cnLeakScope).toBe('all_cn');
+    expect(allCnReport.conclusion).toContain('中国联通 DNS');
+    expect(allCnReport.evidence).toContain('而非你设备的第二个 IP');
+
+    const mixedReport = evaluateDnsResolvers(
       [
         { ip: '172.253.10.2', country: 'US', isp: 'Google LLC', source: 'fastly' },
         { ip: '221.12.1.227', country: 'CN', isp: 'China Unicom Zhejiang', source: 'browserleaks.net (v4)' },
@@ -68,10 +82,12 @@ describe('dns', () => {
       { exitCountry: 'US' },
     );
 
-    expect(report.status).toBe('critical');
-    expect(report.hasLeak).toBe(true);
-    expect(report.conclusion).toContain('中国联通 DNS');
-    expect(report.evidence).toContain('而非你设备的第二个 IP');
+    expect(mixedReport.status).toBe('notice');
+    expect(mixedReport.hasLeak).toBe(false);
+    expect(mixedReport.cnLeakScope).toBe('mixed_split');
+    expect(mixedReport.conclusion).toContain('Google Public DNS');
+    expect(mixedReport.conclusion).toContain('中国联通 DNS');
+    expect(mixedReport.evidence).toContain('按域名分流');
   });
 
   it('does not falsely flag global public Anycast DNS (Google/Cloudflare) as leak', () => {

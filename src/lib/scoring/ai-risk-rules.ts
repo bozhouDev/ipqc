@@ -133,6 +133,7 @@ export interface PlatformRiskWeights {
   splitRoutingSameCountry: PenaltyRule;
   cliMismatch: PenaltyRule;
   dnsLeakUnsupported: PenaltyRule;
+  dnsLeakMixed: PenaltyRule;
   dnsLeakCrossRegion: PenaltyRule;
   webrtcGlobalLeak: PenaltyRule;
   ipv6CrossCountry: PenaltyRule;
@@ -177,6 +178,7 @@ export const AI_RISK_PLATFORM_WEIGHTS: Record<AiPlatformKey, PlatformRiskWeights
     splitRoutingSameCountry: { delta: -10 },
     cliMismatch: { delta: -14, cap: 54 },
     dnsLeakUnsupported: { delta: -24, cap: 42 },
+    dnsLeakMixed: { delta: -8 },
     dnsLeakCrossRegion: { delta: -14, cap: 58 },
     webrtcGlobalLeak: { delta: -22, cap: 44 },
     ipv6CrossCountry: { delta: -14, cap: 52 },
@@ -218,6 +220,7 @@ export const AI_RISK_PLATFORM_WEIGHTS: Record<AiPlatformKey, PlatformRiskWeights
     splitRoutingSameCountry: { delta: -8 },
     cliMismatch: { delta: -12, cap: 58 },
     dnsLeakUnsupported: { delta: -20, cap: 46 },
+    dnsLeakMixed: { delta: -6 },
     dnsLeakCrossRegion: { delta: -12, cap: 62 },
     webrtcGlobalLeak: { delta: -20, cap: 46 },
     ipv6CrossCountry: { delta: -10, cap: 58 },
@@ -260,6 +263,7 @@ export const AI_RISK_PLATFORM_WEIGHTS: Record<AiPlatformKey, PlatformRiskWeights
     splitRoutingSameCountry: { delta: -8 },
     cliMismatch: { delta: -10, cap: 60 },
     dnsLeakUnsupported: { delta: -20, cap: 46 },
+    dnsLeakMixed: { delta: -6 },
     dnsLeakCrossRegion: { delta: -12, cap: 62 },
     webrtcGlobalLeak: { delta: -18, cap: 48 },
     ipv6CrossCountry: { delta: -18, cap: 48 },
@@ -441,12 +445,13 @@ function buildRulesForPlatform(w: PlatformRiskWeights): AiRiskRuleMeta[] {
     {
       id: 'dns_leak',
       category: 'leak',
-      signal: 'DNS 解析落入受限地区 / 跨区非公共 DNS',
-      delta: `受限区 ${w.dnsLeakUnsupported.delta} / 跨区 ${w.dnsLeakCrossRegion.delta}`,
-      cap: fmtCap(w.dnsLeakUnsupported),
+      signal: 'DNS 解析落入受限地区（全部 / 混合分流）或跨区非公共 DNS',
+      delta: `全受限 ${w.dnsLeakUnsupported.delta} / 混合 ${w.dnsLeakMixed.delta} / 跨区 ${w.dnsLeakCrossRegion.delta}`,
+      cap: `全受限 ${fmtCap(w.dnsLeakUnsupported)} · 混合无硬上限`,
       numericDelta: w.dnsLeakUnsupported.delta,
       numericCap: w.dnsLeakUnsupported.cap ?? null,
-      reason: '本地运营商 DNS 直接外露会造成出口地区与解析归属明显背离。',
+      reason:
+        '全部测试域名走受限地区运营商 DNS 时按高风险计分；若同时观测到海外与受限地区解析器（常见于按域名分流或本地预解析），仅作温和扣分且不设硬上限。',
     },
     {
       id: 'webrtc_leak',

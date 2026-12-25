@@ -17,6 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { EnClaudeIdentityCard, type EnAiIdentityPhase } from '@/components/en/EnClaudeIdentityCard';
+import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { useUi } from '@/components/layout/ToastProvider';
 import { formatCompletedAgeEn } from '@/lib/probes/cache-freshness';
 import {
@@ -1463,20 +1464,33 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
                   <p className="text-[var(--ink-secondary)]">
                     <strong>Observed:</strong> {ded.observed}
                   </p>
-                  {ded.whenToCare && (
-                    <p className="text-[var(--ink-secondary)]">
-                      <strong>When to care:</strong> {ded.whenToCare}
-                    </p>
-                  )}
-                  {ded.howToVerify && (
-                    <p className="text-[var(--ink-secondary)]">
-                      <strong>How to verify:</strong> {ded.howToVerify}
-                    </p>
-                  )}
                   {ded.action && (
                     <p className="text-[var(--ink-secondary)]">
                       <strong>Next step:</strong> {ded.action}
                     </p>
+                  )}
+                  {ded.guide ? (
+                    <ActionGuideTrigger
+                      title={ded.title}
+                      guide={ded.guide}
+                      delta={ded.delta}
+                      tone={ded.tone}
+                      locale="en"
+                      onRetest={handleRetryScan}
+                    />
+                  ) : (
+                    <>
+                      {ded.whenToCare && (
+                        <p className="text-[var(--ink-secondary)]">
+                          <strong>When to care:</strong> {ded.whenToCare}
+                        </p>
+                      )}
+                      {ded.howToVerify && (
+                        <p className="text-[var(--ink-secondary)]">
+                          <strong>How to verify:</strong> {ded.howToVerify}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               ))

@@ -33,6 +33,7 @@ import type { DerivedClaudeStatusView } from '@/components/inspector/ClaudeStatu
 import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { TONE_CLASS } from '@/components/purity/IdentityCard';
 import { ScrambleText } from '@/components/purity/motion';
+import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { countryCodeToFlag, formatDisplayIp } from '@/components/ui/theme-tokens';
 import {
   buildClaudeCheckupModel,
@@ -95,6 +96,8 @@ export interface AiPageHomeProps {
   report: IpReport | null;
   maskIp: boolean;
   statusLine?: { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' };
+  /** 极轻「历史对比」入口（收进状态行尾，不占独立高度） */
+  historyCompareSlot?: ReactNode;
   onToggleMask: () => void;
   onRetest: () => void;
   /** 官方服务状态卡（保留兼容；/claude 默认已并入可用性面板） */
@@ -740,18 +743,30 @@ export function AiPageHome(props: AiPageHomeProps) {
                       {d.observed}
                     </p>
                   ) : null}
-                  {d.whenToCare ? (
-                    <p>
-                      <em>什么时候要管</em>
-                      {d.whenToCare}
-                    </p>
-                  ) : null}
-                  {d.howToVerify ? (
-                    <p>
-                      <em>怎么复测</em>
-                      {d.howToVerify}
-                    </p>
-                  ) : null}
+                  {d.guide ? (
+                    <ActionGuideTrigger
+                      title={d.title}
+                      guide={d.guide}
+                      delta={d.delta}
+                      tone={d.tone}
+                      onRetest={props.onRetest}
+                    />
+                  ) : (
+                    <>
+                      {d.whenToCare ? (
+                        <p>
+                          <em>什么时候要管</em>
+                          {d.whenToCare}
+                        </p>
+                      ) : null}
+                      {d.howToVerify ? (
+                        <p>
+                          <em>怎么复测</em>
+                          {d.howToVerify}
+                        </p>
+                      ) : null}
+                    </>
+                  )}
                 </div>
               </details>
             ))
@@ -827,17 +842,20 @@ export function AiPageHome(props: AiPageHomeProps) {
 
   return (
     <div className="qc-home" data-seo-protect="ai-platform-workbench">
-      {/* ---- 工具条：左边检测状态，右边说明本页只测本机出口 ---- */}
+      {/* ---- 工具条：左边检测状态 + 极轻历史对比，右边说明本页只测本机出口 ---- */}
       <div className="qc-toolbar">
-        <span className="qc-status" data-nosnippet data-replay-block="">
-          <span
-            className={`qc-status-dot ${mounted && status && !isScanning ? TONE_CLASS[status.tone] : ''}${
-              mounted && isScanning ? ' is-live' : ''
-            }`}
-            aria-hidden="true"
-          />
-          <span>{mounted && status ? status.text : '正在准备检测…'}</span>
-        </span>
+        <div className="qc-toolbar-status">
+          <span className="qc-status" data-nosnippet data-replay-block="">
+            <span
+              className={`qc-status-dot ${mounted && status && !isScanning ? TONE_CLASS[status.tone] : ''}${
+                mounted && isScanning ? ' is-live' : ''
+              }`}
+              aria-hidden="true"
+            />
+            <span>{mounted && status ? status.text : '正在准备检测…'}</span>
+          </span>
+          {props.historyCompareSlot ?? null}
+        </div>
         <span className="qc-status">
           <span>本页只测本机出口</span>
           <Link href="/" className="qc-lookup">

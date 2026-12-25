@@ -645,6 +645,13 @@ function buildEnv(
     cells.push({ key: 'dns', label: 'DNS', tone: 'neutral', text: '没有拿到解析服务器' });
   } else if (dns.status === 'critical' || dns.status === 'risk') {
     cells.push({ key: 'dns', label: 'DNS', tone: 'bad', text: maskIpsInText(dns.conclusion, maskIp) });
+  } else if (dns.cnLeakScope === 'mixed_split') {
+    cells.push({
+      key: 'dns',
+      label: 'DNS',
+      tone: 'warn',
+      text: '混合解析（同时含海外与国内 DNS）',
+    });
   } else {
     const countries = [...new Set(dns.resolvers.map((r) => countryZh(r.country)).filter(Boolean))];
     const isps = [...new Set(dns.resolvers.map((r) => shortOrg(r.isp)).filter(Boolean))].slice(0, 2);

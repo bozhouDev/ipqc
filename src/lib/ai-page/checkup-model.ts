@@ -71,7 +71,7 @@ export const CLAUDE_MANUAL_CHECKS: readonly ManualCheckDef[] = [
     title: '扩展与第三方 Cookie',
     howLead: '怎么确认：打开',
     howCode: 'chrome://extensions',
-    howRest: '核对是否存在改写 UA、时区、WebRTC 或随机改指纹的扩展；本页浏览器层无异常项且无关扩展越少越易定位问题。',
+    howRest: '核对是否存在改写 UA、时区、WebRTC 或随机改指纹的扩展；同时在浏览器隐私设置中确认未对目标站点开启「阻止所有 Cookie」，避免登录回调或人机验证反复失败。',
   },
   {
     id: 'mobile_vpn',

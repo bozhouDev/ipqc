@@ -75,8 +75,8 @@ const DIMENSION_TABLE_ROWS: ReadonlyArray<{
   {
     dimension: '4. Recursive DNS Alignment',
     layer: 'Network-Layer Heuristic',
-    triggersAndWeights: `Resolver exits in unsupported region (${W.dnsLeakUnsupported.delta}); resolver country differs from HTTP exit (${W.dnsLeakCrossRegion.delta}).`,
-    capNote: `Capped at ${W.dnsLeakUnsupported.cap} / ${W.dnsLeakCrossRegion.cap}.`,
+    triggersAndWeights: `All probes exit in unsupported region (${W.dnsLeakUnsupported.delta}); mixed overseas + restricted resolvers (${W.dnsLeakMixed.delta}, no cap); non-anycast cross-region resolver (${W.dnsLeakCrossRegion.delta}).`,
+    capNote: `Capped at ${W.dnsLeakUnsupported.cap} (all restricted) / ${W.dnsLeakCrossRegion.cap} (cross-region); mixed split carries no cap.`,
   },
   {
     dimension: '5. WebRTC Public IP Leak',

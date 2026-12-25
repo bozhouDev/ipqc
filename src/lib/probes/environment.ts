@@ -14,6 +14,14 @@
  */
 
 import { assessSplitRouting } from './split-routing';
+import {
+  buildClockContradictionActionGuide,
+  buildDnsActionGuide,
+  buildExitReputationActionGuide,
+  buildIpv6ActionGuide,
+  buildRegionUnsupportedActionGuide,
+  buildWebRtcActionGuide,
+} from './action-guides';
 import type {
   ChineseBrowserSignalItem,
   DnsLeakReport,
@@ -371,10 +379,10 @@ export function buildDnsBrowserGuide(
   osFamily: BrowserEnvironmentSnapshot['osFamily'] = 'unknown',
 ): string {
   if (browserFamily === 'chrome' || browserFamily === 'edge') {
-    return '在浏览器「设置 → 隐私和安全 → 安全 → 使用安全 DNS」核对当前 DNS 提供商（或核对操作系统网络设置中的 DNS 服务器），调整后点击「重新检测」，确认解析服务商列表不再出现本地运营商 DNS。';
+    return '在浏览器「设置 → 隐私和安全 → 安全 → 使用安全 DNS」中二选一：① 保持开启并把默认的「使用当前服务提供商」改选下方「自定义」（如 Cloudflare 1.1.1.1 或 Google Public DNS）；② 若系统网络已统一接管 DNS 或改完打不开网页，则将此开关设为关闭交由系统统一管理。调整后点击「重新检测」，确认列表不再出现国内运营商 DNS。';
   }
   if (browserFamily === 'firefox') {
-    return '在 Firefox「设置 → 隐私与安全 → 基于 HTTPS 的 DNS」核对当前解析模式与提供商，调整后点击「重新检测」观察解析服务商是否更新。';
+    return '在 Firefox「设置 → 隐私与安全 → 基于 HTTPS 的 DNS」中选择自定义海外公共提供商（如 Cloudflare）；若系统已统一管理 DNS 或网页无法打开，则设为关闭交由系统处理，调整后点击「重新检测」复核。';
   }
   const osHint =
     osFamily === 'macos'
@@ -382,7 +390,7 @@ export function buildDnsBrowserGuide(
       : osFamily === 'windows'
         ? '「设置 → 网络和 Internet → DNS 服务器分配」'
         : '系统网络或浏览器安全 DNS 设置';
-  return `核对${osHint}中配置的 DNS 服务商，调整后回到本页点击「重新检测」，确认 DNS 解析服务商是否与出口地区一致。`;
+  return `在浏览器安全 DNS 中开启并改选自定义公共解析（不要停留在默认运营商），或关闭浏览器安全 DNS 并检查${osHint}，调整后回到本页点击「重新检测」，确认 DNS 解析服务商不再出现国内运营商。`;
 }
 
 // ============================================================================
@@ -1421,11 +1429,12 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
         title: flags.isTor
           ? '当前地址为 Tor 出口节点，极易触发平台拦截'
           : '当前 IP 命中公开风险名单或评分偏低',
-        action: '若用于登录、注册等风控敏感场景，建议评估更换未命中风险名单的出口地址。',
+        action: '这是出口 IP 本身的信誉问题，改浏览器设置无效；若用于登录或注册，请直接更换未命中黑名单的出口地址。',
         detail: `${observed} ${whenToCare}`,
         observed,
         whenToCare,
         howToVerify,
+        guide: buildExitReputationActionGuide(flags.isTor ? 'tor' : 'blacklist'),
         category: 'ip',
       });
     }
@@ -1447,11 +1456,15 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
       severity: 'critical',
       rankWeight: 95,
       title: `国外 WebRTC 测试（${observerLabel}）观察到与主出口不同的公网地址`,
-      action: '建议检查当前浏览器的 WebRTC 隐私设置，限制暴露额外公网地址后重新检测。',
+      action:
+        browserFamily === 'firefox'
+          ? '在 Firefox 地址栏打开 about:config，将 media.peerconnection.ice.default_address_only 设为 true 后重新检测。'
+          : 'Chrome / Edge 无原生开关，请安装 Google 官方扩展「WebRTC Network Limiter」并选第 2 项（仅使用默认公网接口）后重新检测。',
       detail: input.webrtc.evidence,
       observed,
       whenToCare,
       howToVerify,
+      guide: buildWebRtcActionGuide('global_leak'),
       category: 'environment',
     });
   }
@@ -1470,32 +1483,55 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
       severity: 'critical',
       rankWeight: 92,
       title: '同一设备内 Date 偏移与 Intl 时区互相矛盾',
-      action: '停用只改写局部时区接口的扩展，让系统时间与浏览器时区保持内部一致。',
+      action: '打开扩展管理页（chrome://extensions），关闭只改写局部时区接口或防指纹的冲突扩展，恢复系统与浏览器自洽。',
       detail: offsetItem.evidence,
       observed,
       whenToCare,
       howToVerify,
+      guide: buildClockContradictionActionGuide(),
       category: 'environment',
     });
   }
 
-  // 4. DNS 解析经过中国大陆或跨区非公共运营商 DNS
+  // 4. DNS 解析经过中国大陆（全受限 / 混合分流）或跨区非公共运营商 DNS
   if (input.dns && (input.dns.status === 'critical' || input.dns.status === 'risk')) {
     const observed = input.dns.conclusion;
     const whenToCare =
       '出口位于海外但域名解析仍经过本地运营商 DNS 时，上游网络或依赖 DNS 归属地的服务会观察到跨区差异。';
     const howToVerify = buildDnsBrowserGuide(browserFamily, osFamily);
+    const guideVariant = input.dns.status === 'critical' ? 'all_cn' : 'cross_region';
 
     pushCandidate({
       id: 'fix-dns',
       severity: 'high',
       rankWeight: 85,
       title: input.dns.conclusion,
-      action: '核对操作系统或浏览器的安全 DNS（DoH）提供商设置，避免经本地运营商解析海外域名。',
+      action:
+        '先在浏览器把安全 DNS 设为「开启 + 自定义」（Cloudflare / Google）；若系统已接管或打不开网页则设为「关闭」。',
       detail: input.dns.evidence,
       observed,
       whenToCare,
       howToVerify,
+      guide: buildDnsActionGuide(guideVariant),
+      category: 'environment',
+    });
+  } else if (input.dns && input.dns.status === 'notice' && input.dns.cnLeakScope === 'mixed_split') {
+    const observed = input.dns.conclusion;
+    const whenToCare =
+      '部分测试域名走海外、部分走国内常见于按域名分流。日常使用无异常可保持现状；如需全部统一走海外解析再按步骤调整。';
+    const howToVerify = buildDnsBrowserGuide(browserFamily, osFamily);
+
+    pushCandidate({
+      id: 'fix-dns-mixed',
+      severity: 'medium',
+      rankWeight: 56,
+      title: '测试域名存在混合 DNS 解析（同时含海外与国内解析器）',
+      action: '常见于按域名分流，日常正常可不管；想统一走海外可调浏览器安全 DNS。',
+      detail: input.dns.evidence,
+      observed,
+      whenToCare,
+      howToVerify,
+      guide: buildDnsActionGuide('mixed_split'),
       category: 'environment',
     });
   }
@@ -1518,11 +1554,12 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
       severity: 'high',
       rankWeight: 80,
       title: `${names} 当前检测出口位于不支持地区`,
-      action: '核对目标平台实际回显的出口地区是否位于官方支持国家和地区范围内。',
+      action: '这是出口所在地问题，改浏览器设置无效；请将网络出口切换至官方支持的国家/地区后再重新检测。',
       detail: unsupportedPlatforms.map((p) => `${p.name}：${p.evidence}`).join('；'),
       observed: `本次观测到 ${observed} 命中平台地区限制。`,
       whenToCare,
       howToVerify,
+      guide: buildRegionUnsupportedActionGuide(names, false),
       category: 'platform',
     });
   }
@@ -1548,11 +1585,12 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
       severity: 'medium',
       rankWeight: 58,
       title: `国内 WebRTC 测试（${observerLabel}）观察到另一个公网地址`,
-      action: '若属于预期网络分流可保留现状；若在意网页读到额外地址，可查看浏览器隐私设置说明。',
+      action: '若属于预期网络分流可保留现状；若在意网页读到额外地址，按下方浏览器指引限制即可。',
       detail: input.webrtc.evidence,
       observed,
       whenToCare,
       howToVerify,
+      guide: buildWebRtcActionGuide('domestic_unproven'),
       category: 'environment',
     });
   }
@@ -1600,11 +1638,12 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
         severity: 'medium',
         rankWeight: 48,
         title: `检测到与 IPv4 跨区的 IPv6 出口${v6Detail.providerHint ? `（${v6Detail.providerHint}）` : ''}`,
-        action: '如希望双栈访问保持同一地区，可核对本机 IPv6 出口的归属地区。',
+        action: '最快做法：在系统网络里关闭公网 IPv6（macOS 选「仅本地链接」，Windows 取消勾选 IPv6）。',
         detail: v6Detail.summary,
         observed,
         whenToCare,
         howToVerify,
+        guide: buildIpv6ActionGuide(),
         category: 'routing',
       });
     }

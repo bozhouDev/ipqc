@@ -1763,6 +1763,7 @@ function AiPlatformDedicatedBody({
         report={hasRealIpReport ? platformReport : null}
         maskIp={maskIp}
         statusLine={ctx.statusLine}
+        historyCompareSlot={ctx.historyCompareSlot}
         promoEligible={aiPromoEligible}
         scanRoundKey={ctx.scanRoundKey}
         onToggleMask={onToggleMaskIp}

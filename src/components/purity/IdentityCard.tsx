@@ -135,18 +135,18 @@ export function IdentityCard({
         />
         <div className="qc-side">
           {phase === 'loading' ? (
-            '满分 100 · 正在打分'
+            <span className="qc-scale-caption">满分 100 · 正在打分</span>
           ) : phase === 'error' ? (
-            '满分 100'
+            <span className="qc-scale-caption">满分 100</span>
           ) : tier === null ? (
-            '独立信号源不足，不强行打分'
+            <span className="qc-scale-caption">独立信号源不足，不强行打分</span>
           ) : (
             <>
               <span className="qc-scale-caption">
                 <span>满分 100</span>
+                <span aria-hidden="true">·</span>
                 <span className="qc-band">当前档 {tierMeta?.range}</span>
               </span>
-              <br />
               <button type="button" className="qc-why" onClick={onWhy}>
                 为什么是 {value} 分 ↓
               </button>

@@ -809,6 +809,12 @@ export interface DnsLeakReport {
   beta: boolean;
   resolvers: DnsResolverInfo[];
   hasLeak: boolean | null;
+  /**
+   * 海外出口观测到中国大陆解析器时的细分范围：
+   * - 'all_cn'：所有返回结果的解析器均为中国大陆/国内服务商（明确本地解析）
+   * - 'mixed_split'：同时观测到海外解析器与中国大陆解析器（常见于按域名分流或并行预解析）
+   */
+  cnLeakScope?: 'all_cn' | 'mixed_split' | null;
   conclusion: string;
   evidence: string;
   suggestion?: string | null;
@@ -841,6 +847,59 @@ export interface EnvironmentCheckItem {
   source: string;
 }
 
+export type ActionGuideBadgeTone = 'on' | 'off' | 'change' | 'check';
+
+export interface ActionGuideStep {
+  /** 步骤短标题 */
+  title: string;
+  /** 可视化设置路径面包屑，如 ['设置', '隐私和安全', '安全', '使用安全 DNS'] */
+  path?: string[];
+  /** 可一键复制的浏览器直达地址、设置键或示例值 */
+  code?: string;
+  /** 口语化详细说明 */
+  detail: string;
+  /** 明确动作标签（开启 / 关闭 / 改选 / 停用 等） */
+  actionBadge?: {
+    label: string;
+    tone: ActionGuideBadgeTone;
+  };
+}
+
+export interface ActionGuideBranch {
+  /** 分支唯一 ID */
+  id: string;
+  /** 分段标签名 */
+  label: string;
+  /** 自动匹配当前设备的提示，便于前端默认选中 */
+  matchDevice?: {
+    browsers?: Array<'chrome' | 'edge' | 'firefox' | 'safari'>;
+    oses?: Array<'macos' | 'windows' | 'linux' | 'ios' | 'android'>;
+  };
+  /** 适用人群/场景一句话说明 */
+  when: string;
+  /** 明确方向徽标（例如「开启 + 选自定义」或「设为关闭」） */
+  verdictBadge?: {
+    label: string;
+    tone: ActionGuideBadgeTone;
+  };
+  steps: ActionGuideStep[];
+  /** 防踩坑补充提示 */
+  tip?: string;
+}
+
+export interface ActionGuide {
+  /** 一句话人话摘要（告诉小白这是什么、需不需要改浏览器） */
+  plainSummary: string;
+  /** 耗时与类型标签，如「约 1 分钟 · 浏览器设置」 */
+  effort?: string;
+  /** 按情况或按浏览器/系统拆分的保姆级步骤 */
+  branches: ActionGuideBranch[];
+  /** 明确的验收标准（怎么算修好） */
+  doneWhen: string;
+  /** 改完仍未变绿时的兜底说明 */
+  stillRedNote?: string;
+}
+
 export interface FixSuggestion {
   id: string;
   priority: 1 | 2 | 3 | 4;
@@ -857,6 +916,8 @@ export interface FixSuggestion {
   whenToCare?: string;
   /** 结构化三段式：怎么复测 / 浏览器纯环境设置入口 */
   howToVerify?: string;
+  /** 保姆级分步骤操作指引（供 UI 渲染为精致交互操作卡） */
+  guide?: ActionGuide | null;
   category: 'ip' | 'environment' | 'routing' | 'platform';
 }
 

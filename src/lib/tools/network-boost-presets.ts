@@ -457,7 +457,7 @@ export const BOOST_SAFETY_OS_GUIDE: BoostSafetyOsGuide = {
         c('https://dns.alidns.com/dns-query'),
         t(' 或 '),
         c('https://doh.pub/dns-query'),
-        t('；酒店需先完成网页登录认证后再开）。'),
+        t('（仅适用于国内日常与公共 Wi-Fi；若同时访问海外服务，国内公共 DNS 会在检测页显示为中国大陆解析器；酒店需先完成网页登录认证后再开）。'),
       ),
       step(
         t('打开 '),
@@ -486,7 +486,7 @@ export const BOOST_SAFETY_OS_GUIDE: BoostSafetyOsGuide = {
         c('https://dns.alidns.com/dns-query'),
         t(' 或 '),
         c('https://doh.pub/dns-query'),
-        t('；Windows 11 也可在 Wi-Fi 属性中为手动 DNS 开启「仅限加密」）。'),
+        t('；Windows 11 也可在 Wi-Fi 属性中为手动 DNS 开启「仅限加密」；若同时访问海外服务请按需切回对应解析器）。'),
       ),
       step(
         t('打开 '),

@@ -20,6 +20,7 @@ import { createGaugeScale, type GaugeScale } from '@/lib/purity/gauge';
 import { compactIpv6, shortOrg } from '@/lib/purity/view-model';
 import { AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
 import type {
+  ActionGuide,
   AiEnvCheckItem,
   AiEnvironmentAssessment,
   AiRiskFactor,
@@ -33,6 +34,20 @@ import type {
   PrioritySuggestion,
   WebRtcReport,
 } from '@/types/ipqc';
+import {
+  buildApiBlockedActionGuide,
+  buildCliMismatchActionGuide,
+  buildClockContradictionActionGuide,
+  buildDnsActionGuide,
+  buildExitReputationActionGuide,
+  buildGeolocationActionGuide,
+  buildIpv6ActionGuide,
+  buildPlatformMismatchActionGuide,
+  buildRegionUnsupportedActionGuide,
+  buildSplitRoutingActionGuide,
+  buildWebdriverActionGuide,
+  buildWebRtcActionGuide,
+} from '@/lib/probes/action-guides';
 
 export type AiTone = 'ok' | 'warn' | 'bad' | 'neutral';
 
@@ -180,6 +195,8 @@ export interface AiDeduction {
   observed: string | null;
   whenToCare: string | null;
   howToVerify: string | null;
+  /** 保姆级分步骤操作指引 */
+  guide?: ActionGuide | null;
 }
 
 export interface AiEndpointRow {
@@ -257,21 +274,25 @@ function countryName(code: string | null | undefined, fallback?: string | null):
 
 /** 评估里扣分项 id → 处理建议 id（名字不完全对应的几项单列） */
 const ACTION_ALIASES: Record<string, string> = {
+  api_blocked_unknown: 'ai_api_blocked_unknown',
   cli_egress_mismatch: 'ai_cli_mismatch',
-  dns_leak_cross_region: 'ai_dns_leak',
+  dns_leak_cross_region: 'ai_dns_leak_cross_region',
+  dns_leak_mixed: 'ai_dns_leak_mixed',
   dns_leak_unsupported: 'ai_dns_leak',
   broadcast_ip: 'ai_gemini_broadcast',
   region_single_track_unsupported: 'ai_gemini_single_track',
   blacklist_active: 'ai_ip_blacklist',
-  spamhaus_drop: 'ai_ip_blacklist',
-  tor_exit: 'ai_ip_blacklist',
+  spamhaus_drop: 'ai_spamhaus_drop',
+  tor_exit: 'ai_tor_exit',
   ip_hopping_high: 'ai_ip_hopping',
   ip_hopping_moderate: 'ai_ip_hopping',
   ipv6_cross_country: 'ai_ipv6_mismatch',
   split_routing_cross_country: 'ai_split_routing',
-  split_routing_same_country: 'ai_split_routing',
+  split_routing_same_country: 'ai_split_routing_same_country',
   vpn_or_bot_proxy: 'ai_vpn_or_bot',
   webdriver_or_headless: 'ai_webdriver_detected',
+  platform_consistency_mismatch: 'ai_platform_mismatch',
+  geolocation_granted: 'ai_geolocation_granted',
 };
 
 /** 网络类型本身带来的扣分项（结论前半句已点明类型，不再重复全名） */
@@ -282,8 +303,67 @@ const LEAK_FACTOR_NAMES: Record<string, string> = {
   webrtc_global_leak: 'WebRTC',
   ipv6_cross_country: 'IPv6',
   dns_leak_unsupported: 'DNS',
+  dns_leak_mixed: 'DNS',
   dns_leak_cross_region: 'DNS',
 };
+
+/** 当 priorityActions 超过 4 条被截断时，按扣分项 id 兜底返回对应的保姆级指引 */
+function fallbackGuideForFactor(
+  factorId: string,
+  platformName: string,
+): ActionGuide | null {
+  switch (factorId) {
+    case 'dns_leak_unsupported':
+      return buildDnsActionGuide('all_cn');
+    case 'dns_leak_mixed':
+      return buildDnsActionGuide('mixed_split');
+    case 'dns_leak_cross_region':
+      return buildDnsActionGuide('cross_region');
+    case 'webrtc_global_leak':
+      return buildWebRtcActionGuide('global_leak');
+    case 'ipv6_cross_country':
+      return buildIpv6ActionGuide();
+    case 'cli_egress_mismatch':
+      return buildCliMismatchActionGuide();
+    case 'split_routing_cross_country':
+      return buildSplitRoutingActionGuide(platformName, 'cross_country');
+    case 'split_routing_same_country':
+      return buildSplitRoutingActionGuide(platformName, 'same_country');
+    case 'clock_contradiction':
+      return buildClockContradictionActionGuide();
+    case 'geolocation_granted':
+      return buildGeolocationActionGuide();
+    case 'platform_consistency_mismatch':
+      return buildPlatformMismatchActionGuide();
+    case 'webdriver_or_headless':
+      return buildWebdriverActionGuide();
+    case 'region_unsupported':
+      return buildRegionUnsupportedActionGuide(platformName, false);
+    case 'region_single_track_unsupported':
+      return buildRegionUnsupportedActionGuide(platformName, true);
+    case 'api_blocked_unknown':
+      return buildApiBlockedActionGuide(platformName);
+    case 'tor_exit':
+      return buildExitReputationActionGuide('tor');
+    case 'spamhaus_drop':
+    case 'blacklist_active':
+    case 'blacklist_low':
+      return buildExitReputationActionGuide('blacklist');
+    case 'vpn_or_bot_proxy':
+      return buildExitReputationActionGuide('vpn');
+    case 'neighbor_high':
+      return buildExitReputationActionGuide('neighbor');
+    case 'dirty_vps':
+    case 'datacenter_clean':
+      return buildExitReputationActionGuide('datacenter');
+    case 'ip_hopping_high':
+      return buildExitReputationActionGuide('hopping');
+    case 'broadcast_ip':
+      return buildExitReputationActionGuide('broadcast');
+    default:
+      return null;
+  }
+}
 
 /** 扣分项严重度 → 语义色与标签 */
 function severityTone(severity: AiRiskFactor['severity'] | PrioritySuggestion['severity']): {
@@ -639,7 +719,11 @@ function describeReach(verdict: PlatformVerdict | null, endpoints: AiEndpointRow
 }
 
 /** 扣分在哪：扣分项按影响从大到小，配上对应的处理建议；没对上扣分项的建议单独成行 */
-function buildDeductions(assessment: AiEnvironmentAssessment, maskIp: boolean): AiDeduction[] {
+function buildDeductions(
+  assessment: AiEnvironmentAssessment,
+  maskIp: boolean,
+  platformName: string,
+): AiDeduction[] {
   const m = (t: string | null | undefined) => (t ? maskIpsInText(t, maskIp) : null);
   const actions = new Map(assessment.priorityActions.map((a) => [a.id, a]));
   const used = new Set<string>();
@@ -661,6 +745,7 @@ function buildDeductions(assessment: AiEnvironmentAssessment, maskIp: boolean): 
       observed: m(action?.observed ?? f.detail),
       whenToCare: m(action?.whenToCare),
       howToVerify: m(action?.howToVerify),
+      guide: action?.guide ?? fallbackGuideForFactor(f.id, platformName),
     });
   }
   for (const a of assessment.priorityActions) {
@@ -676,6 +761,7 @@ function buildDeductions(assessment: AiEnvironmentAssessment, maskIp: boolean): 
       observed: m(a.observed ?? a.detail),
       whenToCare: m(a.whenToCare),
       howToVerify: m(a.howToVerify),
+      guide: a.guide ?? null,
     });
   }
   return rows;
@@ -734,9 +820,14 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
   const leakNames = [...new Set(leakFactors.map((f) => LEAK_FACTOR_NAMES[f.id]))];
 
   const dnsOnly = leakNames.length === 1 && leakNames[0] === 'DNS';
+  const dnsMixedOnly =
+    dnsOnly &&
+    leakFactors.every((f) => f.id === 'dns_leak_mixed');
   const dnsLabel = leakFactors.some((f) => f.id === 'dns_leak_unsupported')
     ? '测试域名出现受限地区解析器'
-    : '测试域名出现跨区解析器';
+    : dnsMixedOnly
+      ? '测试域名存在混合 DNS 解析'
+      : '测试域名出现跨区解析器';
 
   const checks = new Map((assessment?.checks ?? []).map((c) => [c.key, c]));
 
@@ -788,7 +879,7 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
           : assessment.mode === 'lookup'
             ? '指定 IP 不测本机'
             : '未见跨界泄露',
-      tone: leakNames.length > 0 ? 'bad' : assessment.mode === 'lookup' ? 'neutral' : 'ok',
+      tone: dnsMixedOnly ? 'warn' : leakNames.length > 0 ? 'bad' : assessment.mode === 'lookup' ? 'neutral' : 'ok',
     });
   }
 
@@ -957,7 +1048,7 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
     mrz,
     exits,
     route,
-    deductions: assessment ? buildDeductions(assessment, maskIp) : [],
+    deductions: assessment ? buildDeductions(assessment, maskIp, platformName) : [],
     sum: assessment ? buildSum(assessment) : null,
     endpoints,
     dualIsp,

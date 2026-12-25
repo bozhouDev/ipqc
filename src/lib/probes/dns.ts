@@ -303,20 +303,42 @@ export function evaluateDnsResolvers(
   }
 
   const cnResolvers = resolvers.filter(isChineseIspDns);
+  const overseasResolvers = resolvers.filter(
+    (r) => !isChineseIspDns(r) && Boolean(normalizeCountryCode(r.country)),
+  );
   const uniqueSources = [...new Set(resolvers.map((r) => r.source))].join(' / ');
 
   // 1. 出口在海外（非 CN），但域名解析经过了中国大陆解析服务器
+  //    区分「全部走国内（all_cn -> critical）」与「既有海外又有国内（mixed_split -> notice 温和留意）」
   if (exitCountry && exitCountry !== 'CN' && cnResolvers.length > 0) {
     const providerText = summarizeProviders(cnResolvers);
+    if (overseasResolvers.length > 0) {
+      const overseasText = summarizeProviders(overseasResolvers);
+      return {
+        status: 'notice',
+        beta,
+        resolvers,
+        hasLeak: false,
+        cnLeakScope: 'mixed_split',
+        conclusion: `测试域名同时经过海外（${overseasText}）与中国大陆（${providerText}）DNS 服务商`,
+        evidence: `当前网页出口位于${countryCodeToZh(exitCountry)}，本次测试中部分域名经由海外解析器（${overseasText}），另有部分域名经过中国大陆递归解析器（${providerText}），常见于按域名分流或本地预解析。注：这里显示的是替你查域名的 DNS 服务器归属，而非你设备的第二个 IP。`,
+        suggestion:
+          '这常见于网络按域名分流。若希望所有测试域名统一走海外解析，可在浏览器「使用安全 DNS（DoH）」改选自定义海外公共 DNS，或关闭浏览器自带 DoH 交由系统网络统一接管后刷新复测。',
+        source: uniqueSources || 'browserleaks.net + Fastly',
+        latencyMs,
+      };
+    }
+
     return {
       status: 'critical',
       beta,
       resolvers,
       hasLeak: true,
-      conclusion: `域名解析经过中国大陆 DNS 服务商（${providerText}）`,
-      evidence: `当前网页出口位于${countryCodeToZh(exitCountry)}，但外部随机域名的 DNS 查询仍经过中国大陆递归解析服务器（${providerText}）。注：这里显示的是替你查域名的 DNS 服务器归属，而非你设备的第二个 IP。`,
+      cnLeakScope: 'all_cn',
+      conclusion: `域名解析全部经过中国大陆 DNS 服务商（${providerText}）`,
+      evidence: `当前网页出口位于${countryCodeToZh(exitCountry)}，但所有返回结果的测试域名均经过中国大陆递归解析服务器（${providerText}）。注：这里显示的是替你查域名的 DNS 服务器归属，而非你设备的第二个 IP。`,
       suggestion:
-        '可在操作系统网络设置或浏览器「安全 DNS（DoH）」选项中核对当前使用的 DNS 服务商，调整后点击「重新检测」复核。',
+        '在浏览器「设置 → 隐私和安全 → 安全 → 使用安全 DNS」开启并改选自定义海外公共 DNS（如 Cloudflare 1.1.1.1 或 Google Public DNS）；若系统网络已统一接管 DNS 或改后网页打不开，则设为关闭交由系统统一处理，随后刷新复测。',
       source: uniqueSources || 'browserleaks.net + Fastly',
       latencyMs,
     };
@@ -344,7 +366,7 @@ export function evaluateDnsResolvers(
       conclusion: `检测到跨区非公共 DNS 解析服务器（${providerText}）`,
       evidence: `当前网页出口位于${countryCodeToZh(exitCountry)}，但负责解析域名的递归 DNS 服务器位于其他地区（${providerText}）。注：这是 DNS 服务器所在地，并非设备本身的另一出口 IP。`,
       suggestion:
-        '可核对系统或浏览器安全 DNS 设置，确认域名解析服务器所在地是否符合预期。',
+        '可在浏览器「设置 → 隐私和安全 → 安全 → 使用安全 DNS」改为自定义公共 DNS（或关闭交由系统网络统一管理）后刷新复测，确认解析服务商地区符合预期。',
       source: uniqueSources || 'browserleaks.net + Fastly',
       latencyMs,
     };

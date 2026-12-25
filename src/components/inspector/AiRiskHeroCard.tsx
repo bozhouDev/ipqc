@@ -323,7 +323,7 @@ export function AiRiskHeroCard({
             </div>
 
             {/* Ring + 5-Tier Badge + Ban-Risk Severity Subtitle */}
-            <div className="flex items-center gap-2 sm:gap-4">
+            <div className="flex flex-col items-center gap-2.5 text-center sm:flex-row sm:items-center sm:gap-4 sm:text-left">
               <div
                 className="qc-ai-orb"
                 style={{ '--qc-tier-ink': activeVisual?.toneVar ?? 'var(--ink-secondary)' } as CSSProperties}

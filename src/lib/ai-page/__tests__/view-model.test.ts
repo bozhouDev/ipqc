@@ -162,7 +162,7 @@ describe('身份页与出口线路', () => {
     expect(changed.exits.find((r) => r.key === 'site')?.meta).toBeNull();
   });
 
-  it('仅检测域名出现受限地区 DNS 时解释解析路径，保留独立的 42 分上限', () => {
+  it('全部测试域名均落入受限地区 DNS 时保留独立的 42 分上限并附保姆级指引；混合海外+国内 DNS 降为温和扣分不封顶', () => {
     const report = makeReport({
       ipType: 'business', ipTypeReasonCode: 'backbone_transit', ipTypeLabel: '骨干网',
       asn: { asn: 2914, org: 'NTT America Inc.', source: 'test' },
@@ -170,19 +170,46 @@ describe('身份页与出口线路', () => {
       nativeCheck: { ...makeReport().nativeCheck, status: 'native', registeredCountry: 'US' },
       score: { ...makeReport().score, value: 94, breakdown: [] },
     });
-    const assessment = evaluateAiEnvironmentRisk({
+
+    // 1. 全部测得域名均走受限地区 DNS -> critical + 42 分硬封顶 + 清晰开/关双情况保姆指引
+    const allCnAssessment = evaluateAiEnvironmentRisk({
+      platform: 'claude', mode: 'self', ipReport: report, verdict: makeVerdict(),
+      dns: evaluateDnsResolvers([
+        { ip: '192.0.2.2', country: 'CN', isp: 'China Unicom', source: 'browserleaks.net (v4)' },
+        { ip: '192.0.2.3', country: 'CN', isp: 'China Telecom', source: 'IPQC DNS' },
+      ], { exitCountry: 'US' }),
+    });
+    const allCnView = buildAiPageView(input({ report, assessment: allCnAssessment }));
+    expect(allCnView.score).toBe(42);
+    expect(allCnView.sum).toContain('100 − 30 = 70');
+    expect(allCnView.facts.find((f) => f.key === 'leak')?.label).toBe('DNS 解析');
+    expect(allCnView.facts.find((f) => f.key === 'leak')?.tone).toBe('bad');
+    expect(allCnView.verdict).toContain('无法据此确认本机公网 IP 已暴露');
+    const dnsDed = allCnView.deductions.find((d) => d.id === 'dns_leak_unsupported');
+    expect(dnsDed?.observed).toContain('中国联通');
+    expect(dnsDed?.guide?.branches).toHaveLength(2);
+    expect(dnsDed?.guide?.branches[0]?.verdictBadge?.tone).toBe('on');
+    expect(dnsDed?.guide?.branches[1]?.verdictBadge?.tone).toBe('off');
+
+    // 2. 同时测到海外 + 国内解析器（典型规则分流）-> 温和扣 8 分且不封顶 42
+    const mixedAssessment = evaluateAiEnvironmentRisk({
       platform: 'claude', mode: 'self', ipReport: report, verdict: makeVerdict(),
       dns: evaluateDnsResolvers([
         { ip: '192.0.2.1', country: 'US', isp: 'Google', source: 'IPQC DNS' },
         { ip: '192.0.2.2', country: 'CN', isp: 'China Unicom', source: 'browserleaks.net (v4)' },
       ], { exitCountry: 'US' }),
     });
-    const view = buildAiPageView(input({ report, assessment }));
-    expect(view.score).toBe(42);
-    expect(view.sum).toContain('100 − 30 = 70');
-    expect(view.facts.find((f) => f.key === 'leak')?.label).toBe('DNS 解析');
-    expect(view.verdict).toContain('无法据此确认本机公网 IP 已暴露');
-    expect(view.deductions.find((d) => d.id === 'dns_leak_unsupported')?.observed).toContain('中国联通');
+    const mixedView = buildAiPageView(input({ report, assessment: mixedAssessment }));
+    expect(mixedView.score).toBe(86); // 100 - 6 (backbone) - 8 (dns_leak_mixed) = 86
+    expect(mixedView.facts.find((f) => f.key === 'leak')).toMatchObject({
+      label: 'DNS 解析',
+      value: '测试域名存在混合 DNS 解析',
+      tone: 'warn',
+    });
+    const mixedDed = mixedView.deductions.find((d) => d.id === 'dns_leak_mixed');
+    expect(mixedDed?.delta).toBe(-8);
+    expect(mixedDed?.tag).toBe('留意');
+    expect(mixedDed?.guide?.branches).toHaveLength(2);
   });
 
   it('跨界行只跟评估里的扣分项走', () => {

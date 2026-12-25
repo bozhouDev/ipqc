@@ -34,7 +34,17 @@ import {
   AI_RISK_PLATFORM_WEIGHTS,
   AI_RISK_TIERS,
 } from '@/lib/scoring/ai-risk-rules';
+import {
+  buildEnCliMismatchActionGuide,
+  buildEnClockContradictionActionGuide,
+  buildEnDnsActionGuide,
+  buildEnGeolocationActionGuide,
+  buildEnIpv6ActionGuide,
+  buildEnPlatformMismatchActionGuide,
+  buildEnWebRtcActionGuide,
+} from '@/lib/probes/action-guides';
 import type {
+  ActionGuide,
   AiEnvCheckItem,
   AiEnvCheckKey,
   AiEnvironmentAssessment,
@@ -1185,7 +1195,10 @@ export function buildEnClaudeChecks(
     const labelStr = resolverLabels.slice(0, 2).join(', ') || 'Detected resolvers';
     if (dnsStatus === 'fail') {
       dnsCurrent = `Restricted-region DNS (${labelStr})`;
-      dnsDetail = `DNS queries resolved via ${labelStr}, diverging sharply from your overseas exit region.`;
+      dnsDetail = `All tested probe domains resolved via ${labelStr}, diverging sharply from your overseas exit region.`;
+    } else if (dns.cnLeakScope === 'mixed_split') {
+      dnsCurrent = `Mixed DNS (${labelStr})`;
+      dnsDetail = `Probe domains resolved through both overseas and restricted-region resolvers (${labelStr}), common under domain-based split routing.`;
     } else if (dnsStatus === 'warn') {
       dnsCurrent = `Cross-region DNS (${labelStr})`;
       dnsDetail = `DNS resolvers (${labelStr}) sit in a different region from your exit IP.`;
@@ -1530,6 +1543,7 @@ export interface EnClaudeDeduction {
   whenToCare: string | null;
   howToVerify: string | null;
   diagnosticStep: string;
+  guide?: ActionGuide | null;
 }
 
 function translateFactorEn(
@@ -1561,6 +1575,7 @@ function translateFactorEn(
     diagnosticStep: string,
     whenToCare: string,
     howToVerify: string,
+    guide?: ActionGuide | null,
   ): EnClaudeDeduction => {
     const cleanAction = maskIpsInText(diagnosticStep, maskIp);
     return {
@@ -1576,6 +1591,7 @@ function translateFactorEn(
       whenToCare: maskIpsInText(whenToCare, maskIp),
       howToVerify: maskIpsInText(howToVerify, maskIp),
       diagnosticStep: cleanAction,
+      guide: guide ?? null,
     };
   };
 
@@ -1799,6 +1815,7 @@ function translateFactorEn(
         'Inspect shell proxy environment variables (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY) so terminal egress matches your intended path.',
         'Whenever running Claude Code CLI or API scripts in a terminal alongside an open browser session.',
         'Run the read-only command in 3-Path Sync again and confirm CLI and browser IPs match.',
+        buildEnCliMismatchActionGuide(),
       );
     case 'cli_dual_stack_same_asn':
       return makeRow(
@@ -1812,38 +1829,52 @@ function translateFactorEn(
     case 'dns_leak_unsupported':
       return makeRow(
         'Network Heuristic',
-        'DNS resolver located in an unsupported region',
-        'A test domain used a resolver in a restricted region. This does not establish how Claude domains resolved or whether Claude saw your local public IP.',
-        'Review your browser Privacy & Security settings for Secure DNS (DoH).',
-        'When HTTP exits in a supported region yet DNS resolution leaks through a restricted-region resolver.',
-        'Check browser Secure DNS (DoH) settings, refresh this page, and verify DNS Resolver Location passes.',
+        'All probe domains resolved via a restricted-region DNS resolver',
+        'All tested probe domains used resolvers in a restricted region. This does not establish how Claude domains resolved or whether Claude saw your local public IP.',
+        'Open browser Secure DNS (DoH): either keep it ON and pick a custom overseas public provider (Cloudflare / Google — not the default ISP provider), or turn it OFF if your OS stack manages DNS.',
+        'When HTTP exits in a supported region yet all probe DNS lookups still exit through restricted-region ISP resolvers.',
+        'After adjusting Secure DNS (DoH), click Re-test and confirm restricted-region ISP resolvers disappear.',
+        buildEnDnsActionGuide('all_cn'),
+      );
+    case 'dns_leak_mixed':
+      return makeRow(
+        'Network Heuristic',
+        'Mixed DNS resolution (overseas + restricted-region resolvers)',
+        'Probe domains resolved through both overseas and restricted-region resolvers. Common under domain-based split routing; carries a mild deduction with no hard cap.',
+        'Optional: if you want all probe lookups routed overseas, select a custom public DoH provider in browser settings or turn browser DoH OFF so your OS handles DNS consistently.',
+        'Usually safe to leave as-is when split routing is intentional; adjust only if you want uniform overseas DNS.',
+        'Click Re-test after updating Secure DNS (DoH) and confirm only overseas/public resolvers appear.',
+        buildEnDnsActionGuide('mixed_split'),
       );
     case 'dns_leak_cross_region':
       return makeRow(
         'Network Heuristic',
         'Cross-region recursive DNS resolution',
         'Non-anycast DNS resolver sits in a different country than your HTTP exit.',
-        'Review browser Secure DNS (DoH) or network DNS alignment.',
+        'Switch browser Secure DNS (DoH) to a custom public provider (Cloudflare / Google) or turn it OFF to align with OS DNS.',
         'When DNS resolver country differs noticeably from your primary HTTP exit region.',
-        'Update Secure DNS (DoH) or network DNS settings and re-test.',
+        'Update Secure DNS (DoH) or OS DNS settings and click Re-test.',
+        buildEnDnsActionGuide('cross_region'),
       );
     case 'webrtc_global_leak':
       return makeRow(
         'Network Heuristic',
         'Global WebRTC STUN exposed a non-primary public IP',
         'Google or Cloudflare STUN returned a reflexive public IP different from your HTTP exit.',
-        'Check browser privacy settings or WebRTC IP handling policy and click Re-test.',
+        'Chrome/Edge have no native toggle (install Google’s WebRTC Network Limiter extension and choose option 2); in Firefox set media.peerconnection.ice.default_address_only to true in about:config.',
         'Browser-level privacy exposure: review this if you do not want websites discovering a secondary public IP via WebRTC ICE.',
-        'Adjust your browser WebRTC IP handling policy, click Re-test, and confirm global STUN no longer exposes an extra IP.',
+        'Adjust your browser WebRTC policy, click Re-test, and confirm global STUN no longer exposes an extra IP.',
+        buildEnWebRtcActionGuide(),
       );
     case 'ipv6_cross_country':
       return makeRow(
         'Network Heuristic',
         'International IPv6 egress country differs from IPv4',
         'Happy Eyeballs can prefer IPv6 over IPv4, exposing a different country on dual-stack hosts.',
-        'Review network adapter IPv6 routing or verify both IPv4 and IPv6 exit in the same country.',
+        'Fastest fix: set IPv6 to Link-Local Only (macOS) or uncheck TCP/IPv6 (Windows), or align both stacks to the same country.',
         'When dual-stack connections resolve to a different country over IPv6 than IPv4.',
-        'Adjust system IPv6 routing or disable mismatched IPv6, then re-scan to confirm parity.',
+        'Disable mismatched IPv6 or align routing, then click Re-test to confirm parity.',
+        buildEnIpv6ActionGuide(),
       );
     case 'ipv6_active_dual_stack':
       return makeRow(
@@ -1880,6 +1911,7 @@ function translateFactorEn(
         'Disable conflicting timezone extensions so Date and Intl agree.',
         'Investigate immediately whenever present — clock contradiction is a strong anti-bot mismatch signal.',
         'Disable conflicting extensions, reload this page, and verify Browser Runtime Integrity passes.',
+        buildEnClockContradictionActionGuide(),
       );
     case 'webdriver_or_headless':
       return makeRow(
@@ -1898,6 +1930,7 @@ function translateFactorEn(
         'Remove conflicting User-Agent overrides so browser descriptors align naturally.',
         'When an extension or custom flag overrides User-Agent without matching platform descriptors.',
         'Disable UA-spoofing extensions, refresh, and confirm OS & Browser consistency passes.',
+        buildEnPlatformMismatchActionGuide(),
       );
     case 'geolocation_granted':
       return makeRow(
@@ -1907,6 +1940,7 @@ function translateFactorEn(
         'Reset site location permission to "Ask" or "Block" in browser settings if unintended.',
         'If unintended location permissions expose local coordinates alongside a remote exit IP.',
         'Reset site location permission to Ask/Block in browser settings and re-test.',
+        buildEnGeolocationActionGuide(),
       );
     case 'ip_hopping_high':
       return makeRow(
@@ -2257,6 +2291,7 @@ export function buildEnClaudeViewModel(
     'webrtc_global_leak',
     'ipv6_cross_country',
     'dns_leak_unsupported',
+    'dns_leak_mixed',
     'dns_leak_cross_region',
   ]);
   const leakFactors = (ctx?.assessment.factors ?? []).filter(

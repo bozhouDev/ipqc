@@ -21,6 +21,20 @@ import {
   isCountrySupportedForPlatform,
 } from '@/lib/probes/ai-platforms';
 import {
+  buildApiBlockedActionGuide,
+  buildCliMismatchActionGuide,
+  buildClockContradictionActionGuide,
+  buildDnsActionGuide,
+  buildExitReputationActionGuide,
+  buildGeolocationActionGuide,
+  buildIpv6ActionGuide,
+  buildPlatformMismatchActionGuide,
+  buildRegionUnsupportedActionGuide,
+  buildSplitRoutingActionGuide,
+  buildWebdriverActionGuide,
+  buildWebRtcActionGuide,
+} from '@/lib/probes/action-guides';
+import {
   AI_RISK_DISCLAIMER,
   AI_RISK_PLATFORM_WEIGHTS,
   resolveAiRiskTier,
@@ -381,12 +395,13 @@ export function evaluateAiEnvironmentRisk(
         severity: 'critical',
         category: 'platform',
         title: `当前出口地区不在 ${platformName} 支持范围内`,
-        action: `核对当前出口归属地（${formatCountryLabel(exitCountry)}），确认出口落在 Gemini 网页与 API 均支持的地区。`,
+        action: `当前出口归属 ${formatCountryLabel(exitCountry)}，属于受限地区；修改浏览器设置无效，请更换至 ${platformName} 官方支持地区的网络出口后再复测。`,
         detail:
           'Google 会根据出口 IP 所在地区执行双轨地域限制，地区不合规时网络层即直接拒绝访问。',
         observed: `检测到出口地区为 ${formatCountryLabel(exitCountry)}，App 与 API 均受限。`,
         whenToCare: '每次访问都会直接拦截，属于最优先排查项。',
-        howToVerify: '变更网络出口后点击页面「重新检测」，查看 App 与 API 双轨地区归属结果。',
+        howToVerify: '更换至支持地区的网络出口后点击「重新检测」，确认「地区支持」变为绿色支持地区。',
+        guide: buildRegionUnsupportedActionGuide(platformName, false),
       });
     } else if (singleTrackUnsupported) {
       const rule = w.regionSingleTrackUnsupported ?? { delta: -24, cap: 55 };
@@ -416,11 +431,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'high',
         category: 'platform',
         title: `Gemini 仅单轨地区放行（${restrictedSide}）`,
-        action: `若需要同时使用网页端与开发者 API，请核对出口地区是否同时满足双轨要求。`,
+        action: `如需同时使用网页端与开发者 API，请更换至 App 与 API 双轨均受支持的地区出口后再复测。`,
         detail: 'Gemini 网页版与 generativelanguage.googleapis.com 采用两套独立的地区策略表。',
         observed: `出口地区 ${formatCountryLabel(exitCountry)}：${restrictedSide}。`,
         whenToCare: '当你发现网页或 API 仅其中一侧提示不支持所在地区时。',
-        howToVerify: '切换至双轨均支持的地区后刷新复测。',
+        howToVerify: '切换至双轨均支持的地区后点击「重新检测」，确认双轨均为支持状态。',
+        guide: buildRegionUnsupportedActionGuide(platformName, true),
       });
       regionSupportedForLocale = Boolean(exitCountry && exitCountry !== 'CN');
     } else if (verdict?.apiProbeStatus === 'blocked') {
@@ -442,6 +458,18 @@ export function evaluateAiEnvironmentRisk(
         currentValue: `${formatCountryLabel(exitCountry)} · 接口返回拦截`,
         recommendedValue: '接口正常响应且地区双轨均受支持',
         detail: '地区不在受限表，但实测接口被拦截，建议结合信誉与 IPv6 状态复核。',
+      });
+      rawActions.push({
+        id: 'ai_api_blocked_unknown',
+        severity: 'high',
+        category: 'platform',
+        title: `${platformName} 接口返回拦截响应（HTTP ${verdict.apiHttpStatus ?? 403}）`,
+        action: '先确认官方无故障，再结合下方 IP 信誉与 IPv6 状态排查；若出口段被边缘防火墙拦截，更换干净出口后复测。',
+        detail: '地区不在受限表，但实测接口返回拦截响应，可能与网段信誉、双栈跨区或临时策略有关。',
+        observed: `接口实测返回 HTTP ${verdict.apiHttpStatus ?? 403} 拦截状态码。`,
+        whenToCare: '地区显示支持但实际无法连接接口或持续报 403 时。',
+        howToVerify: '更换干净出口后点击「重新检测」，确认接口状态变为绿色可达。',
+        guide: buildApiBlockedActionGuide(platformName),
       });
       regionSupportedForLocale = Boolean(exitCountry && exitCountry !== 'CN');
     } else if (appSupported === true && apiSupported === true) {
@@ -499,11 +527,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'critical',
         category: 'platform',
         title: `当前出口地区不在 ${platformName} 支持范围内`,
-        action: `核对实际访问 ${platformName} 时所使用的出口地区（当前为 ${formatCountryLabel(exitCountry)}），确认出口位于平台支持地区。`,
+        action: `当前出口归属 ${formatCountryLabel(exitCountry)}，属于受限地区；修改浏览器设置无效，请更换至 ${platformName} 官方支持地区的出口后再复测。`,
         detail: `${platformName} 在边缘节点与 API 入口均执行严格的地理区域限制，命中受限地区会直接拒绝服务。`,
         observed: `检测到出口地区为 ${formatCountryLabel(exitCountry)}，命中 ${platformName} 受限名单。`,
         whenToCare: '每次访问均会被拦截，必须优先确认出口所在地区。',
-        howToVerify: '变更网络出口后点击页面「重新检测」，查看当前出口的地区归属结果。',
+        howToVerify: '更换至支持地区出口后点击「重新检测」，确认「地区支持」变为绿色支持地区。',
+        guide: buildRegionUnsupportedActionGuide(platformName, false),
       });
     } else if (verdict?.apiProbeStatus === 'blocked') {
       pushFactor(
@@ -524,6 +553,18 @@ export function evaluateAiEnvironmentRisk(
         currentValue: `${formatCountryLabel(exitCountry)} · 接口被拦截`,
         recommendedValue: '接口正常响应且地区合规',
         detail: '地区不在受限名单，但接口返回非预期 403，请结合 IP 信誉进一步排查。',
+      });
+      rawActions.push({
+        id: 'ai_api_blocked_unknown',
+        severity: 'high',
+        category: 'platform',
+        title: `${platformName} 接口返回拦截响应（HTTP ${verdict.apiHttpStatus ?? 403}）`,
+        action: '先确认官方状态页正常，再检查下方 IP 信誉、黑名单与 IPv6 项；如出口段被边缘拦截，更换干净出口后复测。',
+        detail: '出口地区在支持名单内但接口返回 403，常见于边缘防火墙拦截、共享网段受限或临时策略。',
+        observed: `实测接口返回 HTTP ${verdict.apiHttpStatus ?? 403} 拦截状态码。`,
+        whenToCare: '地区显示支持却打不开或接口报 403 时。',
+        howToVerify: '更换干净出口后点击「重新检测」，确认接口变为绿色可达或认证放行。',
+        guide: buildApiBlockedActionGuide(platformName),
       });
       regionSupportedForLocale = Boolean(exitCountry && exitCountry !== 'CN');
     } else if (inSupportedList === true || verdict?.apiProbeStatus === 'pass') {
@@ -589,6 +630,18 @@ export function evaluateAiEnvironmentRisk(
       );
       ipCheckStatus = 'fail';
       ipIssues.push('Tor 出口');
+      rawActions.push({
+        id: 'ai_tor_exit',
+        severity: 'critical',
+        category: 'ip',
+        title: '出口命中 Tor 匿名出口节点名单',
+        action: '这是出口 IP 属性问题，修改浏览器设置无效；请更换为非 Tor 的常规干净出口后再复测。',
+        detail: '公开 Tor 出口在主流 AI 平台基本会在边缘入口直接拒绝。',
+        observed: '出口地址命中公开 Tor 出口节点名单。',
+        whenToCare: '每次访问都极易直接被拒或无限验证，需优先更换出口。',
+        howToVerify: '切换为常规出口后点击「重新检测」，确认匿名网络项无命中。',
+        guide: buildExitReputationActionGuide('tor'),
+      });
     }
 
     if (f.inSpamhausDrop || f.inAsnDrop) {
@@ -607,6 +660,18 @@ export function evaluateAiEnvironmentRisk(
       );
       ipCheckStatus = 'fail';
       ipIssues.push('Spamhaus DROP');
+      rawActions.push({
+        id: 'ai_spamhaus_drop',
+        severity: 'critical',
+        category: 'ip',
+        title: f.inSpamhausDrop ? '出口命中 Spamhaus DROP 高危网段' : '所属 ASN 命中 Spamhaus ASN-DROP',
+        action: '这是出口网段本身的高危记录，修改浏览器设置无效；请更换为未命中公开黑名单的其他网段出口。',
+        detail: 'Spamhaus DROP 收录高置信恶意/被盗用网段，边缘防火墙通常会直接拦截。',
+        observed: f.inSpamhausDrop ? '当前出口 IP 网段命中 Spamhaus DROP。' : '当前出口所属 ASN 命中 Spamhaus ASN-DROP。',
+        whenToCare: '登录、注册或调用接口极易直接 403 拦截，需优先更换出口。',
+        howToVerify: '更换不同网段出口后点击「重新检测」，确认黑名单项无命中。',
+        guide: buildExitReputationActionGuide('blacklist'),
+      });
     }
 
     const hasAiActiveDnsbl = hasAiActiveDnsblForReport(effectiveIpReport);
@@ -638,11 +703,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'critical',
         category: 'ip',
         title: '出口 IP 命中公开恶意黑名单',
-        action: `核实当前出口是否处于公共共享或被滥用的网段（${blDetail}），评估更换信誉清白的出口地址。`,
+        action: `这是出口 IP 本身的信誉问题（${blDetail}），修改浏览器设置无效；请更换未命中黑名单的干净独立出口。`,
         detail: '多源黑名单记录会被边缘防火墙与平台风控直接采信，大幅提高验证与拦截概率。',
         observed: `当前出口命中：${blDetail}。`,
         whenToCare: '在登录、注册或高频对话时极易遇到 403、反复人机验证或风控提示。',
-        howToVerify: '更换网络出口后重新扫描，确认黑名单项变为「本次查询名单未见命中」。',
+        howToVerify: '更换网络出口后点击「重新检测」，确认黑名单项变为「本次查询名单未见命中」。',
+        guide: buildExitReputationActionGuide('blacklist'),
       });
     } else if (hasLowBlacklist) {
       pushFactor(
@@ -663,11 +729,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'medium',
         category: 'ip',
         title: `出口命中轻度黑名单（IPsum ${f.ipsumHits} 源）`,
-        action: '核实当前出口地址近期是否存在同段复用或异常记录，必要时切换至未命中公开名单的独立出口。',
+        action: '这是出口 IP 的轻度风险记录，修改浏览器设置无效；若遇到频繁人机验证，更换未命中公开名单的独立出口即可。',
         detail: `该 IP 出现在 ${f.ipsumHits} 个公开情报名单中，可能增加登录或对话过程中的额外校验频率。`,
         observed: `IPsum 命中 ${f.ipsumHits} 个公开风险情报源。`,
         whenToCare: '偶发人机验证、登录二次确认或风控提示时。',
-        howToVerify: '更换网络出口后复测，确认黑名单项无命中记录。',
+        howToVerify: '更换网络出口后点击「重新检测」，确认黑名单项无命中记录。',
+        guide: buildExitReputationActionGuide('blacklist'),
       });
     }
 
@@ -701,11 +768,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'high',
         category: 'ip',
         title: `出口被识别为${anonLabel}`,
-        action: '核对当前出口是否属于高复用公共匿名网段，长期使用建议优先选择低复用、信誉清白的独立出口。',
+        action: '这是共享匿名网段属性，修改浏览器设置无法消除；长期使用请更换低复用、信誉清白的独立出口。',
         detail: '主流商业 VPN 与代理 Bot 网段长期被公开情报库标记，容易频繁触发验证或会话降级。',
         observed: `信誉库将当前出口归类为：${anonLabel}。`,
         whenToCare: '频繁遇到 Cloudflare 人机验证、登录异常或账号风控提醒时。',
-        howToVerify: '切换网络出口后重测，确认匿名网络检测项未见命中。',
+        howToVerify: '切换网络出口后点击「重新检测」，确认匿名网络检测项未见命中。',
+        guide: buildExitReputationActionGuide('vpn'),
       });
     } else if (isDirtyVps) {
       const provider = f.cloudProvider ?? effectiveIpReport.asn.org ?? '公共 VPS';
@@ -727,11 +795,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'medium',
         category: 'ip',
         title: `出口属于公共 VPS 机房段（${provider}）`,
-        action: '当前单 IP 未命中黑名单时通常仍较稳妥，建议长期保持该出口固定不频繁切换；若偶发反复人机验证，可评估更换住宅/ISP 出口。',
+        action: '未命中黑名单且日常无频繁验证时不用折腾，保持该出口固定不乱切即可；若老弹人机验证再换住宅/ISP 出口。',
         detail: `${provider} 属于常见公共 VPS 托管段，机房属性会在 ${platformName} 侧带来轻度基础风控权重。`,
         observed: `出口归属于公共 VPS 机房段（${provider}），综合分上限 ≤ ${w.dirtyVps.cap}。`,
         whenToCare: '长期稳定使用或反复遇到人机验证、偶发风控审核时。',
         howToVerify: '观察下方 7 日稳定性记录保持出口固定，或更换住宅/ISP 出口后复测。',
+        guide: buildExitReputationActionGuide('datacenter'),
       });
     } else if (
       (effectiveIpReport.ipType === 'datacenter' || f.isDatacenter) &&
@@ -771,13 +840,14 @@ export function evaluateAiEnvironmentRisk(
         title: isSubleasedHosting
           ? `出口属于运营商外租托管子段（${provider}）`
           : `出口归属于数据中心机房段（${provider}）`,
-        action: '机房段虽未命中恶意黑名单，但建议保持出口 IP 长期固定不频繁切换；若反复遇到人机验证，可评估更接近自然用户的住宅/ISP 出口。',
+        action: '未命中恶意黑名单，日常顺畅的话保持单一出口长期固定即可；若反复遇到人机验证再更换住宅/ISP 出口。',
         detail: `数据中心网段在 ${platformName} 侧本身带有基础风控权重，且对高频切换出口更为敏感。`,
         observed: isSubleasedHosting
           ? `当前出口识别为运营商外租托管（${provider}），综合分上限 ≤ ${dcRule.cap}。`
           : `当前出口识别为数据中心机房段（${provider}），综合分上限 ≤ ${dcRule.cap}。`,
         whenToCare: '日常使用遇到频繁验证码或高价值账号长期驻留场景。',
         howToVerify: '观察近期出口稳定性记录，确认无频繁跳变，或更换住宅/ISP 出口后复测。',
+        guide: buildExitReputationActionGuide('datacenter'),
       });
     } else if (effectiveIpReport.ipTypeReasonCode === 'backbone_transit') {
       const provider = effectiveIpReport.asn.org ?? '骨干转接网络';
@@ -840,11 +910,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'high',
         category: 'ip',
         title: `同 /24 网段存在重度邻居污染（${nb.flaggedCount} 个异常地址）`,
-        action: '即使当前单个 IP 暂无直接违规记录，整段 /24 仍容易被平台按网段连坐限流，建议更换网段信誉更清白的出口。',
+        action: '这是整段 /24 网段连坐风险，修改浏览器设置无效；建议切换至前三段不同的干净网段出口。',
         detail: `同 /24 网段内检测到 ${nb.flaggedCount} 个风险邻居（高置信 ${nb.highConfidenceCount} 个），连带风控风险较高。`,
         observed: `${nb.cidr24 ?? '同 /24 网段'} 异常邻居 ${nb.flaggedCount} 个，高置信 ${nb.highConfidenceCount} 个。`,
         whenToCare: '明明单 IP 未中黑名单却仍频繁触发风控或验证时。',
         howToVerify: '切换至不同网段出口后复测，确认同 /24 异常邻居降至较低水平。',
+        guide: buildExitReputationActionGuide('neighbor'),
       });
     } else if (
       nb.level === 'elevated' ||
@@ -927,11 +998,12 @@ export function evaluateAiEnvironmentRisk(
           severity: 'high',
           category: 'ip',
           title: 'Gemini 对跨区广播 IP 的地域识别易滞后',
-          action: `核实该段 IP 的 RIR 登记国（${reg}）与实际定位国（${loc}）差异，若出现地区报错可优先选择登记与定位一致的原生段。`,
+          action: `该段登记国（${reg}）与定位国（${loc}）不同；若出现地区误判，直接更换为登记与定位同国的原生出口即可。`,
           detail: 'Google 内部 GeoIP 库往往比第三方商业库收敛更慢，广播/租赁段容易被识别到旧归属地。',
           observed: `登记国为 ${reg}，当前地理库定位在 ${loc}。`,
           whenToCare: '定位显示为支持地区，但 Gemini 仍提示所在地区不受支持时。',
           howToVerify: '对比 Google 搜索页脚定位地区与本页归属地，或在切换出口后复测。',
+          guide: buildExitReputationActionGuide('broadcast'),
         });
       }
       ipIssues.push(`广播段(${reg}→${loc})`);
@@ -1157,11 +1229,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'high',
         category: 'routing',
         title: `${platformName} 同平台子域名走了不同地区出口`,
-        action: `核对 ${platformName} 网页端与 API 域名是否归属同一出口地区（当前观察到 ${countryList}）。`,
+        action: `将 ${platformName} 网页端、API 与控制台统一到同一地区和同一固定出口（当前分散在 ${countryList}），再重新检测。`,
         detail: '同一会话在主站与接口域名之间跨越不同国家，容易触发登录态失效或安全风控审核。',
         observed: diag?.splitRoutingNote || `多域名回显地区不一致：${countryList}。`,
         whenToCare: '遇到登录跳转循环、OAuth 刷新报错或网页正常但接口报错时。',
-        howToVerify: '核对网络路由后点击「重新检测」，查看多域名回显出口是否归属一致。',
+        howToVerify: '统一各域名出口并新开标签页点击「重新检测」，查看下方域名表归属是否完全一致。',
+        guide: buildSplitRoutingActionGuide(platformName, 'cross_country'),
       });
     } else if (sameCountryMultiIp) {
       pushFactor(
@@ -1176,6 +1249,18 @@ export function evaluateAiEnvironmentRisk(
         },
         w.splitRoutingSameCountry,
       );
+      rawActions.push({
+        id: 'ai_split_routing_same_country',
+        severity: 'medium',
+        category: 'routing',
+        title: `${platformName} 同地区子域名使用了多个不同出口 IP`,
+        action: `尽量让 ${platformName} 网页端与接口域名共享同一固定出口，避免同一会话内频繁切换 IP。`,
+        detail: '同国家多出口波动较跨国轻微，但在登录态刷新时仍可能增加额外校验。',
+        observed: diag?.splitRoutingNote || `共观察到 ${diag!.uniqueIps.length} 个同国不同出口 IP。`,
+        whenToCare: '同会话内频繁掉登录或接口偶发校验时。',
+        howToVerify: '调整为单一固定出口后点击「重新检测」，确认下方域名实测表显示同一出口 IP。',
+        guide: buildSplitRoutingActionGuide(platformName, 'same_country'),
+      });
     }
 
     if (cliMismatch) {
@@ -1196,11 +1281,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'high',
         category: 'routing',
         title: '浏览器与本机终端出口不一致',
-        action: '检查当前终端网络环境是否与浏览器保持同一公网出口，避免同一账号在双端出现双 IP。',
+        action: '检查终端的 HTTP_PROXY / HTTPS_PROXY 环境变量，让终端与浏览器走同一个出口。',
         detail: '开发者工具与网页端共用同一账号凭证，双端频繁来自不同公网出口是常见风控诱因。',
         observed: '联动测试显示浏览器出口与终端出口不同。',
         whenToCare: '在终端运行 CLI 工具或调用 API 同时打开网页端时。',
-        howToVerify: '调整终端网络环境后重新执行本页联动比对，确认两端出口一致。',
+        howToVerify: '对齐终端出口后重新执行本页「多端核对」只读命令，确认两端出口一致。',
+        guide: buildCliMismatchActionGuide(),
       });
     } else if (cliDualStackSameAsn) {
       pushFactor(
@@ -1298,11 +1384,22 @@ export function evaluateAiEnvironmentRisk(
       const unsupportedResolvers = resolverCountries.filter(
         (cc) => cc === 'CN' || isCountrySupportedForPlatform(platform, cc) === false,
       );
+      const supportedResolvers = resolverCountries.filter(
+        (cc) => cc !== 'CN' && isCountrySupportedForPlatform(platform, cc) === true,
+      );
+      const hasMixedRestrictedDns =
+        dnsData.cnLeakScope === 'mixed_split' ||
+        (dnsData.status === 'notice' &&
+          unsupportedResolvers.length > 0 &&
+          supportedResolvers.length > 0);
       const hasUnsupportedDnsLeak =
-        dnsData.status === 'critical' ||
-        (dnsData.hasLeak === true && unsupportedResolvers.length > 0);
+        !hasMixedRestrictedDns &&
+        (dnsData.status === 'critical' ||
+          (dnsData.hasLeak === true && unsupportedResolvers.length > 0));
       const hasCrossRegionDnsLeak =
-        !hasUnsupportedDnsLeak && (dnsData.status === 'risk' || dnsData.hasLeak === true);
+        !hasMixedRestrictedDns &&
+        !hasUnsupportedDnsLeak &&
+        (dnsData.status === 'risk' || dnsData.hasLeak === true);
 
       if (hasUnsupportedDnsLeak) {
         const areaText =
@@ -1315,29 +1412,71 @@ export function evaluateAiEnvironmentRisk(
             category: 'leak',
             label: `DNS 解析落入受限地区（${areaText}）`,
             severity: 'critical',
-            detail: `测试域名的递归解析器中有归属${areaText}的服务器。此结果无法证明 ${platformName} 域名走了同一条解析路径。`,
+            detail: `测试域名的递归解析器全部归属${areaText}。此结果无法证明 ${platformName} 域名走了同一条解析路径。`,
           },
           w.dnsLeakUnsupported,
-          `测试域名使用受限地区 DNS，上限 ≤ ${w.dnsLeakUnsupported.cap}`,
+          `测试域名全部使用受限地区 DNS，上限 ≤ ${w.dnsLeakUnsupported.cap}`,
         );
         checks.push({
           key: 'dns_leak',
           title: 'DNS 解析位置',
           status: 'fail',
-          currentValue: `经过受限地区解析（${areaText}）`,
-          recommendedValue: '与出口同区解析或开启浏览器安全 DNS（DoH）',
+          currentValue: `全部经过受限地区解析（${areaText}）`,
+          recommendedValue: '与出口同区解析，或经海外公共加密 DNS（DoH）解析',
           detail: dnsData.conclusion,
         });
         rawActions.push({
           id: 'ai_dns_leak',
           severity: 'critical',
           category: 'environment',
-          title: '测试域名出现受限地区 DNS 解析器',
-          action: '这是网络隐私与解析一致性问题，可在浏览器隐私与安全设置中核对「使用安全 DNS（DoH）」配置。',
+          title: '测试域名全部经过受限地区 DNS 解析器',
+          action:
+            '先在浏览器把安全 DNS 设为「开启 + 自定义」（Cloudflare / Google）；若系统已接管或打不开网页则设为「关闭」。',
           detail: '不同域名可能使用不同的解析器，探测结果只覆盖本次测试域名。',
           observed: `${dnsData.conclusion}。测试记录的是递归解析器，无法据此确认 ${platformName} 获取了本机公网 IP。`,
-          whenToCare: '出口位于海外但域名解析仍经过受限地区运营商 DNS 时，可能暴露与主出口不符的解析归属。',
-          howToVerify: '在浏览器隐私设置里核对安全 DNS（DoH）状态后刷新本页，查看 DNS 解析服务商归属是否更新。',
+          whenToCare: '出口位于海外但所有测试域名的 DNS 查询都落入受限地区运营商 DNS 时，说明浏览器或系统解析路径明显偏离出口地区。',
+          howToVerify: '按下方步骤调整后刷新本页，确认解析服务商列表不再出现国内运营商，变为海外地区或 Cloudflare / Google 等公共 DNS。',
+          guide: buildDnsActionGuide('all_cn'),
+        });
+      } else if (hasMixedRestrictedDns) {
+        const restrictedText =
+          unsupportedResolvers.length > 0
+            ? unsupportedResolvers.map((c) => formatCountryLabel(c)).join(' / ')
+            : '中国大陆';
+        const overseasText =
+          supportedResolvers.length > 0
+            ? supportedResolvers.map((c) => formatCountryLabel(c)).join(' / ')
+            : '海外地区';
+        pushFactor(
+          {
+            id: 'dns_leak_mixed',
+            category: 'leak',
+            label: `测试域名存在混合 DNS 解析（${overseasText} + ${restrictedText}）`,
+            severity: 'medium',
+            detail: `测试域名同时观测到海外（${overseasText}）与受限地区（${restrictedText}）解析器，常见于按域名分流或本地预解析，不设硬上限，亦无法证明 ${platformName} 域名走了同一路径。`,
+          },
+          w.dnsLeakMixed,
+        );
+        checks.push({
+          key: 'dns_leak',
+          title: 'DNS 解析位置',
+          status: 'warn',
+          currentValue: `混合解析（${overseasText} + ${restrictedText}）`,
+          recommendedValue: '与出口同区解析，或经海外公共加密 DNS（DoH）解析',
+          detail: dnsData.conclusion,
+        });
+        rawActions.push({
+          id: 'ai_dns_leak_mixed',
+          severity: 'medium',
+          category: 'environment',
+          title: '测试域名存在混合 DNS 解析（同时含海外与国内解析器）',
+          action:
+            '常见于按域名分流，日常正常可不管；想统一走海外可调浏览器安全 DNS。',
+          detail: '不同测试域名命中了不同解析路径；本项仅作温和扣分，不再一刀切封顶。',
+          observed: `${dnsData.conclusion}。测试记录的是递归解析器，无法据此确认 ${platformName} 获取了本机公网 IP。`,
+          whenToCare: '日常使用无异常时可保留现状；若希望所有浏览器域名查询完全统一走海外解析器，可按下方步骤调整。',
+          howToVerify: '按下方指引调整后刷新本页，查看国内运营商 DNS 是否从列表中消失。',
+          guide: buildDnsActionGuide('mixed_split'),
         });
       } else if (hasCrossRegionDnsLeak) {
         const areaText =
@@ -1362,6 +1501,19 @@ export function evaluateAiEnvironmentRisk(
           currentValue: `跨区解析（${areaText}）`,
           recommendedValue: 'DNS 与出口同区或使用标准公共解析',
           detail: dnsData.conclusion,
+        });
+        rawActions.push({
+          id: 'ai_dns_leak_cross_region',
+          severity: 'high',
+          category: 'environment',
+          title: `DNS 解析器位于跨区非公共地区（${areaText}）`,
+          action:
+            '在浏览器安全 DNS 里改选自定义公共解析（Cloudflare / Google），或设为关闭交由系统管理。',
+          detail: '当前 DNS 解析服务器不属于全球 Anycast 公共 DNS 且与出口不同国。',
+          observed: `${dnsData.conclusion}。`,
+          whenToCare: '当希望 DNS 解析归属地与主出口国家保持一致时。',
+          howToVerify: '调整浏览器或系统 DNS 设置后刷新本页，查看解析器地区是否与出口一致或变为标准公共 DNS。',
+          guide: buildDnsActionGuide('cross_region'),
         });
       } else {
         const resolverDesc =
@@ -1473,14 +1625,15 @@ export function evaluateAiEnvironmentRisk(
         category: 'environment',
         title: '国外 WebRTC 探测暴露了非主出口公网地址',
         action:
-          '这是浏览器层面的隐私暴露问题，可在浏览器隐私设置或官方 WebRTC 策略扩展中限制暴露非默认接口的公网地址。',
+          '这是浏览器隐私暴露：Chrome / Edge 装 Google 官方扩展限流，Firefox 改 1 个参数即可。',
         detail:
           '网页可通过标准 WebRTC ICE 协商获取浏览器 UDP 反射地址，当该地址与 HTTP 出口不同时会暴露额外公网地址。',
         observed: webrtcData.conclusion,
         whenToCare:
-          '属于浏览器隐私保护范畴，如不希望访问的网页通过 WebRTC 读到与 HTTP 出口不同的另一个公网地址，可按需在浏览器隐私设置里限制。',
+          '属于浏览器隐私保护范畴，如不希望访问的网页通过 WebRTC 读到与 HTTP 出口不同的另一个公网地址，可按下方分浏览器步骤限制。',
         howToVerify:
-          '调整浏览器隐私设置后回到本页点击「重新检测」，查看同一 STUN 测试是否不再返回额外公网地址。',
+          '按下方步骤设置完成后回到本页点击「重新检测」，确认同一 STUN 测试不再返回额外公网地址。',
+        guide: buildWebRtcActionGuide('global_leak'),
       });
     } else if (webrtcData.status === 'notice') {
       // 严守红线：notice 状态下 0 扣分（K1）
@@ -1663,14 +1816,16 @@ export function evaluateAiEnvironmentRisk(
             severity: platform === 'gemini' ? 'critical' : 'high',
             category: 'routing',
             title: '检测到国际 IPv6 出口与 IPv4 出口地区不一致',
-            action: '核对本机网卡或系统网络设置中的 IPv6 出口归属，确认国际 IPv6 与 IPv4 是否位于同一地区。',
+            action:
+              '最快做法：在系统网络里关闭公网 IPv6（macOS 选「仅本地链接」，Windows 取消勾选 IPv6）。',
             detail:
               platform === 'gemini'
                 ? 'Google 域名普遍提供 AAAA 记录且浏览器优先使用 IPv6，双栈地区不一致时可能触发地区判定差异。'
                 : '现代浏览器会按 Happy Eyeballs 优先尝试 IPv6，跨区双栈容易导致请求落入非预期地区。',
             observed: `检测到国际活跃 IPv6（归属 ${v6AreaDesc}），与主出口 ${formatCountryLabel(exitCountry)} 不一致。`,
             whenToCare: '需要双栈出口地区保持一致，或发现实际出口与 IPv4 地区不一致时。',
-            howToVerify: '在系统网络设置核对 IPv6 出口状态后重新扫描，查看 IPv4 与 IPv6 出口归属是否一致。',
+            howToVerify: '按下方系统步骤调整后点击「重新检测」，确认变为纯 IPv4 或双栈同区一致。',
+            guide: buildIpv6ActionGuide(),
           });
         } else {
           pushFactor(
@@ -1916,11 +2071,12 @@ export function evaluateAiEnvironmentRisk(
           severity: 'high',
           category: 'environment',
           title: '浏览器内部时区读数自相矛盾',
-          action: '排查是否安装了仅改写部分时区 API 的浏览器扩展，建议停用冲突扩展以恢复 Date 与 Intl 一致。',
+          action: '打开扩展管理页（chrome://extensions），停用仅改写部分时区 API 或防指纹的冲突扩展，恢复 Date 与 Intl 一致。',
           detail: '反欺诈脚本会同时交叉核对 Date 与 Intl 偏移，两处互相打架比单纯跨时区更易触发风控。',
           observed: 'Date.getTimezoneOffset() 与 Intl 时区偏移计算结果不一致。',
           whenToCare: '只要出现该矛盾即建议立刻排查，属于典型环境自相矛盾信号。',
-          howToVerify: '停用冲突扩展后刷新本页，查看 Date 与 Intl 时区偏移是否恢复一致。',
+          howToVerify: '停用冲突扩展后刷新本页，确认不再提示 Date/Intl 时钟冲突。',
+          guide: buildClockContradictionActionGuide(),
         });
       }
 
@@ -1949,11 +2105,12 @@ export function evaluateAiEnvironmentRisk(
           severity: 'high',
           category: 'environment',
           title: '检测到浏览器自动化控制特征',
-          action: '请使用常规桌面浏览器直接访问，避免在带有 webdriver 或无头标记的调试会话中登录重要账号。',
+          action: '请关闭自动化驱动或远程调试窗口，换用常规桌面浏览器正常打开访问。',
           detail: 'Cloudflare 与平台前端风控脚本会直接检测 navigator.webdriver 及无头标识。',
           observed: `检测到标记：${hintDesc}。`,
           whenToCare: '在自动化驱动或远程调试浏览器中访问 AI 平台时。',
           howToVerify: '换用常规浏览器打开本页复测，确认无自动化标记。',
+          guide: buildWebdriverActionGuide(),
         });
       }
 
@@ -1973,6 +2130,18 @@ export function evaluateAiEnvironmentRisk(
         );
         if (browserStatus === 'pass') browserStatus = 'warn';
         browserIssues.push('UA/OS 平台冲突');
+        rawActions.push({
+          id: 'ai_platform_mismatch',
+          severity: 'medium',
+          category: 'environment',
+          title: '浏览器 UA 与底层操作系统声明不一致',
+          action: '打开浏览器扩展管理页（chrome://extensions）关闭改写 User-Agent 的扩展，并确认未在开发者工具中开启设备模拟。',
+          detail: `${detailText}，恢复浏览器真实 UA 可消除平台声明冲突。`,
+          observed: detailText,
+          whenToCare: '安装过 UA 切换插件或开启过开发者工具手机模拟后访问重要站点时。',
+          howToVerify: '停用 UA 改写并刷新本页，确认 UA/OS 平台冲突提示消失。',
+          guide: buildPlatformMismatchActionGuide(),
+        });
       }
 
       if (hasGeolocationGranted) {
@@ -1989,6 +2158,18 @@ export function evaluateAiEnvironmentRisk(
         );
         if (browserStatus === 'pass') browserStatus = 'warn';
         browserIssues.push('定位权限已授予');
+        rawActions.push({
+          id: 'ai_geolocation_granted',
+          severity: 'medium',
+          category: 'environment',
+          title: '浏览器已授予站点地理定位权限',
+          action: '点击浏览器地址栏最左侧图标，将「位置信息 / 定位」从允许改为「每次询问」或「禁止」，刷新即可消除。',
+          detail: '当实际 GPS/Wi-Fi 坐标与海外出口所在地区不同时，常驻允许定位可能产生位置冲突。',
+          observed: '浏览器 Geolocation 权限状态为 granted（已允许）。',
+          whenToCare: '物理所在地与当前出口国家不同，且不希望网页读取精确定位坐标时。',
+          howToVerify: '将站点位置权限改为「询问」或「禁止」后刷新本页，确认该扣分项消失。',
+          guide: buildGeolocationActionGuide(),
+        });
       }
 
       const hasCanvasNoise = browserSignals?.canvasConsistent === false;
@@ -2061,11 +2242,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'high',
         category: 'routing',
         title: `近 7 日 ${platformName} 出口地址切换过于频繁`,
-        action: `近 7 日已记录 ${platformStability.uniqueIps7d} 个出口 IP（跨 ${platformStability.uniqueCountries7d} 个地区），建议长期登录时尽量保持出口固定。`,
+        action: `近 7 日已记录 ${platformStability.uniqueIps7d} 个出口 IP（跨 ${platformStability.uniqueCountries7d} 个地区），请选定 1 个稳定出口固定使用，不要开启高频自动切节点。`,
         detail: '短时间内在多国或多个机房 IP 间频繁跳动是账号风控系统高度关注的异常行为模式。',
         observed: platformStability.summary,
         whenToCare: '长期登录重要账号或反复触发重新登录、安全核验时。',
         howToVerify: '固定单一出口连续使用数日后，本机历史统计将恢复为稳定。',
+        guide: buildExitReputationActionGuide('hopping'),
       });
     } else if (platformStability.hoppingRisk === 'moderate') {
       pushFactor(
