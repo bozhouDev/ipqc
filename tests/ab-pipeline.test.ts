@@ -20,12 +20,15 @@ import {
 } from '../scripts/lib/ab/cache.mjs';
 import {
   binomUpperTailUpper,
+  buildPromoHealthSnapshot,
   buildSanitizedPublicReport,
   computeWindows,
+  DEFAULT_PROMO_BURST_CLICK_THRESHOLD,
   evaluateExperiment,
   nonInferiorityHarmPValue,
   normalizePivotRow,
   parseTypedValue,
+  redactPromoHealthSnapshotForPublic,
   renderExperimentMarkdownReport,
   srmTest,
   twoProportionTest,
@@ -3606,5 +3609,363 @@ describe('IPQC AB 闭环反例验收测试（v5 方案指标、对账、统计�
     badRuntime.experiments.ipsteady_promo.variant.scenarioOverrides.ai_risk.cta = '错文案';
     const resBad = evaluateExperiment(c1Spec, events, windows, { runtimeConfig: badRuntime });
     expect(resBad.gate0.runtimeConfigVerificationStatus).toBe('FAILED');
+  });
+
+  it('promo_view restored_cache 经 normalizePivotRow -> sanitizeEventForCache 零 [redacted]、rawOwnKeyCount=10 合格且非法值仍拦截', () => {
+    const hmacKey = 'a'.repeat(64);
+    const pivotRowTrue = normalizePivotRow({
+      eventId: 'pv-rc-true',
+      sessionId: 'raw-session-alpha',
+      eventName: 'promo_view',
+      urlPath: '/',
+      createdAt: '2026-12-25T08:10:00.000Z',
+      propertyKeys: [
+        'page',
+        'placement',
+        'promo',
+        'style',
+        'scenario',
+        'mode',
+        'trigger',
+        'creative',
+        'destination',
+        'restored_cache',
+        'experiment',
+        'arm',
+      ],
+      propertyValues: [
+        'home',
+        'after_card',
+        'ipsteady',
+        'card',
+        'clean_price',
+        'self',
+        'clean_default',
+        'v4',
+        'pricing',
+        'true',
+        'ipsteady_promo_ab_r006',
+        'variant',
+      ],
+    });
+    const cleanedTrue = sanitizeEventForCache(
+      pivotRowTrue,
+      hmacKey,
+      'caf6bfa6-55ae-4fb9-b425-40d06dad12b7',
+      'test-scope',
+    );
+    expect(cleanedTrue.rawOwnKeyCount).toBe(10);
+    expect(cleanedTrue.props.restored_cache).toBe(true);
+    expect(Object.values(cleanedTrue.props)).not.toContain('[redacted]');
+    expect(Object.keys(cleanedTrue.props)).toHaveLength(12);
+
+    const cleanedFalse = sanitizeEventForCache(
+      { ...pivotRowTrue, eventId: 'pv-rc-false', props: { ...pivotRowTrue.props, restored_cache: false } },
+      hmacKey,
+      'caf6bfa6-55ae-4fb9-b425-40d06dad12b7',
+      'test-scope',
+    );
+    expect(cleanedFalse.props.restored_cache).toBe(false);
+    expect(Object.values(cleanedFalse.props)).not.toContain('[redacted]');
+
+    // 非法值（IP / 任意字符串）仍严格脱敏为 [redacted]
+    expect(sanitizeCachedPropValue('true', 'restored_cache')).toBe(true);
+    expect(sanitizeCachedPropValue('false', 'restored_cache')).toBe(false);
+    expect(sanitizeCachedPropValue('1.2.3.4', 'restored_cache')).toBe('[redacted]');
+    expect(sanitizeCachedPropValue('yes', 'restored_cache')).toBe('[redacted]');
+  });
+
+  it('广告 CTR 双口径监控快照：Session 去重 CTR / Event CTR、restored_cache 拆分、单会话刷点对照与严格 <5 脱敏', () => {
+    const startMs = Date.parse('2026-12-25T12:00:00+08:00');
+    const endMs = Date.parse('2026-12-25T15:00:00+08:00');
+
+    const promoViews: any[] = [];
+    const promoClicks: any[] = [];
+
+    // 首页 '/'：20 个新鲜曝光会话（各 1 次）+ 10 个 10m 缓存恢复曝光会话（各 2 次曝光）+ 5 个历史未标记旧曝光会话
+    for (let i = 0; i < 20; i += 1) {
+      promoViews.push({
+        eventId: `hv-fresh-${i}`,
+        sessionKey: `home-fresh-${i}`,
+        eventName: 'promo_view',
+        urlPath: '/',
+        ts: startMs + (i + 1) * 1000,
+        props: { page: 'home', promo: 'ipsteady', restored_cache: false },
+      });
+    }
+    for (let i = 0; i < 10; i += 1) {
+      promoViews.push(
+        {
+          eventId: `hv-cache-${i}-a`,
+          sessionKey: `home-cache-${i}`,
+          eventName: 'promo_view',
+          urlPath: '/',
+          ts: startMs + 30_000 + i * 1000,
+          props: { page: 'home', promo: 'ipsteady', restored_cache: true },
+        },
+        {
+          eventId: `hv-cache-${i}-b`,
+          sessionKey: `home-cache-${i}`,
+          eventName: 'promo_view',
+          urlPath: '/',
+          ts: startMs + 60_000 + i * 1000,
+          props: { page: 'home', promo: 'ipsteady', restored_cache: true },
+        },
+      );
+    }
+    for (let i = 0; i < 5; i += 1) {
+      promoViews.push({
+        eventId: `hv-legacy-${i}`,
+        sessionKey: `home-legacy-${i}`,
+        eventName: 'promo_view',
+        urlPath: '/',
+        ts: startMs + 90_000 + i * 1000,
+        props: { page: 'home', promo: 'ipsteady' },
+      });
+    }
+    // 非首页 '/claude'：10 个新鲜曝光会话 + 5 个缓存曝光会话 + 5 个历史未标记会话
+    for (let i = 0; i < 10; i += 1) {
+      promoViews.push({
+        eventId: `cv-fresh-${i}`,
+        sessionKey: `claude-fresh-${i}`,
+        eventName: 'promo_view',
+        urlPath: '/claude',
+        ts: startMs + 100_000 + i * 1000,
+        props: { page: 'claude', promo: 'ipsteady', restored_cache: false },
+      });
+    }
+    for (let i = 0; i < 5; i += 1) {
+      promoViews.push({
+        eventId: `cv-cache-${i}`,
+        sessionKey: `claude-cache-${i}`,
+        eventName: 'promo_view',
+        urlPath: '/claude',
+        ts: startMs + 120_000 + i * 1000,
+        props: { page: 'claude', promo: 'ipsteady', restored_cache: true },
+      });
+      promoViews.push({
+        eventId: `cv-legacy-${i}`,
+        sessionKey: `claude-legacy-${i}`,
+        eventName: 'promo_view',
+        urlPath: '/claude',
+        ts: startMs + 130_000 + i * 1000,
+        props: { page: 'claude', promo: 'ipsteady' },
+      });
+    }
+    // 窗口外事件（ts === endMs 右闭界外 & ts < startMs）及重复 eventId 必须被严格排除
+    promoViews.push(
+      { eventId: 'hv-fresh-0', sessionKey: 'home-fresh-0', eventName: 'promo_view', urlPath: '/', ts: startMs + 1000, props: { restored_cache: false } },
+      { eventId: 'hv-out-end', sessionKey: 'out-end', eventName: 'promo_view', urlPath: '/', ts: endMs, props: { restored_cache: false } },
+      { eventId: 'hv-out-before', sessionKey: 'out-before', eventName: 'promo_view', urlPath: '/', ts: startMs - 1, props: { restored_cache: false } },
+    );
+
+    // 首页点击：6 个正常会话各 1 次 + 1 个刷点会话连点 10 次（>=4 次）-> 共 7 个点击会话 / 16 次点击，剔除刷点后 6 次
+    for (let i = 0; i < 6; i += 1) {
+      promoClicks.push({
+        eventId: `hc-norm-${i}`,
+        sessionKey: `home-fresh-${i}`,
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: startMs + 200_000 + i * 1000,
+        props: { page: 'home', promo: 'ipsteady', after_view: true },
+      });
+    }
+    for (let j = 0; j < 10; j += 1) {
+      promoClicks.push({
+        eventId: `hc-burst-${j}`,
+        sessionKey: 'home-burst-bot-secret-id',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: startMs + 250_000 + j * 1000,
+        props: { page: 'home', promo: 'ipsteady', after_view: true },
+      });
+    }
+    // 非首页点击：5 个正常会话各 1 次
+    for (let i = 0; i < 5; i += 1) {
+      promoClicks.push({
+        eventId: `cc-norm-${i}`,
+        sessionKey: `claude-fresh-${i}`,
+        eventName: 'promo_click',
+        urlPath: '/claude',
+        ts: startMs + 300_000 + i * 1000,
+        props: { page: 'claude', promo: 'ipsteady', after_view: true },
+      });
+    }
+
+    const snap = buildPromoHealthSnapshot(
+      { promo_view: promoViews, promo_click: promoClicks },
+      { startMs, endMs },
+    );
+    expect(snap.burstClickThreshold).toBe(DEFAULT_PROMO_BURST_CLICK_THRESHOLD);
+
+    // 首页：曝光事件 20+20+5=45，曝光会话 20+10+5=35；点击事件 16，点击会话 7
+    expect(snap.home.viewEvents).toBe(45);
+    expect(snap.home.viewSessions).toBe(35);
+    expect(snap.home.clickEvents).toBe(16);
+    expect(snap.home.clickSessions).toBe(7);
+    expect(snap.home.eventCtr).toBeCloseTo(16 / 45, 6);
+    expect(snap.home.sessionCtr).toBeCloseTo(7 / 35, 6);
+    expect(snap.home.restoredCacheBreakdown.hasRestoredCacheField).toBe(true);
+    expect(snap.home.restoredCacheBreakdown.fresh.events).toBe(20);
+    expect(snap.home.restoredCacheBreakdown.cached.events).toBe(20);
+    expect(snap.home.restoredCacheBreakdown.unknown.events).toBe(5);
+    expect(snap.home.burstClicks.burstSessions).toBe(1);
+    expect(snap.home.burstClicks.burstClickEvents).toBe(10);
+    expect(snap.home.burstClicks.filteredClickEvents).toBe(6);
+    expect(snap.home.burstClicks.filteredEventCtr).toBeCloseTo(6 / 45, 6);
+
+    // 全站：曝光事件 45+20=65，曝光会话 35+20=55；点击事件 16+5=21，点击会话 7+5=12
+    expect(snap.siteWide.viewEvents).toBe(65);
+    expect(snap.siteWide.viewSessions).toBe(55);
+    expect(snap.siteWide.clickEvents).toBe(21);
+    expect(snap.siteWide.clickSessions).toBe(12);
+    expect(snap.siteWide.eventCtr).toBeCloseTo(21 / 65, 6);
+    expect(snap.siteWide.sessionCtr).toBeCloseTo(12 / 55, 6);
+    expect(snap.siteWide.burstClicks.burstSessions).toBe(1);
+    expect(snap.siteWide.burstClicks.burstClickEvents).toBe(10);
+    expect(snap.siteWide.burstClicks.filteredClickEvents).toBe(11);
+    expect(snap.siteWide.burstClicks.filteredEventCtr).toBeCloseTo(11 / 65, 6);
+
+    // 公开脱敏：burstSessions=1 必须被抑制为 '<5'；但因 burstClickEvents=10>=8 且 filteredClickEvents>=5，剔除后 CTR 可安全展示；绝不泄露 sessionKey
+    const pub = redactPromoHealthSnapshotForPublic(snap)!;
+    expect(pub).not.toBeNull();
+    expect(pub.home.burstClicks.burstSessions).toBe('<5');
+    expect(pub.home.burstClicks.burstClickEvents).toBe(10);
+    expect(pub.home.burstClicks.filteredClickEvents).toBe(6);
+    expect(pub.home.burstClicks.filteredEventCtr).toBeCloseTo(6 / 45, 6);
+    expect(pub.siteWide.burstClicks.burstSessions).toBe('<5');
+    expect(pub.siteWide.burstClicks.filteredEventCtr).toBeCloseTo(11 / 65, 6);
+    expect(JSON.stringify(pub)).not.toContain('home-burst-bot-secret-id');
+
+    // 渲染 Markdown 报告：包含双口径表、缓存拆分、刷点对照且无明文 sessionKey
+    const windows = computeWindows(endMs + 5 * 60_000, startMs, 5, 3);
+    const md = renderExperimentMarkdownReport({
+      schemaVersion: 'ab-v5.1',
+      demo: false,
+      runStatus: 'OK',
+      scheduledWindowKey: '2026-12-25-1505',
+      revision: 1,
+      scheduledRunMs: endMs + 5 * 60_000,
+      actualRunMs: endMs + 6 * 60_000,
+      windows,
+      siteStats: { visits: 200, visitors: 180, pageviews: 420 },
+      promoHealth: snap,
+      fetchStats: { requestsUsed: 10, requestBudget: 150 },
+      experiments: [],
+    });
+    expect(md).toContain('站内基础流量与广告健康快照');
+    expect(md).toContain('Session 去重 CTR');
+    expect(md).toContain('Event CTR');
+    expect(md).toContain('12/55 (21.82%)');
+    expect(md).toContain('21/65 (32.31%)');
+    expect(md).toContain('7/35 (20.00%)');
+    expect(md).toContain('16/45 (35.56%)');
+    expect(md).toContain('刷点 <5 会话 / 10 次 · 剔除后 11/65 (16.92%)');
+    expect(md).toContain('刷点 <5 会话 / 10 次 · 剔除后 6/45 (13.33%)');
+    expect(md).not.toContain('home-burst-bot-secret-id');
+
+    // 严格 <5 小样本与跨切片相减 + 鸽笼反推抑制校验：
+    // 1) 全站比首页多 2 次非首页曝光（60 - 58 = 2 < 5）-> 首页 viewEvents 与 eventCtr 必被二次抑制
+    // 2) 1 个刷点会话仅点击 5 次（5 < 2*4 = 8，若公布 5 次可反推出刷点会话必为 1）-> burstClickEvents 与 filteredEventCtr 必被抑制
+    // 3) 缓存恢复曝光仅 2 条（<5）-> fresh 曝光同步二次抑制，防止 60 - 58 = 2 反推
+    const leakyViews: any[] = [];
+    const leakyClicks: any[] = [];
+    for (let i = 0; i < 56; i += 1) {
+      leakyViews.push({
+        eventId: `lv-h-f-${i}`,
+        sessionKey: `lh-f-${i}`,
+        eventName: 'promo_view',
+        urlPath: '/',
+        ts: startMs + 1000 + i,
+        props: { restored_cache: false },
+      });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      leakyViews.push({
+        eventId: `lv-h-c-${i}`,
+        sessionKey: `lh-c-${i}`,
+        eventName: 'promo_view',
+        urlPath: '/',
+        ts: startMs + 2000 + i,
+        props: { restored_cache: true },
+      });
+      leakyViews.push({
+        eventId: `lv-nh-${i}`,
+        sessionKey: `lnh-${i}`,
+        eventName: 'promo_view',
+        urlPath: '/claude',
+        ts: startMs + 3000 + i,
+        props: { restored_cache: false },
+      });
+    }
+    for (let i = 0; i < 6; i += 1) {
+      leakyClicks.push({
+        eventId: `lc-n-${i}`,
+        sessionKey: `lh-f-${i}`,
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: startMs + 5000 + i,
+        props: { after_view: true },
+      });
+    }
+    for (let j = 0; j < 5; j += 1) {
+      leakyClicks.push({
+        eventId: `lc-b-${j}`,
+        sessionKey: 'single-pigeonhole-bot',
+        eventName: 'promo_click',
+        urlPath: '/',
+        ts: startMs + 6000 + j,
+        props: { after_view: true },
+      });
+    }
+    const leakySnap = buildPromoHealthSnapshot(
+      { promo_view: leakyViews, promo_click: leakyClicks },
+      { startMs, endMs },
+    );
+    const leakyPub = redactPromoHealthSnapshotForPublic(leakySnap)!;
+    expect(leakyPub).not.toBeNull();
+    expect(leakyPub.siteWide.viewEvents).toBe(60);
+    expect(leakyPub.home.viewEvents).toBe('已抑制');
+    expect(leakyPub.home.eventCtr).toBeNull();
+    expect(leakyPub.siteWide.restoredCacheBreakdown.cached.events).toBe('<5');
+    expect(leakyPub.siteWide.restoredCacheBreakdown.fresh.events).toBe('已抑制');
+    expect(leakyPub.siteWide.restoredCacheBreakdown.fresh.eventShare).toBeNull();
+    expect(leakyPub.siteWide.burstClicks.burstSessions).toBe('<5');
+    expect(leakyPub.siteWide.burstClicks.burstClickEvents).toBe('已抑制');
+    expect(leakyPub.siteWide.burstClicks.filteredEventCtr).toBeNull();
+
+    // 历史纯无 restored_cache 字段场景：不误归类为 fresh 或 cached
+    const legacyViews = Array.from({ length: 10 }, (_, i) => ({
+      eventId: `leg-${i}`,
+      sessionKey: `leg-s-${i}`,
+      eventName: 'promo_view',
+      urlPath: '/',
+      ts: startMs + 1000 + i,
+      props: { page: 'home', promo: 'ipsteady' },
+    }));
+    const legacySnap = buildPromoHealthSnapshot(
+      { promo_view: legacyViews, promo_click: [] },
+      { startMs, endMs },
+    );
+    expect(legacySnap.siteWide.restoredCacheBreakdown.hasRestoredCacheField).toBe(false);
+    expect(legacySnap.siteWide.restoredCacheBreakdown.fresh.events).toBe(0);
+    expect(legacySnap.siteWide.restoredCacheBreakdown.cached.events).toBe(0);
+    expect(legacySnap.siteWide.restoredCacheBreakdown.unknown.events).toBe(10);
+    const legacyMd = renderExperimentMarkdownReport({
+      schemaVersion: 'ab-v5.1',
+      demo: false,
+      runStatus: 'OK',
+      scheduledWindowKey: '2026-12-25-1505',
+      revision: 1,
+      scheduledRunMs: endMs + 5 * 60_000,
+      actualRunMs: endMs + 6 * 60_000,
+      windows,
+      siteStats: null,
+      promoHealth: legacySnap,
+      fetchStats: { requestsUsed: 0, requestBudget: 150 },
+      experiments: [],
+    });
+    expect(legacyMd).toContain('未标记（历史旧事件 10）');
+    expect(legacyMd).toContain('未检出刷点（0 会话 / 0 次）');
   });
 });

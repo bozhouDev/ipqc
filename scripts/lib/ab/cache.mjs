@@ -61,6 +61,7 @@ const ALLOWED_EVENT_PROP_KEYS = new Set([
   'creative',
   'destination',
   'after_view',
+  'restored_cache',
   'stage',
   'reason',
   'code',
@@ -90,6 +91,7 @@ const BOOLEAN_PROP_KEYS = new Set([
   'has_match',
   'same_egress',
   'after_view',
+  'restored_cache',
   'mask_ip',
   'first_report',
 ]);

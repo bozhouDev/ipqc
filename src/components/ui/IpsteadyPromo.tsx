@@ -73,6 +73,8 @@ export interface IpsteadyPromoProps {
   hasExitChange?: boolean;
   /** 网络类工具页（查分流 / DNS / WebRTC）本机实测结论信号（仅用于本机场景匹配，绝不上传） */
   networkSignal?: IpsteadyNetworkSignal | null;
+  /** 本轮检测结果是否来自 10 分钟会话缓存恢复（仅用于 promo_view 监控口径拆分，不改变展示行为） */
+  restoredFromCache?: boolean;
   /** 可选：由父容器统一调用一次 useExperiment 后透传决策，避免单页多版位重复入组 */
   decisionOverride?: ExperimentDecision;
 }
@@ -150,6 +152,7 @@ export interface PromoViewTrackerParams {
   trigger: string;
   creative: string;
   destination: string;
+  restoredFromCache?: boolean;
   sendEvent?: typeof trackEvent;
 }
 
@@ -331,7 +334,7 @@ export function createPromoViewTracker(params: PromoViewTrackerParams): () => vo
       rememberViewedKey(params.viewDedupKey);
       observer?.disconnect();
       tryRecordL1HomePromoView();
-      // 严格 9 自有键（+ 2 实验字段 = 11 键 <= 12 键上限）
+      // 严格 10 自有键（+ 2 实验字段 = 12 键上限，严禁再增第 11 个自有键）
       emitEvent('promo_view', {
         page: params.page,
         placement: params.placement,
@@ -342,6 +345,7 @@ export function createPromoViewTracker(params: PromoViewTrackerParams): () => vo
         trigger: params.trigger,
         creative: params.creative,
         destination: params.destination,
+        restored_cache: Boolean(params.restoredFromCache),
       });
     }, 1000);
   };
@@ -435,6 +439,7 @@ export function IpsteadyPromo({
   hasManualRetest = false,
   hasExitChange = false,
   networkSignal = null,
+  restoredFromCache = false,
   decisionOverride,
 }: IpsteadyPromoProps) {
   const effectiveScore = score ?? report?.score?.value ?? null;
@@ -580,6 +585,7 @@ export function IpsteadyPromo({
       trigger: contextual.trigger,
       creative: resolvedCreative,
       destination: resolvedDestination,
+      restoredFromCache,
     });
   }, [
     shouldRender,
@@ -592,6 +598,7 @@ export function IpsteadyPromo({
     contextual.trigger,
     resolvedCreative,
     resolvedDestination,
+    restoredFromCache,
   ]);
 
   if (!shouldRender) return null;

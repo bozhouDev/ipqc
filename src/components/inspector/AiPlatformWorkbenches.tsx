@@ -1765,6 +1765,7 @@ function AiPlatformDedicatedBody({
         statusLine={ctx.statusLine}
         historyCompareSlot={ctx.historyCompareSlot}
         promoEligible={aiPromoEligible}
+        restoredFromCache={ctx.restoredFromCache}
         scanRoundKey={ctx.scanRoundKey}
         onToggleMask={onToggleMaskIp}
         onRetest={onRetest}
@@ -2030,6 +2031,7 @@ function AiPlatformDedicatedBody({
         page={platform}
         compact
         ready={aiPromoEligible}
+        restoredFromCache={Boolean(ctx.restoredFromCache)}
         scanRoundKey={ctx.scanRoundKey}
         score={platformReport?.score.value ?? null}
         report={hasRealIpReport ? platformReport : null}

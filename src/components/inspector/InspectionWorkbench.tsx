@@ -128,6 +128,8 @@ export interface DedicatedRenderContext {
   historyCompareSlot?: ReactNode;
   /** 推广位严格准入（仅实时自检全部正常结束后为 true，排除缓存恢复/降级/出错/空分/指定查询） */
   promoEligible?: boolean;
+  /** 本轮检测结果是否来自 10 分钟会话缓存恢复（仅用于 promo_view 监控口径拆分） */
+  restoredFromCache?: boolean;
   /** 本次检测轮次的本地去重键（仅限前端去重，绝不上报） */
   scanRoundKey?: string;
 }
@@ -1528,6 +1530,7 @@ export function InspectionWorkbench({
     statusLine: mounted ? statusLine : undefined,
     historyCompareSlot: historyCompareTrigger,
     promoEligible,
+    restoredFromCache,
     scanRoundKey: promoScanRoundKey,
   };
 
@@ -1649,6 +1652,7 @@ export function InspectionWorkbench({
             onToggleDetails={toggleDetails}
             onWhy={scrollToScoreLedger}
             promoEligible={promoEligible}
+            restoredFromCache={restoredFromCache}
             scanRoundKey={promoScanRoundKey}
             hasRetestOrExitChange={hasRetestOrExitChange}
             hasManualRetest={hasManualRetest}

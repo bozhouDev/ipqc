@@ -134,6 +134,8 @@ export interface AiPageHomeProps {
   ) => void;
   /** 推广位严格准入（仅实时自检全部正常结束后为 true） */
   promoEligible?: boolean;
+  /** 本轮检测结果是否来自 10 分钟会话缓存恢复（仅用于 promo_view 监控口径拆分） */
+  restoredFromCache?: boolean;
   /** 当前检测轮次本地去重键（绝不上传） */
   scanRoundKey?: string;
 }
@@ -949,6 +951,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         page={platform}
         compact
         ready={Boolean(props.promoEligible)}
+        restoredFromCache={Boolean(props.restoredFromCache)}
         scanRoundKey={props.scanRoundKey}
         score={report?.score.value ?? null}
         report={report}

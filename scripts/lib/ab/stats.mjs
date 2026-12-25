@@ -23,6 +23,7 @@ const THREE_HOURS_MS = 3 * ONE_HOUR_MS;
 const FOUR_HOURS_MS = 4 * ONE_HOUR_MS;
 export const ALLOWED_INTERIM_CHECKPOINTS = [0.25, 0.5, 0.75];
 export const SMALL_CELL_THRESHOLD = 5;
+export const DEFAULT_PROMO_BURST_CLICK_THRESHOLD = 4;
 
 /** 标准正态分布累计概率 Φ(z)（Abramowitz & Stegun 7.1.26） */
 export function normalCdf(z) {
@@ -2702,6 +2703,370 @@ function sanitizeCohortRetentionExperimentForPublic(exp, threshold = SMALL_CELL_
   };
 }
 
+function dedupeEventsById(events) {
+  if (!Array.isArray(events) || events.length === 0) return [];
+  const seen = new Set();
+  const out = [];
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
+    const id = typeof ev.eventId === 'string' && ev.eventId ? ev.eventId : '';
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    out.push(ev);
+  }
+  return out;
+}
+
+function isHomePromoEvent(ev) {
+  if (!ev || typeof ev !== 'object') return false;
+  if (ev.urlPath === '/') return true;
+  return !ev.urlPath && ev.props?.page === 'home';
+}
+
+function summarizePromoHealthSlice(views, clicks, burstClickThreshold) {
+  const viewEvents = views.length;
+  const clickEvents = clicks.length;
+  const eventCtr = viewEvents > 0 ? clickEvents / viewEvents : null;
+
+  const viewSessionSet = new Set();
+  const freshSessionSet = new Set();
+  const cachedSessionSet = new Set();
+  const unknownSessionSet = new Set();
+  let freshEvents = 0;
+  let cachedEvents = 0;
+  let unknownEvents = 0;
+
+  for (const pv of views) {
+    const sk = typeof pv.sessionKey === 'string' && pv.sessionKey ? pv.sessionKey : '';
+    if (sk) viewSessionSet.add(sk);
+    const rc = pv.props?.restored_cache;
+    if (rc === false) {
+      freshEvents += 1;
+      if (sk) freshSessionSet.add(sk);
+    } else if (rc === true) {
+      cachedEvents += 1;
+      if (sk) cachedSessionSet.add(sk);
+    } else {
+      unknownEvents += 1;
+      if (sk) unknownSessionSet.add(sk);
+    }
+  }
+
+  const clickSessionSet = new Set();
+  const clicksBySession = new Map();
+  for (const pc of clicks) {
+    const sk = typeof pc.sessionKey === 'string' && pc.sessionKey ? pc.sessionKey : '';
+    if (!sk) continue;
+    clickSessionSet.add(sk);
+    clicksBySession.set(sk, (clicksBySession.get(sk) ?? 0) + 1);
+  }
+
+  const viewSessions = viewSessionSet.size;
+  const clickSessions = clickSessionSet.size;
+  const sessionCtr = viewSessions > 0 ? clickSessions / viewSessions : null;
+
+  let burstSessions = 0;
+  let burstClickEvents = 0;
+  for (const count of clicksBySession.values()) {
+    if (count >= burstClickThreshold) {
+      burstSessions += 1;
+      burstClickEvents += count;
+    }
+  }
+  const filteredClickEvents = Math.max(0, clickEvents - burstClickEvents);
+  const filteredEventCtr = viewEvents > 0 ? filteredClickEvents / viewEvents : null;
+
+  return {
+    viewEvents,
+    clickEvents,
+    eventCtr,
+    viewSessions,
+    clickSessions,
+    sessionCtr,
+    restoredCacheBreakdown: {
+      hasRestoredCacheField: freshEvents > 0 || cachedEvents > 0,
+      fresh: {
+        events: freshEvents,
+        sessions: freshSessionSet.size,
+        eventShare: viewEvents > 0 ? freshEvents / viewEvents : null,
+      },
+      cached: {
+        events: cachedEvents,
+        sessions: cachedSessionSet.size,
+        eventShare: viewEvents > 0 ? cachedEvents / viewEvents : null,
+      },
+      unknown: {
+        events: unknownEvents,
+        sessions: unknownSessionSet.size,
+        eventShare: viewEvents > 0 ? unknownEvents / viewEvents : null,
+      },
+    },
+    burstClicks: {
+      threshold: burstClickThreshold,
+      burstSessions,
+      burstClickEvents,
+      filteredClickEvents,
+      filteredEventCtr,
+    },
+  };
+}
+
+/**
+ * 构建站内广告 CTR 健康快照（只读监控口径，独立于各实验统计表）：
+ * - 全站与首页 `/` 并列统计 Session 去重 CTR（独立点击会话 / 独立曝光会话）与 Event CTR（点击事件 / 曝光事件）；
+ * - 拆分 `restored_cache=false`（新鲜实时曝光）vs `restored_cache=true`（10m 缓存恢复曝光）vs 未标记（历史旧事件）；
+ * - 检测窗口内单会话异常刷点（默认 `promo_click >= 4`）并计算剔除刷点后的 Event CTR 对照（绝不输出任何 sessionId/IP 明细）。
+ */
+export function buildPromoHealthSnapshot(eventsByName, windowRange, options = {}) {
+  const startMs = Number(windowRange?.startMs);
+  const endMs = Number(windowRange?.endMs);
+  const burstClickThreshold =
+    Number.isInteger(options.burstClickThreshold) && options.burstClickThreshold >= 2
+      ? options.burstClickThreshold
+      : DEFAULT_PROMO_BURST_CLICK_THRESHOLD;
+
+  const hasValidRange = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs;
+  const views = hasValidRange
+    ? dedupeEventsById(filterHalfOpen(eventsByName?.promo_view ?? [], startMs, endMs))
+    : [];
+  const clicks = hasValidRange
+    ? dedupeEventsById(filterHalfOpen(eventsByName?.promo_click ?? [], startMs, endMs))
+    : [];
+
+  const homeViews = views.filter(isHomePromoEvent);
+  const homeClicks = clicks.filter(isHomePromoEvent);
+
+  return {
+    windowStartMs: hasValidRange ? startMs : null,
+    windowEndMs: hasValidRange ? endMs : null,
+    burstClickThreshold,
+    siteWide: summarizePromoHealthSlice(views, clicks, burstClickThreshold),
+    home: summarizePromoHealthSlice(homeViews, homeClicks, burstClickThreshold),
+  };
+}
+
+function redactPromoHealthSlice(slice, threshold, extraSuppress = {}) {
+  const viewEvents = Number(slice?.viewEvents ?? 0);
+  const clickEvents = Number(slice?.clickEvents ?? 0);
+  const viewSessions = Number(slice?.viewSessions ?? 0);
+  const clickSessions = Number(slice?.clickSessions ?? 0);
+
+  const suppressViewEvents = Boolean(extraSuppress.viewEvents);
+  const suppressClickEvents = Boolean(extraSuppress.clickEvents);
+  const evSmall =
+    suppressViewEvents ||
+    suppressClickEvents ||
+    isSmallCellCount(viewEvents, threshold) ||
+    isSmallCellCount(clickEvents, threshold);
+  const pubViewEvents = suppressViewEvents
+    ? isSmallCellCount(viewEvents, threshold)
+      ? `<${threshold}`
+      : '已抑制'
+    : redactCount(viewEvents, threshold);
+  const pubClickEvents = suppressClickEvents
+    ? isSmallCellCount(clickEvents, threshold)
+      ? `<${threshold}`
+      : '已抑制'
+    : redactCount(clickEvents, threshold);
+  const pubEventCtr = evSmall ? null : (slice?.eventCtr ?? null);
+
+  const suppressViewSessions = Boolean(extraSuppress.viewSessions);
+  const suppressClickSessions = Boolean(extraSuppress.clickSessions);
+  const sessCompSmall =
+    viewSessions > 0 &&
+    clickSessions <= viewSessions &&
+    isSmallCellCount(viewSessions - clickSessions, threshold);
+  const sessSmall =
+    suppressViewSessions ||
+    suppressClickSessions ||
+    isSmallCellCount(viewSessions, threshold) ||
+    isSmallCellCount(clickSessions, threshold) ||
+    sessCompSmall;
+  const pubViewSessions = suppressViewSessions
+    ? isSmallCellCount(viewSessions, threshold)
+      ? `<${threshold}`
+      : '已抑制'
+    : redactCount(viewSessions, threshold);
+  const pubClickSessions = suppressClickSessions
+    ? isSmallCellCount(clickSessions, threshold)
+      ? `<${threshold}`
+      : '已抑制'
+    : clickSessions <= viewSessions
+      ? redactHitsWithComplementary(clickSessions, viewSessions, threshold)
+      : redactCount(clickSessions, threshold);
+  const pubSessionCtr = sessSmall ? null : (slice?.sessionCtr ?? null);
+
+  const rc = slice?.restoredCacheBreakdown ?? {
+    hasRestoredCacheField: false,
+    fresh: { events: 0, sessions: 0, eventShare: null },
+    cached: { events: 0, sessions: 0, eventShare: null },
+    unknown: { events: 0, sessions: 0, eventShare: null },
+  };
+  const rcEvAnySmall =
+    suppressViewEvents ||
+    Boolean(extraSuppress.cacheEvents) ||
+    isSmallCellCount(viewEvents, threshold) ||
+    isSmallCellCount(rc.fresh?.events ?? 0, threshold) ||
+    isSmallCellCount(rc.cached?.events ?? 0, threshold) ||
+    isSmallCellCount(rc.unknown?.events ?? 0, threshold);
+  const rcSessAnySmall =
+    suppressViewSessions ||
+    Boolean(extraSuppress.cacheSessions) ||
+    isSmallCellCount(viewSessions, threshold) ||
+    isSmallCellCount(rc.fresh?.sessions ?? 0, threshold) ||
+    isSmallCellCount(rc.cached?.sessions ?? 0, threshold) ||
+    isSmallCellCount(rc.unknown?.sessions ?? 0, threshold);
+  const redactBucket = (b) => {
+    const evCount = Number(b?.events ?? 0);
+    const sessCount = Number(b?.sessions ?? 0);
+    return {
+      events: rcEvAnySmall
+        ? evCount === 0
+          ? 0
+          : isSmallCellCount(evCount, threshold)
+            ? `<${threshold}`
+            : '已抑制'
+        : evCount,
+      sessions: rcSessAnySmall
+        ? sessCount === 0
+          ? 0
+          : isSmallCellCount(sessCount, threshold)
+            ? `<${threshold}`
+            : '已抑制'
+        : sessCount,
+      eventShare: rcEvAnySmall ? null : (b?.eventShare ?? null),
+    };
+  };
+
+  const bc = slice?.burstClicks ?? {
+    threshold: DEFAULT_PROMO_BURST_CLICK_THRESHOLD,
+    burstSessions: 0,
+    burstClickEvents: 0,
+    filteredClickEvents: clickEvents,
+    filteredEventCtr: slice?.eventCtr ?? null,
+  };
+  const burstThreshold = Number(bc.threshold ?? DEFAULT_PROMO_BURST_CLICK_THRESHOLD);
+  const burstSessions = Number(bc.burstSessions ?? 0);
+  const burstClickEvents = Number(bc.burstClickEvents ?? 0);
+  const filteredClickEvents = Number(bc.filteredClickEvents ?? 0);
+
+  const pubBurstSessions = extraSuppress.burstSessions
+    ? isSmallCellCount(burstSessions, threshold)
+      ? `<${threshold}`
+      : '已抑制'
+    : redactCount(burstSessions, threshold);
+
+  let pubBurstClickEvents;
+  let pubFilteredClickEvents;
+  let pubFilteredEventCtr;
+  if (burstSessions === 0 && burstClickEvents === 0 && !extraSuppress.burstClicks) {
+    pubBurstClickEvents = 0;
+    pubFilteredClickEvents = pubClickEvents;
+    pubFilteredEventCtr = pubEventCtr;
+  } else {
+    // 防止鸽笼反推：若 0 < burstSessions < threshold 且 burstClickEvents < 2 * burstThreshold（如阈值 4 时 4..7 次），
+    // 精确点击数会唯一锁定 burstSessions === 1，故同步二次抑制点击数与剔除后 CTR
+    const pigeonholeSessionReveal =
+      isSmallCellCount(burstSessions, threshold) &&
+      burstClickEvents > 0 &&
+      burstClickEvents < burstThreshold * 2;
+    const burstClicksSuppressed =
+      suppressViewEvents ||
+      suppressClickEvents ||
+      Boolean(extraSuppress.burstClicks) ||
+      isSmallCellCount(viewEvents, threshold) ||
+      isSmallCellCount(clickEvents, threshold) ||
+      isSmallCellCount(burstClickEvents, threshold) ||
+      isSmallCellCount(filteredClickEvents, threshold) ||
+      pigeonholeSessionReveal;
+    if (burstClicksSuppressed) {
+      pubBurstClickEvents =
+        burstClickEvents === 0
+          ? 0
+          : isSmallCellCount(burstClickEvents, threshold)
+            ? `<${threshold}`
+            : '已抑制';
+      pubFilteredClickEvents =
+        filteredClickEvents === 0
+          ? 0
+          : isSmallCellCount(filteredClickEvents, threshold)
+            ? `<${threshold}`
+            : '已抑制';
+      pubFilteredEventCtr = null;
+    } else {
+      pubBurstClickEvents = burstClickEvents;
+      pubFilteredClickEvents = filteredClickEvents;
+      pubFilteredEventCtr = bc.filteredEventCtr ?? null;
+    }
+  }
+
+  return {
+    viewEvents: pubViewEvents,
+    clickEvents: pubClickEvents,
+    eventCtr: pubEventCtr,
+    viewSessions: pubViewSessions,
+    clickSessions: pubClickSessions,
+    sessionCtr: pubSessionCtr,
+    restoredCacheBreakdown: {
+      hasRestoredCacheField: Boolean(rc.hasRestoredCacheField),
+      suppressed: rcEvAnySmall,
+      fresh: redactBucket(rc.fresh),
+      cached: redactBucket(rc.cached),
+      unknown: redactBucket(rc.unknown),
+    },
+    burstClicks: {
+      threshold: burstThreshold,
+      burstSessions: pubBurstSessions,
+      burstClickEvents: pubBurstClickEvents,
+      filteredClickEvents: pubFilteredClickEvents,
+      filteredEventCtr: pubFilteredEventCtr,
+    },
+  };
+}
+
+/** 公开报告严格脱敏：全站与首页 `/` 双向拦截直接 <5、互补 <5、跨切片相减（全站 - 首页 <5）与刷点鸽笼反推 */
+export function redactPromoHealthSnapshotForPublic(snapshot, threshold = SMALL_CELL_THRESHOLD) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const s = snapshot.siteWide;
+  const h = snapshot.home;
+  if (!s || !h) return null;
+
+  const diffSmall = (siteVal, homeVal) => {
+    const sv = Number(siteVal ?? 0);
+    const hv = Number(homeVal ?? 0);
+    return sv >= threshold && sv >= hv && isSmallCellCount(sv - hv, threshold);
+  };
+
+  const homeExtraSuppress = {
+    viewEvents: diffSmall(s.viewEvents, h.viewEvents),
+    clickEvents: diffSmall(s.clickEvents, h.clickEvents),
+    viewSessions: diffSmall(s.viewSessions, h.viewSessions),
+    clickSessions: diffSmall(s.clickSessions, h.clickSessions),
+    cacheEvents:
+      diffSmall(s.restoredCacheBreakdown?.fresh?.events, h.restoredCacheBreakdown?.fresh?.events) ||
+      diffSmall(s.restoredCacheBreakdown?.cached?.events, h.restoredCacheBreakdown?.cached?.events) ||
+      diffSmall(s.restoredCacheBreakdown?.unknown?.events, h.restoredCacheBreakdown?.unknown?.events),
+    cacheSessions:
+      diffSmall(s.restoredCacheBreakdown?.fresh?.sessions, h.restoredCacheBreakdown?.fresh?.sessions) ||
+      diffSmall(s.restoredCacheBreakdown?.cached?.sessions, h.restoredCacheBreakdown?.cached?.sessions) ||
+      diffSmall(s.restoredCacheBreakdown?.unknown?.sessions, h.restoredCacheBreakdown?.unknown?.sessions),
+    burstSessions: diffSmall(s.burstClicks?.burstSessions, h.burstClicks?.burstSessions),
+    burstClicks:
+      diffSmall(s.burstClicks?.burstClickEvents, h.burstClicks?.burstClickEvents) ||
+      diffSmall(s.burstClicks?.filteredClickEvents, h.burstClicks?.filteredClickEvents),
+  };
+
+  return {
+    windowStartMs: snapshot.windowStartMs ?? null,
+    windowEndMs: snapshot.windowEndMs ?? null,
+    burstClickThreshold: Number(snapshot.burstClickThreshold ?? DEFAULT_PROMO_BURST_CLICK_THRESHOLD),
+    siteWide: redactPromoHealthSlice(s, threshold),
+    home: redactPromoHealthSlice(h, threshold, homeExtraSuppress),
+  };
+}
+
 export function buildSanitizedPublicReport(report, threshold = SMALL_CELL_THRESHOLD) {
   if (!report || typeof report !== 'object') return report;
   return {
@@ -2722,6 +3087,9 @@ export function buildSanitizedPublicReport(report, threshold = SMALL_CELL_THRESH
           pageviews: redactCount(report.siteStats.pageviews, threshold),
         }
       : null,
+    ...(report.promoHealth
+      ? { promoHealth: redactPromoHealthSnapshotForPublic(report.promoHealth, threshold) }
+      : {}),
     fetchStats: report.fetchStats ?? null,
     experiments: (report.experiments ?? []).map((exp) => {
       if (exp?.metricMode === 'cohort_day_retention') {
@@ -3034,12 +3402,75 @@ export function renderExperimentMarkdownReport(rawReport) {
   );
   lines.push('');
 
-  if (report.siteStats) {
-    lines.push(`## 一、站内基础流量快照（本 ${windowHours}h 窗，不乘换算预测月访问）`);
+  if (report.siteStats || report.promoHealth) {
+    const sectionTitle = report.promoHealth
+      ? `## 一、站内基础流量与广告健康快照（本 ${windowHours}h 窗，不乘换算预测月访问）`
+      : `## 一、站内基础流量快照（本 ${windowHours}h 窗，不乘换算预测月访问）`;
+    lines.push(sectionTitle);
     lines.push('');
-    lines.push(
-      `- Umami \`stats\`（含 pageview 口径）：访问 **${report.siteStats.visits}** · 匿名访客 **${report.siteStats.visitors}** · PV **${report.siteStats.pageviews}**（与自定义事件去重会话分开解释）`,
-    );
+    if (report.siteStats) {
+      lines.push(
+        `- Umami \`stats\`（含 pageview 口径）：访问 **${report.siteStats.visits}** · 匿名访客 **${report.siteStats.visitors}** · PV **${report.siteStats.pageviews}**（与自定义事件去重会话分开解释）`,
+      );
+    }
+    if (report.promoHealth) {
+      const ph = report.promoHealth;
+      const burstTh = ph.burstClickThreshold ?? DEFAULT_PROMO_BURST_CLICK_THRESHOLD;
+      const fmtCtrCell = (hits, total, rate) => {
+        if (rate != null) return `${hits}/${total} (${pct(rate)})`;
+        if (total === 0) return `${hits}/0 (—)`;
+        return `${hits}/${total} (已抑制)`;
+      };
+      const fmtCacheCell = (slice) => {
+        const rc = slice.restoredCacheBreakdown;
+        if (slice.viewEvents === 0) return '无曝光';
+        if (!rc.hasRestoredCacheField) {
+          return `未标记（历史旧事件 ${rc.unknown.events}）`;
+        }
+        const parts = [];
+        if (rc.fresh.eventShare != null && rc.cached.eventShare != null) {
+          parts.push(`新鲜 ${rc.fresh.events} (${pct(rc.fresh.eventShare, 1)})`);
+          parts.push(`缓存 ${rc.cached.events} (${pct(rc.cached.eventShare, 1)})`);
+          if (rc.unknown.events !== 0) {
+            parts.push(`未标记 ${rc.unknown.events} (${pct(rc.unknown.eventShare, 1)})`);
+          }
+          return parts.join(' · ');
+        }
+        parts.push(`新鲜 ${rc.fresh.events}`);
+        parts.push(`缓存 ${rc.cached.events}`);
+        if (rc.unknown.events !== 0) {
+          parts.push(`未标记 ${rc.unknown.events}`);
+        }
+        return `${parts.join(' · ')}（小样本已抑制）`;
+      };
+      const fmtBurstCell = (slice) => {
+        const bc = slice.burstClicks;
+        if (bc.burstSessions === 0 && bc.burstClickEvents === 0) {
+          return '未检出刷点（0 会话 / 0 次）';
+        }
+        const filteredText =
+          bc.filteredEventCtr != null
+            ? `${bc.filteredClickEvents}/${slice.viewEvents} (${pct(bc.filteredEventCtr)})`
+            : `${bc.filteredClickEvents}/${slice.viewEvents} (已抑制)`;
+        return `刷点 ${bc.burstSessions} 会话 / ${bc.burstClickEvents} 次 · 剔除后 ${filteredText}`;
+      };
+      lines.push(
+        `- **广告 CTR 双口径监控（\`promo_view\` / \`promo_click\`，按 \`<${SMALL_CELL_THRESHOLD}\` 公开脱敏，严禁输出明文 IP/sessionId）**：`,
+      );
+      lines.push('');
+      lines.push(
+        `| 范围 | Session 去重 CTR（点击会话/曝光会话） | Event CTR（点击事件/曝光事件） | 曝光来源拆分（新鲜 \`false\` / 10m 缓存 \`true\` / 未标记） | 单会话异常刷点（≥${burstTh} 次点击）与剔除后 Event CTR |`,
+      );
+      lines.push('|---|---:|---:|---|---|');
+      for (const [label, slice] of [
+        ['全站', ph.siteWide],
+        ['首页 `/`', ph.home],
+      ]) {
+        lines.push(
+          `| ${label} | ${fmtCtrCell(slice.clickSessions, slice.viewSessions, slice.sessionCtr)} | ${fmtCtrCell(slice.clickEvents, slice.viewEvents, slice.eventCtr)} | ${fmtCacheCell(slice)} | ${fmtBurstCell(slice)} |`,
+        );
+      }
+    }
     lines.push('');
   }
 

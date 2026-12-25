@@ -32,6 +32,7 @@ import {
 } from './lib/ab/cache.mjs';
 import {
   assertNativeV2ConfigForManagement,
+  buildPromoHealthSnapshot,
   buildRealtimeSafetyMetricsFromEvents,
   buildSanitizedPublicReport,
   computeWindows,
@@ -227,6 +228,19 @@ function buildOfflineDemoEvents(t0Ms) {
   }
 
   return eventsByName;
+}
+
+function pickPromoScopeEvents(scopeSyncResults) {
+  let fallback = null;
+  for (const sync of scopeSyncResults.values()) {
+    const ev = sync?.eventsByName;
+    if (!ev || typeof ev !== 'object') continue;
+    const hasView = Array.isArray(ev.promo_view);
+    const hasClick = Array.isArray(ev.promo_click);
+    if (hasView && hasClick) return ev;
+    if ((hasView || hasClick) && !fallback) fallback = ev;
+  }
+  return fallback;
 }
 
 /** 仅向 registry.json 纯追加只读快照并单调推进连续完成水位（绝不截断历史、绝不修改预注册参数，回应 P1-09 / P1-R2-02） */
@@ -792,6 +806,14 @@ async function main() {
             ? 'GATE_FAIL'
             : 'OK';
 
+      let promoHealth = null;
+      if (!anyBackfillPending) {
+        const promoScopeEvents = pickPromoScopeEvents(scopeSyncResults);
+        if (promoScopeEvents) {
+          promoHealth = buildPromoHealthSnapshot(promoScopeEvents, windows.instant);
+        }
+      }
+
       const rawReport = {
         schemaVersion: SCHEMA_VERSION,
         demo: false,
@@ -804,6 +826,7 @@ async function main() {
         actualRunMs,
         windows,
         siteStats,
+        promoHealth,
         fetchStats: client.getStatsInfo(),
         experiments,
       };

@@ -59,6 +59,8 @@ export interface PurityHomeProps {
   onWhy: () => void;
   /** 推广位严格准入（仅实时检测全部正常结束后为 true） */
   promoEligible?: boolean;
+  /** 本轮检测结果是否来自 10 分钟会话缓存恢复（仅用于 promo_view 监控口径拆分） */
+  restoredFromCache?: boolean;
   /** 当前检测轮次本地去重键（绝不上传） */
   scanRoundKey?: string;
   /** 本机检测到本次会话重测或最近两次自检出口 IP 发生变化（仅用于本机场景匹配，绝不上传） */
@@ -204,6 +206,7 @@ export function PurityHome(props: PurityHomeProps) {
           page="home"
           compact
           ready={Boolean(props.promoEligible)}
+          restoredFromCache={Boolean(props.restoredFromCache)}
           scanRoundKey={props.scanRoundKey}
           score={promoScore}
           mode={isLookup ? 'lookup' : 'self'}
@@ -317,6 +320,7 @@ export function PurityHome(props: PurityHomeProps) {
         <IpsteadyPromo
           page="home"
           ready={Boolean(props.promoEligible)}
+          restoredFromCache={Boolean(props.restoredFromCache)}
           scanRoundKey={props.scanRoundKey}
           score={promoScore}
           mode={isLookup ? 'lookup' : 'self'}

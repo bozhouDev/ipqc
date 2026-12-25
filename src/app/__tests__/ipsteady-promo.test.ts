@@ -23,6 +23,7 @@ import {
   setActiveRuntimeConfig,
   trialFields,
 } from '@/lib/analytics/entry-trial';
+import { cleanData, cleanUmamiBody } from '@/lib/analytics/payload';
 import {
   loadRuntimeExperiments,
   resetRuntimeExperimentsLoaderForTests,
@@ -1968,5 +1969,123 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
         params: cfg.experiments.ipsteady_promo.control,
       }).shouldRender,
     ).toBe(true);
+  });
+
+  it('promo_view 附带 restored_cache 布尔标记且严格 <= 12 键上限，经 /api/e cleanUmamiBody 零截断零脱敏，promo_click 保持 12 键上限不变', () => {
+    vi.useFakeTimers();
+    const prevIO = globalThis.IntersectionObserver;
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const observers: Array<{ cb: (entries: Array<{ intersectionRatio: number }>) => void }> = [];
+    class FakeIO {
+      cb: (entries: Array<{ intersectionRatio: number }>) => void;
+      constructor(cb: (entries: Array<{ intersectionRatio: number }>) => void) {
+        this.cb = cb;
+        observers.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('IntersectionObserver', FakeIO);
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      scrollY: 0,
+    });
+
+    try {
+      const emitted: Array<{ name: string; data: Record<string, unknown> }> = [];
+      const sendSpy = (name: string, data?: Record<string, unknown>) => {
+        emitted.push({ name, data: data ?? {} });
+      };
+
+      const cleanupFresh = createPromoViewTracker({
+        element: { isConnected: true },
+        viewDedupKey: 'home|self|round-fresh|after_card|clean_price|v4|default|off',
+        page: 'home',
+        placement: 'after_card',
+        effectiveStyle: 'card',
+        scenarioId: 'clean_price',
+        mode: 'self',
+        trigger: 'clean_default',
+        creative: 'v4',
+        destination: 'pricing',
+        restoredFromCache: false,
+        sendEvent: sendSpy as any,
+      });
+      observers[0].cb([{ intersectionRatio: 0.9 }]);
+      vi.advanceTimersByTime(1000);
+      cleanupFresh();
+
+      const cleanupCached = createPromoViewTracker({
+        element: { isConnected: true },
+        viewDedupKey: 'home|self|round-cached|after_card|clean_price|v4|default|off',
+        page: 'home',
+        placement: 'after_card',
+        effectiveStyle: 'card',
+        scenarioId: 'clean_price',
+        mode: 'self',
+        trigger: 'clean_default',
+        creative: 'v4',
+        destination: 'pricing',
+        restoredFromCache: true,
+        sendEvent: sendSpy as any,
+      });
+      observers[1].cb([{ intersectionRatio: 0.9 }]);
+      vi.advanceTimersByTime(1000);
+      cleanupCached();
+
+      expect(emitted).toHaveLength(2);
+      expect(emitted[0].name).toBe('promo_view');
+      expect(emitted[0].data.restored_cache).toBe(false);
+      expect(emitted[1].data.restored_cache).toBe(true);
+      expect(Object.keys(emitted[0].data)).toHaveLength(10);
+      expect(Object.keys(emitted[1].data)).toHaveLength(10);
+
+      // 加上 experiment + arm 双字段总计 12 键，经 /api/e payload.ts 清洗完整保留零截断
+      const withExp = {
+        ...emitted[1].data,
+        experiment: 'ipsteady_promo_ab_r006',
+        arm: 'variant',
+      };
+      expect(Object.keys(withExp)).toHaveLength(12);
+      const cleaned = cleanUmamiBody(
+        { type: 'event', url: '/', name: 'promo_view', data: withExp },
+        'site-id',
+      );
+      expect(cleaned?.payload.data).toEqual(withExp);
+      expect(Object.keys(cleaned?.payload.data as Record<string, unknown>)).toHaveLength(12);
+
+      // promo_click 仍严格维持 10 自有键 + 2 实验键 = 12 键上限，未新增键
+      const clickOwn = buildPromoClickEventData({
+        page: 'home',
+        placement: 'after_card',
+        effectiveStyle: 'card',
+        scenarioId: 'clean_price',
+        mode: 'self',
+        trigger: 'clean_default',
+        creative: 'v4',
+        destination: 'pricing',
+        viewDedupKey: 'home|self|round-cached|after_card|clean_price|v4|default|off',
+      });
+      expect(Object.keys(clickOwn)).toHaveLength(10);
+      expect('restored_cache' in clickOwn).toBe(false);
+      const clickCleaned = cleanData({
+        ...clickOwn,
+        experiment: 'ipsteady_promo_ab_r006',
+        arm: 'variant',
+      });
+      expect(Object.keys(clickCleaned ?? {})).toHaveLength(12);
+    } finally {
+      vi.stubGlobal('IntersectionObserver', prevIO);
+      vi.stubGlobal('document', prevDoc);
+      vi.stubGlobal('window', prevWin);
+      vi.useRealTimers();
+    }
   });
 });
