@@ -1311,7 +1311,7 @@ function evaluateDnsPrivacyCheck(input: BoostSafetyEvaluationInput): BoostSafety
       label,
       level: 'risk',
       shortReadout: `海外通道仍由国内解析服务器查网址${providerHint}`,
-      detail: `当前海外出口不在中国大陆，但海外测试域名的网址解析仍落到了国内解析服务商${providerHint}，说明网址查询可能绕过了预期加密通道。`,
+      detail: `当前海外出口不在中国大陆，但海外测试域名的网址解析仍落到了国内解析服务商${providerHint}，说明网址查询可能未经过预期加密通道。`,
       boundary,
       actionHint: '在浏览器安全设置或代理客户端中开启加密 DNS 并核对解析分流规则。',
     };
@@ -1588,7 +1588,7 @@ function evaluateWebRtcExposureCheck(input: BoostSafetyEvaluationInput): BoostSa
       level: 'risk',
       shortReadout: '实时通讯通道暴露了与当前主出口不一致的公网地址',
       detail:
-        '海外实时通讯探测返回了与当前网页主出口不一致的公网地址，这意味着部分网站可能绕过主通道读到你的另一出口地址。',
+        '海外实时通讯探测返回了与当前网页主出口不一致的公网地址，这意味着部分网站可能未经过主通道读到你的另一出口地址。',
       boundary,
       actionHint: '建议在浏览器隐私设置中限制实时通讯地址暴露，或检查代理工具的 UDP 转发设置。',
     };

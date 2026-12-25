@@ -75,7 +75,7 @@ export function buildDnsActionGuide(
         ],
       },
     ],
-    doneWhen: '重新检测后，列表不再出现中国电信 / 联通 / 移动，变成海外或 Cloudflare / Google 即可。',
+    doneWhen: '重新检测后，跨区非公共解析提示消失，或已识别为预期公共解析器（如 Cloudflare / Google）即可。',
   };
 }
 
@@ -140,17 +140,17 @@ export function buildWebRtcActionGuide(
         id: 'webrtc-safari',
         label: 'Safari',
         matchDevice: { browsers: ['safari'] },
-        when: 'Safari 默认已隐藏，只需确认没误开麦克风/摄像头权限',
+        when: '收回无关站点的音视频权限后再复测',
         verdictBadge: { label: '设为询问或拒绝', tone: 'off' },
         steps: [
           {
             title: '收回不必要的音视频权限',
             path: ['Safari 设置', '网站', '摄像头 / 麦克风'],
-            detail: '把无关站点改为「询问」或「拒绝」，Safari 会自动隐藏公网地址。',
+            detail: '把无关站点改为「询问」或「拒绝」；收回不必要的音视频权限后复测，仍以 STUN 实测为准。',
           },
           {
             title: '回来点「重新检测」',
-            detail: '刷新页面确认状态更新。',
+            detail: '刷新页面确认 STUN 实测状态更新，结果仍以实测为准。',
           },
         ],
       },
@@ -250,7 +250,7 @@ export function buildCliMismatchActionGuide(): ActionGuide {
           {
             title: '查看当前终端有哪些代理变量名（只读）',
             code: "printenv | cut -d= -f1 | grep -iE '^(https?|all|no)_proxy$'",
-            detail: '没输出说明终端没配环境变量，走的是默认直连。',
+            detail: '这里只显示相关变量名，实际出口请回多端核对重测。',
           },
           {
             title: '把终端和浏览器统一到同一出口',
@@ -272,7 +272,7 @@ export function buildCliMismatchActionGuide(): ActionGuide {
           {
             title: '查看当前代理变量名（只读）',
             code: "Get-ChildItem Env: | Where-Object { $_.Name -match '^(https?|all|no)_proxy$' } | Select-Object -ExpandProperty Name",
-            detail: '确认终端是否指向了与浏览器相同的出口。',
+            detail: '这里只显示相关变量名，实际出口请回多端核对重测。',
           },
           {
             title: '统一出口变量或重开终端窗口',
@@ -331,18 +331,17 @@ export function buildGeolocationActionGuide(): ActionGuide {
       {
         id: 'geo-site',
         label: '收回定位权限',
-        when: '全部桌面浏览器通用',
+        when: '修改当前网站的位置权限',
         verdictBadge: { label: '改为「询问」或「禁止」', tone: 'off' },
         steps: [
           {
-            title: '点地址栏最左侧图标，关闭「位置」权限',
-            path: ['地址栏左侧图标', '位置信息', '每次询问 / 禁止'],
-            code: 'chrome://settings/content/location',
-            detail: '也可复制上方地址一次性清理所有站点的定位授权。',
+            title: '收回当前网站的位置权限',
+            path: ['当前网站权限', '位置', '询问 / 禁止'],
+            detail: '在当前网站权限中把位置改为「询问」或「禁止」，再刷新本页。',
           },
           {
             title: '刷新本页复测',
-            detail: '改动后立刻生效。',
+            detail: '仅需修改当前网站权限，改完刷新即生效。',
           },
         ],
       },
@@ -444,15 +443,46 @@ export function buildSplitRoutingActionGuide(
   };
 }
 
-/** 地区不支持 / Gemini 单轨受限 */
+export type RegionUnsupportedGuideMode =
+  | 'unsupported'
+  | 'single_track'
+  | 'single_track_api_only'
+  | 'list_restricted_api_ok'
+  | 'list_ok_api_restricted'
+  | 'unknown_country_api_restricted';
+
+/** 地区不支持 / Gemini 双轨名单与 API 实测冲突 */
 export function buildRegionUnsupportedActionGuide(
   platformName: string,
-  singleTrack = false,
+  mode: boolean | RegionUnsupportedGuideMode = false,
 ): ActionGuide {
+  const resolvedMode: RegionUnsupportedGuideMode =
+    mode === true
+      ? 'single_track'
+      : mode === false
+        ? 'unsupported'
+        : mode;
+
+  const plainSummary =
+    resolvedMode === 'list_restricted_api_ok'
+      ? `当前出口地区在 ${platformName} 双轨受限名单内，但 API 实测已响应；若网页或 App 仍提示不可用，建议改用明确支持的地区出口。`
+      : resolvedMode === 'list_ok_api_restricted'
+        ? `当前出口地区未列为受限，但 ${platformName} API 实测返回地区受限（可能受跨区广播或入口策略影响），建议更换目标地区原生出口。`
+        : resolvedMode === 'unknown_country_api_restricted'
+          ? `当前出口地区暂未确认，但 ${platformName} API 实测返回地区受限。改浏览器没用，请更换明确支持的地区出口后再复测。`
+          : resolvedMode === 'single_track_api_only'
+            ? `当前出口仅 ${platformName} API 受限（网页/App 未列为受限名单，仅有名单参考）。改浏览器没用，如需使用 API 请更换双轨都支持的地区出口。`
+            : resolvedMode === 'single_track'
+              ? `当前地区只支持 ${platformName} 网页或 API 的其中一侧。改浏览器没用，换个双轨都支持的地区出口就行。`
+              : `当前出口所在国家不在 ${platformName} 支持名单内。改浏览器没用，直接换到支持地区出口即可。`;
+
+  const stepOneDetail =
+    resolvedMode === 'list_ok_api_restricted'
+      ? '优先换用登记国与定位国一致的原生支持地区出口（避开跨区广播段），例如美、日、英、新等常见支持地区。'
+      : '例如美、日、英、新、欧等常见明确支持地区，避开受限地区。';
+
   return {
-    plainSummary: singleTrack
-      ? `当前地区只支持 ${platformName} 网页或 API 的其中一侧。改浏览器没用，换个双轨都支持的地区出口就行。`
-      : `当前出口所在国家不在 ${platformName} 支持名单内。改浏览器没用，直接换到支持地区出口即可。`,
+    plainSummary,
     effort: '1 分钟',
     branches: [
       {
@@ -463,67 +493,133 @@ export function buildRegionUnsupportedActionGuide(
         steps: [
           {
             title: '把网络出口换到官方支持地区',
-            detail: '例如美、日、英、新、欧等常见支持地区，避开受限地区。',
+            detail: stepOneDetail,
           },
           {
             title: '等 3 秒新开标签页，点「重新检测」',
-            detail: '避免浏览器缓存之前的 403 地区拒绝页面。',
+            detail: '避免浏览器缓存之前的地区拒绝页面。',
           },
         ],
       },
     ],
-    doneWhen: '重新检测后，「地区支持」变绿且接口连通即可。',
+    doneWhen: '重新检测后，「地区支持」变绿且接口实测正常响应即可。',
   };
 }
 
-/** 接口返回 403 / 拦截 */
-export function buildApiBlockedActionGuide(platformName: string): ActionGuide {
+/** 接口返回 403 / 非预期状态码（按平台与实际 HTTP 状态码精准定制排查与验收步骤） */
+export function buildApiBlockedActionGuide(
+  platformName: string,
+  options?: { countryKnown?: boolean; httpStatus?: number | null },
+): ActionGuide {
+  const countryKnown = options?.countryKnown !== false;
+  const httpStatus =
+    typeof options?.httpStatus === 'number' && Number.isFinite(options.httpStatus)
+      ? options.httpStatus
+      : null;
+  const statusPhrase =
+    httpStatus === 403
+      ? '拦截（403）'
+      : httpStatus !== null
+        ? `未预期的状态（HTTP ${httpStatus}）`
+        : '拦截或异常响应';
+
+  const normalized = platformName.trim().toLowerCase();
+  const isClaude = normalized.includes('claude');
+  const isChatGpt = normalized.includes('chatgpt') || normalized.includes('openai');
+  const isGemini = normalized.includes('gemini');
+
+  const statusStep = isClaude
+    ? {
+        title: '先看本页顶部 Claude 官方状态条',
+        detail: '官方服务出现波动时等待恢复即可，无需折腾本机。',
+      }
+    : isChatGpt
+      ? {
+          title: '先核对 OpenAI 官方服务状态（status.openai.com）',
+          detail: '确认 OpenAI 官方接口无服务波动后，再排查当前出口。',
+        }
+      : isGemini
+        ? {
+            title: '先确认 Google 服务可用性',
+            detail: '确认 Google 与 Gemini 接口无官方波动后，再排查当前出口。',
+          }
+        : {
+            title: `先确认 ${platformName} 官方服务无波动`,
+            detail: '官方侧出现临时故障时等待恢复即可，无需改动本机设置。',
+          };
+
+  const verifyDetail = isClaude
+    ? '看 api.anthropic.com 是否从异常恢复为到达鉴权或正常响应（返回 HTTP 401 或 200 即代表网络层已放行）。'
+    : isChatGpt
+      ? '看 api.openai.com 合规探测是否从异常恢复为正常返回。'
+      : isGemini
+        ? '看 generativelanguage.googleapis.com 是否从异常恢复为到达鉴权或正常响应（返回 400 API_KEY_INVALID 或 HTTP 200 即代表网络层已放行）。'
+        : '看接口是否从异常恢复为正常响应。';
+
+  const doneWhen = isClaude
+    ? '重新检测后，api.anthropic.com 到达鉴权或正常响应（HTTP 401 或 200）且无拦截提示即可。'
+    : isChatGpt
+      ? '重新检测后，api.openai.com 合规探测正常返回即可。'
+      : isGemini
+        ? '重新检测后，generativelanguage.googleapis.com 到达鉴权或正常响应（400 API_KEY_INVALID 或 HTTP 200）且无拦截提示即可。'
+        : '接口实测恢复正常响应且无异常拦截提示即可。';
+
   return {
-    plainSummary: `出口地区明明支持，但 ${platformName} 接口返回了拦截。按下面 3 步 1 分钟定位原因：`,
+    plainSummary: countryKnown
+      ? `出口地区未列为受限，但 ${platformName} 接口实测返回${statusPhrase}。按下面 3 步 1 分钟定位原因：`
+      : `出口地区暂未确认，且 ${platformName} 接口实测返回${statusPhrase}。按下面 3 步 1 分钟定位原因：`,
     effort: '1 分钟',
     branches: [
       {
         id: 'api-403-triage',
         label: '3 步快速定位',
-        when: '地区支持但接口报 403 / 被拦截',
+        when: countryKnown
+          ? `地区未列为受限但接口返回${statusPhrase}`
+          : `地区未确认且接口返回${statusPhrase}`,
         verdictBadge: { label: '先看官方，再换出口', tone: 'check' },
         steps: [
-          {
-            title: '先看页内官方状态条',
-            detail: '官方自己出故障时，等恢复就行，不用折腾电脑。',
-          },
+          statusStep,
           {
             title: '看本页有没有命中黑名单或跨区 IPv6',
-            detail: '有的话先修 IPv6，或换一条干净独立的出口再试。',
+            detail: '有的话先处理 IPv6 跨区，或换一条干净独立的出口再试。',
           },
           {
             title: '换出口后点「重新检测」',
-            detail: '看接口是否从 403 恢复为绿色可达（api.anthropic.com 返回 401 即代表已放行）。',
+            detail: verifyDetail,
           },
         ],
       },
     ],
-    doneWhen: '接口连通变为绿色「可达 / 认证放行」即可。',
+    doneWhen,
   };
 }
 
 /** 出口 IP 信誉 / 类型 / 稳定性问题 */
 export function buildExitReputationActionGuide(
-  kind: 'tor' | 'blacklist' | 'vpn' | 'neighbor' | 'datacenter' | 'hopping' | 'broadcast',
+  kind:
+    | 'tor'
+    | 'blacklist'
+    | 'blacklist_low'
+    | 'vpn'
+    | 'neighbor'
+    | 'datacenter'
+    | 'hopping'
+    | 'broadcast',
 ): ActionGuide {
   if (kind === 'datacenter') {
     return {
-      plainSummary: '这是机房网段，但没中黑名单。平时没老弹验证码就不用折腾，固定用这一个出口就行。',
+      plainSummary:
+        '这是机房网段；机房属性本身不说明是否上榜，黑名单结果另看。若未上榜且平时没老弹验证码，固定用这一个出口就行。',
       effort: '按需调整',
       branches: [
         {
           id: 'dc-keep-or-upgrade',
           label: '使用建议',
-          when: '改浏览器消不掉机房属性，按实际体验决定',
+          when: '改浏览器消不掉机房属性，结合黑名单结果与实际体验决定',
           verdictBadge: { label: '日常顺畅就固定用', tone: 'check' },
           steps: [
             {
-              title: '没频繁弹验证码：固定这一个出口，别老换 IP',
+              title: '未上榜且没频繁弹验证码：固定这一个出口，别老换 IP',
               detail: '机房 IP 最怕频繁乱切，长期固定用通常稳得多。',
             },
             {
@@ -534,6 +630,33 @@ export function buildExitReputationActionGuide(
         },
       ],
       doneWhen: '保持单一固定出口使用，或更换住宅/ISP 出口后复测分数上升。',
+    };
+  }
+
+  if (kind === 'blacklist_low') {
+    return {
+      plainSummary:
+        '少量来源有记录，若日常正常可先观察，反复验证再处理；改浏览器消不掉该记录，需要时换干净出口即可。',
+      effort: '按需调整 · 无需改浏览器',
+      branches: [
+        {
+          id: 'exit-blacklist-low',
+          label: '按实际体验决定',
+          when: '仅少量情报源有轻度记录，若反复验证再更换出口',
+          verdictBadge: { label: '有验证再换出口', tone: 'check' },
+          steps: [
+            {
+              title: '日常未反复弹验证时可先继续观察',
+              detail: '少量来源有记录不代表必然拦截，无需为了轻度记录改动浏览器设置。',
+            },
+            {
+              title: '若反复触发人机验证或受限，更换未上榜出口后点「重新检测」',
+              detail: '优先选未命中公开风险名单的独立出口，复测确认黑名单项无命中记录。',
+            },
+          ],
+        },
+      ],
+      doneWhen: '日常无反复验证，或更换出口复测后黑名单显示「未见命中」即可。',
     };
   }
 
@@ -691,7 +814,8 @@ export function buildEnDnsActionGuide(
         ],
       },
     ],
-    doneWhen: 'DNS Resolver Location shows same-region or public resolvers (Cloudflare / Google) with no restricted-region ISP.',
+    doneWhen:
+      'Cross-region non-public resolver warnings disappear, or resolvers are recognized as expected public resolvers (Cloudflare / Google).',
   };
 }
 
@@ -750,17 +874,17 @@ export function buildEnWebRtcActionGuide(): ActionGuide {
         id: 'en-webrtc-safari',
         label: 'Safari',
         matchDevice: { browsers: ['safari'] },
-        when: 'Safari masks WebRTC by default unless camera/mic is allowed',
+        when: 'Check site camera/mic permissions and verify with a live STUN re-test',
         verdictBadge: { label: 'Set Ask / Deny', tone: 'off' },
         steps: [
           {
-            title: 'Reset unnecessary camera/mic permissions',
+            title: 'Revoke unnecessary camera/mic permissions',
             path: ['Safari', 'Settings', 'Websites', 'Camera / Microphone'],
-            detail: 'Keep general sites on Ask or Deny.',
+            detail: 'Revoke unnecessary camera/mic permissions and retest; rely on the live STUN result.',
           },
           {
             title: 'Click Re-test',
-            detail: 'Confirm WebRTC STUN Exposure passes.',
+            detail: 'Confirm the live WebRTC STUN Exposure result updates.',
           },
         ],
       },
@@ -840,7 +964,7 @@ export function buildEnCliMismatchActionGuide(): ActionGuide {
           {
             title: 'Check active proxy variable names (read-only)',
             code: "printenv | cut -d= -f1 | grep -iE '^(https?|all|no)_proxy$'",
-            detail: 'Empty output means your shell uses direct routing.',
+            detail: 'This only lists matching variable names; re-run 3-Path Sync to verify the actual egress.',
           },
           {
             title: 'Match HTTP_PROXY / HTTPS_PROXY to your browser exit',
@@ -862,7 +986,7 @@ export function buildEnCliMismatchActionGuide(): ActionGuide {
           {
             title: 'Check active proxy variable names (read-only)',
             code: "Get-ChildItem Env: | Where-Object { $_.Name -match '^(https?|all|no)_proxy$' } | Select-Object -ExpandProperty Name",
-            detail: 'Verify your shell matches your browser exit.',
+            detail: 'This only lists matching variable names; re-run 3-Path Sync to verify the actual egress.',
           },
           {
             title: 'Align proxy variables and keep localhost in NO_PROXY',
@@ -918,18 +1042,17 @@ export function buildEnGeolocationActionGuide(): ActionGuide {
       {
         id: 'en-geo-reset',
         label: 'Reset location permission',
-        when: 'Works on all desktop browsers',
+        when: 'Update location permission for this site',
         verdictBadge: { label: 'Set Ask or Block', tone: 'off' },
         steps: [
           {
-            title: 'Click the icon left of the URL bar → Location → Ask / Block',
-            path: ['Address bar icon', 'Location', 'Ask / Block'],
-            code: 'chrome://settings/content/location',
-            detail: 'Or paste the link above to clear all granted sites.',
+            title: 'Reset location permission for this site',
+            path: ['Site permissions', 'Location', 'Ask / Block'],
+            detail: "Set Location to Ask or Block in this site's permissions, then reload.",
           },
           {
             title: 'Reload this page',
-            detail: 'Clears immediately.',
+            detail: 'Only this site needs to be updated; reload to re-test.',
           },
         ],
       },

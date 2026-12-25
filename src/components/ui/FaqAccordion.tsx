@@ -126,17 +126,17 @@ export function FaqAccordion({
                 className="group flex w-full cursor-pointer items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-[var(--bg-elevated)] sm:px-6 sm:py-4.5"
                 style={{ color: 'var(--ink-primary)' }}
               >
-                <span className="flex min-w-0 items-baseline gap-3.5">
+                <span className="flex min-w-0 flex-1 items-baseline gap-3.5">
                   <span
                     aria-hidden="true"
                     data-faq-index={indexLabel}
                     className="font-mono-qc tabular-nums-qc hidden shrink-0 rounded-md px-1.5 py-[1px] text-[12px] font-semibold before:content-[attr(data-faq-index)] sm:inline-block"
                     style={{
                       background: isOpen ? 'var(--active-tone-bg)' : 'var(--bg-subtle)',
-                      color: isOpen ? 'var(--active-tone)' : 'var(--ink-muted)',
+                      color: isOpen ? 'var(--active-tone)' : 'var(--ink-secondary)',
                     }}
                   />
-                  <span className="text-[15px] leading-[1.55] font-semibold">
+                  <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[15px] leading-[1.55] font-semibold">
                     {item.q}
                   </span>
                 </span>
@@ -145,7 +145,7 @@ export function FaqAccordion({
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors"
                   style={{
                     background: isOpen ? 'var(--active-tone-bg)' : 'var(--bg-subtle)',
-                    color: isOpen ? 'var(--active-tone)' : 'var(--ink-muted)',
+                    color: isOpen ? 'var(--active-tone)' : 'var(--ink-secondary)',
                   }}
                 >
                   <ChevronDown

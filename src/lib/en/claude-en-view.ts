@@ -28,7 +28,11 @@ import {
   type DualIspStatus,
   type TerminalState,
 } from '@/lib/ai-page/view-model';
-import { AI_REGION_SNAPSHOT_DATE } from '@/lib/probes/ai-platforms';
+import {
+  AI_REGION_SNAPSHOT_DATE,
+  CLAUDE_UNSUPPORTED_COUNTRIES,
+} from '@/lib/probes/ai-platforms';
+import { isExternalAbuseOnly } from '@/lib/purity/blacklist-fact';
 import { createGaugeScale, type GaugeScale } from '@/lib/purity/gauge';
 import {
   AI_RISK_PLATFORM_WEIGHTS,
@@ -73,20 +77,27 @@ import type {
 export type EnTone = 'ok' | 'warn' | 'bad' | 'neutral';
 export { DUAL_ISP_FAQ_ID, type DualIspStatus, type TerminalState };
 
-const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
+export const EN_HAN_CHAR_RE = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
 
-function safeEnString(
+export function safeEnString(
   raw: string | null | undefined,
   fallback: string = '',
 ): string {
   if (!raw) return fallback;
   const trimmed = raw.trim();
-  if (!trimmed || CJK_CHAR_RE.test(trimmed)) return fallback;
+  if (!trimmed || EN_HAN_CHAR_RE.test(trimmed)) return fallback;
   return trimmed;
 }
 
 export const ANTHROPIC_SUPPORTED_REGIONS_URL =
   'https://www.anthropic.com/legal/supported-regions';
+function isClaudeListedRestrictedCountry(
+  countryCode: string | null | undefined,
+): boolean {
+  const cc = countryCode?.trim().toUpperCase();
+  return Boolean(cc && CLAUDE_UNSUPPORTED_COUNTRIES.has(cc));
+}
+
 export const CLAUDE_PRIVACY_URL = 'https://privacy.claude.com';
 export const CLAUDE_STATUS_URL = 'https://status.claude.com';
 
@@ -496,9 +507,9 @@ function translateEndpointDetailEn(
       return {
         badge: ep.httpStatus ? `HTTP ${ep.httpStatus} · Restricted` : 'Restricted',
         tone: 'bad',
-        detail: ep.country
-          ? `HTTP ${ep.httpStatus ?? 403} — exit country (${countryName}) falls under regional restrictions.`
-          : `HTTP ${ep.httpStatus ?? 403} — response indicates regional restriction.`,
+        detail: isClaudeListedRestrictedCountry(ep.country)
+          ? `HTTP ${ep.httpStatus ?? 403} — exit country (${countryName}) is in the restricted region list.`
+          : `HTTP ${ep.httpStatus ?? 403} — API returned a regional restriction (reference region not listed as restricted or unknown).`,
       };
     }
     if (ep.status === 'blocked') {
@@ -555,7 +566,9 @@ function translateEndpointDetailEn(
       return {
         badge: 'Restricted',
         tone: 'bad',
-        detail: `Observed exit in unsupported region (${countryName}).`,
+        detail: isClaudeListedRestrictedCountry(ep.country)
+          ? `Observed exit in restricted region list (${countryName}).`
+          : 'API returned a regional restriction (reference region not listed as restricted or unknown).',
       };
     case 'blocked':
       return {
@@ -926,17 +939,28 @@ function formatCountryPair(code: string | null | undefined): string {
 }
 
 function formatBlacklistSummaryEn(report: IpReport): string {
+  if (isExternalAbuseOnly(report)) {
+    return 'External abuse intelligence flag (no public blocklist hit)';
+  }
   const f = report.flags;
   const parts: string[] = [];
   if (f.inSpamhausDrop) parts.push('Spamhaus DROP');
   if (f.inAsnDrop) parts.push('Spamhaus ASN-DROP');
   if (f.inBitwire) parts.push('Bitwire');
   if (f.ipsumHits > 0) parts.push(`IPsum (${f.ipsumHits} lists)`);
+  if (
+    report.score.breakdown.some((b) => b.id === 'blocklist_de') ||
+    Boolean(f.blacklistSummary?.includes('Blocklist.de'))
+  ) {
+    parts.push('Blocklist.de');
+  }
   const effectiveHits = f.effectiveDnsblHits ?? [];
   if (effectiveHits.length > 0) {
     parts.push(`DNSBL (${effectiveHits.join(', ')})`);
   }
-  if (f.isAbuser && parts.length === 0) parts.push('External Abuser Signal');
+  if (f.isAbuser && parts.length === 0) {
+    return 'External abuse intelligence flag (no public blocklist hit)';
+  }
   return parts.join(', ') || 'Public abuse list';
 }
 
@@ -972,8 +996,13 @@ export function buildEnClaudeChecks(
   let regionDetail = `Checked against Anthropic Supported Regions (snapshot ${AI_REGION_SNAPSHOT_DATE}).`;
 
   if (regionStatus === 'fail') {
-    regionCurrent = `${formatCountryPair(exitCountry)} · Unsupported`;
-    regionDetail = `Exit location (${formatCountryPair(exitCountry)}) falls within Anthropic's unsupported regions policy or returned a regional restriction response.`;
+    const listedRestricted = isClaudeListedRestrictedCountry(exitCountry);
+    regionCurrent = listedRestricted
+      ? `${formatCountryPair(exitCountry)} · Restricted List`
+      : `${formatCountryPair(exitCountry)} · API Regional Restriction`;
+    regionDetail = listedRestricted
+      ? `Exit location (${formatCountryPair(exitCountry)}) is in Anthropic's restricted region list (snapshot ${AI_REGION_SNAPSHOT_DATE}).`
+      : 'API returned a regional restriction (reference region not listed as restricted or unknown).';
   } else if (regionStatus === 'warn') {
     regionCurrent = `${formatCountryPair(exitCountry)} · HTTP ${verdict?.apiHttpStatus ?? 403} Rejected`;
     regionDetail =
@@ -1053,8 +1082,8 @@ export function buildEnClaudeChecks(
         f.isWarp
           ? 'Cloudflare WARP shared tunnel'
           : f.isVpn
-            ? f.vpnProvider
-              ? `Commercial VPN (${f.vpnProvider})`
+            ? safeEnString(f.vpnProvider)
+              ? `Commercial VPN (${safeEnString(f.vpnProvider)})`
               : 'Commercial VPN'
             : f.isResidentialProxy
               ? 'Residential Proxy Pool'
@@ -1596,15 +1625,23 @@ function translateFactorEn(
   };
 
   switch (factor.id) {
-    case 'region_unsupported':
+    case 'region_unsupported': {
+      const listedRestricted = isClaudeListedRestrictedCountry(exitCountry);
       return makeRow(
         'Official Policy',
-        `Exit located in unsupported region (${exitCountry})`,
-        `Exit country (${exitCountry}) falls under Anthropic's unsupported regions list (snapshot ${AI_REGION_SNAPSHOT_DATE}) or returned an explicit region restriction.`,
+        listedRestricted
+          ? `Exit in restricted region list (${exitCountry})`
+          : 'API returned a regional restriction (reference region not listed as restricted or unknown)',
+        listedRestricted
+          ? `Exit country (${exitCountry}) is in Anthropic's restricted region list (snapshot ${AI_REGION_SNAPSHOT_DATE}).`
+          : 'The live API probe returned a regional restriction even though the reference region is not listed as restricted or is unknown.',
         'Verify your effective egress country against Anthropic Supported Regions and click Re-test.',
-        'Every request is rejected at the edge when the exit region is unsupported; resolve this first.',
+        listedRestricted
+          ? 'Requests from restricted regions are typically rejected at the edge; resolve this first.'
+          : 'A live regional restriction response can block Claude web, app, or API sessions; verify your active egress path.',
         'After switching to a supported egress region, click Re-test and confirm Region Policy passes.',
       );
+    }
     case 'api_blocked_unknown':
       return makeRow(
         'Network Heuristic',
@@ -1635,6 +1672,16 @@ function translateFactorEn(
         'Switch to a different network range and re-scan to confirm zero blacklist hits.',
       );
     case 'blacklist_active':
+      if (isExternalAbuseOnly(report)) {
+        return makeRow(
+          'Network Heuristic',
+          'External abuse intelligence flag (no public blocklist hit)',
+          'An external threat-intelligence source flagged abuse risk on this IP, while queried real-time DNSBL and offline blocklists show zero hits.',
+          'Monitor real sign-in and chat friction; switch to a clean dedicated exit if verification challenges recur.',
+          'When login, registration, or sustained sessions trigger repeated human verification despite zero public blocklist listings.',
+          'Test an alternate exit IP and confirm the external abuse flag clears.',
+        );
+      }
       return makeRow(
         'Network Heuristic',
         `Active public blacklist hit (${report ? formatBlacklistSummaryEn(report) : 'abuse list'})`,
@@ -1693,7 +1740,7 @@ function translateFactorEn(
           : `Cloud / datacenter ASN (${provider})`,
         isSublease
           ? `ASN belongs to an ISP, but RDAP/PTR/multi-source evidence shows this prefix is subleased to hosting (${provider}), capped at <= ${factor.hardCap ?? 75}.`
-          : `Clean hosting range with no blacklist hits, carrying standard non-residential datacenter weight (cap <= ${factor.hardCap ?? 82}).`,
+          : `Non-residential cloud or datacenter hosting range (cap <= ${factor.hardCap ?? 82}). Datacenter classification is separate from blocklist results.`,
         'Maintain one stable exit IP or evaluate a verified residential ISP connection if challenges persist.',
         'Matters when facing repeated CAPTCHA prompts or maintaining primary long-term accounts.',
         'Check 7-day exit stability below for zero rotation, or re-test on a verified residential ISP connection.',
@@ -2552,7 +2599,9 @@ export function buildEnClaudeViewModel(
   // One-line Verdict Summary
   let verdictSummary: string;
   if (regionCheck?.status === 'fail') {
-    verdictSummary = `Exit in ${formatCountryPair(exitCc)} falls under Anthropic unsupported regions policy (snapshot ${AI_REGION_SNAPSHOT_DATE}).`;
+    verdictSummary = isClaudeListedRestrictedCountry(exitCc)
+      ? `Exit in ${formatCountryPair(exitCc)} is in Anthropic's restricted region list (snapshot ${AI_REGION_SNAPSHOT_DATE}).`
+      : 'API returned a regional restriction (reference region not listed as restricted or unknown).';
   } else if (deductions.length === 0) {
     verdictSummary = `${formatCountryPair(exitCc)} (${netValue}) passed all 4 domain probes with zero risk deductions.`;
   } else {
@@ -2639,7 +2688,7 @@ export function buildClaudeEnMarkdownCard(params: {
     .filter(Boolean)
     .join(' ');
   const ptrMasked = report.ptr?.hostname
-    ? maskPtrHostname(report.ptr.hostname, true)
+    ? safeEnString(maskPtrHostname(report.ptr.hostname, true), 'Masked PTR')
     : report.ptr?.status === 'nxdomain'
       ? 'NXDOMAIN'
       : 'Not queried';

@@ -1,17 +1,37 @@
 'use client';
 
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ActionGuide, ActionGuideBranch } from '@/types/ipqc';
 
 type DetectedBrowser = 'chrome' | 'edge' | 'firefox' | 'safari' | 'other';
 type DetectedOs = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'other';
 
-function detectClientDevice(): { browser: DetectedBrowser; os: DetectedOs } {
-  if (typeof navigator === 'undefined') {
-    return { browser: 'other', os: 'other' };
+export interface DetectedClientDevice {
+  browser: DetectedBrowser;
+  os: DetectedOs;
+  isMobile: boolean;
+}
+
+export function detectClientDevice(uaOverride?: string): DetectedClientDevice {
+  const ua =
+    typeof uaOverride === 'string'
+      ? uaOverride
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent || ''
+        : '';
+  if (!ua) {
+    return { browser: 'other', os: 'other', isMobile: false };
   }
-  const ua = navigator.userAgent || '';
+
+  let os: DetectedOs = 'other';
+  if (/iPhone|iPad|iPod/i.test(ua)) os = 'ios';
+  else if (/Android/i.test(ua)) os = 'android';
+  else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macos';
+  else if (/Windows/i.test(ua)) os = 'windows';
+  else if (/Linux|CrOS/i.test(ua)) os = 'linux';
+
+  const isMobile = os === 'ios' || os === 'android' || /iPhone|iPad|iPod|Android/i.test(ua);
 
   let browser: DetectedBrowser = 'other';
   if (/Edg\//i.test(ua)) browser = 'edge';
@@ -19,22 +39,19 @@ function detectClientDevice(): { browser: DetectedBrowser; os: DetectedOs } {
   else if (/Chrome\//i.test(ua) && !/OPR\//i.test(ua)) browser = 'chrome';
   else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'safari';
 
-  let os: DetectedOs = 'other';
-  if (/iPhone|iPad|iPod/i.test(ua)) os = 'ios';
-  else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macos';
-  else if (/Windows/i.test(ua)) os = 'windows';
-  else if (/Android/i.test(ua)) os = 'android';
-  else if (/Linux|CrOS/i.test(ua)) os = 'linux';
-
-  return { browser, os };
+  return { browser, os, isMobile };
 }
 
 function branchMatchesDevice(
   branch: ActionGuideBranch,
-  device: { browser: DetectedBrowser; os: DetectedOs },
+  device: DetectedClientDevice,
 ): boolean {
   const m = branch.matchDevice;
   if (!m) return false;
+  // 手机端绝不给桌面浏览器或桌面系统分支标「当前」，仅当分支显式声明对应移动 OS 时才匹配
+  if (device.isMobile) {
+    return Boolean(m.oses && (device.os === 'ios' || device.os === 'android') && m.oses.includes(device.os));
+  }
   if (m.browsers && device.browser !== 'other' && m.browsers.includes(device.browser)) {
     return true;
   }
@@ -42,6 +59,41 @@ function branchMatchesDevice(
     return true;
   }
   return false;
+}
+
+const DESKTOP_STEP_CODE_RE =
+  /^(chrome|edge):\/\/|^about:|^ncpa\.cpl$|^printenv\b|^Get-ChildItem\b|^WebRTC Network Limiter$/i;
+const DESKTOP_STEP_PATH_RE = /系统设置|System Settings|Safari 设置|Safari|F12|扩展图标|Extension icon/i;
+
+export function isDesktopOrientedGuide(guide: ActionGuide): boolean {
+  return guide.branches.some((branch) => {
+    const m = branch.matchDevice;
+    if (m?.browsers && m.browsers.length > 0) return true;
+    if (m?.oses?.some((o) => o === 'macos' || o === 'windows' || o === 'linux')) return true;
+    return branch.steps.some((step) => {
+      if (step.code && DESKTOP_STEP_CODE_RE.test(step.code.trim())) return true;
+      if (step.path?.some((seg) => DESKTOP_STEP_PATH_RE.test(seg))) return true;
+      return false;
+    });
+  });
+}
+
+export function resolveGuideDeviceState(
+  guide: ActionGuide,
+  uaOverride?: string,
+): {
+  device: DetectedClientDevice;
+  matchedBranchId: string | null;
+  showMobileDesktopNotice: boolean;
+} {
+  const device = detectClientDevice(uaOverride);
+  const matched = guide.branches.find((b) => branchMatchesDevice(b, device)) ?? null;
+  const showMobileDesktopNotice = Boolean(device.isMobile && !matched && isDesktopOrientedGuide(guide));
+  return {
+    device,
+    matchedBranchId: matched?.id ?? null,
+    showMobileDesktopNotice,
+  };
 }
 
 export interface ActionGuideCardProps {
@@ -52,6 +104,8 @@ export interface ActionGuideCardProps {
   locale?: 'zh' | 'en';
   compact?: boolean;
   embeddedInModal?: boolean;
+  /** 仅用于确定性单测传入 UA；生产不传，由客户端 useEffect 读取 navigator.userAgent 保证 SSR 零水合冲突 */
+  userAgent?: string;
 }
 
 export function ActionGuideCard({
@@ -61,24 +115,36 @@ export function ActionGuideCard({
   locale = 'zh',
   compact = false,
   embeddedInModal = false,
+  userAgent,
 }: ActionGuideCardProps) {
   const isEn = locale === 'en';
   const branches = guide.branches;
-  const [activeId, setActiveId] = useState<string>(branches[0]?.id ?? '');
-  const [matchedBranchId, setMatchedBranchId] = useState<string | null>(null);
+  const initialDeviceState = useMemo(
+    () => (typeof userAgent === 'string' ? resolveGuideDeviceState(guide, userAgent) : null),
+    [guide, userAgent],
+  );
+  const [activeId, setActiveId] = useState<string>(
+    initialDeviceState?.matchedBranchId ?? branches[0]?.id ?? '',
+  );
+  const [matchedBranchId, setMatchedBranchId] = useState<string | null>(
+    initialDeviceState?.matchedBranchId ?? null,
+  );
+  const [showMobileDesktopNotice, setShowMobileDesktopNotice] = useState<boolean>(
+    initialDeviceState?.showMobileDesktopNotice ?? false,
+  );
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   useEffect(() => {
-    const device = detectClientDevice();
-    const matched = branches.find((b) => branchMatchesDevice(b, device));
-    if (matched) {
-      setMatchedBranchId(matched.id);
-      setActiveId(matched.id);
+    const resolved = resolveGuideDeviceState(guide, userAgent);
+    setShowMobileDesktopNotice(resolved.showMobileDesktopNotice);
+    if (resolved.matchedBranchId) {
+      setMatchedBranchId(resolved.matchedBranchId);
+      setActiveId(resolved.matchedBranchId);
     } else if (branches[0]) {
       setMatchedBranchId(null);
       setActiveId((prev) => (branches.some((b) => b.id === prev) ? prev : branches[0].id));
     }
-  }, [branches]);
+  }, [guide, branches, userAgent]);
 
   const activeBranch = useMemo(
     () => branches.find((b) => b.id === activeId) ?? branches[0] ?? null,
@@ -150,6 +216,17 @@ export function ActionGuideCard({
 
         {!embeddedInModal || branches.length <= 1 ? (
           <p className="qc-guide-summary">{guide.plainSummary}</p>
+        ) : null}
+
+        {showMobileDesktopNotice ? (
+          <div className="qc-guide-tip" role="note" data-mobile-desktop-notice="">
+            <span className="qc-guide-tip-tag">{isEn ? 'Mobile' : '手机端提示'}</span>
+            <span>
+              {isEn
+                ? 'These steps apply to desktop browsers/computers; on mobile, switch networks and re-test on this device.'
+                : '以下操作适用于桌面浏览器/电脑端；手机端请先切换网络后在本机重新检测。'}
+            </span>
+          </div>
         ) : null}
 
         {/* 分段场景 / 设备切换器 */}
@@ -298,7 +375,43 @@ export interface ActionGuideTriggerProps {
   whenToCare?: string | null;
   locale?: 'zh' | 'en';
   onRetest?: () => void;
+  /** 自定义弹窗底部复测按钮文案（如指定查询模式下显示「复查当前 IP」） */
+  retestLabel?: string;
+  /** 指定查询模式：把换出口指引中「回来点『重新检测』」改写为「点下方『查新 IP』输入更换后的地址」 */
+  lookupMode?: boolean;
+  /** 可选附加操作按钮（如指定查询模式下将「查新 IP」设为主按钮） */
+  secondaryAction?: {
+    label: string;
+    onClick: () => void;
+    primary?: boolean;
+  };
   buttonLabel?: string;
+}
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** 在指定 IP 查询换段场景下，把步骤里面向本机自检的「重新检测」自然改写为「查新 IP」 */
+export function adaptGuideForLookupMode(guide: ActionGuide): ActionGuide {
+  const rewrite = (text: string): string =>
+    text
+      .replace(/回来点「重新检测」/g, '点下方「查新 IP」输入更换后的地址')
+      .replace(/换完点「重新检测」/g, '点下方「查新 IP」输入更换后的地址')
+      .replace(/重新检测后/g, '查新地址后')
+      .replace(/复测后/g, '查新地址后');
+
+  return {
+    ...guide,
+    doneWhen: rewrite(guide.doneWhen),
+    branches: guide.branches.map((branch) => ({
+      ...branch,
+      steps: branch.steps.map((step) => ({
+        ...step,
+        title: rewrite(step.title),
+        detail: rewrite(step.detail),
+      })),
+    })),
+  };
 }
 
 export function ActionGuideTrigger({
@@ -308,27 +421,89 @@ export function ActionGuideTrigger({
   tone = 'bad',
   locale = 'zh',
   onRetest,
+  retestLabel,
+  lookupMode = false,
+  secondaryAction,
   buttonLabel,
 }: ActionGuideTriggerProps) {
   const isEn = locale === 'en';
   const [open, setOpen] = useState(false);
   const titleId = useId();
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  const effectiveGuide = useMemo(
+    () => (lookupMode && !isEn ? adaptGuideForLookupMode(guide) : guide),
+    [guide, isEn, lookupMode],
+  );
 
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const focusInitial = () => {
+      if (closeBtnRef.current) {
+        closeBtnRef.current.focus();
+      } else if (modalRef.current) {
+        modalRef.current.focus();
+      }
     };
+    const rafId = window.requestAnimationFrame(focusInitial);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+        return;
+      }
+      if (e.key === 'Tab' && modalRef.current) {
+        const focusables = Array.from(
+          modalRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          modalRef.current.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !modalRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !modalRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      window.cancelAnimationFrame(rafId);
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
+      const restoreTarget =
+        triggerBtnRef.current?.isConnected
+          ? triggerBtnRef.current
+          : previousFocusRef.current?.isConnected
+            ? previousFocusRef.current
+            : null;
+      restoreTarget?.focus();
     };
   }, [open]);
 
   const label = buttonLabel ?? (isEn ? 'How to fix' : '怎么改？看步骤');
+  const resolvedRetestLabel =
+    retestLabel ?? (isEn ? 'Done, Re-test' : '改好了，重新检测');
+  const promoteSecondary = Boolean(secondaryAction?.primary);
 
   const modalNode =
     open && typeof document !== 'undefined'
@@ -341,6 +516,8 @@ export function ActionGuideTrigger({
             }}
           >
             <div
+              ref={modalRef}
+              tabIndex={-1}
               className="qc-gmodal"
               role="dialog"
               aria-modal="true"
@@ -352,8 +529,8 @@ export function ActionGuideTrigger({
                     {typeof delta === 'number' ? (
                       <span className={`qc-gmodal-delta is-${tone}`}>{delta}</span>
                     ) : null}
-                    {guide.effort ? (
-                      <span className="qc-guide-effort">{guide.effort}</span>
+                    {effectiveGuide.effort ? (
+                      <span className="qc-guide-effort">{effectiveGuide.effort}</span>
                     ) : null}
                   </div>
                   <h3 id={titleId} className="qc-gmodal-title">
@@ -361,6 +538,7 @@ export function ActionGuideTrigger({
                   </h3>
                 </div>
                 <button
+                  ref={closeBtnRef}
                   type="button"
                   className="qc-gmodal-close"
                   aria-label={isEn ? 'Close' : '关闭'}
@@ -379,7 +557,7 @@ export function ActionGuideTrigger({
 
               <div className="qc-gmodal-body">
                 <ActionGuideCard
-                  guide={guide}
+                  guide={effectiveGuide}
                   locale={locale}
                   embeddedInModal
                 />
@@ -393,18 +571,61 @@ export function ActionGuideTrigger({
                 >
                   {isEn ? 'Close' : '关闭'}
                 </button>
-                {onRetest ? (
-                  <button
-                    type="button"
-                    className="qc-gmodal-btn is-primary"
-                    onClick={() => {
-                      setOpen(false);
-                      onRetest();
-                    }}
-                  >
-                    {isEn ? 'Done, Re-test' : '改好了，重新检测'}
-                  </button>
-                ) : null}
+                {promoteSecondary ? (
+                  <>
+                    {onRetest ? (
+                      <button
+                        type="button"
+                        className="qc-gmodal-btn"
+                        onClick={() => {
+                          setOpen(false);
+                          onRetest();
+                        }}
+                      >
+                        {resolvedRetestLabel}
+                      </button>
+                    ) : null}
+                    {secondaryAction ? (
+                      <button
+                        type="button"
+                        className="qc-gmodal-btn is-primary"
+                        onClick={() => {
+                          setOpen(false);
+                          secondaryAction.onClick();
+                        }}
+                      >
+                        {secondaryAction.label}
+                      </button>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    {secondaryAction ? (
+                      <button
+                        type="button"
+                        className="qc-gmodal-btn"
+                        onClick={() => {
+                          setOpen(false);
+                          secondaryAction.onClick();
+                        }}
+                      >
+                        {secondaryAction.label}
+                      </button>
+                    ) : null}
+                    {onRetest ? (
+                      <button
+                        type="button"
+                        className="qc-gmodal-btn is-primary"
+                        onClick={() => {
+                          setOpen(false);
+                          onRetest();
+                        }}
+                      >
+                        {resolvedRetestLabel}
+                      </button>
+                    ) : null}
+                  </>
+                )}
               </div>
             </div>
           </div>,
@@ -416,6 +637,7 @@ export function ActionGuideTrigger({
     <>
       <div className="qc-guide-trigger-row">
         <button
+          ref={triggerBtnRef}
           type="button"
           className={`qc-guide-open-btn is-${tone}`}
           onClick={(e) => {
@@ -428,7 +650,9 @@ export function ActionGuideTrigger({
             →
           </span>
         </button>
-        {guide.effort ? <span className="qc-guide-open-hint">{guide.effort}</span> : null}
+        {effectiveGuide.effort ? (
+          <span className="qc-guide-open-hint">{effectiveGuide.effort}</span>
+        ) : null}
       </div>
       {modalNode}
     </>

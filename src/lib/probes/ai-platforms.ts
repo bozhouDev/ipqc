@@ -198,18 +198,28 @@ export function classifyNetworkAndEnvRiskReasons(
         codes,
       ).includeInAiActiveBlacklist;
     });
-    if (
+    const hasOfflineBlocklistDe =
+      report.score.breakdown.some((b) => b.id === 'blocklist_de') ||
+      Boolean(f.blacklistSummary?.includes('Blocklist.de'));
+    const hasDirectBlacklist =
       f.ipsumHits >= 1 ||
       f.inBitwire ||
       f.isBotProxy ||
       hasAiActiveDnsbl ||
-      (f.isAbuser && !f.inSpamhausDrop && !f.inAsnDrop)
-    ) {
+      hasOfflineBlocklistDe;
+    if (hasDirectBlacklist) {
+      const hasCleanSummary =
+        !f.blacklistSummary ||
+        f.blacklistSummary.includes('未见命中') ||
+        f.blacklistSummary.includes('未见高危命中') ||
+        f.blacklistSummary.includes('未见恶意命中');
       elevated.push(
-        f.blacklistSummary
+        !hasCleanSummary
           ? `出口命中公开黑名单（${f.blacklistSummary}）`
           : '出口命中公开恶意黑名单',
       );
+    } else if (f.isAbuser && !f.inSpamhausDrop && !f.inAsnDrop) {
+      elevated.push('出口被外部风控源标记为滥用风险');
     }
     if (f.isWarp && !f.isRelay) {
       elevated.push('识别为 Cloudflare WARP 共享隧道出口');
@@ -470,23 +480,63 @@ export function buildPlatformDiagnostics(
     }
   }
 
-  // 3. 单域名失败/超时而其他域名正常检测
+  // 3. 单域名失败/超时而其他域名正常检测（严禁把 restricted / blocked 计入正常 okEps）
   const okEps = endpoints.filter(
-    (e) => e.reachable && e.status !== 'error' && e.status !== 'blocked',
+    (e) => e.reachable && (e.status === 'ok' || e.status === 'slow'),
   );
   const failedEps = endpoints.filter(
     (e) => !e.reachable || e.status === 'error' || e.status === 'blocked',
   );
+  const restrictedEps = endpoints.filter((e) => e.status === 'restricted');
   const partialFailNote =
     okEps.length > 0 && failedEps.length > 0
       ? `部分域名异常：${failedEps.map((e) => `${e.role}(${e.host})`).join('、')}未正常响应，而${okEps.map((e) => e.role).join('、')}可达，建议排查对应子域名的分流或拦截规则。`
       : null;
 
-  // 4. 综合排障摘要
+  // 4. 综合排障摘要（地区受限结论优先于单纯高延迟提示，且严格区分全部受限 vs 部分受限与部分未响应）
+  let restrictionSummary: string | null = null;
+  if (okEps.length === 0 && restrictedEps.length > 0) {
+    if (restrictedEps.length === 1 && endpoints.length === 1) {
+      const ep = restrictedEps[0];
+      const slowSuffix =
+        ep.latencyMs !== null && ep.latencyMs > SLOW_ENDPOINT_THRESHOLD_MS
+          ? '，链路延迟偏高'
+          : '';
+      restrictionSummary = `${ep.host} 接口可达，返回地区受限${
+        ep.latencyMs !== null ? `（耗时 ${formatLatencyText(ep.latencyMs)}${slowSuffix}）` : ''
+      }。`;
+    } else if (restrictedEps.length === endpoints.length) {
+      const maxRestrictedMs = Math.max(
+        ...restrictedEps
+          .map((e) => e.latencyMs)
+          .filter((n): n is number => typeof n === 'number' && n >= 0),
+        -1,
+      );
+      const slowSuffix =
+        maxRestrictedMs > SLOW_ENDPOINT_THRESHOLD_MS
+          ? `（最慢 ${formatLatencyText(maxRestrictedMs)}，链路延迟偏高）`
+          : '';
+      restrictionSummary = `实测域名均触发地区受限${slowSuffix}，请核对当前出口归属地区。`;
+    } else {
+      const restrictedHosts = restrictedEps
+        .map((e) => `${e.role}(${e.host})`)
+        .join('、');
+      const otherHosts = endpoints
+        .filter((e) => e.status !== 'restricted')
+        .map((e) => `${e.role}(${e.host})`)
+        .join('、');
+      restrictionSummary = `${restrictedHosts} 返回地区受限，其余 ${otherHosts} 未响应或受阻，请核对出口归属地区与网络连通性。`;
+    }
+  }
+
   const summaryParts: string[] = [];
   if (splitRoutingNote) summaryParts.push(splitRoutingNote);
-  if (latencyGapNote) summaryParts.push(latencyGapNote);
-  if (partialFailNote) summaryParts.push(partialFailNote);
+  if (restrictionSummary) {
+    summaryParts.push(restrictionSummary);
+  } else {
+    if (latencyGapNote) summaryParts.push(latencyGapNote);
+    if (partialFailNote) summaryParts.push(partialFailNote);
+  }
 
   let summary: string;
   if (summaryParts.length > 0) {
@@ -494,10 +544,7 @@ export function buildPlatformDiagnostics(
   } else if (endpoints.length === 0) {
     summary = '暂无多域名实测记录。';
   } else if (okEps.length === 0) {
-    const restrictedOnly = endpoints.some((e) => e.status === 'restricted');
-    summary = restrictedOnly
-      ? '实测域名均触发地区受限，请核对当前出口归属地区。'
-      : '核心域名均未返回有效响应，请检查当前网络连通性。';
+    summary = '核心域名均未返回有效响应，请检查当前网络连通性。';
   } else if (routingConsistent === true) {
     const countryStr = uniqueCountries[0] ? countryCodeToZh(uniqueCountries[0]) : '同一地区';
     const colos = [
@@ -1178,9 +1225,13 @@ export function evaluateGeminiVerdict(
     status = 'unsupported';
     riskTone = 'region-restricted';
     apiDetail = apiRestricted ? '接口返回地区受限响应' : '地区位于已知受限列表';
-    if (seenCountry && apiSupported === false) {
+    if (seenCountry && listSupport.apiSupported === false) {
       reasons.push(
         `参考出口地区${countryCodeToZh(seenCountry)}（${seenCountry}）位于 Gemini 已知受限地区列表内（参考快照 ${AI_REGION_SNAPSHOT_DATE}）`,
+      );
+    } else if (seenCountry && apiRestricted && listSupport.apiSupported === true) {
+      reasons.push(
+        `参考出口地区${countryCodeToZh(seenCountry)}（${seenCountry}）未列在已知受限列表内，但接口实测返回地区受限`,
       );
     }
     if (apiRestricted) {
@@ -1269,13 +1320,14 @@ export function evaluateGeminiVerdict(
     geminiEpDetail = raw.apiError ? `接口未连通（${raw.apiError}）` : '接口超时或未返回可读响应';
   }
 
+  // generativelanguage.googleapis.com 不提供客户端 IP 回显字段，严禁把本站/Cloudflare 参考地址写进端点实测 ip
   const endpoints: PlatformEndpointProbe[] = [
     {
       id: 'gemini-api',
       role: 'API 接口',
       host: 'generativelanguage.googleapis.com',
       reachable: apiPassed || apiRestricted || raw.apiHttpStatus !== null,
-      ip: inferredGeminiSplit ? null : raw.seenIp,
+      ip: null,
       country: inferredGeminiSplit ? null : seenCountry,
       colo: null,
       httpStatus: raw.apiHttpStatus,
@@ -1308,7 +1360,8 @@ export function evaluateGeminiVerdict(
     riskTone,
     appSupported,
     apiSupported,
-    seenIp: inferredGeminiSplit ? null : raw.seenIp,
+    // Gemini 接口本身无 IP 回显，seenIp 恒为 null，避免下游把参考地址误判为平台实测同出口
+    seenIp: null,
     seenCountry: inferredGeminiSplit ? null : seenCountry,
     inSupportedList,
     snapshotDate: AI_REGION_SNAPSHOT_DATE,

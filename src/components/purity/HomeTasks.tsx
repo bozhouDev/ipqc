@@ -37,6 +37,7 @@ import {
   setBaseline,
   type EffectiveBaselineResult,
 } from '@/lib/probes/history';
+import { getDirectBlacklistHitCount } from '@/lib/purity/blacklist-fact';
 import { snapshot } from '@/lib/tools/comparison';
 import { groupExits } from '@/lib/tools/network';
 import type { FullScanState } from '@/types/ipqc';
@@ -112,7 +113,8 @@ export function HomeTasks({
   }, [report?.ip, state.mode]);
 
   if (!report || report.isPrivate) return null;
-  const listed = !!(report.dnsblStats?.listed || report.flags.blacklistHitCount);
+  // 严格仅以真实公开黑名单命中数判定是否引导「查命中」，绝不把仅 PBL 邮件策略或纯外部滥用算作黑名单命中
+  const listed = getDirectBlacklistHitCount(report) > 0;
   const hasOutboundDiff = Boolean(
     !lookup && state.egress?.data && groupExits(state.egress.data, false).different,
   );

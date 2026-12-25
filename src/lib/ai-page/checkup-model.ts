@@ -978,12 +978,49 @@ export function buildClaudeCheckupModel(input: {
  * ========================================================================== */
 
 export type TerminalOs = 'unix' | 'powershell';
+export type TerminalCmdMode = 'simple' | 'deep';
+
+export function buildClaudeCodePrompt(
+  command: string,
+  mode: TerminalCmdMode = 'deep',
+): string {
+  if (mode === 'simple') {
+    const trimmed = command.trim();
+    const quietSimpleCmd = /-o\s+\/dev\/null/.test(trimmed)
+      ? trimmed
+      : (() => {
+          const urlMatch = trimmed.match(/https?:\/\/[^\s"']+/);
+          return urlMatch
+            ? `curl -fsS -o /dev/null "${urlMatch[0]}" && echo "IPQC 终端出口已回传，请回网页查看结果。"`
+            : trimmed;
+        })();
+    return [
+      '请原样在我的本机终端里执行下面这条极简只读核对命令，2 分钟内完成。全程不要修改任何文件、环境变量或系统设置，也不要读取或打印任何环境变量，不要去掉 -o /dev/null（避免把服务端返回的明文 IP 与会话信息打印到对话中）：',
+      '',
+      quietSimpleCmd,
+      '',
+      '执行完后只需告诉我是否执行成功即可，不要打印响应原文，也不要自动修改我的配置，我会回到网页查看脱敏对照结果。注意：如果你运行在云端环境，测到的是云端机器的出口，不是我的电脑。',
+    ].join('\n');
+  }
+  return [
+    '请原样在我的本机终端里执行下面这段只读核对命令，2 分钟内完成。全程不要修改任何文件、环境变量或系统设置，也不要打印任何环境变量的值（值里可能含账号密码）：',
+    '',
+    command,
+    '',
+    '执行完后只把输出告诉我即可，不要自动修改我的配置，我会回到网页对照结果。注意：如果你运行在云端环境，测到的是云端机器的出口，不是我的电脑。',
+  ].join('\n');
+}
 
 export function buildTerminalDeepCommands(origin: string, token: string): {
   unix: string;
   powershell: string;
   simpleCurl: string;
   claudeCodePrompt: string;
+  claudeCodePrompts: {
+    simple: string;
+    unix: string;
+    powershell: string;
+  };
 } {
   const cleanOrigin = origin.replace(/\/+$/, '');
   const isProdIpqc = cleanOrigin === 'https://ipqc.cc' || cleanOrigin.endsWith('.ipqc.cc');
@@ -992,7 +1029,7 @@ export function buildTerminalDeepCommands(origin: string, token: string): {
 
   const unix = [
     `# IPQC · Claude Code 只读核对（令牌 ${token}，2 分钟内有效）`,
-    `# 全程只读：不改设置、不下载脚本；全程静默 stderr 避免误印代理凭据；仅回传 5 个脱敏字段`,
+    `# 全程只读：不改设置、不下载脚本；全程静默 stderr 避免误印代理凭据；仅回传 5 类检查结果`,
     `T="${token}"`,
     `# ① api.anthropic.com 出口：只取 trace 里的 ip / loc / colo`,
     `A=$(curl -s --max-time 6 https://api.anthropic.com/cdn-cgi/trace 2>/dev/null | grep -E '^(ip|loc|colo)=' | paste -sd'&' - || true)`,
@@ -1005,7 +1042,7 @@ export function buildTerminalDeepCommands(origin: string, token: string): {
     `# ⑤ 本地计算两个布尔状态（严格校验官方主机名，不上传变量原值）`,
     `E1=$(printf '%s' "$NO_PROXY$no_proxy" | grep -qi localhost && echo 1 || echo 0)`,
     `E2=$(printf '%s' "$${envBaseKey}" | grep -qE '^$|^https://api\\.anthropic\\.com(:443)?(/.*)?$' && echo 1 || echo 0)`,
-    `# 回传到本页会话（只含以上 5 个脱敏字段）`,
+    `# 回传到本页会话（只含以上 5 类检查结果）`,
     `curl -s -f -X POST "${cleanOrigin}/api/cli-session/$T" \\`,
     `  --data-urlencode "a=$A" --data-urlencode "b=$B" --data-urlencode "c=$C" \\`,
     `  --data-urlencode "d=$D" --data "e1=$E1&e2=$E2" 2>/dev/null || echo "回传失败：请检查网络连接或令牌是否过期"`,
@@ -1030,17 +1067,18 @@ export function buildTerminalDeepCommands(origin: string, token: string): {
     `try { Invoke-RestMethod -Method Post "${cleanOrigin}/api/cli-session/$T" -Body @{a=$A;b=$B;c=$C;d=$D;e1=$E1;e2=$E2} | Out-Null; Write-Output 'IPQC 终端只读核对已回传到网页。' } catch { Write-Output '回传失败：请检查网络连接或令牌是否过期' }`,
   ].join('\n');
 
-  const simpleCurl = `curl -s "${cleanOrigin}/cli?t=${token}"`;
+  const simpleUrl = `${cleanOrigin}/cli?t=${token}`;
+  const simpleCurl = `curl -s "${simpleUrl}"`;
+  const simpleSilentCurl = `curl -fsS -o /dev/null "${simpleUrl}" && echo "IPQC 终端出口已回传，请回网页查看结果。"`;
 
-  const claudeCodePrompt = [
-    '请原样在我的本机终端里执行下面这段只读核对命令，2 分钟内完成。全程不要修改任何文件、环境变量或系统设置，也不要打印任何环境变量的值（值里可能含账号密码）：',
-    '',
-    unix,
-    '',
-    '执行完后只把输出告诉我即可，不要自动修改我的配置，我会回到网页对照结果。注意：如果你运行在云端环境，测到的是云端机器的出口，不是我的电脑。',
-  ].join('\n');
+  const claudeCodePrompts = {
+    simple: buildClaudeCodePrompt(simpleSilentCurl, 'simple'),
+    unix: buildClaudeCodePrompt(unix, 'deep'),
+    powershell: buildClaudeCodePrompt(powershell, 'deep'),
+  };
+  const claudeCodePrompt = claudeCodePrompts.unix;
 
-  return { unix, powershell, simpleCurl, claudeCodePrompt };
+  return { unix, powershell, simpleCurl, claudeCodePrompt, claudeCodePrompts };
 }
 
 /* ============================================================================

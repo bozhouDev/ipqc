@@ -20,6 +20,7 @@ import {
 } from '@/components/fingerprint/poster-renderer';
 import { useUi } from '@/components/layout/ToastProvider';
 import { trackEvent } from '@/lib/analytics/client';
+import { getDirectBlacklistHitCount, isExternalAbuseOnly } from '@/lib/purity/blacklist-fact';
 import {
   buildEnglishEvidenceList,
   buildEnglishMarkdown,
@@ -40,6 +41,7 @@ import {
   formatPrimaryLangEn,
   formatProtectionLabelEn,
   formatVerdictEn,
+  getLiveDnsblCoverage,
 } from '@/lib/en/fingerprint-en';
 import { countryCodeToEnName, formatIpTypeEn } from '@/lib/en/formatters';
 import {
@@ -138,7 +140,7 @@ function readDocTheme(): 'light' | 'dark' {
     : 'light';
 }
 
-function buildEnglishChapters(
+export function buildEnglishChapters(
   dossier: FingerprintDossier,
   local: LocalFingerprintSnapshot | null,
   scan: ReturnType<typeof useIpqcScan>['state'],
@@ -464,12 +466,9 @@ function buildEnglishChapters(
       { text: ', ' },
     );
 
-    const blHits = ipReport.flags.blacklistHitCount ?? 0;
-    const dnsblList = ipReport.dnsblResults ?? [];
-    const dnsblAnswered = dnsblList.filter(
-      (r) => r.status === 'clean' || r.status === 'listed',
-    ).length;
-    const listTotal = Math.max(dnsblAnswered, dnsblList.length);
+    const blHits = getDirectBlacklistHitCount(ipReport);
+    const extAbuseOnly = isExternalAbuseOnly(ipReport);
+    const { answered: dnsblAnswered, failed: dnsblFailed } = getLiveDnsblCoverage(ipReport);
     if (blHits > 0) {
       c4.push(
         {
@@ -480,9 +479,51 @@ function buildEnglishChapters(
         },
         { text: ', and ' },
       );
-    } else if (listTotal > 0) {
+    } else if (extAbuseOnly) {
+      const extText =
+        dnsblAnswered === 0
+          ? 'external abuse flag (live blacklist checks unanswered)'
+          : dnsblFailed > 0
+            ? `external abuse flag (0 listed across ${dnsblAnswered} replied, ${dnsblFailed} failed)`
+            : `external abuse flag (0 listed across ${dnsblAnswered} replied)`;
       c4.push(
-        { text: `0 of ${listTotal} blacklists`, proofId: 'ip_purity', kind: 'ok', keep: true },
+        {
+          text: extText,
+          proofId: 'ip_purity',
+          kind: 'warn',
+          keep: true,
+        },
+        { text: ', while ' },
+      );
+    } else if (dnsblAnswered === 0) {
+      c4.push(
+        {
+          text: 'live blacklist checks unanswered',
+          proofId: 'ip_purity',
+          kind: 'fact',
+          keep: true,
+        },
+        { text: ', while ' },
+      );
+    } else if (dnsblFailed > 0) {
+      c4.push(
+        { text: 'blacklists show ' },
+        {
+          text: `0 listed across ${dnsblAnswered} replied (${dnsblFailed} failed)`,
+          proofId: 'ip_purity',
+          kind: 'fact',
+          keep: true,
+        },
+        { text: ', while ' },
+      );
+    } else {
+      c4.push(
+        {
+          text: `0 of ${dnsblAnswered} blacklists`,
+          proofId: 'ip_purity',
+          kind: 'ok',
+          keep: true,
+        },
         { text: ' listed, while ' },
       );
     }

@@ -7,7 +7,6 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
-  ChevronRight,
   Copy,
   Eye,
   EyeOff,
@@ -51,6 +50,7 @@ import {
   buildEnExitDrift,
   deriveEnClaudeStatus,
   formatStatusTimestampEn,
+  safeEnString,
   type EnClaudeViewModel,
 } from '@/lib/en/claude-en-view';
 import {
@@ -89,6 +89,7 @@ import type {
 } from '@/types/ipqc';
 
 export interface EnClaudeWorkbenchProps {
+  rejectedLookup?: boolean;
   rejectedLookupIp?: string | null;
 }
 
@@ -122,7 +123,7 @@ function toViewTone(tone: string | undefined): LocalToneKey {
   }
 }
 
-function RejectedLookupNotice({ ip }: { ip: string }) {
+export function RejectedLookupNotice() {
   return (
     <div
       role="status"
@@ -133,19 +134,18 @@ function RejectedLookupNotice({ ip }: { ip: string }) {
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
         <div>
           <p className="font-semibold">
-            Arbitrary IP lookup (<span className="font-mono">{ip}</span>) is not supported on the Claude Environment Workbench
+            This page checks your current connection only.
           </p>
           <p className="mt-0.5 leading-relaxed text-amber-900/90">
-            This page audits your live browser, Claude edge, CLI, and mobile exit paths directly from your device. Measuring a remote IP alone cannot reveal edge behavior, CLI routing, or browser signals.
+            Arbitrary IP lookup is not supported on the Claude Environment Workbench because measuring a remote address alone cannot observe your live browser, Claude edge, CLI, or mobile exit paths.
           </p>
         </div>
       </div>
       <Link
-        href={`/en?ip=${encodeURIComponent(ip)}`}
+        href="/en"
         className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-medium text-amber-950 hover:border-amber-500"
       >
-        Inspect {ip} on IP Purity Lab
-        <ChevronRight className="h-3.5 w-3.5" />
+        Open IP Purity Lookup →
       </Link>
     </div>
   );
@@ -170,7 +170,32 @@ function buildCliLinkageFeedback(
   };
 }
 
-export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbenchProps) {
+/** Format the English identity-card location and ASN line while stripping all Unicode Han characters. */
+export function formatEnClaudeLocLine(
+  verdictCountry: string | null | undefined,
+  report: {
+    geo?: { primary?: { countryCode?: string | null; city?: string | null } | null } | null;
+    asn?: { asn?: number | string | null; org?: string | null } | null;
+  } | null | undefined,
+): string {
+  const cc = (verdictCountry || report?.geo?.primary?.countryCode || '').toUpperCase();
+  const countryName = cc ? countryCodeToEnName(cc) : 'Unknown region';
+  const city = safeEnString(report?.geo?.primary?.city);
+  const asn = report?.asn?.asn;
+  const org = safeEnString(report?.asn?.org);
+  const parts = [
+    cc ? `${countryCodeToFlag(cc)} ${countryName}` : countryName,
+    city || null,
+    asn ? `AS${String(asn).replace(/^AS/i, '')}` : null,
+    org || null,
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
+
+export function EnClaudeWorkbench({
+  rejectedLookup = false,
+  rejectedLookupIp = null,
+}: EnClaudeWorkbenchProps) {
   const { showToast, maskIp, maskIpReady, setMaskIp } = useUi();
   const effectiveMaskIp = maskIpReady ? maskIp : true;
   const [mounted, setMounted] = useState(false);
@@ -961,19 +986,8 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
 
   const locLine = useMemo(() => {
     if (!mounted || heroPhase !== 'ready') return null;
-    const cc = (verdict?.seenCountry || report?.geo?.primary?.countryCode || '').toUpperCase();
-    const countryName = cc ? countryCodeToEnName(cc) : 'Unknown region';
-    const city = report?.geo?.primary?.city;
-    const asn = report?.asn?.asn;
-    const org = report?.asn?.org;
-    const parts = [
-      cc ? `${countryCodeToFlag(cc)} ${countryName}` : countryName,
-      city || null,
-      asn ? `AS${String(asn).replace(/^AS/i, '')}` : null,
-      org || null,
-    ].filter(Boolean);
-    return parts.join(' · ');
-  }, [mounted, heroPhase, verdict?.seenCountry, report?.geo?.primary, report?.asn]);
+    return formatEnClaudeLocLine(verdict?.seenCountry, report);
+  }, [mounted, heroPhase, verdict?.seenCountry, report]);
 
   const handleCopyIp = useCallback(async () => {
     if (!rawHeroIp) return;
@@ -1078,7 +1092,7 @@ export function EnClaudeWorkbench({ rejectedLookupIp = null }: EnClaudeWorkbench
 
   return (
     <div className="qc-shell">
-      {rejectedLookupIp && <RejectedLookupNotice ip={rejectedLookupIp} />}
+      {(rejectedLookup || Boolean(rejectedLookupIp)) && <RejectedLookupNotice />}
 
       {/* Top Instrument Toolbar */}
       <div className="qc-toolbar" data-nosnippet>

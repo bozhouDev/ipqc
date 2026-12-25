@@ -272,7 +272,7 @@ export const BOOST_OS_GUIDES: Readonly<Record<BoostScenarioId, BoostOsGuide>> = 
         step(t('打开当前代理客户端，记录原本的分流模式。')),
         step(
           t('切换为 '),
-          b('规则模式（绕过局域网与大陆地址）'),
+          b('规则模式（局域网与大陆地址直连）'),
           t('，或将国内常用软件加入直连名单。'),
         ),
         step(t('保存后重新加载国内网页，再回来复测。')),
@@ -748,7 +748,7 @@ const PROXY_DETOUR_BEFORE_SAFETY_CHECKS = makeOkSafetyChecks({
   },
   webrtc_exposure: {
     level: 'warn',
-    shortReadout: '实时通讯通道可能绕过代理暴露另一出口地址',
+    shortReadout: '实时通讯通道可能未经过代理暴露另一出口地址',
     detail:
       '代理全局绕行期间，实时通讯探测观察到了与网页出口不同的另一地址，部分站点可能借此读到额外出口信息。',
     actionHint: '切换回规则分流，或在浏览器隐私设置中限制实时通讯直连。',
@@ -783,9 +783,9 @@ const IPV6_BLACKHOLE_BEFORE_SAFETY_CHECKS = makeOkSafetyChecks({
   },
   webrtc_exposure: {
     level: 'warn',
-    shortReadout: '双栈超时回退可能导致部分连接绕过仅 IPv4 的过滤规则',
+    shortReadout: '双栈超时回退可能导致部分连接未经过仅 IPv4 的过滤规则',
     detail:
-      '网络同时下发了异常 IPv6 与正常 IPv4，实时通讯探测中出现协议版本不一致，可能导致部分工具绕过仅针对 IPv4 的规则。',
+      '网络同时下发了异常 IPv6 与正常 IPv4，实时通讯探测中出现协议版本不一致，可能导致部分工具未经过仅针对 IPv4 的规则。',
     actionHint: '先临时切至 IPv4 优先消除回退，再复测确认。',
   },
 });

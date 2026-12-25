@@ -311,9 +311,16 @@ export function getObservedIpv6Detail(
 
   if (domesticEp && domesticEp.ip) {
     const hint = identifyIpv6ProviderHint(domesticEp.ip);
-    const v6Country = normalizeCountryCode(domesticEp.country) ?? hint?.countryCode ?? 'CN';
-    const hasConflict = Boolean(v4Country && v4Country !== v6Country);
-    const providerLabel = hint ? `${countryCodeToZh(v6Country)} · ${hint.provider}` : countryCodeToZh(v6Country);
+    const v6Country = normalizeCountryCode(domesticEp.country) ?? hint?.countryCode ?? null;
+    const hasConflict = Boolean(v4Country && v6Country && v4Country !== v6Country);
+    const providerLabel =
+      hint && v6Country
+        ? `${countryCodeToZh(v6Country)} · ${hint.provider}`
+        : hint
+          ? hint.provider
+          : v6Country
+            ? countryCodeToZh(v6Country)
+            : '地区未知';
 
     return {
       ip: domesticEp.ip,
@@ -324,8 +331,8 @@ export function getObservedIpv6Detail(
       hasCrossRegionConflict: hasConflict,
       statusLabel: hasConflict ? '国内直连 IPv6' : '测得国内 IPv6',
       summary: hasConflict
-        ? `国际 IPv6 探测未测得地址，但通过国内双栈站点（${domesticEp.source}）测得 IPv6（${providerLabel}），与当前${countryCodeToZh(v4Country)} IPv4 出口跨区。若访问支持 IPv6 的双栈网站，需留意是否走到了直连 IPv6。`
-        : `国际 IPv6 未测得地址，但国内双栈站点（${domesticEp.source}）测得 IPv6（${providerLabel}）。`,
+        ? `国际 IPv6 探测未测得地址，仅国内双栈站点（${domesticEp.source}）测得 IPv6（${providerLabel}），与当前${countryCodeToZh(v4Country)} IPv4 出口不在同一地区；仅凭国内站回显尚不能判断海外站点的 IPv6 出口。`
+        : `国际 IPv6 未测得地址，仅国内双栈站点（${domesticEp.source}）测得 IPv6（${providerLabel}），尚不能判断海外站点的 IPv6 出口。`,
     };
   }
 
@@ -674,7 +681,7 @@ async function fetchCfTraceEndpoint(
         category: config.category,
         ...(config.group ? { group: config.group } : {}),
         ip: parsed.ip,
-        country: parsed.loc,
+        country: normalizeCountryCode(parsed.loc),
         colo: parsed.colo,
         reachable: Boolean(parsed.ip),
         echoesIp: true,
@@ -1268,7 +1275,7 @@ async function fetchChinaExit(
     if (!ip) throw new Error('No cdn-user-ip header');
     return {
       ip,
-      country: 'CN',
+      country: null,
       note: '网易 CDN 回显',
       latencyMs,
       source: 'necaptcha.nosdn.127.net',
@@ -1287,7 +1294,7 @@ async function fetchChinaExit(
     if (!ip) throw new Error('No byte-test IP header');
     return {
       ip,
-      country: 'CN',
+      country: null,
       note: '字节 CDN 回显',
       latencyMs,
       source: 'perfops.byte-test.com',
@@ -1305,7 +1312,7 @@ async function fetchChinaExit(
     if (!parsed.ip) throw new Error('No qualcomm trace ip');
     return {
       ip: parsed.ip,
-      country: parsed.loc,
+      country: normalizeCountryCode(parsed.loc),
       note: parsed.colo ? `国内边缘 ${parsed.colo}` : 'qualcomm.cn trace',
       latencyMs,
       source: 'www.qualcomm.cn/cdn-cgi/trace',
@@ -1377,14 +1384,15 @@ async function fetchChinaExit(
           fetchImpl,
         );
         if (response.ok) {
-          const ip = extractIpFromText(await response.text());
+          const body = await response.text();
+          const ip = extractIpFromText(body);
           if (ip) {
             return {
               id: 'china',
               label: '国内站出口',
               category: 'china',
               ip,
-              country: 'CN',
+              country: body.includes('中国') ? 'CN' : null,
               reachable: true,
               echoesIp: true,
               status: 'ok',
@@ -1792,16 +1800,18 @@ export async function runEgressProbe(
         : null;
     if (chinaCfV6Res && domesticDirectIpv6) {
       const hint = identifyIpv6ProviderHint(domesticDirectIpv6);
+      const resolvedCountry =
+        normalizeCountryCode(chinaCfV6Res.endpoint.country) ?? hint?.countryCode ?? null;
       endpoints.push({
         ...chinaCfV6Res.endpoint,
         group: 'china',
-        label: '国内直连 IPv6',
-        country: chinaCfV6Res.endpoint.country ?? hint?.countryCode ?? 'CN',
+        label: '国内双栈 IPv6',
+        country: resolvedCountry,
         status: 'ok',
         echoesIp: true,
         note: hint
           ? `由 cloudflare-cn.com 测得（${hint.provider}）`
-          : '由 cloudflare-cn.com 测得的国内 IPv6',
+          : '由 cloudflare-cn.com 测得的双栈 IPv6',
       });
     }
 

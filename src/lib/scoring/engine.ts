@@ -1783,6 +1783,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipsumHits: offline.risk.ipsumHits,
     inBitwire: offline.risk.inBitwire,
     inSpamhausDrop: effectiveInSpamhausDrop,
+    inSpamhausDropOffline: Boolean(offline.risk.inSpamhausDrop),
     inAsnDrop: offline.asn.inAsnDrop,
     isBotProxy: offline.risk.isBotProxy,
     dnsblHits,

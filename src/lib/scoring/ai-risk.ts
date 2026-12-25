@@ -20,6 +20,7 @@ import {
   getGeminiListSupport,
   isCountrySupportedForPlatform,
 } from '@/lib/probes/ai-platforms';
+import { normalizeCountryCode } from '@/lib/probes/utils';
 import {
   buildApiBlockedActionGuide,
   buildCliMismatchActionGuide,
@@ -44,6 +45,7 @@ import {
 } from '@/lib/scoring/ai-risk-rules';
 import { resolveDnsblZoneRules } from '@/lib/scoring/rules-metadata';
 import type {
+  ActionGuide,
   AiEnvCheckItem,
   AiEnvironmentAssessment,
   AiPlatformKey,
@@ -95,16 +97,46 @@ function unwrapProbeData<T>(
   return input as T;
 }
 
-function normalizeCountry(code: string | null | undefined): string | null {
-  if (!code) return null;
-  const trimmed = code.trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(trimmed) ? trimmed : null;
-}
-
 function formatCountryLabel(code: string | null): string {
   if (!code) return '未知地区';
   const zh = countryCodeToZh(code);
   return zh ? `${zh}（${code}）` : code;
+}
+
+function hasCleanBlacklistSummary(summary: string | null | undefined): boolean {
+  if (!summary) return true;
+  return (
+    summary.includes('未见命中') ||
+    summary.includes('未见高危命中') ||
+    summary.includes('未见恶意命中')
+  );
+}
+
+function buildExternalAbuseActionGuide(): ActionGuide {
+  return {
+    plainSummary:
+      '外部风控源标记了该出口的滥用风险，但当前实时与离线黑名单未见上榜。改浏览器设置无效，按实际使用体验决定是否更换出口。',
+    effort: '1 分钟 · 无需改浏览器',
+    branches: [
+      {
+        id: 'exit-external-abuse',
+        label: '核对来源或换出口',
+        when: '实时黑名单未上榜，但外部风控源有滥用标记',
+        verdictBadge: { label: '按实际体验更换干净出口', tone: 'check' },
+        steps: [
+          {
+            title: '核对外部风控标记来源与日常体验',
+            detail: '当前实时与离线黑名单未见直接上榜，若日常对话与登录顺畅可先保持观察。',
+          },
+          {
+            title: '若频繁触发人机验证或受限，更换低复用独立出口后回来点「重新检测」',
+            detail: '确认外部风控滥用标记消失且综合环境分回升。',
+          },
+        ],
+      },
+    ],
+    doneWhen: '更换出口后重新检测，外部风控滥用标记消失即可。',
+  };
 }
 
 function detectDirtyVps(report: IpReport): boolean {
@@ -176,17 +208,42 @@ function classifySecondaryIpRisk(
       detail: '同平台子域名独立出口所属地址或 ASN 命中 Spamhaus DROP 高危名单。',
     });
   }
-  if (
+  const hasSecondaryOfflineBlocklistDe =
+    sec.score.breakdown.some((b) => b.id === 'blocklist_de') ||
+    Boolean(sf.blacklistSummary?.includes('Blocklist.de'));
+  const hasSecondaryDirectBlacklist =
     sf.ipsumHits >= 3 ||
     sf.inBitwire ||
     hasAiActiveDnsblForReport(sec) ||
+    hasSecondaryOfflineBlocklistDe;
+  const isSecondaryExternalAbuserOnly = Boolean(
+    !hasSecondaryDirectBlacklist &&
+      sf.ipsumHits === 0 &&
+      !sf.isBotProxy &&
+      sf.isAbuser &&
+      !sf.inSpamhausDrop &&
+      !sf.inAsnDrop,
+  );
+  if (
+    hasSecondaryDirectBlacklist ||
     (sf.isAbuser && !sf.inSpamhausDrop && !sf.inAsnDrop)
   ) {
-    candidates.push({
-      rule: w.blacklistActive,
-      label: `API/子域名独立出口（${sec.ip}）命中活跃黑名单`,
-      detail: `同平台子域名独立出口（${sec.ip}）命中高置信黑名单（${sf.blacklistSummary || '公开滥用名单'}）。`,
-    });
+    if (isSecondaryExternalAbuserOnly) {
+      candidates.push({
+        rule: w.blacklistActive,
+        label: `API/子域名独立出口（${sec.ip}）被外部风控源标记为滥用风险`,
+        detail: `同平台子域名独立出口（${sec.ip}）被外部风控情报标记为滥用风险（当前实时与离线黑名单未见上榜）。`,
+      });
+    } else {
+      const secBlDetail = hasCleanBlacklistSummary(sf.blacklistSummary)
+        ? '公开滥用名单'
+        : sf.blacklistSummary!;
+      candidates.push({
+        rule: w.blacklistActive,
+        label: `API/子域名独立出口（${sec.ip}）命中活跃黑名单`,
+        detail: `同平台子域名独立出口（${sec.ip}）命中高置信黑名单（${secBlDetail}）。`,
+      });
+    }
   }
   if ((sf.isVpn || sf.isBotProxy || sf.isProxy || sf.isBot || sf.isWarp || sf.isResidentialProxy) && !sf.isRelay) {
     candidates.push({
@@ -314,11 +371,11 @@ export function evaluateAiEnvironmentRisk(
     (verdict?.usesDifferentEgress ? null : (input.ipReport?.ip ?? null));
 
   const exitCountry =
-    normalizeCountry(verdict?.seenCountry) ??
-    normalizeCountry(effectiveIpReport?.geo.primary.countryCode) ??
+    normalizeCountryCode(verdict?.seenCountry) ??
+    normalizeCountryCode(effectiveIpReport?.geo.primary.countryCode) ??
     (verdict?.usesDifferentEgress
       ? null
-      : normalizeCountry(input.ipReport?.geo.primary.countryCode));
+      : normalizeCountryCode(input.ipReport?.geo.primary.countryCode));
 
   const factors: AiRiskFactor[] = [];
   const caps: Array<{ cap: number; reason: string }> = [];
@@ -350,6 +407,27 @@ export function evaluateAiEnvironmentRisk(
 
   if (platform === 'gemini') {
     const listSupport = getGeminiListSupport(exitCountry);
+    // 参照地区纯净原始双轨名单（绝不被 API 实测回写覆盖，保证首屏/9宫格/折叠/展开四处口径完全一致）
+    const geminiListCountry =
+      exitCountry ?? normalizeCountryCode(input.ipReport?.geo.primary.countryCode);
+    const rawListSupport = getGeminiListSupport(geminiListCountry);
+    const isInferredSplitPass = Boolean(
+      verdict?.usesDifferentEgress &&
+        verdict.apiProbeStatus === 'pass' &&
+        verdict.appSupported === false &&
+        verdict.apiSupported === true,
+    );
+    const rawAppSupported =
+      rawListSupport.appSupported ??
+      (typeof verdict?.appSupported === 'boolean' ? verdict.appSupported : null);
+    const rawApiSupported =
+      rawListSupport.apiSupported ??
+      (isInferredSplitPass
+        ? false
+        : typeof verdict?.apiSupported === 'boolean'
+          ? verdict.apiSupported
+          : null);
+
     const appSupported =
       typeof verdict?.appSupported === 'boolean'
         ? verdict.appSupported
@@ -370,116 +448,335 @@ export function evaluateAiEnvironmentRisk(
         (appSupported === true && apiSupported === false) ||
         (verdict?.apiProbeStatus === 'restricted' && appSupported === true));
 
+    const isRawBothSupportedApiRestricted = Boolean(
+      rawAppSupported === true &&
+        rawApiSupported === true &&
+        verdict?.apiProbeStatus === 'restricted',
+    );
+    const isUnknownCountryApiRestricted = Boolean(
+      !geminiListCountry &&
+        rawAppSupported === null &&
+        verdict?.apiProbeStatus === 'restricted',
+    );
+    const isRawBothRestrictedApiPass = Boolean(
+      rawAppSupported === false &&
+        rawApiSupported === false &&
+        verdict?.apiProbeStatus === 'pass',
+    );
+
     if (bothUnsupported) {
-      pushFactor(
-        {
-          id: 'region_unsupported',
-          category: 'region',
-          label: `出口地区双轨受限（${formatCountryLabel(exitCountry)}）`,
+      if (isRawBothSupportedApiRestricted) {
+        pushFactor(
+          {
+            id: 'region_unsupported',
+            category: 'region',
+            label: `出口地区未列为受限，但 API 实测返回地区受限（${formatCountryLabel(geminiListCountry)}）`,
+            severity: 'critical',
+            detail: `出口地区 ${formatCountryLabel(geminiListCountry)} 在 Gemini 双轨名单中未列为受限，但 API 实测返回地区受限，网络层即会触发地区拦截。`,
+          },
+          w.regionUnsupported,
+          `出口地区未列为受限，但 API 实测返回地区受限，上限 ≤ ${w.regionUnsupported.cap}`,
+        );
+        checks.push({
+          key: 'region',
+          title: '地区合规性（App / API 双轨）',
+          status: 'fail',
+          currentValue: `${formatCountryLabel(geminiListCountry)} · 双轨名单未受限 · API 地区受限`,
+          recommendedValue: '位于 Gemini 网页与 API 均支持的国家/地区',
+          detail: '出口地区未列为受限，但 API 实测返回地区受限（可能与 Google GeoIP 判定滞后或路由出口有关）。',
+        });
+        rawActions.push({
+          id: 'ai_region_unsupported',
           severity: 'critical',
-          detail: `当前出口地区 ${formatCountryLabel(exitCountry)} 同时位于 Gemini 网页 App 与 API 的受限地区列表内，网络层即会触发地区拦截。`,
-        },
-        w.regionUnsupported,
-        `出口地区（${formatCountryLabel(exitCountry)}）双轨受限，上限 ≤ ${w.regionUnsupported.cap}`,
-      );
-      checks.push({
-        key: 'region',
-        title: '地区合规性（App / API 双轨）',
-        status: 'fail',
-        currentValue: `${formatCountryLabel(exitCountry)} · App 与 API 均受限`,
-        recommendedValue: '位于 Gemini 网页与 API 均支持的国家/地区',
-        detail: '当前出口地区同时受限于 Gemini 网页端与开发者 API。',
-      });
-      rawActions.push({
-        id: 'ai_region_unsupported',
-        severity: 'critical',
-        category: 'platform',
-        title: `当前出口地区不在 ${platformName} 支持范围内`,
-        action: `当前出口归属 ${formatCountryLabel(exitCountry)}，属于受限地区；修改浏览器设置无效，请更换至 ${platformName} 官方支持地区的网络出口后再复测。`,
-        detail:
-          'Google 会根据出口 IP 所在地区执行双轨地域限制，地区不合规时网络层即直接拒绝访问。',
-        observed: `检测到出口地区为 ${formatCountryLabel(exitCountry)}，App 与 API 均受限。`,
-        whenToCare: '每次访问都会直接拦截，属于最优先排查项。',
-        howToVerify: '更换至支持地区的网络出口后点击「重新检测」，确认「地区支持」变为绿色支持地区。',
-        guide: buildRegionUnsupportedActionGuide(platformName, false),
-      });
+          category: 'platform',
+          title: '出口地区未列为受限，但 Gemini API 实测返回地区受限',
+          action: `参照地区 ${formatCountryLabel(geminiListCountry)} 未列为受限，但 API 实测返回地区受限；修改浏览器设置无效，请更换其他原生支持地区的网络出口后再复测。`,
+          detail: 'Google 实时 GeoIP 判定可能与第三方地区表不同步，实测接口已明确返回地区受限。',
+          observed: `参照地区 ${formatCountryLabel(geminiListCountry)} 在双轨名单中未列为受限，但 API 实测返回地区受限。`,
+          whenToCare: '每次调用接口均触发地区受限时，需优先更换出口。',
+          howToVerify: '更换支持地区的原生网络出口后点击「重新检测」，确认接口实测已响应。',
+          guide: buildRegionUnsupportedActionGuide(platformName, 'list_ok_api_restricted'),
+        });
+      } else if (isUnknownCountryApiRestricted) {
+        pushFactor(
+          {
+            id: 'region_unsupported',
+            category: 'region',
+            label: '出口地区未确认，但 API 实测返回地区受限',
+            severity: 'critical',
+            detail:
+              '当前出口地区暂未确认，但 Gemini API 实测返回地区受限（User location is not supported），网络层已直接拦截。',
+          },
+          w.regionUnsupported,
+          `出口地区未确认，API 实测返回地区受限，上限 ≤ ${w.regionUnsupported.cap}`,
+        );
+        checks.push({
+          key: 'region',
+          title: '地区合规性（App / API 双轨）',
+          status: 'fail',
+          currentValue: '地区未知 · API 实测返回地区受限',
+          recommendedValue: '位于 Gemini 网页与 API 均支持的国家/地区',
+          detail: '当前出口地区暂未确认，但 generativelanguage.googleapis.com 实测返回地区受限。',
+        });
+        rawActions.push({
+          id: 'ai_region_unsupported',
+          severity: 'critical',
+          category: 'platform',
+          title: '出口地区未确认，但 Gemini API 实测返回地区受限',
+          action:
+            '当前出口地区暂未确认，且 API 实测已返回地区受限；修改浏览器设置无效，请更换至明确支持地区的网络出口后再复测。',
+          detail: 'generativelanguage.googleapis.com 实测已返回地区不受支持响应。',
+          observed: '出口地区未确认，generativelanguage.googleapis.com 实测返回地区受限。',
+          whenToCare: '接口实测已明确返回地区受限时，需优先更换出口。',
+          howToVerify: '更换至支持地区的网络出口后点击「重新检测」，确认 API 实测已响应。',
+          guide: buildRegionUnsupportedActionGuide(
+            platformName,
+            'unknown_country_api_restricted',
+          ),
+        });
+      } else {
+        pushFactor(
+          {
+            id: 'region_unsupported',
+            category: 'region',
+            label: `出口地区双轨受限（${formatCountryLabel(exitCountry)}）`,
+            severity: 'critical',
+            detail: `当前出口地区 ${formatCountryLabel(exitCountry)} 同时位于 Gemini 网页 App 与 API 的受限地区列表内，网络层即会触发地区拦截。`,
+          },
+          w.regionUnsupported,
+          `出口地区（${formatCountryLabel(exitCountry)}）双轨受限，上限 ≤ ${w.regionUnsupported.cap}`,
+        );
+        checks.push({
+          key: 'region',
+          title: '地区合规性（App / API 双轨）',
+          status: 'fail',
+          currentValue: `${formatCountryLabel(exitCountry)} · App 与 API 均受限`,
+          recommendedValue: '位于 Gemini 网页与 API 均支持的国家/地区',
+          detail: '当前出口地区同时受限于 Gemini 网页端与开发者 API。',
+        });
+        rawActions.push({
+          id: 'ai_region_unsupported',
+          severity: 'critical',
+          category: 'platform',
+          title: `当前出口地区不在 ${platformName} 支持范围内`,
+          action: `当前出口归属 ${formatCountryLabel(exitCountry)}，属于受限地区；修改浏览器设置无效，请更换至 ${platformName} 官方支持地区的网络出口后再复测。`,
+          detail:
+            'Google 会根据出口 IP 所在地区执行双轨地域限制，地区不合规时网络层即直接拒绝访问。',
+          observed: `检测到出口地区为 ${formatCountryLabel(exitCountry)}，App 与 API 均受限。`,
+          whenToCare: '每次访问都会直接拦截，属于最优先排查项。',
+          howToVerify: '更换至支持地区的网络出口后点击「重新检测」，确认「地区支持」变为绿色支持地区。',
+          guide: buildRegionUnsupportedActionGuide(platformName, 'unsupported'),
+        });
+      }
     } else if (singleTrackUnsupported) {
       const rule = w.regionSingleTrackUnsupported ?? { delta: -24, cap: 55 };
-      const restrictedSide =
-        appSupported === false ? '网页 App 受限 · API 放行' : 'API 受限 · 网页 App 放行';
-      pushFactor(
-        {
-          id: 'region_single_track_unsupported',
-          category: 'region',
-          label: `Gemini 单轨地区受限（${restrictedSide}）`,
+      if (isRawBothRestrictedApiPass) {
+        const ccLabel = formatCountryLabel(geminiListCountry);
+        pushFactor(
+          {
+            id: 'region_single_track_unsupported',
+            category: 'region',
+            label: `出口地区位于 Gemini 双轨受限名单内，但 API 实测已响应（${ccLabel}）`,
+            severity: 'high',
+            detail: `出口地区 ${ccLabel} 位于 Gemini 双轨受限名单内，但 API 实测已响应（推测开发者 API 走了独立出口分流，网页/App 仍可能受限）。`,
+          },
+          rule,
+          `出口地区位于 Gemini 双轨受限名单内（仅 API 实测已响应），上限 ≤ ${rule.cap}`,
+        );
+        checks.push({
+          key: 'region',
+          title: '地区合规性（App / API 双轨）',
+          status: 'warn',
+          currentValue: `${ccLabel} · 双轨名单受限 · API 已响应`,
+          recommendedValue: 'App 与 API 双轨均在支持地区内',
+          detail: '出口地区位于 Gemini 双轨受限名单内，但 API 实测已响应；网页端与 App 仍可能触发地区限制。',
+        });
+        rawActions.push({
+          id: 'ai_gemini_single_track',
           severity: 'high',
-          detail: `出口地区 ${formatCountryLabel(exitCountry)} 在 Gemini 双轨名单中仅支持一侧（${restrictedSide}），未支持侧会触发地区报错。`,
-        },
-        rule,
-        `Gemini 单轨地区受限（${restrictedSide}），上限 ≤ ${rule.cap}`,
-      );
-      checks.push({
-        key: 'region',
-        title: '地区合规性（App / API 双轨）',
-        status: 'warn',
-        currentValue: `${formatCountryLabel(exitCountry)} · ${restrictedSide}`,
-        recommendedValue: 'App 与 API 双轨均在支持地区内',
-        detail: `当前地区仅单轨支持（${restrictedSide}），不同入口表现会不一致。`,
-      });
-      rawActions.push({
-        id: 'ai_gemini_single_track',
-        severity: 'high',
-        category: 'platform',
-        title: `Gemini 仅单轨地区放行（${restrictedSide}）`,
-        action: `如需同时使用网页端与开发者 API，请更换至 App 与 API 双轨均受支持的地区出口后再复测。`,
-        detail: 'Gemini 网页版与 generativelanguage.googleapis.com 采用两套独立的地区策略表。',
-        observed: `出口地区 ${formatCountryLabel(exitCountry)}：${restrictedSide}。`,
-        whenToCare: '当你发现网页或 API 仅其中一侧提示不支持所在地区时。',
-        howToVerify: '切换至双轨均支持的地区后点击「重新检测」，确认双轨均为支持状态。',
-        guide: buildRegionUnsupportedActionGuide(platformName, true),
-      });
+          category: 'platform',
+          title: '出口地区位于 Gemini 双轨受限名单内，但 API 实测已响应',
+          action: '如需同时稳定使用网页端、App 与开发者 API，请将整体出口更换至 Gemini 双轨均受支持的地区后再复测。',
+          detail: '参照地区本身位于 Gemini 双轨受限名单内，仅实测开发者 API 返回放行响应（推测存在按域名独立分流）。',
+          observed: `参照地区 ${ccLabel} 位于双轨受限名单内，实测 API 已响应。`,
+          whenToCare: '当开发者接口可用但网页版/App 仍提示地区不受支持时。',
+          howToVerify: '切换至双轨均支持的地区出口后点击「重新检测」，确认名单与实测一致放行。',
+          guide: buildRegionUnsupportedActionGuide(platformName, 'list_restricted_api_ok'),
+        });
+      } else if (isRawBothSupportedApiRestricted) {
+        const ccLabel = formatCountryLabel(geminiListCountry);
+        pushFactor(
+          {
+            id: 'region_single_track_unsupported',
+            category: 'region',
+            label: `出口地区未列为受限，但 API 实测返回地区受限（${ccLabel}）`,
+            severity: 'high',
+            detail: `出口地区 ${ccLabel} 未列为受限，但 API 实测返回地区受限（可能与 Google GeoIP 判定滞后或路由出口差异有关）。`,
+          },
+          rule,
+          `出口地区未列为受限，但 API 实测返回地区受限，上限 ≤ ${rule.cap}`,
+        );
+        checks.push({
+          key: 'region',
+          title: '地区合规性（App / API 双轨）',
+          status: 'warn',
+          currentValue: `${ccLabel} · 双轨名单未受限 · API 地区受限`,
+          recommendedValue: 'App 与 API 双轨均在支持地区内',
+          detail: '出口地区未列为受限，但 API 实测返回地区受限（generativelanguage.googleapis.com 提示地区不受支持）。',
+        });
+        rawActions.push({
+          id: 'ai_gemini_single_track',
+          severity: 'high',
+          category: 'platform',
+          title: '出口地区未列为受限，但 Gemini API 实测返回地区受限',
+          action: '参照地区未列为受限但实测接口报地区受限，建议更换同区原生出口（非广播段）后点击「重新检测」。',
+          detail: 'Google 内部 GeoIP 对部分广播/转租段更新滞后，可能导致支持地区出口在 API 层仍触发地区拦截。',
+          observed: `参照地区 ${ccLabel} 双轨名单未受限，但 API 实测返回地区受限。`,
+          whenToCare: '归属地显示为支持地区但调用 Gemini API 报地区不受支持时。',
+          howToVerify: '更换原生支持地区出口后点击「重新检测」，确认 API 实测已响应。',
+          guide: buildRegionUnsupportedActionGuide(platformName, 'list_ok_api_restricted'),
+        });
+      } else {
+        const isApiOnlyRestricted = appSupported === true && apiSupported === false;
+        const restrictedSide = isApiOnlyRestricted
+          ? '仅 API 受限（网页/App 未列为受限）'
+          : '网页/App 名单受限 · API 未列为受限';
+        pushFactor(
+          {
+            id: 'region_single_track_unsupported',
+            category: 'region',
+            label: isApiOnlyRestricted
+              ? `当前出口仅 Gemini API 受限（${formatCountryLabel(geminiListCountry)}）`
+              : `Gemini 单轨地区受限（${restrictedSide}）`,
+            severity: 'high',
+            detail: isApiOnlyRestricted
+              ? `出口地区 ${formatCountryLabel(geminiListCountry)} 仅 Gemini API 受限（网页/App 未列为受限名单，仅有名单参考）。`
+              : `出口地区 ${formatCountryLabel(geminiListCountry)} 在 Gemini 双轨名单中仅支持一侧（${restrictedSide}），未支持侧会触发地区报错。`,
+          },
+          rule,
+          `Gemini 单轨地区受限（${restrictedSide}），上限 ≤ ${rule.cap}`,
+        );
+        checks.push({
+          key: 'region',
+          title: '地区合规性（App / API 双轨）',
+          status: 'warn',
+          currentValue: `${formatCountryLabel(geminiListCountry)} · ${restrictedSide}`,
+          recommendedValue: 'App 与 API 双轨均在支持地区内',
+          detail: isApiOnlyRestricted
+            ? '当前出口仅 Gemini API 受限（网页/App 未列为受限名单，仅有名单参考）。'
+            : `当前地区仅单轨支持（${restrictedSide}），不同入口表现会不一致。`,
+        });
+        rawActions.push({
+          id: 'ai_gemini_single_track',
+          severity: 'high',
+          category: 'platform',
+          title: isApiOnlyRestricted
+            ? '当前出口仅 Gemini API 受限（网页/App 未列为受限名单）'
+            : `Gemini 单轨地区受限（${restrictedSide}）`,
+          action: `如需同时使用网页端与开发者 API，请更换至 App 与 API 双轨均受支持的地区出口后再复测。`,
+          detail: 'Gemini 网页版与 generativelanguage.googleapis.com 采用两套独立的地区策略表。',
+          observed: `出口地区 ${formatCountryLabel(geminiListCountry)}：${restrictedSide}。`,
+          whenToCare: '当你发现网页或 API 仅其中一侧提示不支持所在地区时。',
+          howToVerify: '切换至双轨均支持的地区后点击「重新检测」，确认双轨均为支持状态。',
+          guide: buildRegionUnsupportedActionGuide(
+            platformName,
+            isApiOnlyRestricted ? 'single_track_api_only' : 'single_track',
+          ),
+        });
+      }
       regionSupportedForLocale = Boolean(exitCountry && exitCountry !== 'CN');
     } else if (verdict?.apiProbeStatus === 'blocked') {
+      const geminiApiEp =
+        verdict.endpoints?.find((ep) => ep.id === 'gemini-api') ??
+        verdict.endpoints?.[0] ??
+        null;
+      const actualHttpStatus =
+        typeof geminiApiEp?.httpStatus === 'number'
+          ? geminiApiEp.httpStatus
+          : typeof verdict.apiHttpStatus === 'number'
+            ? verdict.apiHttpStatus
+            : null;
+      const statusPhrase =
+        actualHttpStatus === 403
+          ? '拦截（403）'
+          : actualHttpStatus !== null
+            ? `未预期的状态（HTTP ${actualHttpStatus}）`
+            : '拦截或异常响应';
+      const shortStatusLabel =
+        actualHttpStatus === 403
+          ? 'API 实测被拦截'
+          : actualHttpStatus !== null
+            ? `API 返回未预期状态（HTTP ${actualHttpStatus}）`
+            : 'API 实测被拦截';
+      const isUnknownCountryBlocked = !geminiListCountry;
+      const isRawRestrictedBlocked =
+        rawAppSupported === false && rawApiSupported === false;
+      const blockedCurrentValue = isUnknownCountryBlocked
+        ? `地区未知 · ${shortStatusLabel}`
+        : isRawRestrictedBlocked
+          ? `${formatCountryLabel(geminiListCountry)} · 双轨名单受限 · ${shortStatusLabel}`
+          : `${formatCountryLabel(geminiListCountry)} · ${shortStatusLabel}`;
+      const blockedDetail = isUnknownCountryBlocked
+        ? `出口地区未确认，API 实测返回${statusPhrase}，建议结合 IP 信誉与出口归属复核。`
+        : isRawRestrictedBlocked
+          ? `出口地区 ${formatCountryLabel(geminiListCountry)} 位于双轨受限名单内，且 API 实测返回${statusPhrase}。`
+          : `出口地区未列为受限，但 API 实测返回${statusPhrase}，建议结合信誉与 IPv6 状态复核。`;
       pushFactor(
         {
           id: 'api_blocked_unknown',
           category: 'region',
-          label: `${platformName} 接口返回拦截响应（原因未明）`,
+          label: isUnknownCountryBlocked
+            ? `出口地区未确认，${platformName} API 实测返回${statusPhrase}`
+            : `${platformName} 接口返回${statusPhrase}（原因未明）`,
           severity: 'high',
-          detail: `实测接口返回拦截状态码（HTTP ${verdict.apiHttpStatus ?? 403}），当前出口可能触发临时风控或防火墙拦截。`,
+          detail: blockedDetail,
         },
         w.apiBlockedUnknown,
-        `接口返回拦截响应，上限 ≤ ${w.apiBlockedUnknown.cap}`,
+        `接口返回${statusPhrase}，上限 ≤ ${w.apiBlockedUnknown.cap}`,
       );
       checks.push({
         key: 'region',
         title: '地区合规性（App / API 双轨）',
         status: 'warn',
-        currentValue: `${formatCountryLabel(exitCountry)} · 接口返回拦截`,
+        currentValue: blockedCurrentValue,
         recommendedValue: '接口正常响应且地区双轨均受支持',
-        detail: '地区不在受限表，但实测接口被拦截，建议结合信誉与 IPv6 状态复核。',
+        detail: blockedDetail,
       });
       rawActions.push({
         id: 'ai_api_blocked_unknown',
         severity: 'high',
         category: 'platform',
-        title: `${platformName} 接口返回拦截响应（HTTP ${verdict.apiHttpStatus ?? 403}）`,
+        title: isUnknownCountryBlocked
+          ? `出口地区未确认，API 实测返回${statusPhrase}`
+          : `${platformName} 接口返回${statusPhrase}`,
         action: '先确认官方无故障，再结合下方 IP 信誉与 IPv6 状态排查；若出口段被边缘防火墙拦截，更换干净出口后复测。',
-        detail: '地区不在受限表，但实测接口返回拦截响应，可能与网段信誉、双栈跨区或临时策略有关。',
-        observed: `接口实测返回 HTTP ${verdict.apiHttpStatus ?? 403} 拦截状态码。`,
-        whenToCare: '地区显示支持但实际无法连接接口或持续报 403 时。',
+        detail: blockedDetail,
+        observed: isUnknownCountryBlocked
+          ? `出口地区未确认，接口实测返回${statusPhrase}。`
+          : `接口实测返回${statusPhrase}。`,
+        whenToCare: '无法连接接口或持续返回非预期拦截状态时。',
         howToVerify: '更换干净出口后点击「重新检测」，确认接口状态变为绿色可达。',
-        guide: buildApiBlockedActionGuide(platformName),
+        guide: buildApiBlockedActionGuide(platformName, {
+          countryKnown: !isUnknownCountryBlocked,
+          httpStatus: actualHttpStatus,
+        }),
       });
       regionSupportedForLocale = Boolean(exitCountry && exitCountry !== 'CN');
     } else if (appSupported === true && apiSupported === true) {
+      const hasLiveApiPass =
+        verdict?.evidenceBasis === 'live-api' &&
+        (verdict.apiProbeStatus === 'pass' || !verdict.apiProbeStatus);
       checks.push({
         key: 'region',
         title: '地区合规性（App / API 双轨）',
         status: 'pass',
-        currentValue: `${formatCountryLabel(exitCountry)} · App 与 API 均放行`,
+        currentValue: hasLiveApiPass
+          ? `${formatCountryLabel(exitCountry)} · App 未列为受限 · API 已响应`
+          : `${formatCountryLabel(exitCountry)} · 双端未列为受限 · API 未测得`,
         recommendedValue: 'App 与 API 双轨均在支持地区内',
-        detail: '当前出口地区不在 Gemini 网页与 API 受限列表内。',
+        detail: hasLiveApiPass
+          ? 'Gemini 开发者 API 实测已响应且未按地区拦截，当前出口地区亦不在网页/App 已知受限列表内（网页端另受 Google 账号归属地影响）。'
+          : '当前出口地区不在 Gemini 网页/App 与 API 已知受限列表内，但本次未取得接口实测响应（仅基于地区表参考）。',
       });
       regionSupportedForLocale = Boolean(exitCountry && exitCountry !== 'CN');
     } else {
@@ -497,74 +794,155 @@ export function evaluateAiEnvironmentRisk(
       typeof verdict?.inSupportedList === 'boolean'
         ? verdict.inSupportedList
         : isCountrySupportedForPlatform(platform, exitCountry);
-    const isUnsupported =
-      inSupportedList === false ||
-      verdict?.status === 'unsupported' ||
-      verdict?.apiProbeStatus === 'restricted';
+    const isListRestricted = inSupportedList === false;
+    const isApiOnlyRestricted =
+      !isListRestricted &&
+      (verdict?.apiProbeStatus === 'restricted' || verdict?.status === 'unsupported');
+    const isUnknownCountryRestricted = isApiOnlyRestricted && !exitCountry;
+    const isUnsupported = isListRestricted || isApiOnlyRestricted;
 
     if (isUnsupported) {
+      const regionFactorLabel = isListRestricted
+        ? `出口位于 ${platformName} 受限地区（${formatCountryLabel(exitCountry)}）`
+        : isUnknownCountryRestricted
+          ? `${platformName} 本次接口返回地区受限（参考地区未知）`
+          : `${platformName} 本次接口返回地区受限（参考地区 ${formatCountryLabel(exitCountry)} 未列为受限）`;
+      const regionFactorDetail = isListRestricted
+        ? `当前出口地区 ${formatCountryLabel(exitCountry)} 位于 ${platformName} 已知受限名单内${verdict?.apiProbeStatus === 'restricted' ? '，且本次接口实测返回地区受限' : ''}。`
+        : isUnknownCountryRestricted
+          ? `当前出口参考地区未知，但本次 ${platformName} 接口实测返回地区受限。`
+          : `参考地区 ${formatCountryLabel(exitCountry)} 未列为 ${platformName} 受限名单，但本次接口实测返回地区受限（可能与跨区广播或入口地区判定有关）。`;
+      const regionCapReason = isListRestricted
+        ? `出口位于 ${platformName} 受限地区，上限 ≤ ${w.regionUnsupported.cap}`
+        : `${platformName} 接口返回地区受限，上限 ≤ ${w.regionUnsupported.cap}`;
       pushFactor(
         {
           id: 'region_unsupported',
           category: 'region',
-          label: `出口位于 ${platformName} 受限地区（${formatCountryLabel(exitCountry)}）`,
+          label: regionFactorLabel,
           severity: 'critical',
-          detail: `当前出口地区 ${formatCountryLabel(exitCountry)} 位于 ${platformName} 已知受限地区列表或接口已明确返回地区受限。`,
+          detail: regionFactorDetail,
         },
         w.regionUnsupported,
-        `出口位于 ${platformName} 受限地区，上限 ≤ ${w.regionUnsupported.cap}`,
+        regionCapReason,
       );
       checks.push({
         key: 'region',
         title: '地区合规性',
         status: 'fail',
-        currentValue: `${formatCountryLabel(exitCountry)} · 不支持`,
+        currentValue: isListRestricted
+          ? `${formatCountryLabel(exitCountry)} · 位于已知受限名单`
+          : isUnknownCountryRestricted
+            ? '地区未知 · 接口返回地区受限'
+            : `${formatCountryLabel(exitCountry)} · 接口返回地区受限`,
         recommendedValue: `位于 ${platformName} 支持的国家/地区`,
-        detail: `出口地区触发 ${platformName} 地域限制，网络层直接受阻。`,
+        detail: isListRestricted
+          ? `当前出口地区位于 ${platformName} 已知受限名单内，访问通常会受到地域限制。`
+          : isUnknownCountryRestricted
+            ? `当前出口参考地区暂未确认，但本次 ${platformName} 接口实测返回地区受限。`
+            : `本次 ${platformName} 接口实测返回地区受限，但参考地区未列为受限（可能受跨区广播或入口策略影响）。`,
       });
       rawActions.push({
         id: 'ai_region_unsupported',
         severity: 'critical',
         category: 'platform',
-        title: `当前出口地区不在 ${platformName} 支持范围内`,
-        action: `当前出口归属 ${formatCountryLabel(exitCountry)}，属于受限地区；修改浏览器设置无效，请更换至 ${platformName} 官方支持地区的出口后再复测。`,
-        detail: `${platformName} 在边缘节点与 API 入口均执行严格的地理区域限制，命中受限地区会直接拒绝服务。`,
-        observed: `检测到出口地区为 ${formatCountryLabel(exitCountry)}，命中 ${platformName} 受限名单。`,
-        whenToCare: '每次访问均会被拦截，必须优先确认出口所在地区。',
-        howToVerify: '更换至支持地区出口后点击「重新检测」，确认「地区支持」变为绿色支持地区。',
-        guide: buildRegionUnsupportedActionGuide(platformName, false),
+        title: isListRestricted
+          ? `当前出口地区位于 ${platformName} 已知受限名单内`
+          : isUnknownCountryRestricted
+            ? `${platformName} 本次接口返回地区受限（参考地区未知）`
+            : `${platformName} 本次接口返回地区受限（参考地区未列为受限）`,
+        action: isListRestricted
+          ? `当前出口归属 ${formatCountryLabel(exitCountry)}，位于已知受限名单内；修改浏览器设置无效，请更换至 ${platformName} 官方支持地区的出口后再复测。`
+          : isUnknownCountryRestricted
+            ? `当前出口参考地区未知，且本次 ${platformName} 接口实测返回地区受限；修改浏览器设置无效，请更换至 ${platformName} 官方支持地区的出口后再复测。`
+            : `参考地区 ${formatCountryLabel(exitCountry)} 未列为受限，但本次接口实测返回地区受限；修改浏览器设置无效，建议更换明确支持的原生地区出口后再复测。`,
+        detail: isListRestricted
+          ? `${platformName} 在边缘节点与 API 入口执行地理区域限制，已知受限地区通常会遭到拒绝或拦截。`
+          : isUnknownCountryRestricted
+            ? `本次接口实测已返回地区受限，但未能确认当前出口的归属国家/地区。`
+            : `本次接口实测返回地区受限，但参考地区并不在已知受限名单内，常见于跨区广播段或边缘节点地区识别偏差。`,
+        observed: isListRestricted
+          ? `检测到出口地区为 ${formatCountryLabel(exitCountry)}，位于 ${platformName} 已知受限名单内。`
+          : isUnknownCountryRestricted
+            ? `参考地区未知，本次 ${platformName} 接口实测返回地区受限。`
+            : `参考地区为 ${formatCountryLabel(exitCountry)}（未列为受限），但本次 ${platformName} 接口实测返回地区受限。`,
+        whenToCare: isListRestricted
+          ? '访问网页或接口时通常会触发地区限制，需要优先更换出口所在地区。'
+          : '当前出口在本次接口实测中已返回地区受限，建议优先更换明确支持的原生出口后再复测。',
+        howToVerify: '更换至支持地区出口后点击「重新检测」，确认「地区支持」变为绿色支持地区且接口正常响应。',
+        guide: buildRegionUnsupportedActionGuide(
+          platformName,
+          isListRestricted
+            ? 'unsupported'
+            : isUnknownCountryRestricted
+              ? 'unknown_country_api_restricted'
+              : 'list_ok_api_restricted',
+        ),
       });
     } else if (verdict?.apiProbeStatus === 'blocked') {
+      const blockedEp = verdict.endpoints?.find((ep) => ep.status === 'blocked') ?? null;
+      const actualHttpStatus =
+        typeof blockedEp?.httpStatus === 'number'
+          ? blockedEp.httpStatus
+          : typeof verdict.apiHttpStatus === 'number'
+            ? verdict.apiHttpStatus
+            : null;
+      const isUnknownCountry = !exitCountry;
+      const statusPhrase =
+        actualHttpStatus === 403
+          ? '拦截（403）'
+          : actualHttpStatus !== null
+            ? `未预期的状态（HTTP ${actualHttpStatus}）`
+            : '拦截或异常响应';
       pushFactor(
         {
           id: 'api_blocked_unknown',
           category: 'region',
-          label: `${platformName} 接口返回拦截响应（HTTP ${verdict.apiHttpStatus ?? 403}）`,
+          label: isUnknownCountry
+            ? `出口地区暂未确认，${platformName} 接口实测返回${statusPhrase}`
+            : `${platformName} 接口返回${statusPhrase}`,
           severity: 'high',
-          detail: `虽未命中地区受限列表，但实测接口返回拦截响应，可能触发 WAF、人机验证或网段风控。`,
+          detail: isUnknownCountry
+            ? `出口地区暂未确认，接口实测返回${statusPhrase}，可能触发 WAF、人机验证或网段风控。`
+            : `虽未命中地区受限列表，但实测接口返回${statusPhrase}，可能触发 WAF、人机验证或网段风控。`,
         },
         w.apiBlockedUnknown,
-        `${platformName} 接口返回拦截响应，上限 ≤ ${w.apiBlockedUnknown.cap}`,
+        `${platformName} 接口返回${statusPhrase}，上限 ≤ ${w.apiBlockedUnknown.cap}`,
       );
       checks.push({
         key: 'region',
         title: '地区合规性',
         status: 'warn',
-        currentValue: `${formatCountryLabel(exitCountry)} · 接口被拦截`,
+        currentValue: isUnknownCountry
+          ? `出口地区暂未确认，接口实测返回${statusPhrase}`
+          : `${formatCountryLabel(exitCountry)} · 接口返回${statusPhrase}`,
         recommendedValue: '接口正常响应且地区合规',
-        detail: '地区不在受限名单，但接口返回非预期 403，请结合 IP 信誉进一步排查。',
+        detail: isUnknownCountry
+          ? `出口地区暂未确认，接口实测返回${statusPhrase}，请结合 IP 信誉与出口归属进一步排查。`
+          : `地区不在受限名单，但接口实测返回${statusPhrase}，请结合 IP 信誉进一步排查。`,
       });
       rawActions.push({
         id: 'ai_api_blocked_unknown',
         severity: 'high',
         category: 'platform',
-        title: `${platformName} 接口返回拦截响应（HTTP ${verdict.apiHttpStatus ?? 403}）`,
+        title: isUnknownCountry
+          ? `出口地区暂未确认，${platformName} 接口实测返回${statusPhrase}`
+          : `${platformName} 接口返回${statusPhrase}`,
         action: '先确认官方状态页正常，再检查下方 IP 信誉、黑名单与 IPv6 项；如出口段被边缘拦截，更换干净出口后复测。',
-        detail: '出口地区在支持名单内但接口返回 403，常见于边缘防火墙拦截、共享网段受限或临时策略。',
-        observed: `实测接口返回 HTTP ${verdict.apiHttpStatus ?? 403} 拦截状态码。`,
-        whenToCare: '地区显示支持却打不开或接口报 403 时。',
+        detail: isUnknownCountry
+          ? `出口地区暂未确认，接口实测返回${statusPhrase}，常见于边缘防火墙拦截、共享网段受限或临时策略。`
+          : `出口地区在支持名单内但接口实测返回${statusPhrase}，常见于边缘防火墙拦截、共享网段受限或临时策略。`,
+        observed: isUnknownCountry
+          ? `出口地区暂未确认，实测接口返回${statusPhrase}。`
+          : `实测接口返回${statusPhrase}。`,
+        whenToCare: isUnknownCountry
+          ? `打不开或接口返回${statusPhrase}时。`
+          : `地区显示支持却打不开或接口返回${statusPhrase}时。`,
         howToVerify: '更换干净出口后点击「重新检测」，确认接口变为绿色可达或认证放行。',
-        guide: buildApiBlockedActionGuide(platformName),
+        guide: buildApiBlockedActionGuide(platformName, {
+          countryKnown: !isUnknownCountry,
+          httpStatus: actualHttpStatus,
+        }),
       });
       regionSupportedForLocale = Boolean(exitCountry && exitCountry !== 'CN');
     } else if (inSupportedList === true || verdict?.apiProbeStatus === 'pass') {
@@ -675,16 +1053,61 @@ export function evaluateAiEnvironmentRisk(
     }
 
     const hasAiActiveDnsbl = hasAiActiveDnsblForReport(effectiveIpReport);
-
-    const hasActiveBlacklist =
+    const hasOfflineBlocklistDe =
+      effectiveIpReport.score.breakdown.some((b) => b.id === 'blocklist_de') ||
+      Boolean(f.blacklistSummary?.includes('Blocklist.de'));
+    const hasDirectActiveBlacklist =
       f.ipsumHits >= 3 ||
       f.inBitwire ||
       hasAiActiveDnsbl ||
+      hasOfflineBlocklistDe;
+    const isExternalAbuserOnly = Boolean(
+      !hasDirectActiveBlacklist &&
+        f.ipsumHits === 0 &&
+        !f.isBotProxy &&
+        f.isAbuser &&
+        !f.inSpamhausDrop &&
+        !f.inAsnDrop,
+    );
+
+    const hasActiveBlacklist =
+      hasDirectActiveBlacklist ||
       (f.isAbuser && !f.inSpamhausDrop && !f.inAsnDrop);
     const hasLowBlacklist = !hasActiveBlacklist && f.ipsumHits >= 1;
 
-    if (hasActiveBlacklist) {
-      const blDetail = f.blacklistSummary || '命中公开恶意黑名单';
+    if (hasActiveBlacklist && isExternalAbuserOnly) {
+      pushFactor(
+        {
+          id: 'blacklist_active',
+          category: 'ip',
+          label: '出口被外部风控源标记为滥用风险',
+          severity: 'critical',
+          detail:
+            '外部风控情报将该出口 IP 标记为存在滥用风险（当前实时与离线黑名单未见上榜），仍可能触发平台收紧核验或人机验证。',
+        },
+        w.blacklistActive,
+        `外部风控源标滥用，上限 ≤ ${w.blacklistActive.cap}`,
+      );
+      ipCheckStatus = 'fail';
+      ipIssues.push('外部风控源标滥用');
+      rawActions.push({
+        id: 'ai_ip_blacklist',
+        severity: 'critical',
+        category: 'ip',
+        title: '出口被外部风控源标记为滥用风险',
+        action:
+          '这是出口 IP 的外部风控信誉标记（当前实时黑名单未见上榜），修改浏览器设置无效；若频繁遇到验证或受限，请更换低风险独立出口。',
+        detail:
+          '外部风控情报库标记了该地址的滥用风险，即使实时黑名单未直接收录，敏感平台仍可能提高校验强度。',
+        observed: '外部风控情报返回滥用标记（当前实时与离线黑名单未见命中）。',
+        whenToCare: '在登录、注册或高频对话时频繁触发人机验证、二次确认或风控提示。',
+        howToVerify: '更换网络出口后点击「重新检测」，确认外部风控滥用标记消失。',
+        guide: buildExternalAbuseActionGuide(),
+      });
+    } else if (hasActiveBlacklist) {
+      const blDetail = hasCleanBlacklistSummary(f.blacklistSummary)
+        ? '命中公开恶意黑名单'
+        : f.blacklistSummary!;
       pushFactor(
         {
           id: 'blacklist_active',
@@ -717,7 +1140,7 @@ export function evaluateAiEnvironmentRisk(
           category: 'ip',
           label: `出口命中轻度黑名单（IPsum ${f.ipsumHits} 源）`,
           severity: 'high',
-          detail: `该 IP 近期出现在 ${f.ipsumHits} 个公开黑名单中，信誉存在一定受损。`,
+          detail: `该 IP 在 ${f.ipsumHits} 个公开情报源中有记录，属于轻度风险提示，若反复验证再处理。`,
         },
         w.blacklistLow,
         `轻度黑名单命中，上限 ≤ ${w.blacklistLow.cap}`,
@@ -729,12 +1152,12 @@ export function evaluateAiEnvironmentRisk(
         severity: 'medium',
         category: 'ip',
         title: `出口命中轻度黑名单（IPsum ${f.ipsumHits} 源）`,
-        action: '这是出口 IP 的轻度风险记录，修改浏览器设置无效；若遇到频繁人机验证，更换未命中公开名单的独立出口即可。',
-        detail: `该 IP 出现在 ${f.ipsumHits} 个公开情报名单中，可能增加登录或对话过程中的额外校验频率。`,
+        action: '少量来源有记录，修改浏览器设置无效；若日常顺畅可先观察，反复遇到人机验证再更换未上榜出口。',
+        detail: `该 IP 在 ${f.ipsumHits} 个公开情报名单中有记录，可能略微增加额外校验频率，若反复验证再处理。`,
         observed: `IPsum 命中 ${f.ipsumHits} 个公开风险情报源。`,
-        whenToCare: '偶发人机验证、登录二次确认或风控提示时。',
+        whenToCare: '仅在反复出现人机验证、登录二次确认或风控提示时再处理。',
         howToVerify: '更换网络出口后点击「重新检测」，确认黑名单项无命中记录。',
-        guide: buildExitReputationActionGuide('blacklist'),
+        guide: buildExitReputationActionGuide('blacklist_low'),
       });
     }
 
@@ -783,7 +1206,7 @@ export function evaluateAiEnvironmentRisk(
           category: 'ip',
           label: `公共 VPS 机房段（${provider}）`,
           severity: 'medium',
-          detail: `${provider} 属于常见公共 VPS 机房托管段，未命中黑名单时整体仍可稳定使用，但较住宅家宽略易触发额外人机校验，建议保持固定单一出口。`,
+          detail: `${provider} 属于常见公共 VPS 机房托管段；机房属性本身不说明是否上榜（黑名单结果另看），较住宅家宽略易触发额外人机校验，建议保持固定单一出口。`,
         },
         w.dirtyVps,
         `公共 VPS 机房属性，上限 ≤ ${w.dirtyVps.cap}`,
@@ -795,7 +1218,7 @@ export function evaluateAiEnvironmentRisk(
         severity: 'medium',
         category: 'ip',
         title: `出口属于公共 VPS 机房段（${provider}）`,
-        action: '未命中黑名单且日常无频繁验证时不用折腾，保持该出口固定不乱切即可；若老弹人机验证再换住宅/ISP 出口。',
+        action: '机房属性本身不说明是否上榜，黑名单结果另看；若未上榜且日常无频繁验证，保持该出口固定不乱切即可，反复弹验证再换住宅/ISP 出口。',
         detail: `${provider} 属于常见公共 VPS 托管段，机房属性会在 ${platformName} 侧带来轻度基础风控权重。`,
         observed: `出口归属于公共 VPS 机房段（${provider}），综合分上限 ≤ ${w.dirtyVps.cap}。`,
         whenToCare: '长期稳定使用或反复遇到人机验证、偶发风控审核时。',
@@ -823,8 +1246,8 @@ export function evaluateAiEnvironmentRisk(
           label: dcLabel,
           severity: 'medium',
           detail: isSubleasedHosting
-            ? `原宽带运营商子段已外租托管给 ${provider}，在 ${platformName} 上按外租托管网段收紧封顶（≤ ${dcRule.cap}）。`
-            : `当前出口未命中黑名单，但归属于数据中心机房段（${provider}），在 ${platformName} 上较住宅家宽更易触发额外人机校验。`,
+            ? `原宽带运营商子段已外租托管给 ${provider}，机房属性本身不说明是否上榜（黑名单结果另看），在 ${platformName} 上按外租托管网段收紧封顶（≤ ${dcRule.cap}）。`
+            : `出口归属于数据中心机房段（${provider}），机房属性本身不说明是否上榜（黑名单结果另看），在 ${platformName} 上较住宅家宽更易触发额外人机校验。`,
         },
         dcRule,
         isSubleasedHosting
@@ -840,7 +1263,7 @@ export function evaluateAiEnvironmentRisk(
         title: isSubleasedHosting
           ? `出口属于运营商外租托管子段（${provider}）`
           : `出口归属于数据中心机房段（${provider}）`,
-        action: '未命中恶意黑名单，日常顺畅的话保持单一出口长期固定即可；若反复遇到人机验证再更换住宅/ISP 出口。',
+        action: '机房属性本身不说明是否上榜，黑名单结果另看；若未上榜且日常顺畅，保持单一出口长期固定即可，反复遇到人机验证再更换住宅/ISP 出口。',
         detail: `数据中心网段在 ${platformName} 侧本身带有基础风控权重，且对高频切换出口更为敏感。`,
         observed: isSubleasedHosting
           ? `当前出口识别为运营商外租托管（${provider}），综合分上限 ≤ ${dcRule.cap}。`
@@ -1377,7 +1800,7 @@ export function evaluateAiEnvironmentRisk(
       const resolverCountries = Array.from(
         new Set(
           dnsData.resolvers
-            .map((r) => normalizeCountry(r.country))
+            .map((r) => normalizeCountryCode(r.country))
             .filter((c): c is string => Boolean(c)),
         ),
       );
@@ -1771,10 +2194,10 @@ export function evaluateAiEnvironmentRisk(
           detail: '国际 IPv6 探针与当前平台实测均走 IPv4，仅国内直连站点存在运营商 IPv6 双栈，不影响海外 AI 出口归属。',
         });
       } else {
-        const v6Country = normalizeCountry(intlV6Ep?.country);
-        const v6Unsupported = Boolean(
-          v6Country && isCountrySupportedForPlatform(platform, v6Country) === false,
-        );
+        const v6Country = normalizeCountryCode(intlV6Ep?.country);
+        // 严格解耦「地区受限」与「IPv4/IPv6 跨国不一致」：
+        // 只有主出口国家与 IPv6 国家均已知且明确不同（或非 CN 主出口叠加国内运营商 IPv6 段）时，才触发 ipv6_cross_country；
+        // 若两端同处受限地区（如 CN + CN）或主出口国家未知，绝不误发跨国关闭 IPv6 指引（地区受限本身已由 region_unsupported 承接）。
         const v6CrossCountry = Boolean(
           v6Country && exitCountry && v6Country !== exitCountry,
         );
@@ -1785,7 +2208,7 @@ export function evaluateAiEnvironmentRisk(
             exitCountry !== 'CN',
         );
 
-        if (v6Unsupported || v6CrossCountry || v6CnPrefixMismatch) {
+        if (v6CrossCountry || v6CnPrefixMismatch) {
           const v6AreaDesc = v6Country
             ? formatCountryLabel(v6Country)
             : '中国大陆运营商 IPv6 段';

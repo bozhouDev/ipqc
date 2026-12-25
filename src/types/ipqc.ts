@@ -450,6 +450,8 @@ export interface RiskFlags {
   inBitwire: boolean;
   /** 是否命中 Spamhaus DROP 极恶意网段 */
   inSpamhausDrop?: boolean;
+  /** 是否命中离线 Spamhaus DROP 极恶意网段（不含实时 ZEN 127.0.0.9 回填） */
+  inSpamhausDropOffline?: boolean;
   /** 所属 ASN 是否命中 Spamhaus ASN-DROP */
   inAsnDrop?: boolean;
   /** 是否命中 Avastel 代理 Bot 名单 */

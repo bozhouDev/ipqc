@@ -60,7 +60,7 @@ export const tools = {
     intro: '查询指定 IP 或当前出口的 DNSBL 和离线名单记录。按名单查看命中、未命中和失败项，区分邮件策略与滥用记录。',
     question: '邮件策略名单命中后，需要更换线路吗？',
     answer:
-      '先看名单用途。限制动态地址直接投递邮件的策略记录，不足以证明网页访问有异常。需要发信时，先找邮件服务商核对退信原因。未响应的名单不计入已核验项。',
+      '先看名单用途。限制动态地址直接投递邮件的策略记录，不足以证明网页访问有异常。需要发信时，先查看退信码和发信策略。未响应的名单不计入已核验项。',
     related: ['vps-ip-check', 'native-ip-check'],
   },
   'vps-ip-check': {
@@ -154,7 +154,7 @@ export const tools = {
     title: 'IPv6 检测与双栈出口对照',
     seoTitle: 'IPv6 检测与双栈出口测试 - 国内与国际 IPv6 连通对照',
     seoDescription:
-      '检测当前浏览器是否取得公网 IPv6 地址，分别比对 IPv4、国际 IPv6 专用站与国内双栈站的真实出口回显，快速定位只有国内可达或单栈回退的网络情况。',
+      '检测当前浏览器是否取得公网 IPv6 地址，分别比对 IPv4、国际 IPv6 专用站与国内双栈站的出口回显，快速定位只有国内可达或单栈回退的网络情况。',
     keywords: [
       'IPv6 检测',
       '双栈出口测试',
@@ -185,7 +185,7 @@ export const tools = {
     ] as const,
     group: 'address',
     intro:
-      'Check a public IPv4 or IPv6 address against its network role, allocation, registry record and reverse DNS. Preview a redacted report for your provider.',
+      'Check a public IPv4 or IPv6 address against its network role, allocation, registry record and reverse DNS. Preview a redacted summary without raw IPs.',
     question: 'Does a high reputation score prove this is a residential connection?',
     answer:
       'No. A provider can run home broadband, enterprise links and backbone networks. These checks compare independent clues. They cannot establish physical installation, exclusive use or account eligibility.',

@@ -72,8 +72,11 @@ describe('AI platform detection local-only enforcement', () => {
       );
 
       expect(html).toContain(`${label} IP 检测仅支持本机出口实测`);
-      expect(html).toContain('href="/?ip=129.250.35.250"');
-      expect(html).toContain('前往首页查询 129.250.35.250 纯净度');
+      expect(html).toContain('本页仅检测当前设备出口');
+      expect(html).toContain('href="/"');
+      expect(html).toContain('前往 IP 纯净度查询');
+      expect(html).not.toContain('129.250.35.250');
+      expect(html).not.toContain('?ip=');
       expect(html).not.toContain('查其他 IP / VPS 地址');
     }
   });

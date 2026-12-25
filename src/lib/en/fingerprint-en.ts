@@ -6,6 +6,7 @@ import type {
 } from '@/lib/probes/fingerprint-profile';
 import type { LiveTelemetrySnapshot } from '@/lib/probes/live-telemetry';
 import { maskIpAddress } from '@/lib/probes/utils';
+import { getDirectBlacklistHitCount, isExternalAbuseOnly } from '@/lib/purity/blacklist-fact';
 import { tierIndexOfGrade } from '@/lib/purity/gauge';
 import type { DnsLeakReport, EgressReport, IpReport, ProbeResult, WebRtcReport } from '@/types/ipqc';
 import type {
@@ -21,6 +22,26 @@ export interface EnScanSnapshot {
   webrtc: ProbeResult<WebRtcReport> | null;
   dns: ProbeResult<DnsLeakReport> | null;
   egress: ProbeResult<EgressReport> | null;
+}
+
+export function getLiveDnsblCoverage(ipReport: IpReport | null | undefined): {
+  answered: number;
+  failed: number;
+} {
+  if (!ipReport) return { answered: 0, failed: 0 };
+  const stats = ipReport.dnsblStats;
+  if (
+    stats &&
+    typeof stats.succeeded === 'number' &&
+    typeof stats.failed === 'number' &&
+    stats.succeeded + stats.failed > 0
+  ) {
+    return { answered: stats.succeeded, failed: stats.failed };
+  }
+  const list = ipReport.dnsblResults ?? [];
+  const answered = list.filter((r) => r.status === 'clean' || r.status === 'listed').length;
+  const failed = list.filter((r) => r.status === 'error' || r.status === 'refused').length;
+  return { answered, failed };
 }
 
 const BUILTIN_MONO_FONTS = new Set(['Menlo', 'Monaco', 'Consolas', 'Courier New', 'SF Mono']);
@@ -857,6 +878,13 @@ export function buildEnglishEvidenceList(
 
   // 19. Exit IP geolocation
   const exitPlaceEn = formatExitPlaceEn(dossier, ipReport);
+  const hanOrCjkRe = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
+  const safeAsnOrgEn =
+    ipReport?.asn.org && !hanOrCjkRe.test(ipReport.asn.org)
+      ? ipReport.asn.org
+      : ipReport?.asn.asn
+        ? `AS${ipReport.asn.asn}`
+        : 'Unknown ASN';
   const geoSourceCount = ipReport?.geo.sourceCount ?? ipReport?.geo.sources.length ?? 0;
   const geoConsistent = Boolean(ipReport && geoSourceCount >= 2 && !ipReport.geo.hasDiscrepancy);
   items.push({
@@ -877,7 +905,7 @@ export function buildEnglishEvidenceList(
     detail: ipReport
       ? ipReport.geo.discrepancyLevel === 'country'
         ? 'Geolocation databases disagree on the exit country, so city precision is omitted. IP geolocation reflects the network exit node, not your physical address.'
-        : `Public exit IP (${maskIpAddress(ipReport.ip)}) resolves to ${exitPlaceEn || 'Unknown Region'}, announced by ${ipReport.asn.org ?? 'Unknown ASN'}.`
+        : `Public exit IP (${maskIpAddress(ipReport.ip)}) resolves to ${exitPlaceEn || 'Unknown Region'}, announced by ${safeAsnOrgEn}.`
       : networkLoading
         ? 'Checking public exit geolocation via IPQC read-only API…'
         : 'Exit geolocation data was not returned; click Re-scan to retry.',
@@ -903,6 +931,23 @@ export function buildEnglishEvidenceList(
   );
   const ipLowPurity = Boolean(ipReport && ipReport.score.value !== null && ipReport.score.value < 50);
   const gradeLabelEn = formatGradeLabelEn(ipReport, networkLoading);
+  const directBlHits = getDirectBlacklistHitCount(ipReport);
+  const extAbuseOnly = isExternalAbuseOnly(ipReport);
+  const { answered: dnsblAnswered, failed: dnsblFailed } = getLiveDnsblCoverage(ipReport);
+  const blDetailPart =
+    directBlHits > 0
+      ? `blacklist hits: ${directBlHits}`
+      : extAbuseOnly
+        ? dnsblAnswered === 0
+          ? 'external abuse flag (live blacklist checks unanswered)'
+          : dnsblFailed > 0
+            ? `external abuse flag (0 listed across ${dnsblAnswered} replied, ${dnsblFailed} failed)`
+            : `external abuse flag (0 listed across ${dnsblAnswered} replied)`
+        : dnsblAnswered === 0
+          ? 'live blacklist checks unanswered'
+          : dnsblFailed > 0
+            ? `blacklists: 0 listed across ${dnsblAnswered} replied (${dnsblFailed} failed)`
+            : `blacklists: 0 listed across ${dnsblAnswered} replied`;
   items.push({
     id: 'ip_purity',
     group: 'network',
@@ -915,7 +960,7 @@ export function buildEnglishEvidenceList(
       : `${ipReport.score.value !== null ? `${ipReport.score.value} / 100 (${gradeLabelEn})` : gradeLabelEn} · ${formatIpTypeEn(ipReport.ipType, ipReport.ipTypeLabel)}`,
     source: 'IPQC 15+ Source Transparent Purity Engine',
     detail: ipReport
-      ? `${formatNativeStatusEn(ipReport)}; blacklist hits: ${ipReport.flags.blacklistHitCount ?? 0}; /24 neighbor abuse ratio: ${Math.round((ipReport.neighbor.ratio ?? 0) * 100)}%.`
+      ? `${formatNativeStatusEn(ipReport)}; ${blDetailPart}; /24 neighbor abuse ratio: ${Math.round((ipReport.neighbor.ratio ?? 0) * 100)}%.`
       : networkLoading
         ? 'Evaluating blacklists, /24 subnet neighbors, and RIR ownership in parallel…'
         : 'IP purity report unavailable.',
@@ -935,16 +980,48 @@ export function buildEnglishEvidenceList(
   });
 
   // 21. WebRTC
-  const webrtcNeedsAttention = scan.webrtc?.status === 'critical';
+  const rtcData = scan.webrtc?.data;
+  const rtcNoticeReason = rtcData?.noticeReason as string | null | undefined;
+  const rtcIsFamilyMismatch = rtcNoticeReason === 'protocol_family_mismatch';
+  const rtcHasDomestic = Boolean(rtcData?.hasDomesticLeak);
+  const rtcGlobalIps = rtcData?.globalStunIps ?? [];
+  const webrtcNeedsAttention = !rtcIsFamilyMismatch && scan.webrtc?.status === 'critical';
   const rtcSummaryEn = !scan.webrtc
     ? networkLoading
       ? 'Checking…'
       : 'Unavailable'
-    : scan.webrtc.status === 'critical'
-      ? 'Additional same-family public IP exposed via WebRTC'
-      : scan.webrtc.status === 'ok'
-        ? 'No cross-exit WebRTC leak detected'
-        : 'No public WebRTC candidate exposed (mDNS or blocked)';
+    : rtcIsFamilyMismatch
+      ? 'Different IP families (HTTP IPv4 vs WebRTC IPv6); direct comparison is inconclusive.'
+      : scan.webrtc.status === 'critical'
+        ? 'Additional same-family public IP exposed via WebRTC'
+        : scan.webrtc.status === 'ok'
+          ? 'No cross-exit WebRTC leak detected'
+          : rtcNoticeReason === 'domestic_stun_with_global_match'
+            ? 'Regional STUN returned another public IP; global STUN matched the HTTP exit.'
+            : rtcNoticeReason === 'domestic_stun_no_global_response' ||
+                rtcNoticeReason === 'domestic_stun_without_global_echo'
+              ? 'Regional STUN returned another public IP; global STUN did not reply.'
+              : rtcNoticeReason === 'empty_http_exit_list'
+                ? 'STUN returned a public candidate, but no HTTP exit IP was available for comparison.'
+                : rtcHasDomestic
+                  ? rtcGlobalIps.length > 0
+                    ? 'Regional STUN returned another public IP; global STUN matched the HTTP exit.'
+                    : 'Regional STUN returned another public IP; global STUN did not reply.'
+                  : 'No public WebRTC candidate exposed (mDNS or blocked).';
+  const rtcDetailEn = !scan.webrtc
+    ? 'Compares WebRTC STUN ICE candidates against your HTTP public exit address.'
+    : rtcIsFamilyMismatch
+      ? 'Different IP families (HTTP IPv4 vs WebRTC IPv6); direct comparison is inconclusive.'
+      : scan.webrtc.status === 'critical'
+        ? 'STUN ICE candidates returned a different public IP in the same IP family compared with your HTTP exit.'
+        : rtcNoticeReason === 'domestic_stun_with_global_match' ||
+            (rtcHasDomestic && rtcGlobalIps.length > 0)
+          ? 'Global STUN matched your HTTP exit while a regional STUN server observed another public IP (common under regional split routing).'
+          : rtcNoticeReason === 'domestic_stun_no_global_response' ||
+              rtcNoticeReason === 'domestic_stun_without_global_echo' ||
+              rtcHasDomestic
+            ? 'A regional STUN server observed another public IP, while global STUN probes did not reply for cross-comparison.'
+            : 'Checked multiple STUN responders for same-family public IP leaks. Local mDNS obfuscated hostnames are treated as safe.';
   items.push({
     id: 'webrtc',
     group: 'network',
@@ -952,28 +1029,24 @@ export function buildEnglishEvidenceList(
     label: 'WebRTC Address Comparison',
     value: rtcSummaryEn,
     source: 'Multi-region WebRTC STUN probes',
-    detail: scan.webrtc
-      ? scan.webrtc.status === 'critical'
-        ? 'STUN ICE candidates returned a different public IP in the same IP family compared with your HTTP exit.'
-        : 'Checked multiple STUN responders for same-family public IP leaks. Local mDNS obfuscated hostnames are treated as safe.'
-      : 'Compares WebRTC STUN ICE candidates against your HTTP public exit address.',
+    detail: rtcDetailEn,
     boundaryNote: webrtcNeedsAttention
       ? 'Review your browser WebRTC IP handling policy (e.g. disable non-proxied UDP or keep default mDNS concealment).'
       : 'Normal mDNS hostnames and blocked STUN probes are never flagged as leaks.',
     state: !scan.webrtc
       ? 'neu'
-      : scan.webrtc.status === 'critical'
+      : webrtcNeedsAttention
         ? 'bad'
-        : scan.webrtc.status === 'ok'
+        : !rtcIsFamilyMismatch && scan.webrtc.status === 'ok'
           ? 'ok'
           : 'neu',
     stateLabel: !scan.webrtc
       ? networkLoading
         ? 'Checking'
         : 'Pending'
-      : scan.webrtc.status === 'critical'
+      : webrtcNeedsAttention
         ? 'Leak'
-        : scan.webrtc.status === 'ok'
+        : !rtcIsFamilyMismatch && scan.webrtc.status === 'ok'
           ? 'Clean'
           : 'Info',
     needsAttention: webrtcNeedsAttention,

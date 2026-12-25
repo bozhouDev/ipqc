@@ -23,6 +23,8 @@ interface ChecklistSectionProps {
   isLookupMode: boolean;
   maskIp?: boolean;
   channelSteps?: ProbeChannelStep[];
+  /** 步骤弹窗内「改好了，重新检测」回调 */
+  onRetest?: () => void;
 }
 
 const CATEGORY_LABEL: Record<FixSuggestion['category'], string> = {
@@ -94,6 +96,7 @@ export function ChecklistSection({
   isLookupMode,
   maskIp = false,
   channelSteps = [],
+  onRetest,
 }: ChecklistSectionProps) {
   const pathname = usePathname() || '/';
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
@@ -125,13 +128,13 @@ export function ChecklistSection({
     return null;
   }
 
-  // Stage 2 complete in Lookup mode with 0 issues: single compact confirmation strip
-  if (isComplete && capped.length === 0 && isLookupMode) {
+  // Stage 2 complete with 0 issues: single compact confirmation strip (avoid redundant empty green box)
+  if (isComplete && capped.length === 0) {
     return (
       <div
         data-export-hide="true"
         data-replay-block=""
-        className="flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12.5px]"
+        className="flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px]"
         style={{
           borderColor: 'color-mix(in srgb, var(--tone-ok) 28%, var(--border-default))',
           background: 'var(--tone-ok-bg)',
@@ -144,7 +147,9 @@ export function ChecklistSection({
           <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
         </span>
         <span className="font-medium" style={{ color: 'var(--tone-ok)' }}>
-          目标 IP 未触发高危或严重风险规则
+          {isLookupMode
+            ? '目标 IP 未触发高危或严重风险规则'
+            : '优先核对：未发现需重点处理的异常'}
         </span>
       </div>
     );
@@ -251,6 +256,9 @@ export function ChecklistSection({
               const whenToCare = item.whenToCare ? maskIpsInText(item.whenToCare, maskIp) : null;
               const howToVerify = item.howToVerify ? maskIpsInText(item.howToVerify, maskIp) : null;
               const hasStructured = Boolean(observed || whenToCare || howToVerify);
+              const hasExtraDetail = item.guide
+                ? Boolean(observed || whenToCare)
+                : Boolean(hasStructured || displayDetail);
 
               return (
                 <motion.li
@@ -267,7 +275,13 @@ export function ChecklistSection({
                     borderColor: 'var(--border-default)',
                   }}
                 >
-                  <div className="grid grid-cols-[20px_minmax(0,1fr)_auto] items-start gap-2.5 px-3.5 py-2.5">
+                  <div
+                    className={`grid items-start gap-2.5 px-3.5 py-3 ${
+                      hasExtraDetail
+                        ? 'grid-cols-[20px_minmax(0,1fr)_auto]'
+                        : 'grid-cols-[20px_minmax(0,1fr)]'
+                    }`}
+                  >
                     <span
                       aria-hidden="true"
                       className="font-mono-qc mt-[2px] inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-md text-[11px] font-bold"
@@ -296,87 +310,92 @@ export function ChecklistSection({
                           {isSevere ? '重点' : '留意'}
                         </span>
                         <span
-                          className="text-[14.5px] font-semibold sm:text-[15px]"
+                          className="text-[14.5px] font-bold sm:text-[15px]"
                           style={{ color: 'var(--ink-primary)' }}
                         >
                           {displayTitle}
                         </span>
                       </div>
                       <p
-                        className="m-0 mt-1 text-[13.5px] leading-[1.6]"
-                        style={{ color: 'var(--ink-secondary)' }}
+                        className="m-0 mt-1 text-[13.5px] font-medium leading-[1.6]"
+                        style={{ color: 'var(--ink-primary)' }}
                       >
                         {displayAction}
                       </p>
+                      {item.guide ? (
+                        <ActionGuideTrigger
+                          title={displayTitle}
+                          guide={item.guide}
+                          tone={isSevere ? 'bad' : 'warn'}
+                          observed={observed}
+                          whenToCare={whenToCare}
+                          onRetest={onRetest}
+                        />
+                      ) : null}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => toggleExpand(item)}
-                      aria-expanded={isOpen}
-                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-2 py-1 text-[11.5px] whitespace-nowrap transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-                      style={{ color: 'var(--ink-muted)' }}
-                    >
-                      <span>{isOpen ? '收起' : item.guide ? '怎么改' : '详情'}</span>
-                      <ChevronDown
-                        className="h-3.5 w-3.5 transition-transform duration-220"
-                        style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
-                      />
-                    </button>
+                    {hasExtraDetail ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand(item)}
+                        aria-expanded={isOpen}
+                        className="inline-flex min-h-[40px] sm:min-h-[32px] cursor-pointer items-center gap-0.5 rounded-md px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                        style={{ color: 'var(--ink-secondary)' }}
+                      >
+                        <span>{isOpen ? '收起' : '详情'}</span>
+                        <ChevronDown
+                          className="h-3.5 w-3.5 transition-transform duration-220"
+                          style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
+                        />
+                      </button>
+                    ) : null}
                   </div>
 
-                  <div className="accordion-grid" data-open={isOpen ? 'true' : 'false'}>
-                    <div className="accordion-inner">
-                      <div
-                        className="mx-3.5 mb-2.5 rounded-lg border-l-2 px-3 py-2 text-[12px] leading-[1.58] sm:ml-[42px]"
-                        style={{
-                          background: 'var(--bg-elevated)',
-                          borderLeftColor: isSevere ? 'var(--tone-bad)' : 'var(--tone-warn)',
-                          color: 'var(--ink-secondary)',
-                        }}
-                      >
-                        {hasStructured ? (
-                          <div className="space-y-1.5">
-                            {observed ? (
-                              <div>
-                                <strong style={{ color: 'var(--ink-primary)' }}>测到了什么：</strong>
-                                {observed}
-                              </div>
-                            ) : null}
-                            {whenToCare ? (
-                              <div>
-                                <strong style={{ color: 'var(--ink-primary)' }}>何时需要管：</strong>
-                                {whenToCare}
-                              </div>
-                            ) : null}
-                            {!item.guide && howToVerify ? (
-                              <div>
-                                <strong style={{ color: 'var(--ink-primary)' }}>怎么复测：</strong>
-                                {howToVerify}
-                              </div>
-                            ) : null}
-                          </div>
-                        ) : (
-                          <div>{displayDetail}</div>
-                        )}
-                        {item.guide ? (
-                          <ActionGuideTrigger
-                            title={displayTitle}
-                            guide={item.guide}
-                            tone={isSevere ? 'bad' : 'warn'}
-                            observed={observed}
-                            whenToCare={whenToCare}
-                          />
-                        ) : null}
+                  {hasExtraDetail ? (
+                    <div className="accordion-grid" data-open={isOpen ? 'true' : 'false'}>
+                      <div className="accordion-inner">
                         <div
-                          className="font-mono-qc mt-1.5 text-[10.5px]"
-                          style={{ color: 'var(--ink-muted)' }}
+                          className="mx-3.5 mb-2.5 rounded-lg border-l-2 px-3 py-2 text-[12px] leading-[1.58] sm:ml-[42px]"
+                          style={{
+                            background: 'var(--bg-elevated)',
+                            borderLeftColor: isSevere ? 'var(--tone-bad)' : 'var(--tone-warn)',
+                            color: 'var(--ink-secondary)',
+                          }}
                         >
-                          分类：{CATEGORY_LABEL[item.category]}
+                          {hasStructured ? (
+                            <div className="space-y-1.5">
+                              {observed ? (
+                                <div>
+                                  <strong style={{ color: 'var(--ink-primary)' }}>测到了什么：</strong>
+                                  {observed}
+                                </div>
+                              ) : null}
+                              {whenToCare ? (
+                                <div>
+                                  <strong style={{ color: 'var(--ink-primary)' }}>何时需要管：</strong>
+                                  {whenToCare}
+                                </div>
+                              ) : null}
+                              {!item.guide && howToVerify ? (
+                                <div>
+                                  <strong style={{ color: 'var(--ink-primary)' }}>怎么复测：</strong>
+                                  {howToVerify}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <div>{displayDetail}</div>
+                          )}
+                          <div
+                            className="font-mono-qc mt-1.5 text-[10.5px]"
+                            style={{ color: 'var(--ink-muted)' }}
+                          >
+                            分类：{CATEGORY_LABEL[item.category]}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  ) : null}
                 </motion.li>
               );
             })}

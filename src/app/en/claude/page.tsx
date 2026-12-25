@@ -5,10 +5,6 @@ import { EnMobileSyncView } from '@/components/en/EnMobileSyncView';
 import { EnPageShell } from '@/components/en/EnPageShell';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { FaqAccordion, type FaqEntry } from '@/components/ui/FaqAccordion';
-import {
-  extractIpFromUserInput,
-  isValidIpInput,
-} from '@/components/ui/theme-tokens';
 import { DUAL_ISP_FAQ_ID } from '@/lib/ai-page/view-model';
 import {
   ANTHROPIC_SUPPORTED_REGIONS_URL,
@@ -314,13 +310,9 @@ export default async function EnClaudePage({ searchParams }: PageProps) {
   }
 
   const rawIp = readFirstSearchParam(resolved?.ip);
-  const extracted = rawIp ? extractIpFromUserInput(rawIp) : null;
-  const validRejectedIp =
-    extracted && isValidIpInput(extracted.ip) ? extracted.ip : null;
   const rawRejected = readFirstSearchParam(resolved?.rejected);
   const rejectedFlag = rawRejected === '1' || rawRejected === 'true';
-  const rejectedLookupIp =
-    validRejectedIp ?? (rawIp || rejectedFlag ? 'unsupported' : null);
+  const hasRejectedLookup = Boolean(rawIp || rejectedFlag);
 
   return (
     <EnPageShell zhHref="/claude">
@@ -401,7 +393,7 @@ export default async function EnClaudePage({ searchParams }: PageProps) {
         </p>
       </header>
 
-      <EnClaudeWorkbench rejectedLookupIp={rejectedLookupIp} />
+      <EnClaudeWorkbench rejectedLookup={hasRejectedLookup} />
 
       <article id="guide" className="qc-home !pt-4 !pb-16">
         <div

@@ -4,6 +4,13 @@ import {
   formatIpTypeEn,
   formatPurityGradeEn,
 } from '@/lib/en/formatters';
+import { getDirectBlacklistHitCount, isExternalAbuseOnly } from '@/lib/purity/blacklist-fact';
+import {
+  classifyListedDnsblZone,
+  resolveExemptNoticeKind,
+  type ExemptNoticeKind,
+  type ListedDnsblClassification,
+} from '@/lib/tools/address';
 import { resolveDnsProviderName } from '@/lib/probes/dns';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
 import { assessSplitRouting, type SplitRoutingAssessment } from '@/lib/probes/split-routing';
@@ -169,9 +176,58 @@ function showIpEn(ip: string, maskIp: boolean): string {
   return maskIp ? formatDisplayIp(ip, true) : compactIpv6En(ip);
 }
 
+const HAN_OR_CJK_PUNCT_RE = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
+
+function sanitizeEnDynamic(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed || HAN_OR_CJK_PUNCT_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function sanitizeReportForEnView(report: IpReport): IpReport {
+  return {
+    ...report,
+    asn: {
+      ...report.asn,
+      org: sanitizeEnDynamic(report.asn.org) ?? '',
+    },
+    geo: {
+      ...report.geo,
+      primary: {
+        ...report.geo.primary,
+        region: sanitizeEnDynamic(report.geo.primary.region) ?? undefined,
+        city: sanitizeEnDynamic(report.geo.primary.city) ?? undefined,
+      },
+      sources: report.geo.sources.map((src) => ({
+        ...src,
+        source: isPureAsciiOrKnownSource(src.source),
+        region: sanitizeEnDynamic(src.region) ?? undefined,
+        city: sanitizeEnDynamic(src.city) ?? undefined,
+      })),
+    },
+    flags: {
+      ...report.flags,
+      cloudProvider: sanitizeEnDynamic(report.flags.cloudProvider) ?? undefined,
+      vpnProvider: sanitizeEnDynamic(report.flags.vpnProvider) ?? undefined,
+      curatedLeasingEntityName:
+        sanitizeEnDynamic(report.flags.curatedLeasingEntityName) ?? undefined,
+    },
+    ...(report.subleaseInfo
+      ? {
+          subleaseInfo: {
+            ...report.subleaseInfo,
+            asnOrg: sanitizeEnDynamic(report.subleaseInfo.asnOrg),
+            registrantOrg: sanitizeEnDynamic(report.subleaseInfo.registrantOrg),
+          },
+        }
+      : {}),
+  };
+}
+
 function shortOrgEn(org: string | null | undefined): string {
-  if (!org) return '';
-  return org
+  const safe = sanitizeEnDynamic(org);
+  if (!safe) return '';
+  return safe
     .replace(/\s*\(.*?\)\s*/g, ' ')
     .replace(/\b(Inc\.?|LLC|Ltd\.?|Limited|Co\.?|Corporation|Corp\.?|GmbH|B\.V\.|S\.A\.)\b/gi, '')
     .replace(/[,.]+\s*$/, '')
@@ -185,7 +241,7 @@ function isPureAsciiOrKnownSource(raw: string | null | undefined): string {
   if (s === '综合推断' || s === '未知') return 'Multi-signal inference';
   if (s === '离线库') return 'Offline datasets';
   if (s === '未命中') return 'Not listed';
-  if (/[\u4e00-\u9fff]/.test(s)) {
+  if (HAN_OR_CJK_PUNCT_RE.test(s)) {
     if (s.includes('DNSBL')) return 'Cloudflare DoH + Unbound Live DNSBL';
     if (s.includes('Tor')) return 'Tor Exit Lists + Live DNSBL';
     if (s.includes('RIR')) return '5-RIR Delegated Registries';
@@ -217,7 +273,7 @@ function translateDnsProviderEn(resolver: Pick<DnsResolverInfo, 'ip' | 'isp' | '
     '递归 DNS 解析服务器': 'Recursive DNS Resolver',
   };
   if (map[raw]) return map[raw];
-  if (raw.endsWith('解析服务器')) {
+  if (raw.endsWith('解析服务器') || HAN_OR_CJK_PUNCT_RE.test(raw)) {
     return resolver.country ? `${countryCodeToEnName(resolver.country)} DNS Resolver` : 'Recursive DNS Resolver';
   }
   return raw;
@@ -234,67 +290,156 @@ function translateIpv6ProviderHintEn(provider: string | null): string | null {
     '阿里云': 'Alibaba Cloud',
     '腾讯云': 'Tencent Cloud',
   };
-  return map[provider] ?? provider;
+  return map[provider] ?? sanitizeEnDynamic(provider);
 }
 
-export function formatDnsblMeaningEn(zone: DnsblZoneResult): string | null {
+export function formatDnsblMeaningEn(
+  zone: DnsblZoneResult,
+  options?: { scored?: boolean; exemptKind?: ExemptNoticeKind | null } | null,
+): string | null {
+  const scored = options?.scored !== false;
+  const exemptKind = options?.exemptKind ?? null;
+  const unscoredNote =
+    exemptKind === 'shared_mobile'
+      ? 'not scored on shared mobile / CGNAT exit, +0 penalty'
+      : exemptKind === 'infrastructure'
+        ? 'not scored on Anycast / shared infrastructure, +0 penalty'
+        : 'not scored, +0 penalty';
   const codes = zone.codes && zone.codes.length > 0 ? zone.codes : zone.code ? [zone.code] : [];
   const codeText = codes.join(', ');
 
-  if (zone.zoneId === 'spamhaus_zen') {
-    if (codes.some((c) => c === '127.0.0.10' || c === '127.0.0.11')) {
-      return `Spamhaus PBL dynamic/residential dial-up policy notice (${codeText}; zero penalty)`;
+  if (zone.zoneId === 'spamhaus_zen' || zone.zoneId === 'zen.spamhaus.org') {
+    const dropCodes = codes.filter((c) => c === '127.0.0.9');
+    const sblCodes = codes.filter((c) => c === '127.0.0.2');
+    const xblCodes = codes.filter((c) => /^127\.0\.0\.[4-7]$/.test(c));
+    const cssCodes = codes.filter((c) => c === '127.0.0.3');
+    const pblCodes = codes.filter((c) => c === '127.0.0.10' || c === '127.0.0.11');
+    const knownSet = new Set([
+      ...dropCodes,
+      ...sblCodes,
+      ...xblCodes,
+      ...cssCodes,
+      ...pblCodes,
+    ]);
+    const unknownCodes = codes.filter((c) => !knownSet.has(c));
+
+    const actionableParts: string[] = [];
+    if (dropCodes.length > 0) {
+      actionableParts.push(
+        `Spamhaus DROP hijacked or malicious prefix (${dropCodes.join(', ')}${scored ? '' : `; ${unscoredNote}`})`,
+      );
     }
-    if (codes.some((c) => /^127\.0\.0\.[4-7]$/.test(c))) {
-      return `Spamhaus XBL compromised host or commercial residential proxy node (${codeText})`;
+    if (sblCodes.length > 0) {
+      actionableParts.push(
+        `Spamhaus SBL confirmed malicious sender/infrastructure (${sblCodes.join(', ')}${scored ? '' : `; ${unscoredNote}`})`,
+      );
     }
-    if (codes.includes('127.0.0.2')) return 'Spamhaus SBL confirmed malicious sender/infrastructure (127.0.0.2)';
-    if (codes.includes('127.0.0.3')) return 'Spamhaus CSS snowshoe / automated low-reputation source (127.0.0.3)';
-    if (codes.includes('127.0.0.9')) return 'Spamhaus DROP hijacked or malicious prefix (127.0.0.9)';
+    if (xblCodes.length > 0) {
+      actionableParts.push(
+        `Spamhaus XBL exploit / compromised host or commercial residential proxy listing (${xblCodes.join(', ')}; ${scored ? 'scored' : unscoredNote})`,
+      );
+    }
+    if (cssCodes.length > 0) {
+      actionableParts.push(
+        `Spamhaus CSS snowshoe / automated low-reputation source (${cssCodes.join(', ')}${scored ? '' : `; ${unscoredNote}`})`,
+      );
+    }
+
+    if (actionableParts.length > 0) {
+      if (pblCodes.length > 0) {
+        actionableParts.push(
+          `dynamic mail-policy PBL notice also present (${pblCodes.join(', ')}; +0 penalty)`,
+        );
+      }
+      if (unknownCodes.length > 0) {
+        actionableParts.push(
+          `unrecognized return code (${unknownCodes.join(', ')}; +0 penalty)`,
+        );
+      }
+      return actionableParts.join('; ');
+    }
+
+    if (pblCodes.length > 0 && pblCodes.length === codes.length) {
+      return `Spamhaus PBL dynamic/residential dial-up policy notice (${pblCodes.join(', ')}; zero penalty)`;
+    }
+    if (pblCodes.length > 0 && unknownCodes.length > 0) {
+      return `Spamhaus ZEN mixed/unrecognized return code (${unknownCodes.join(', ')}; downgraded, +0 penalty); dynamic mail-policy PBL notice also present (${pblCodes.join(', ')}; +0 penalty)`;
+    }
+    if (unknownCodes.length > 0) {
+      return `Spamhaus ZEN unrecognized return code (${unknownCodes.join(', ')}; downgraded, +0 penalty)`;
+    }
   }
 
   if (zone.zoneId === 'dronebl') {
-    if (codes.includes('127.0.0.8')) return 'Open SOCKS proxy node (DroneBL 127.0.0.8)';
-    if (codes.includes('127.0.0.9')) return 'Open HTTP proxy node (DroneBL 127.0.0.9)';
-    if (codes.includes('127.0.0.10')) return 'Proxy chain / open proxy node (DroneBL 127.0.0.10)';
-    if (codes.includes('127.0.0.11')) return 'Open web proxy / anonymous proxy (DroneBL 127.0.0.11)';
-    if (codes.includes('127.0.0.12')) return 'Open DNS resolver (DroneBL 127.0.0.12; no hard cap)';
-    if (codes.includes('127.0.0.14')) return 'Open Wingate proxy node (DroneBL 127.0.0.14)';
-    if (codes.includes('127.0.0.15')) return 'Compromised gateway (DroneBL 127.0.0.15; no hard cap)';
-    if (codes.includes('127.0.0.17')) return 'Experimental botnet heuristic tag (DroneBL 127.0.0.17)';
-    if (codes.includes('127.0.0.19')) return 'Abused VPN / anonymous proxy exit (DroneBL 127.0.0.19)';
-    if (zone.status === 'listed') return `Abuse / botnet signal (${codeText || 'DroneBL'})`;
+    const droneBase = codes.includes('127.0.0.8')
+      ? 'Open SOCKS proxy node (DroneBL 127.0.0.8)'
+      : codes.includes('127.0.0.9')
+        ? 'Open HTTP proxy node (DroneBL 127.0.0.9)'
+        : codes.includes('127.0.0.10')
+          ? 'Proxy chain / open proxy node (DroneBL 127.0.0.10)'
+          : codes.includes('127.0.0.11')
+            ? 'Open web proxy / anonymous proxy (DroneBL 127.0.0.11)'
+            : codes.includes('127.0.0.12')
+              ? 'Open DNS resolver (DroneBL 127.0.0.12; no hard cap)'
+              : codes.includes('127.0.0.14')
+                ? 'Open Wingate proxy node (DroneBL 127.0.0.14)'
+                : codes.includes('127.0.0.15')
+                  ? 'Compromised gateway (DroneBL 127.0.0.15; no hard cap)'
+                  : codes.includes('127.0.0.17')
+                    ? 'Experimental botnet heuristic tag (DroneBL 127.0.0.17)'
+                    : codes.includes('127.0.0.19')
+                      ? 'Abused VPN / anonymous proxy exit (DroneBL 127.0.0.19)'
+                      : zone.status === 'listed'
+                        ? `Abuse / botnet signal (${codeText || 'DroneBL'})`
+                        : null;
+    if (droneBase) {
+      return scored ? droneBase : `${droneBase} (${unscoredNote})`;
+    }
   }
 
+  const nonMailUnscoredSuffix = scored ? '' : ` (${unscoredNote})`;
+
   if (zone.zoneId === 'dan_torexit' && zone.status === 'listed') {
-    return 'Real-time Tor anonymous exit node (dan.me.uk 127.0.0.100)';
+    return `Real-time Tor anonymous exit node (dan.me.uk 127.0.0.100)${nonMailUnscoredSuffix}`;
   }
   if (zone.zoneId === 'blocklist_de' && zone.status === 'listed') {
-    return `Blocklist.de attack / brute-force source (${codeText || '127.0.0.2'})`;
+    return `Blocklist.de attack / brute-force source (${codeText || '127.0.0.2'})${nonMailUnscoredSuffix}`;
   }
+
+  const mailExemptSuffix = scored
+    ? ''
+    : exemptKind === 'residential_mail'
+      ? ' (exempt single mail-policy notice on ISP access range; +0 penalty)'
+      : ` (${unscoredNote})`;
+
   if (zone.zoneId === 'spamcop' && zone.status === 'listed') {
-    return 'SpamCop mail spam blocklist (127.0.0.2)';
+    return `SpamCop mail spam blocklist (127.0.0.2)${mailExemptSuffix}`;
   }
   if (zone.zoneId === 'barracuda' && zone.status === 'listed') {
-    return 'Barracuda reputation blocklist (127.0.0.2)';
+    return `Barracuda reputation blocklist (127.0.0.2)${mailExemptSuffix}`;
   }
   if (zone.zoneId === 'uceprotect' && zone.status === 'listed') {
-    return 'UCEPROTECT Level 1 mail policy blocklist (127.0.0.2)';
+    return `UCEPROTECT Level 1 mail policy blocklist (127.0.0.2)${mailExemptSuffix}`;
   }
   if (zone.zoneId === 's5h' && zone.status === 'listed') {
-    return 'S5H mail policy blocklist (127.0.0.2)';
+    return `S5H mail policy blocklist (127.0.0.2)${mailExemptSuffix}`;
   }
   if (zone.zoneId === 'zerospam' && zone.status === 'listed') {
-    return `0spam mail policy blocklist (${codeText || '127.0.0.2'})`;
+    return `0spam mail policy blocklist (${codeText || '127.0.0.2'})${mailExemptSuffix}`;
   }
   if (zone.zoneId === 'justspam' && zone.status === 'listed') {
-    return 'JustSpam mail policy blocklist (127.0.0.2)';
+    return `JustSpam mail policy blocklist (127.0.0.2)${mailExemptSuffix}`;
   }
   if (zone.zoneId === 'spamrats_auth' && zone.status === 'listed') {
-    return 'SpamRATS Auth brute-force login attacker (127.0.0.43)';
+    return `SpamRATS Auth brute-force login attacker (127.0.0.43)${nonMailUnscoredSuffix}`;
   }
 
   if (zone.status === 'listed') {
+    if (!scored) {
+      return codeText
+        ? `Non-scored notice with return code ${codeText} (${unscoredNote})`
+        : `Non-scored notice in live DNSBL (${unscoredNote})`;
+    }
     return codeText ? `Listed with return code ${codeText}` : 'Listed in live DNSBL';
   }
   return null;
@@ -302,14 +447,15 @@ export function formatDnsblMeaningEn(zone: DnsblZoneResult): string | null {
 
 function translateDnsblStatusEn(
   status: DnsblZoneResult['status'],
-  category: DnsblZoneResult['category'],
+  classification: ListedDnsblClassification | null,
 ): { label: string; tone: EnTone } {
-  if (category === 'policy_info' && status === 'listed') {
-    return { label: 'Policy Notice', tone: 'neutral' };
+  if (status === 'listed') {
+    if (classification === 'policy_notice') {
+      return { label: 'Policy Notice', tone: 'neutral' };
+    }
+    return { label: 'Listed', tone: 'bad' };
   }
   switch (status) {
-    case 'listed':
-      return { label: 'Listed', tone: 'bad' };
     case 'clean':
       return { label: 'Clean', tone: 'ok' };
     case 'refused':
@@ -334,8 +480,8 @@ function translateBreakdownItemEn(item: ScoreBreakdownItem, report: IpReport): E
 
   const regCountry = countryCodeToEnName(report.nativeCheck.registeredCountry);
   const locCountry = countryCodeToEnName(report.nativeCheck.locatedCountry);
-  const provider = shortOrgEn(report.flags.cloudProvider || report.asn.org);
-  const vpnProvider = report.flags.vpnProvider?.trim() || null;
+  const provider = shortOrgEn(report.flags.cloudProvider) || shortOrgEn(report.asn.org);
+  const vpnProvider = sanitizeEnDynamic(report.flags.vpnProvider);
 
   let label = '';
   let reason = '';
@@ -417,7 +563,10 @@ function translateBreakdownItemEn(item: ScoreBreakdownItem, report: IpReport): E
       source = 'Unbound Live DNSBL';
       break;
     case 'realtime_dnsbl': {
-      const hits = report.flags.effectiveDnsblHits?.join(' / ') || 'Live DNSBL';
+      const safeHits = (report.flags.effectiveDnsblHits ?? [])
+        .map((h) => sanitizeEnDynamic(h))
+        .filter((h): h is string => Boolean(h));
+      const hits = safeHits.join(' / ') || 'Live DNSBL';
       label = `Real-Time DNSBL Blocklist (${hits})`;
       reason = 'Listed on one or more actionable real-time DNSBL zones via Cloudflare DoH or Unbound recursive checks.';
       source = 'Cloudflare DoH + Unbound DNSBL';
@@ -494,8 +643,9 @@ function translateBreakdownItemEn(item: ScoreBreakdownItem, report: IpReport): E
       break;
     case 'isp_unverified':
       if (report.ipTypeReasonCode === 'curated_leasing_entity') {
+        const safeLeasing = sanitizeEnDynamic(report.flags.curatedLeasingEntityName);
         label = 'ISP Network (Suspected IP Sublease)';
-        reason = `RDAP direct registrant (${report.flags.curatedLeasingEntityName ?? 'IP leasing entity'}) matches verified IP leasing database.`;
+        reason = `RDAP direct registrant (${safeLeasing ?? 'IP leasing entity'}) matches verified IP leasing database.`;
       } else if (report.ipTypeReasonCode === 'asn_drop_unverified') {
         label = 'Unverified ISP (ASN-DROP Downgrade)';
         reason = 'Origin ASN appears on Spamhaus ASN-DROP; residential verification is withheld without reclassifying as datacenter.';
@@ -566,9 +716,11 @@ function translateBreakdownItemEn(item: ScoreBreakdownItem, report: IpReport): E
 }
 
 function formatIpTypeRationaleEn(report: IpReport): string {
+  const safeAsnOrg = sanitizeEnDynamic(report.asn.org);
+  const safeCloudProvider = sanitizeEnDynamic(report.flags.cloudProvider);
   const asnPart = report.asn.asn
-    ? `AS${report.asn.asn}${report.asn.org ? ` (${report.asn.org})` : ''}`
-    : report.flags.cloudProvider || 'Unknown ASN';
+    ? `AS${report.asn.asn}${safeAsnOrg ? ` (${safeAsnOrg})` : ''}`
+    : safeCloudProvider || 'Unknown ASN';
   const ptrPart =
     report.ptr?.status === 'found'
       ? report.ptr.ownershipVerified
@@ -607,9 +759,11 @@ function formatIpTypeRationaleEn(report: IpReport): string {
     case 'asn_drop_unverified':
       codeDesc = 'Origin ASN on Spamhaus ASN-DROP (residential badge withheld)';
       break;
-    case 'curated_leasing_entity':
-      codeDesc = `RDAP direct registrant matches IP leasing database (${report.flags.curatedLeasingEntityName ?? 'leasing org'})`;
+    case 'curated_leasing_entity': {
+      const safeLeasing = sanitizeEnDynamic(report.flags.curatedLeasingEntityName);
+      codeDesc = `RDAP direct registrant matches IP leasing database (${safeLeasing ?? 'IP leasing entity'})`;
       break;
+    }
     case 'curated_isp_proxy_asn':
       codeDesc = 'Curated ISP proxy range';
       break;
@@ -683,30 +837,33 @@ function buildSubleaseEn(
   detail: string | null;
 } {
   if (!sub) return { label: null, tone: 'neutral', detail: null };
+  const safeAsnOrg = sanitizeEnDynamic(sub.asnOrg);
+  const safeRegistrantOrg = sanitizeEnDynamic(sub.registrantOrg);
+  const safeCloudProvider = sanitizeEnDynamic(report.flags.cloudProvider);
   switch (sub.status) {
     case 'subleased_hosting':
       return {
         label: 'Subleased Hosting Subnet',
         tone: 'bad',
-        detail: `ASN (${sub.asnOrg ?? 'ISP'}) delegates this block to hosting registrant ${sub.registrantOrg ?? report.flags.cloudProvider ?? 'unknown'}.`,
+        detail: `ASN (${safeAsnOrg ?? 'ISP'}) delegates this block to hosting registrant ${safeRegistrantOrg ?? safeCloudProvider ?? 'unknown'}.`,
       };
     case 'subleased_org':
       return {
         label: 'Cross-Org Reassigned Subnet',
         tone: 'warn',
-        detail: `BGP ASN (${sub.asnOrg ?? '—'}) differs from RDAP direct registrant (${sub.registrantOrg ?? '—'}).`,
+        detail: `BGP ASN (${safeAsnOrg ?? '—'}) differs from RDAP direct registrant (${safeRegistrantOrg ?? '—'}).`,
       };
     case 'native_isp':
       return {
         label: 'Native ISP-Owned Subnet',
         tone: 'ok',
-        detail: `RDAP direct registrant (${sub.registrantOrg ?? '—'}) matches BGP ASN (${sub.asnOrg ?? '—'}).`,
+        detail: `RDAP direct registrant (${safeRegistrantOrg ?? '—'}) matches BGP ASN (${safeAsnOrg ?? '—'}).`,
       };
     case 'single_org':
       return {
         label: 'ASN & RDAP Org Consistent',
         tone: 'ok',
-        detail: `BGP ASN (${sub.asnOrg ?? '—'}) aligns with RDAP direct registrant (${sub.registrantOrg ?? '—'}).`,
+        detail: `BGP ASN (${safeAsnOrg ?? '—'}) aligns with RDAP direct registrant (${safeRegistrantOrg ?? '—'}).`,
       };
     case 'unknown':
     default:
@@ -777,7 +934,7 @@ function translateAnonRowEn(row: AnonymousNetworkSourceRow): {
         ? 'avastel 1-Day Proxy Feed'
         : row.sourceId === 'external_online'
           ? 'External Online Feeds'
-          : row.sourceLabel;
+          : isPureAsciiOrKnownSource(row.sourceLabel);
 
   let badgeLabel = 'Unavailable';
   let tone: EnTone = 'neutral';
@@ -808,7 +965,7 @@ function translateAnonRowEn(row: AnonymousNetworkSourceRow): {
         : row.unavailableReason === 'timeout'
           ? 'Unavailable (request timed out)'
           : 'Unavailable in this pass';
-  } else if (/[\u4e00-\u9fff]/.test(summary)) {
+  } else if (HAN_OR_CJK_PUNCT_RE.test(summary)) {
     summary = row.scored ? 'Matched anonymizer or proxy signal' : 'Recent dynamic proxy observation (informational)';
   }
 
@@ -844,7 +1001,7 @@ function translateEndpointLabelEn(ep: EgressEndpointResult): string {
     case 'github':
       return ep.echoesIp === false ? 'GitHub (Reachability)' : 'GitHub';
     default:
-      return ep.label;
+      return sanitizeEnDynamic(ep.label) ?? ep.id;
   }
 }
 
@@ -859,9 +1016,10 @@ function resolveEndpointGroupEn(ep: EgressEndpointResult): EgressEndpointGroup |
 
 export function buildEnPurityView(
   state: FullScanState,
-  report: IpReport | null,
+  rawReport: IpReport | null,
   options: { maskIp?: boolean; now?: Date } = {},
 ): EnPurityView {
+  const report = rawReport ? sanitizeReportForEnView(rawReport) : null;
   const maskIp = Boolean(options.maskIp);
   const isSelf = state.mode === 'self';
 
@@ -929,8 +1087,8 @@ export function buildEnPurityView(
     source: isPureAsciiOrKnownSource(src.source),
     countryCode: src.countryCode,
     countryName: countryCodeToEnName(src.countryCode),
-    region: src.region ?? null,
-    city: src.city ?? null,
+    region: sanitizeEnDynamic(src.region),
+    city: sanitizeEnDynamic(src.city),
   }));
 
   const geoCount = report ? (report.geo.sourceCount ?? report.geo.sources.length) : 0;
@@ -956,30 +1114,64 @@ export function buildEnPurityView(
         : null;
 
   // Blacklists & Facts
-  const hits = report?.flags.blacklistHitCount ?? 0;
-  const dnsblSucceeded = report?.dnsblStats?.succeeded ?? 0;
+  const directHits = getDirectBlacklistHitCount(report);
+  const externalAbuseOnly = isExternalAbuseOnly(report);
+  const dnsblZones = report?.dnsblResults ?? [];
+  const stats = report?.dnsblStats;
+  const hasSummaryCounts = Boolean(
+    stats &&
+      typeof stats.succeeded === 'number' &&
+      typeof stats.failed === 'number' &&
+      stats.succeeded + stats.failed > 0,
+  );
+  const dnsblSucceeded = hasSummaryCounts
+    ? stats!.succeeded
+    : dnsblZones.filter((z) => z.status === 'clean' || z.status === 'listed').length;
+  const dnsblFailed = hasSummaryCounts
+    ? stats!.failed
+    : dnsblZones.filter((z) => z.status === 'error' || z.status === 'refused').length;
+  const ownListRow = report?.anonymousNetwork?.rows.find((r) => r.sourceId === 'own_list');
+  const offlineLoaded = Boolean(
+    report &&
+      (ownListRow
+        ? ownListRow.state !== 'unavailable' && ownListRow.state !== 'skipped'
+        : Boolean(report.dataFreshness?.offlineBuiltAt)),
+  );
   const blacklistFactValue = !report
     ? '—'
     : report.flags.isTor
-      ? hits > 0
-        ? `Tor Exit · ${hits} hit(s)`
+      ? directHits > 0
+        ? `Tor Exit · ${directHits} hit(s)`
         : 'Tor Exit Listed'
-      : hits > 0
+      : directHits > 0
         ? dnsblSucceeded > 0
-          ? `${dnsblSucceeded} checked · ${hits} hit(s)`
-          : `${hits} feed hit(s)`
-        : dnsblSucceeded > 0
-          ? `${dnsblSucceeded} checked · 0 hits`
-          : 'Offline feeds · 0 hits';
+          ? `${dnsblSucceeded} checked · ${directHits} hit(s)`
+          : `${directHits} feed hit(s)`
+        : externalAbuseOnly
+          ? dnsblSucceeded === 0 && dnsblFailed > 0
+            ? 'External abuse flag (0 live replies)'
+            : 'External abuse flag (0 blocklist hits)'
+          : dnsblSucceeded > 0
+            ? dnsblFailed > 0
+              ? `${dnsblSucceeded} checked · 0 hits (${dnsblFailed} failed)`
+              : `${dnsblSucceeded} checked · 0 hits`
+            : dnsblFailed > 0
+              ? `0 live replies (${dnsblFailed} failed)`
+              : offlineLoaded
+                ? 'Offline feeds · 0 hits'
+                : 'No live replies';
   const blacklistTone: EnTone = !report
     ? 'neutral'
-    : report.flags.isTor || hits > 0
+    : report.flags.isTor || directHits > 0
       ? 'bad'
-      : dnsblSucceeded >= 3
-        ? 'ok'
-        : 'neutral';
+      : externalAbuseOnly
+        ? 'warn'
+        : dnsblSucceeded >= 3 && dnsblFailed === 0
+          ? 'ok'
+          : 'neutral';
 
   const extSucceeded = report?.externalConsensus?.succeededSources ?? 0;
+  const safeVpnProvider = sanitizeEnDynamic(report?.flags.vpnProvider);
   const anonHeadline = !report
     ? 'Checking...'
     : report.flags.isTor
@@ -987,8 +1179,8 @@ export function buildEnPurityView(
       : report.flags.isWarp
         ? 'Cloudflare WARP Shared Tunnel'
         : report.flags.isVpn
-          ? report.flags.vpnProvider
-            ? `Commercial VPN (${report.flags.vpnProvider})`
+          ? safeVpnProvider
+            ? `Commercial VPN (${safeVpnProvider})`
             : 'Commercial VPN'
           : report.flags.isResidentialProxy
             ? 'Residential Proxy Pool Signal'
@@ -1063,14 +1255,30 @@ export function buildEnPurityView(
       verdict = 'Insufficient independent signals — no total score is forced for this address.';
     } else {
       const country = countryCodeToEnName(report.geo.primary.countryCode);
-      const providerHint = shortOrgEn(report.flags.cloudProvider || report.asn.org);
+      const providerHint = shortOrgEn(report.flags.cloudProvider) || shortOrgEn(report.asn.org);
       const clauses: string[] = [];
       if (report.flags.isTor) {
-        clauses.push(hits > 0 ? `listed on Tor exit & ${hits} blacklist feed(s)` : 'listed as a Tor exit node');
-      } else if (hits > 0) {
-        clauses.push(`flagged by ${hits} blacklist category(s)`);
+        clauses.push(
+          directHits > 0
+            ? `listed on Tor exit & ${directHits} blacklist feed(s)`
+            : 'listed as a Tor exit node',
+        );
+      } else if (directHits > 0) {
+        clauses.push(`flagged by ${directHits} blacklist category(s)`);
+      } else if (externalAbuseOnly) {
+        clauses.push(
+          dnsblSucceeded === 0 && dnsblFailed > 0
+            ? 'external abuse intelligence flag (live blacklist checks unanswered)'
+            : 'external abuse intelligence flag (0 public blocklist hits)',
+        );
+      } else if (dnsblSucceeded > 0 || offlineLoaded) {
+        clauses.push(
+          dnsblFailed > 0
+            ? `0 hits across checked blacklists (${dnsblFailed} unanswered)`
+            : '0 hits across checked blacklists',
+        );
       } else {
-        clauses.push('clean across checked blacklists');
+        clauses.push('live blacklist checks unanswered');
       }
       if (report.neighbor.level === 'heavy' || report.neighbor.level === 'elevated') {
         clauses.push('heavy /24 neighbor pollution');
@@ -1101,29 +1309,67 @@ export function buildEnPurityView(
         })()
       : null;
 
-  // DNSBL rows
-  const dnsblRows: EnDnsblRow[] = (report?.dnsblResults ?? []).map((zone) => {
-    const status = translateDnsblStatusEn(zone.status, zone.category);
+  // DNSBL rows (shared classifyListedDnsblZone + resolveExemptNoticeKind)
+  const listedClassifications = new Map<DnsblZoneResult, ListedDnsblClassification>();
+  const exemptKinds = new Map<DnsblZoneResult, ExemptNoticeKind>();
+  if (report) {
+    for (const zone of dnsblZones) {
+      if (zone.status === 'listed') {
+        const cls = classifyListedDnsblZone(zone, report);
+        listedClassifications.set(zone, cls);
+        if (cls === 'policy_notice') {
+          exemptKinds.set(zone, resolveExemptNoticeKind(zone, report));
+        }
+      }
+    }
+  }
+  const dnsblRows: EnDnsblRow[] = dnsblZones.map((zone) => {
+    const classification = listedClassifications.get(zone) ?? null;
+    const exemptKind = exemptKinds.get(zone) ?? null;
+    const status = translateDnsblStatusEn(zone.status, classification);
     const codes =
       zone.codes && zone.codes.length > 0
         ? zone.codes.join(', ')
         : zone.code || null;
     return {
       zoneId: zone.zoneId,
-      name: zone.name,
+      name: sanitizeEnDynamic(zone.name) ?? zone.zoneId,
       category: formatDnsblCategoryEn(zone.category),
       statusLabel: status.label,
       tone: status.tone,
       codes,
-      meaning: formatDnsblMeaningEn(zone),
+      meaning: formatDnsblMeaningEn(zone, {
+        scored: classification !== 'policy_notice',
+        exemptKind,
+      }),
     };
   });
 
+  const policyNoticeCount = dnsblZones.filter(
+    (z) => listedClassifications.get(z) === 'policy_notice',
+  ).length;
+  const actionableListedFromZones = dnsblZones.filter(
+    (z) => listedClassifications.get(z) === 'abuse',
+  ).length;
+  const applicableFromZones = dnsblZones.filter((z) => z.status !== 'unsupported').length;
+  const liveActionableListed = report?.dnsblStats
+    ? Math.max(0, report.dnsblStats.listed - policyNoticeCount)
+    : actionableListedFromZones;
+  const policySuffix =
+    policyNoticeCount > 0
+      ? ` · ${policyNoticeCount} policy ${policyNoticeCount === 1 ? 'notice' : 'notices'}`
+      : '';
   const dnsblSummary = report?.dnsblStats
-    ? `${report.dnsblStats.applicable} applicable · ${report.dnsblStats.succeeded} succeeded · ${report.dnsblStats.listed} listed · ${report.dnsblStats.failed} failed`
-    : hits > 0
-      ? `${hits} blacklist category hit(s)`
-      : 'No real-time DNSBL listings observed';
+    ? `${report.dnsblStats.applicable} applicable · ${report.dnsblStats.succeeded} succeeded · ${liveActionableListed} listed${policySuffix} · ${report.dnsblStats.failed} failed`
+    : dnsblRows.length > 0
+      ? `${applicableFromZones} applicable · ${dnsblSucceeded} succeeded · ${actionableListedFromZones} listed${policySuffix} · ${dnsblFailed} failed`
+      : directHits > 0
+        ? `${directHits} blacklist category hit(s)${policySuffix}`
+        : externalAbuseOnly
+          ? `External abuse intelligence flag (0 public blocklist hits${policyNoticeCount > 0 ? `; ${policyNoticeCount} policy ${policyNoticeCount === 1 ? 'notice' : 'notices'}` : ''})`
+          : policyNoticeCount > 0
+            ? `0 listed · ${policyNoticeCount} policy ${policyNoticeCount === 1 ? 'notice' : 'notices'}`
+            : 'No real-time DNSBL listings observed';
 
   // Anonymous network rows
   const anonRows = (report?.anonymousNetwork?.rows ?? []).map(translateAnonRowEn);
@@ -1529,7 +1775,7 @@ export function buildEnPurityView(
 
   // Checked count & MRZ
   let checkedCount = report?.signals.length ?? 0;
-  checkedCount += report?.dnsblStats?.succeeded ?? 0;
+  checkedCount += dnsblSucceeded;
   if (isSelf) {
     checkedCount += [state.webrtc, state.dns, state.egress, state.environment].filter(
       (p) => Boolean(p && p.status !== 'running' && p.status !== 'idle'),
@@ -1565,7 +1811,7 @@ export function buildEnPurityView(
           ? 'BCAST'
           : 'UNK';
     const reg = report.nativeCheck.registeredCountry ?? cc;
-    const bl = `BL${hits}/${dnsblSucceeded}${report.flags.isTor ? '<TOR' : ''}`;
+    const bl = `BL${directHits}/${dnsblSucceeded}${report.flags.isTor ? '<TOR' : ''}`;
     const iso = state.completedAt ?? state.startedAt;
     const d = iso ? new Date(iso) : (options.now ?? new Date());
     const validDate = Number.isNaN(d.getTime()) ? new Date() : d;
@@ -1620,8 +1866,9 @@ export function buildEnPurityView(
 export function buildEnMarkdownReport(
   view: EnPurityView,
   state: FullScanState,
-  report: IpReport,
+  rawReport: IpReport,
 ): string {
+  const report = sanitizeReportForEnView(rawReport);
   const maskedIp = formatDisplayIp(report.ip, true);
   const maskedPtr = formatPtrStatusEn(report.ptr, true).display;
   const iso = state.completedAt ?? state.startedAt ?? report.queriedAt;
@@ -1634,8 +1881,13 @@ export function buildEnMarkdownReport(
       : `**${view.gradeLabel}**`;
 
   const geoCountry = countryCodeToEnName(report.geo.primary.countryCode);
-  const geoLoc = [geoCountry, report.geo.primary.city || report.geo.primary.region].filter(Boolean).join(' · ');
-  const asnStr = [report.asn.asn ? `AS${report.asn.asn}` : null, report.asn.org].filter(Boolean).join(' ') || 'Unknown';
+  const safeCityOrRegion =
+    sanitizeEnDynamic(report.geo.primary.city) || sanitizeEnDynamic(report.geo.primary.region);
+  const geoLoc = [geoCountry, safeCityOrRegion].filter(Boolean).join(' · ');
+  const safeAsnOrg = sanitizeEnDynamic(report.asn.org);
+  const asnStr =
+    [report.asn.asn ? `AS${report.asn.asn}` : null, safeAsnOrg].filter(Boolean).join(' ') ||
+    'Unknown';
 
   const lines: string[] = [
     `### IP Purity Audit · \`${maskedIp}\` (${modeLabel} · ${dateStr})`,

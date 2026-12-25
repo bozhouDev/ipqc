@@ -12,7 +12,10 @@
  */
 import { assessSplitRouting, type SplitRoutingAssessment } from '@/lib/probes/split-routing';
 import { getObservedIpv6Detail } from '@/lib/probes/egress';
-import { getConfirmedBlacklistHitCount } from '@/lib/purity/blacklist-fact';
+import {
+  getDirectBlacklistHitCount,
+  isExternalAbuseOnly,
+} from '@/lib/purity/blacklist-fact';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -228,7 +231,8 @@ function nativeFact(report: IpReport): PurityFact {
 /** 黑名单事实：带"查了几家" */
 function blacklistFact(report: IpReport): PurityFact {
   const f = report.flags;
-  const hits = getConfirmedBlacklistHitCount(report);
+  const externalAbuseOnly = isExternalAbuseOnly(report);
+  const hits = getDirectBlacklistHitCount(report);
   const stats = report.dnsblStats;
   const checked = stats?.succeeded ?? 0;
   if (f.isTor) {
@@ -236,6 +240,9 @@ function blacklistFact(report: IpReport): PurityFact {
   }
   if (hits > 0) {
     return { key: 'blacklist', label: '黑名单', value: checked > 0 ? `${checked} 家 · ${hits} 类命中` : `${hits} 类命中`, tone: 'bad' };
+  }
+  if (externalAbuseOnly) {
+    return { key: 'blacklist', label: '黑名单', value: '外部源标滥用（黑名单未上榜）', tone: 'warn' };
   }
   if (stats?.listed && hits === 0) {
     return { key: 'blacklist', label: '黑名单', value: `${stats.listed} 项记录 · 未扣分`, tone: 'neutral' };
@@ -339,7 +346,7 @@ export function buildVerdict(report: IpReport): string | null {
   }
   if (report.flags.infrastructureKind) {
     const role = report.flags.infrastructureKind === 'public_dns' ? '公共 DNS 解析服务' : 'Anycast / CDN 共享基础设施';
-    return `这是${role}。各地可能接入不同节点，定位库中的城市不能用来判断实际使用者的位置。`;
+    return `这是${role}。各地可能接入不同节点，定位库中的城市无法据此判断实际使用者的位置。`;
   }
   const country = countryZh(report.geo.primary.countryCode);
   const noun = typeNoun(report);
@@ -350,10 +357,12 @@ export function buildVerdict(report: IpReport): string | null {
     `${country}${noun ? noun : ''} IP` + (hint || isVps ? `（${hint}${vpsTail}）` : '');
 
   const f = report.flags;
-  const hits = f.blacklistHitCount ?? 0;
+  const externalAbuseOnly = isExternalAbuseOnly(report);
+  const hits = getDirectBlacklistHitCount(report);
   const clauses: string[] = [];
   if (f.isTor) clauses.push(hits > 0 ? `命中公开 Tor 出口名单和 ${hits} 类黑名单` : '命中公开 Tor 出口名单');
   else if (hits > 0) clauses.push(`命中 ${hits} 类黑名单`);
+  else if (externalAbuseOnly) clauses.push('外部源标滥用（黑名单未上榜）');
   else if (report.dnsblStats?.listed) clauses.push('有未计入扣分的名单记录');
   else if (!report.dnsblStats?.succeeded) clauses.push('实时名单暂未核实');
   else if (report.dnsblStats.failed) clauses.push('已查名单未见命中，部分未响应');
@@ -414,7 +423,7 @@ export function buildMrz(report: IpReport, displayIp: string, date: Date): strin
   const n = report.nativeCheck;
   const native = n.status === 'native' ? 'NATIVE' : n.status === 'broadcast' ? 'BCAST' : 'UNK';
   const reg = n.registeredCountry ?? cc;
-  const bl = `BL${report.flags.blacklistHitCount ?? 0}/${report.dnsblStats?.succeeded ?? 0}${report.flags.isTor ? '<TOR' : ''}`;
+  const bl = `BL${getDirectBlacklistHitCount(report)}/${report.dnsblStats?.succeeded ?? 0}${report.flags.isTor ? '<TOR' : ''}`;
   const score = String(report.score.value).padStart(3, '0');
   const ymd = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
   return `IPQC<<${displayIp}<<${cc}<<${asn}<<${typeCode(report)}<${native}<${reg}<<${bl}<<${score}<<<<<<${ymd}`;

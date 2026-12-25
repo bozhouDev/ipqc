@@ -865,11 +865,25 @@ export function ClaudeToolWorkbench({
                   </div>
                 </div>
 
-                {cmdMode === 'deep' ? (
-                  <div className="qc-tm-subrow">
-                    <p className="qc-tm-note">
-                      命令全文透明展示，无 <code>curl | bash</code>；本地仅读取指定变量计算布尔状态，不上传变量原值；② 直连探测会将绕过应用代理后访问本站的出口 IP 回传至当前会话。
-                    </p>
+                <div className="qc-tm-steps-row">
+                  <div className="qc-tm-steps" aria-label="终端核对三步流程">
+                    <span className="qc-tm-step">
+                      <b>①</b> 复制命令
+                    </span>
+                    <span className="qc-tm-step-sep" aria-hidden="true">
+                      →
+                    </span>
+                    <span className="qc-tm-step">
+                      <b>②</b> 终端粘贴回车
+                    </span>
+                    <span className="qc-tm-step-sep" aria-hidden="true">
+                      →
+                    </span>
+                    <span className="qc-tm-step">
+                      <b>③</b> 回到本页看结果
+                    </span>
+                  </div>
+                  {cmdMode === 'deep' ? (
                     <div className="qc-seg">
                       <button
                         type="button"
@@ -886,12 +900,14 @@ export function ClaudeToolWorkbench({
                         PowerShell
                       </button>
                     </div>
-                  </div>
-                ) : (
-                  <p className="qc-tm-note">
-                    只发一次只读 GET 请求，比对终端与浏览器访问本站的出口 IP 是否一致。
-                  </p>
-                )}
+                  ) : null}
+                </div>
+
+                <p className="qc-tm-disclosure">
+                  {cmdMode === 'simple'
+                    ? '极简核对会把访问本站的终端出口 IP 关联到本次会话，不读取环境变量也不访问 Anthropic；复制给 Claude Code 时会自动使用 -o /dev/null，不在对话中打印明文 IP 与会话信息。'
+                    : '深度核对会访问 Anthropic 和本站，回传出口 IP、直连 IP、IPv6、变量名和检查结果，不上传变量原值。'}
+                </p>
 
                 <pre className="qc-cmd">
                   {cliLoading && !commands
@@ -906,17 +922,6 @@ export function ClaudeToolWorkbench({
                             : commands.powershell
                         : '# 暂未获取令牌，请点击「刷新令牌」'}
                 </pre>
-
-                {cmdMode === 'deep' ? (
-                  <div className="qc-fields">
-                    <span className="qc-pill is-neutral">只回传 5 个字段：</span>
-                    <span className="qc-pill is-neutral">① api.anthropic.com 出口</span>
-                    <span className="qc-pill is-neutral">② 直连本站观测出口</span>
-                    <span className="qc-pill is-neutral">③ 终端 IPv6</span>
-                    <span className="qc-pill is-neutral">④ 白名单代理变量名（不含值）</span>
-                    <span className="qc-pill is-neutral">⑤ NO_PROXY / 接口地址是否官方</span>
-                  </div>
-                ) : null}
 
                 <div className="qc-acts" style={{ marginTop: 10 }}>
                   <button
@@ -940,7 +945,16 @@ export function ClaudeToolWorkbench({
                     type="button"
                     className="qc-btn"
                     disabled={!commands}
-                    onClick={() => commands && void copyText('cc', commands.claudeCodePrompt)}
+                    onClick={() => {
+                      if (!commands) return;
+                      const promptTxt =
+                        cmdMode === 'simple'
+                          ? commands.claudeCodePrompts.simple
+                          : os === 'unix'
+                            ? commands.claudeCodePrompts.unix
+                            : commands.claudeCodePrompts.powershell;
+                      void copyText('cc', promptTxt);
+                    }}
                   >
                     {copiedKey === 'cc' ? '已复制提示词 ✓' : '复制给 Claude Code'}
                   </button>
@@ -953,6 +967,40 @@ export function ClaudeToolWorkbench({
                     {cliLoading ? '刷新中…' : '刷新令牌'}
                   </button>
                 </div>
+
+                <details className="qc-tm-safe">
+                  <summary>
+                    <span>
+                      {cmdMode === 'deep'
+                        ? '安全与隐私说明 · 只读不改配置，仅回传 5 类检查结果'
+                        : '安全与隐私说明 · 单次只读 GET 请求，不改本机配置'}
+                    </span>
+                    <span className="qc-tm-safe-chev" aria-hidden="true">
+                      ⌄
+                    </span>
+                  </summary>
+                  <div className="qc-tm-safe-body">
+                    {cmdMode === 'deep' ? (
+                      <>
+                        <p className="qc-tm-note">
+                          命令全文透明展示，无 <code>curl | bash</code>；本地仅读取指定变量计算布尔状态，不上传变量原值；② 直连探测会将不经应用代理访问本站的出口 IP 回传至当前会话。
+                        </p>
+                        <div className="qc-fields">
+                          <span className="qc-pill is-neutral">只回传 5 类检查结果：</span>
+                          <span className="qc-pill is-neutral">① api.anthropic.com 出口</span>
+                          <span className="qc-pill is-neutral">② 直连本站观测出口</span>
+                          <span className="qc-pill is-neutral">③ 终端 IPv6</span>
+                          <span className="qc-pill is-neutral">④ 白名单代理变量名（不含值）</span>
+                          <span className="qc-pill is-neutral">⑤ NO_PROXY / 接口地址是否官方</span>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="qc-tm-note">
+                        只发一次只读 GET 请求，把访问本站的终端出口 IP 关联到本次会话并与浏览器比对，不读取环境变量、不访问 Anthropic，也不修改任何配置；复制给 Claude Code 时会自动使用 <code>-o /dev/null</code> 静默提交，不在模型上下文打印明文 IP 与会话信息。
+                      </p>
+                    )}
+                  </div>
+                </details>
 
                 {/* 终端回传结果表 */}
                 {cliSession?.cliIp || cliSession?.cliDeep ? (

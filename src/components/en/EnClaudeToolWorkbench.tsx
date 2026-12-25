@@ -26,6 +26,7 @@ import {
   EN_CHECKLIST_LAYERS,
   EN_CLAUDE_MANUAL_CHECKS,
   EN_ERROR_PRESETS,
+  buildEnClaudeCodePrompt,
   buildEnTerminalDeepCommands,
   loadManualChecks,
   matchClaudeErrorsLocallyEn,
@@ -323,6 +324,18 @@ export function EnClaudeToolWorkbench({
     if (cmdMode === 'simple') return commands.simpleCurl;
     return osKind === 'powershell' ? commands.powershell : commands.unix;
   }, [cmdMode, osKind, commands]);
+
+  const activePromptString = useMemo(
+    () => buildEnClaudeCodePrompt(commands, cmdMode, osKind),
+    [commands, cmdMode, osKind],
+  );
+
+  const activeDisclosure =
+    cmdMode === 'simple'
+      ? 'Minimal check sends one read-only GET request to this site and links your terminal exit IP to this session; it does not read environment variables or contact Anthropic. Copy Prompt for Claude Code uses -o /dev/null so raw IPs and tokens are not printed into model context.'
+      : cmdMode === 'deep'
+        ? 'Deep check contacts Anthropic and this site, sending back your API exit IP, direct IP, IPv6, proxy variable names, and check results to this session. Raw variable values and credentials are never uploaded.'
+        : 'ipqc-cli runs the read-only exit check against Anthropic and this site, linking your exit IPs, proxy variable names, and check results to this session without reading raw credentials.';
 
   const mobileSyncUrl = useMemo(() => {
     if (!cliSession?.token) return '';
@@ -1078,7 +1091,11 @@ export function EnClaudeToolWorkbench({
                 {activeCommandString}
               </pre>
 
-              <div className="mt-3 flex flex-wrap gap-2">
+              <p className="mt-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                {activeDisclosure}
+              </p>
+
+              <div className="mt-2.5 flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => void copyText(activeCommandString, 'cmd')}
@@ -1089,7 +1106,7 @@ export function EnClaudeToolWorkbench({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void copyText(commands.claudeCodePrompt, 'prompt')}
+                  onClick={() => void copyText(activePromptString, 'prompt')}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-slate-400"
                 >
                   {copiedKey === 'prompt' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -1104,10 +1121,6 @@ export function EnClaudeToolWorkbench({
                   Refresh Token
                 </button>
               </div>
-
-              <p className="mt-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                Read-only zero-secret telemetry: only detects environment variable names and public egress IPs; never reads auth tokens, keys, or credentials.
-              </p>
 
               {/* Synced CLI Deep Results */}
               {cliDeep ? (

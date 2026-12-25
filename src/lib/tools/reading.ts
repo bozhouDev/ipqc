@@ -29,7 +29,7 @@ export const readings: Record<ReadingId, Reading> = {
     steps: [
       '先看第一关「网络角色」与 ASN。同一运营商常同时运营家庭宽带、政企专线和骨干转接网（如 NTT 下属宽带接入 ASN 与骨干转接网 AS2914 角色完全不同），不能只看品牌名就判为家宽。',
       '再看第二关「网段归属」与第三关「登记内容」。若缺少细粒度 RDAP 记录，可点「补查注册局」由浏览器直连官方 RIR 核对网段描述；若表层是宽带 ASN 而子网转租给主机或租赁商，系统会标为冲突或未确认。',
-      '最后看第四关「反向解析（PTR）」与正向回验（FCrDNS）。家庭宽带常见接入域名样式并能正向解析回原公网地址；任意一项冲突或缺失时，展开脱敏验收单保存时间、结论与依据再向商家核实。',
+      '最后看第四关「反向解析（PTR）」与正向回验（FCrDNS）。家庭宽带常见接入域名样式并能正向解析回原公网地址；任意一项冲突或缺失时保留未确认，可补查注册局或保存脱敏报告记录时间、结论与依据。',
     ],
     matrix: {
       title: '四关证据对照与家宽验收判断',
@@ -75,12 +75,12 @@ export const readings: Record<ReadingId, Reading> = {
         '商家常用这个说法描述不同商业资料库或路由记录中都显示消费类运营商标记。即使两项资料一致，也不能据此数出物理线路数量，更无法替代四关证据证明真实家庭接入或独享属性。',
       ],
       [
-        '四关结果出现“还不能确认是住宅宽带”应该退货吗？',
-        '先看哪一项还需要核实。如果只是在线缓存缺少注册局明细，可先点击“补查注册局”；若官方 RDAP 仍缺细粒度用途描述或无 PTR 记录，缺失本身不能直接证明虚假交付，可请商家提供不含个人隐私的线路交付说明。',
+        '四关结果出现“还不能确认是住宅宽带”应该怎么看？',
+        '先看哪一项缺少公开证据。如果只是在线缓存缺少注册局明细，可先点击“补查注册局”；若官方 RDAP 仍缺细粒度用途描述或无 PTR 记录，缺失本身不能直接证明接入类型不符，缺证据时保留未确认，可补查注册局或保存脱敏报告。',
       ],
       [
-        '怎样把验收结果交给商家复查而不泄露隐私？',
-        '展开页面底部的脱敏验收单即可复制文本摘要。摘要仅保留四项结论、网络角色与排查建议，不会附带查询地址；若对方需要定位具体订单，请通过双方已有的私密工单渠道核对。',
+        '怎样保存或分享脱敏验收结果而不泄露隐私？',
+        '展开页面底部的脱敏验收单即可复制文本摘要。摘要仅保留四项结论、网络角色与排查边界，不会附带查询地址，便于留档复查。',
       ],
       [
         'IPv6 地址也可以使用四关规则验真家宽吗？',
@@ -251,7 +251,7 @@ export const readings: Record<ReadingId, Reading> = {
     steps: [
       '从云服务商控制台复制刚分配给实例的公网 IPv4 或 IPv6 并填入上方查询框。若直接在个人电脑打开本页而不输入地址，默认测的是你本地电脑的浏览器出口，而非新开通的远端主机。',
       '核对交付云厂商、定位国家、RIR 登记国与反向解析（PTR）。云服务器识别为“数据中心/机房”属正常属性，此时重点排查机房地区是否与下单机房一致、是否跨国广播及是否支持设置 PTR。',
-      '将“当前 IP 名单记录”与“同 /24 邻居背景”拆开评估。若本机干净但同段邻居已有大量地址被标记，说明网段历史环境偏杂；请保存时间与脱敏验收单，在退款或换 IP 窗口期内与厂商核对。',
+      '将“当前 IP 名单记录”与“同 /24 邻居背景”拆开评估。若本机干净但同段邻居已有大量地址被标记，说明网段历史环境偏杂；可展开脱敏验收单保存检测时间、名单来源与记录。',
     ],
     matrix: {
       title: '新购 VPS 验收四维度检查表',
@@ -260,7 +260,7 @@ export const readings: Record<ReadingId, Reading> = {
         [
           '交付地区与原生/广播',
           'RIR 登记国与多地理库定位均与选购机房所在国家一致',
-          '若出现跨国广播并影响业务地区判断，联系工单确认是否可更换本土分配网段',
+          '若出现跨国广播并影响业务地区判断，可对照登记记录与多地理库差异评估是否切换至本土分配网段',
         ],
         [
           '云厂商与网络归属',
@@ -270,7 +270,7 @@ export const readings: Record<ReadingId, Reading> = {
         [
           '当前 IP 黑名单命中',
           '已回复的实时 DNSBL 与离线威胁名单命中数均为 0',
-          '若开机即命中攻击或代理滥用记录，说明前任租户遗留污点，趁早申请换 IP',
+          '若开机即命中攻击或代理滥用记录，核对名单来源与记录时间，无法据此判断责任人',
         ],
         [
           '同 /24 邻居污染背景',
@@ -280,7 +280,7 @@ export const readings: Record<ReadingId, Reading> = {
         [
           '反向解析（PTR）',
           '存在规范机房 PTR 记录，或确认控制面板支持自助修改',
-          '需搭建邮局或验证主机名时，务必提前核实厂商是否开放 PTR 工单配置',
+          '需搭建邮局或验证主机名时，先检查控制面板是否已配置规范的 PTR 反向解析与正向回验',
         ],
       ],
     },
@@ -400,7 +400,7 @@ export const readings: Record<ReadingId, Reading> = {
     heading: '如何对照浏览器网页出口与 WebRTC STUN 公网地址？',
     steps: [
       '先记下浏览器通过 HTTP 看到的公网 IPv4 和 IPv6 出口。WebRTC 在建立点对点连接前会尝试向外部 STUN 服务器发送 UDP 探测包，以此获知从网络外部观察到的候选公网地址。',
-      '分别比对“国外 STUN”与“国内 STUN”的回显，严格保持在同一协议族内比较。若 HTTP 只有 IPv4 回显而 STUN 额外出现了公网 IPv6，通常说明 IPv6 绕过主通道直连了外部节点，需到 IPv6 检测页排查双栈路径。',
+      '分别比对“国外 STUN”与“国内 STUN”的回显，严格保持在同一协议族内比较。若 HTTP 只有 IPv4 回显而 STUN 额外出现了公网 IPv6，协议族不同，暂不能判断是否为额外出口，可到 IPv6 检测页复测。',
       '结合自己的分流预期判断结论。如果只有国内 STUN 返回本地地址而国外 STUN 与网页出口一致，属于国内直连常见表现；若国外 STUN 暴露了额外公网 IP，请排查浏览器隐私策略和 UDP 转发配置后再复测。',
     ],
     matrix: {
@@ -617,7 +617,7 @@ export const readings: Record<ReadingId, Reading> = {
     steps: [
       'Start with Network Role and ASN context. Telecom operators frequently manage consumer home broadband, enterprise circuits, and Tier-1 backbone transit under separate autonomous system numbers. A familiar ISP brand name alone does not confirm residential service, so check whether the origin ASN acts as an access provider, datacenter host, mobile gateway, or backbone transit network.',
       'Compare Subnet Allocation and the official Registry Record (RDAP). When cached records lack fine-grained sub-allocation detail, click Check public registry so your browser queries the authoritative Regional Internet Registry directly. If BGP shows a consumer broadband ASN while direct RDAP inetnum registration names a cloud operator or IP-leasing broker, treat the subnet as subleased rather than genuine residential access.',
-      'Inspect Reverse DNS (PTR) together with forward-confirmed resolution (FCrDNS). Residential subscriber pools commonly carry dynamic hostnames pointing back to the ISP domain that resolve consistently in both directions. Missing PTR entries or server-style hostnames keep the check unconfirmed or conflicting; copy the redacted summary before asking your provider for clarification.',
+      'Inspect Reverse DNS (PTR) together with forward-confirmed resolution (FCrDNS). Residential subscriber pools commonly carry dynamic hostnames pointing back to the ISP domain that resolve consistently in both directions. Missing PTR entries or server-style hostnames keep the check unconfirmed or conflicting; run the optional registry lookup or save the redacted summary.',
     ],
     matrix: {
       title: 'Four-Gate Residential Evidence Matrix',
@@ -659,7 +659,7 @@ export const readings: Record<ReadingId, Reading> = {
       observation:
         'In a December 13, 2026 check, an address announced by NTT America on AS2914 scored 85 under the rules in effect at the time, with matching US registration and geolocation records. However, the network role gate identified backbone transit, and the direct registry response did not establish consumer last-mile broadband access.',
       interpretation:
-        `With only the backbone deduction, the current score is ${CLEAN_BACKBONE_SCORE}. If you ordered residential broadband, ask for documentation of the access service before accepting delivery.`,
+        `With only the backbone deduction, the current score is ${CLEAN_BACKBONE_SCORE}. Public records identify backbone transit only, so residential access remains unverified without further allocation evidence.`,
     },
     questions: [
       [
@@ -668,7 +668,7 @@ export const readings: Record<ReadingId, Reading> = {
       ],
       [
         'What does an unconfirmed residential result mean?',
-        'One or more gates lacked sufficient public evidence to confirm or refute broadband access. Run the optional browser registry lookup if RDAP details were missing; missing clues do not prove misrepresentation by themselves, so request non-sensitive access documentation from your vendor.',
+        'One or more gates lacked sufficient public evidence to confirm or refute broadband access. Run the optional browser registry lookup if RDAP details were missing; missing clues keep the result unconfirmed rather than proving access type either way, and you can save the redacted summary for reference.',
       ],
       [
         'Can I check a server or proxy exit address instead of my own browser IP?',
@@ -683,8 +683,8 @@ export const readings: Record<ReadingId, Reading> = {
         'Public IPv6 addresses work across network role, allocation, and RDAP checks, although IPv4 /24 neighbor abuse metrics do not apply to IPv6 subnets. Because ISPs frequently register broad IPv6 prefixes without per-subscriber PTR records, unconfirmed outcomes happen more often on IPv6.',
       ],
       [
-        'How can I share verification evidence with a provider without exposing the raw IP?',
-        'Expand the redacted report below the gate breakdown and copy the plain-text summary. It preserves the four gate verdicts, network role notes, and follow-up guidance while omitting the raw IP address so you can paste it safely into support tickets.',
+        'How can I save or share verification evidence without exposing the raw IP?',
+        'Expand the redacted report below the gate breakdown and copy the plain-text summary. It preserves the four gate verdicts, network role notes, and verification boundaries while omitting the raw IP address.',
       ],
     ],
     reference: [
@@ -877,7 +877,7 @@ export const readings: Record<ReadingId, Reading> = {
         [
           'Daily Offline Feeds (IPsum, Bitwire, Spamhaus DROP / DROPv6, ASN-DROP)',
           'Aggregated open-source threat lists and hijacked prefixes synced daily at 02:00 UTC (/api/version)',
-          'Review multi-source hits or hijacked range status; contact your host if a newly allocated IP is affected',
+          'Review multi-source hits, feed timestamps, and hijacked range status directly; listings alone cannot attribute past responsibility',
         ],
         [
           'Failed or Refused Lookup (Refused / No valid reply)',
@@ -989,7 +989,7 @@ export const readings: Record<ReadingId, Reading> = {
       ],
       [
         'How can I lower a high IP fraud score on my connection or server?',
-        'Start with the itemized trigger ledger. Home or mobile users should disconnect shared tunnels, check local devices for bandwidth-sharing apps, and reconnect for a fresh dynamic lease. Server operators should inspect exact DNSBL return codes, stop unauthorized outbound traffic, and request delisting or a clean subnet swap from their host.',
+        'Start with the itemized trigger ledger. Home or mobile users should disconnect shared tunnels, check local devices for bandwidth-sharing apps, and reconnect for a fresh dynamic lease. Server operators should inspect exact DNSBL return codes, stop unauthorized outbound traffic, and follow official delisting instructions.',
       ],
       [
         'Does a 0–10 IP fraud score guarantee I will not face CAPTCHAs or blocks?',

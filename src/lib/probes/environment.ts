@@ -14,6 +14,7 @@
  */
 
 import { assessSplitRouting } from './split-routing';
+import { hasDirectBlacklistHit } from '@/lib/purity/blacklist-fact';
 import {
   buildClockContradictionActionGuide,
   buildDnsActionGuide,
@@ -23,6 +24,7 @@ import {
   buildWebRtcActionGuide,
 } from './action-guides';
 import type {
+  ActionGuide,
   ChineseBrowserSignalItem,
   DnsLeakReport,
   EgressReport,
@@ -360,7 +362,11 @@ function isAnyChineseLang(tag: string): boolean {
  */
 export function buildWebRtcBrowserGuide(
   browserFamily: BrowserFamily = 'unknown',
+  osFamily: BrowserEnvironmentSnapshot['osFamily'] = 'unknown',
 ): string {
+  if (osFamily === 'android' || osFamily === 'ios') {
+    return '手机浏览器无法安装桌面扩展，请先切换网络或排查系统连接设置后在本机重新检测，查看同一 STUN 测试是否不再返回第二个公网地址。';
+  }
   switch (browserFamily) {
     case 'chrome':
     case 'edge':
@@ -368,7 +374,7 @@ export function buildWebRtcBrowserGuide(
     case 'firefox':
       return '在 Firefox 地址栏打开 about:config，搜索 media.peerconnection.ice.default_address_only 设为 true；调整后刷新本页点击「重新检测」，观察同一 STUN 是否不再返回额外公网地址。';
     case 'safari':
-      return 'Safari 默认已限制未授权页面的 WebRTC 地址暴露；可在「Safari 设置 → 隐私」核对相关隐私选项后点击「重新检测」复核。';
+      return 'Safari 可在「Safari 设置 → 网站 → 摄像头 / 麦克风」收回不必要的音视频权限后点击「重新检测」，结果仍以 STUN 实测为准。';
     default:
       return '查看当前浏览器的隐私设置或官方 WebRTC 策略扩展（注意 Chrome/Edge 需借助官方扩展，Firefox 可在 about:config 调整），设置完成后点击「重新检测」观察同一 STUN 是否仍返回额外地址。';
   }
@@ -1380,6 +1386,7 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
   const seenIds = new Set<string>();
   const browserFamily = input.browserFamily ?? 'unknown';
   const osFamily = input.osFamily ?? 'unknown';
+  const isMobileOs = osFamily === 'android' || osFamily === 'ios';
   const ipCountry =
     normalizeCountryCode(input.ipCountry) ??
     normalizeCountryCode(input.ipReport?.geo.primary.countryCode);
@@ -1398,45 +1405,194 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
     candidates.push(item);
   };
 
-  // 1. IP 本身命中高危风险（Tor / 黑名单 / 高危分；普通干净机房绝不作为整改命令！）
+  // 1. IP 本身命中高危风险（Tor / 确认黑名单 / 外部滥用标记 / 高危邻居 / 商业 VPN·代理 / 其他 0 命中低分；绝不把未命中黑名单的地址误报成上榜！）
   if (input.ipReport) {
-    const { score, flags } = input.ipReport;
-    const hasHardBlacklist =
-      flags.isTor ||
-      flags.inSpamhausDrop ||
-      flags.inAsnDrop ||
-      flags.ipsumHits >= 3 ||
-      flags.inBitwire ||
-      flags.isBotProxy ||
-      (flags.effectiveDnsblHits?.length ?? 0) > 0 ||
-      (flags.blacklistHitCount ?? 0) > 0;
+    const { score, flags, neighbor } = input.ipReport;
+    // 复用全站唯一共享事实源，绝不把纯「外部滥用情报」占位计数当成公开黑名单上榜
+    const hasDirectBlacklist = hasDirectBlacklistHit(input.ipReport);
+    const isNeighborHeavy =
+      neighbor.level === 'heavy' ||
+      neighbor.level === 'elevated' ||
+      neighbor.flaggedCount >= 20 ||
+      neighbor.highConfidenceCount >= 10;
+    const isVpnOrProxy =
+      flags.isVpn || flags.isProxy || flags.isWarp || flags.isResidentialProxy;
 
-    if (hasHardBlacklist || (score.value !== null && score.value < 50)) {
-      const observed = flags.isTor
-        ? '该地址命中公开 Tor 出口节点名单。'
-        : flags.blacklistSummary
-          ? `该地址命中公开风险记录（${flags.blacklistSummary}），当前纯净度为 ${score.value ?? '未知'} 分。`
-          : `该地址纯净度为 ${score.value ?? '未知'} 分（${score.label}），触发了多项风险扣分。`;
+    if (flags.isTor) {
+      const observed = '该地址命中公开 Tor 出口节点名单。';
       const whenToCare =
-        '用于账号登录、注册、支付或访问风控严格的网站时，高危黑名单或 Tor 出口很容易触发人机验证或直接被拒。';
+        '用于账号登录、注册、支付或访问风控严格的网站时，Tor 出口很容易触发人机验证或直接被拒。';
       const howToVerify =
-        '若需访问对 IP 信誉敏感的服务，可更换其他未命中黑名单的出口地址后回到本页点击「重新检测」，确认黑名单记录清零。';
+        '若需访问对 IP 信誉敏感的服务，请直接更换常规干净出口地址后回到本页点击「重新检测」。';
 
       pushCandidate({
         id: 'fix-ip-risk',
         severity: 'critical',
         rankWeight: 100,
-        title: flags.isTor
-          ? '当前地址为 Tor 出口节点，极易触发平台拦截'
-          : '当前 IP 命中公开风险名单或评分偏低',
+        title: '当前地址为 Tor 出口节点，极易触发平台拦截',
+        action: '这是出口 IP 本身的匿名网络属性，改浏览器设置无效；请直接更换常规干净的出口地址。',
+        detail: `${observed} ${whenToCare}`,
+        observed,
+        whenToCare,
+        howToVerify,
+        guide: buildExitReputationActionGuide('tor'),
+        category: 'ip',
+      });
+    } else if (hasDirectBlacklist) {
+      const cleanSummary =
+        flags.blacklistSummary && !flags.blacklistSummary.includes('未见命中')
+          ? `（${flags.blacklistSummary}）`
+          : '';
+      const observed = `该地址命中公开黑名单记录${cleanSummary}，当前纯净度为 ${score.value ?? '未知'} 分。`;
+      const whenToCare =
+        '用于账号登录、注册、支付或访问风控严格的网站时，黑名单记录很容易触发高频验证或直接拦截。';
+      const howToVerify =
+        '更换其他未命中黑名单的出口地址后回到本页点击「重新检测」，确认黑名单记录清零。';
+
+      pushCandidate({
+        id: 'fix-ip-risk',
+        severity: 'critical',
+        rankWeight: 100,
+        title: '当前 IP 命中公开黑名单，易触发额外风控拦截',
         action: '这是出口 IP 本身的信誉问题，改浏览器设置无效；若用于登录或注册，请直接更换未命中黑名单的出口地址。',
         detail: `${observed} ${whenToCare}`,
         observed,
         whenToCare,
         howToVerify,
-        guide: buildExitReputationActionGuide(flags.isTor ? 'tor' : 'blacklist'),
+        guide: buildExitReputationActionGuide('blacklist'),
         category: 'ip',
       });
+    } else if (flags.isAbuser) {
+      const observed = `当前实时黑名单未见本地址上榜，但外部风控情报标记了滥用风险，综合纯净度为 ${score.value ?? '未知'} 分。`;
+      const whenToCare =
+        '即使实时黑名单未直接收录，外部风控库的滥用标记仍可能使敏感网站收紧核验或增加人机验证。';
+      const howToVerify =
+        '查看下方评分账单确认标记来源；若频繁遇到验证或受阻，更换低风险独立出口后回到本页复测。';
+      const externalAbuseGuide: ActionGuide = {
+        plainSummary:
+          '外部风控源标记了该地址的滥用风险，但当前实时黑名单未见上榜。改浏览器设置无效，按实际使用体验决定是否更换出口。',
+        effort: '1 分钟 · 无需改浏览器',
+        branches: [
+          {
+            id: 'exit-external-abuse',
+            label: '核对来源或换出口',
+            when: '实时黑名单未上榜，但外部风控源有滥用标记',
+            verdictBadge: { label: '按实际体验更换干净出口', tone: 'check' },
+            steps: [
+              {
+                title: '查看本页「分数是怎么来的」与明细中的外部情报来源',
+                detail: '确认该标记来自哪家外部风控库，若日常访问顺畅可先保持观察。',
+              },
+              {
+                title: '若频繁触发人机验证或受限，更换低复用独立出口后回来点「重新检测」',
+                detail: '确认外部风控标记消失、综合纯净度恢复正常。',
+              },
+            ],
+          },
+        ],
+        doneWhen: '更换出口后重新检测，外部风控滥用标记消失且综合评分回升即可。',
+      };
+
+      pushCandidate({
+        id: 'fix-ip-risk',
+        severity: score.value !== null && score.value < 50 ? 'critical' : 'high',
+        rankWeight: 98,
+        title: '外部风控源标记了滥用风险（当前实时黑名单未见上榜）',
+        action: '这是出口 IP 的外部风控记录，改浏览器设置无效；若用于重要登录或频繁弹验证，建议更换低风险的独立出口地址。',
+        detail: `${observed} ${whenToCare}`,
+        observed,
+        whenToCare,
+        howToVerify,
+        guide: externalAbuseGuide,
+        category: 'ip',
+      });
+    } else if (score.value !== null && score.value < 50) {
+      if (isNeighborHeavy) {
+        const observed = `本次公开黑名单未见本地址直接命中，但同 /24 网段（${neighbor.cidr24 ?? '同网段'}）检出 ${neighbor.flaggedCount} 个异常邻居，综合纯净度为 ${score.value} 分。`;
+        const whenToCare =
+          '同网段异常邻居偏多时，部分风控严格的网站可能按网段连带收紧核验或增加人机验证。';
+        const howToVerify =
+          '换一条前三段不同的新网段出口地址后回到本页复测，确认同 /24 异常邻居降至较低水平。';
+
+        pushCandidate({
+          id: 'fix-ip-risk',
+          severity: 'critical',
+          rankWeight: 100,
+          title: '同网段异常邻居偏多（本 IP 未直接上榜）',
+          action: '这是整段 /24 网段连带风险，改浏览器设置无效；若用于重要登录或频繁弹验证，建议更换前三段不同的新网段出口。',
+          detail: `${observed} ${whenToCare}`,
+          observed,
+          whenToCare,
+          howToVerify,
+          guide: buildExitReputationActionGuide('neighbor'),
+          category: 'ip',
+        });
+      } else if (isVpnOrProxy) {
+        const providerHint = flags.vpnProvider ? `（${flags.vpnProvider}）` : '';
+        const observed = `本次公开黑名单未见本地址命中，但该地址被标记为高复用商业 VPN / 代理出口${providerHint}，综合纯净度为 ${score.value} 分。`;
+        const whenToCare =
+          '商业共享出口多人复用，访问对风控敏感的服务时较容易出现高频验证码或登录受阻。';
+        const howToVerify =
+          '更换低复用、无代理标记的独立出口地址后复测，确认匿名网络项恢复正常。';
+
+        pushCandidate({
+          id: 'fix-ip-risk',
+          severity: 'critical',
+          rankWeight: 100,
+          title: '当前地址属于高复用 VPN / 代理出口（本 IP 未直接上榜）',
+          action: '改浏览器设置无法消除共享出口属性；若高频遇到验证或受阻，请换低复用的独立出口地址。',
+          detail: `${observed} ${whenToCare}`,
+          observed,
+          whenToCare,
+          howToVerify,
+          guide: buildExitReputationActionGuide('vpn'),
+          category: 'ip',
+        });
+      } else {
+        const observed = `本次公开黑名单未见本地址命中，但出口综合信誉分偏低（${score.value} 分 · ${score.label}），触发了网段属性或归属相关扣分。`;
+        const whenToCare =
+          '日常使用顺畅可继续观察；若在敏感网站频繁遇到人机验证或登录受限，建议对照下方扣分账单决定是否更换出口。';
+        const howToVerify =
+          '查看下方「分数是怎么来的」确认具体扣分来源；如需更换出口，换完后回到本页复测。';
+        const lowScoreGuide: ActionGuide = {
+          plainSummary:
+            '本次公开黑名单未见本地址命中，低分来自网段属性、归属或其他风险扣分项。改浏览器设置无效，按实际体验决定是否更换出口。',
+          effort: '1 分钟 · 无需改浏览器',
+          branches: [
+            {
+              id: 'exit-low-score-check',
+              label: '查看账单或换出口',
+              when: '本地址未直接上黑名单，但综合信誉分偏低',
+              verdictBadge: { label: '先看扣分项，按需换出口', tone: 'check' },
+              steps: [
+                {
+                  title: '先看下方「分数是怎么来的」确认具体扣分原因',
+                  detail: '核对是网段属性、归属分歧还是共享特征拉低了综合评分。',
+                },
+                {
+                  title: '若经常触发验证码或受限，更换低风险独立出口后再测',
+                  detail: '回来点「重新检测」，确认综合信誉分提升且无高危扣分。',
+                },
+              ],
+            },
+          ],
+          doneWhen: '更换出口后重新检测，综合信誉分回升且不再触发高危扣分即可。',
+        };
+
+        pushCandidate({
+          id: 'fix-ip-risk',
+          severity: 'high',
+          rankWeight: 96,
+          title: '出口综合信誉分偏低（本次公开黑名单未见本地址命中）',
+          action: '先对照下方扣分账单确认原因；若频繁遇到验证或受限，直接更换低风险的独立出口地址。',
+          detail: `${observed} ${whenToCare}`,
+          observed,
+          whenToCare,
+          howToVerify,
+          guide: lowScoreGuide,
+          category: 'ip',
+        });
+      }
     }
   }
 
@@ -1449,17 +1605,22 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
     const observed = `${observerLabel} 通过 WebRTC 观察到了与网页主出口不同的公网地址（${input.webrtc.globalStunIps.join('、') || input.webrtc.leakedIps.join('、')}）。`;
     const whenToCare =
       '这意味着海外网站无需借助国内服务，即可直接在浏览器内读到另一个公网地址。';
-    const howToVerify = buildWebRtcBrowserGuide(browserFamily);
+    const howToVerify = buildWebRtcBrowserGuide(browserFamily, osFamily);
 
     pushCandidate({
       id: 'fix-webrtc-global',
       severity: 'critical',
       rankWeight: 95,
       title: `国外 WebRTC 测试（${observerLabel}）观察到与主出口不同的公网地址`,
-      action:
-        browserFamily === 'firefox'
+      action: isMobileOs
+        ? '手机浏览器无法安装桌面扩展，请先切换网络或排查系统连接设置后在本机重新检测。'
+        : browserFamily === 'firefox'
           ? '在 Firefox 地址栏打开 about:config，将 media.peerconnection.ice.default_address_only 设为 true 后重新检测。'
-          : 'Chrome / Edge 无原生开关，请安装 Google 官方扩展「WebRTC Network Limiter」并选第 2 项（仅使用默认公网接口）后重新检测。',
+          : browserFamily === 'chrome' || browserFamily === 'edge'
+            ? 'Chrome / Edge 无原生开关，请安装 Google 官方扩展「WebRTC Network Limiter」并选第 2 项（仅使用默认公网接口）后重新检测。'
+            : browserFamily === 'safari'
+              ? 'Safari 请在「Safari 设置 → 网站 → 摄像头 / 麦克风」收回不必要的音视频权限后重新检测，仍以 STUN 实测为准。'
+              : '请按所用桌面浏览器的 WebRTC 隐私策略调整（Chrome / Edge 可装官方扩展，Firefox 可在 about:config 开启仅默认地址，Safari 可收回不必要的音视频权限）后重新检测；手机端请先切换网络后在本机重新检测。',
       detail: input.webrtc.evidence,
       observed,
       whenToCare,
@@ -1578,14 +1739,16 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
     const observed = `${observerLabel} 返回了与网页主出口不同的公网地址（本次没拿到国外 STUN 的对照结果，无法确认只是国内分流）。`;
     const whenToCare =
       '若这属于你预期的国内直连分流，可以保留现状；仅当你不希望网页通过国内 STUN 读到第二个公网地址时才需要处理。';
-    const howToVerify = buildWebRtcBrowserGuide(browserFamily);
+    const howToVerify = buildWebRtcBrowserGuide(browserFamily, osFamily);
 
     pushCandidate({
       id: 'fix-webrtc-domestic',
       severity: 'medium',
       rankWeight: 58,
       title: `国内 WebRTC 测试（${observerLabel}）观察到另一个公网地址`,
-      action: '若属于预期网络分流可保留现状；若在意网页读到额外地址，按下方浏览器指引限制即可。',
+      action: isMobileOs
+        ? '若属于预期网络分流可保留现状；手机浏览器无法安装桌面扩展，若在意额外地址请先切换网络后在本机重新检测。'
+        : '若属于预期网络分流可保留现状；若在意网页读到额外地址，按下方浏览器指引限制即可。',
       detail: input.webrtc.evidence,
       observed,
       whenToCare,
@@ -1623,10 +1786,15 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
     }
   }
 
-  // 8. IPv6 跨地区冲突（仅当确有跨区双栈差异时提示，如海外 IPv4 + 国内直连 2408: IPv6）
+  // 8. IPv6 跨地区冲突（仅当实测到跨国国际双栈冲突时提示；仅国内站测得 IPv6 尚不能判断海外双栈，不推关闭网卡 IPv6）
   if (input.egress) {
     const v6Detail = getObservedIpv6Detail(input.egress, ipCountry);
-    if (v6Detail.hasCrossRegionConflict && v6Detail.ip && split.ipv6 !== 'expected_split') {
+    if (
+      v6Detail.scope === 'international' &&
+      v6Detail.hasCrossRegionConflict &&
+      v6Detail.ip &&
+      split.ipv6 !== 'expected_split'
+    ) {
       const observed = v6Detail.summary;
       const whenToCare =
         '现代浏览器访问同时支持 IPv4 与 IPv6 的网站时常会优先走 IPv6，跨区双栈可能导致目标站看到的地区与 IPv4 不一致。';
@@ -1666,6 +1834,7 @@ export function buildPrioritySuggestions(input: CombinedSuggestionsInput): FixSu
       observed: item.observed,
       whenToCare: item.whenToCare,
       howToVerify: item.howToVerify,
+      ...(item.guide ? { guide: item.guide } : {}),
       category: item.category,
     }));
 }

@@ -8,7 +8,7 @@
  * 3. 跨站外链先经精确白名单校验基础 URL，再仅追加通用批次/样式/匿名实验臂 UTM，绝不外泄 IP、分数或明细检测结论。
  */
 
-import { hasConfirmedBlacklistHit } from '@/lib/purity/blacklist-fact';
+import { hasDirectBlacklistHit } from '@/lib/purity/blacklist-fact';
 import type {
   AiEnvironmentAssessment,
   IpReport,
@@ -477,7 +477,7 @@ function resolveAiRiskTrigger(
   const hasReportNetworkRisk = Boolean(
     isDatacenterSignal(report) ||
       hasSubleasedOrFakeResSignal(report) ||
-      hasConfirmedBlacklistHit(report) ||
+      hasDirectBlacklistHit(report) ||
       f?.isProxy ||
       f?.isVpn ||
       f?.isBotProxy ||
@@ -599,7 +599,7 @@ function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEli
       return { scenarioId: 'res_fail', trigger: 'res_unconfirmed', eligibilityGroup: 'issue' };
     }
     if (residentialResult?.verdict === '真住宅') {
-      if (hasConfirmedBlacklistHit(report)) {
+      if (hasDirectBlacklistHit(report)) {
         return {
           scenarioId: 'blacklist_hit',
           trigger: 'blacklist_confirmed',
@@ -625,7 +625,7 @@ function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEli
 
   // 3. 黑名单检测页（/ip-blacklist-check）：仅正式黑名单命中才宣称黑名单
   if (page === 'ip_blacklist_check') {
-    if (hasConfirmedBlacklistHit(report)) {
+    if (hasDirectBlacklistHit(report)) {
       return {
         scenarioId: 'blacklist_hit',
         trigger: 'blacklist_confirmed',
@@ -650,7 +650,7 @@ function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEli
 
   // 4. 原生 IP 检测页（/native-ip-check）：专项页保留广播段与国家分歧触发，同时统一拦住正式黑名单命中
   if (page === 'native_ip_check') {
-    if (hasConfirmedBlacklistHit(report)) {
+    if (hasDirectBlacklistHit(report)) {
       return {
         scenarioId: 'blacklist_hit',
         trigger: 'blacklist_confirmed',
@@ -685,7 +685,7 @@ function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEli
 
   // 5. VPS IP 检测页（/vps-ip-check）
   if (page === 'vps_ip_check') {
-    if (hasConfirmedBlacklistHit(report)) {
+    if (hasDirectBlacklistHit(report)) {
       return {
         scenarioId: 'blacklist_hit',
         trigger: 'blacklist_confirmed',
@@ -713,7 +713,7 @@ function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEli
   if (hasSubleasedOrFakeResSignal(report)) {
     return { scenarioId: 'res_fail', trigger: 'res_sublease', eligibilityGroup: 'issue' };
   }
-  if (hasConfirmedBlacklistHit(report)) {
+  if (hasDirectBlacklistHit(report)) {
     return {
       scenarioId: 'blacklist_hit',
       trigger: 'blacklist_confirmed',
@@ -795,7 +795,7 @@ function buildDefaultCopyForScenario(
           scenarioId,
           href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
           headline: `当前检测到网络或稳定性扣分，主力 ${platform} 可配独享家宽`,
-          body: `ipsteady 美区原生静态住宅 IP，${priceWithTerms}；租期内一人独享、按时续费保留原 IP，含小火箭/Clash 教程，需自备境外网络。`,
+          body: `ipsteady 美区原生静态住宅 IP，${priceWithTerms}；租期内一人独享、按时续费保留原 IP，配套常见客户端使用说明，需自备境外网络。`,
           compactBody: `检测到网络或稳定性扣分：ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
           cta: '查看 AI 独享方案',
           compactCta: '看 AI 独享',
@@ -805,7 +805,7 @@ function buildDefaultCopyForScenario(
         scenarioId,
         href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
         headline: `想给常用 ${platform} 账号配一条固定独享出口？`,
-        body: `ipsteady 美区原生静态住宅 IP，${priceWithTerms}；租期内一人独享、按时续费保留原 IP，含小火箭/Clash 教程，需自备境外网络。`,
+        body: `ipsteady 美区原生静态住宅 IP，${priceWithTerms}；租期内一人独享、按时续费保留原 IP，配套常见客户端使用说明，需自备境外网络。`,
         compactBody: `想给常用 ${platform} 配固定独享出口？ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
         cta: '了解 AI 独享方案',
         compactCta: '了解 AI 独享',
@@ -861,7 +861,7 @@ function buildDefaultCopyForScenario(
           scenarioId,
           href: 'https://ipsteady.com/static-residential?c=ipqc',
           headline: '多站出口不一致？可为常用业务固定一条独享静态家宽',
-          body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，10 Mbps 不限流量，含小火箭/Clash 教程；美区 ${priceWithTerms}，需自备境外网络。`,
+          body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，10 Mbps 不限流量，配套常见客户端使用说明；美区 ${priceWithTerms}，需自备境外网络。`,
           compactBody: `多站出口不一致？ipsteady 独享静态家宽美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
           cta: '了解固定独享家宽',
           compactCta: '了解固定家宽',
@@ -905,7 +905,7 @@ function buildDefaultCopyForScenario(
           scenarioId,
           href: 'https://ipsteady.com/static-residential?c=ipqc',
           headline: '排查完链路后需要稳定出口？了解独享原生静态家宽',
-          body: `调好本机代理与 DNS 规则后，可配 ipsteady 独享静态住宅 IP：按时续费保留原 IP，含小火箭/Clash 教程；美区 ${priceWithTerms}，需自备境外网络。`,
+          body: `调好本机代理与 DNS 规则后，可配 ipsteady 独享静态住宅 IP：按时续费保留原 IP，配套常见客户端使用说明；美区 ${priceWithTerms}，需自备境外网络。`,
           compactBody: `调好本机规则后需稳定出口？ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
           cta: '了解独享静态家宽',
           compactCta: '了解静态家宽',
@@ -928,7 +928,7 @@ function buildDefaultCopyForScenario(
           scenarioId,
           href: 'https://ipsteady.com/static-residential?c=ipqc',
           headline: `${passPrefix}，新号或备线可固定一条独享家宽`,
-          body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，含小火箭/Clash 及 AdsPower/比特配置文本；美区 ${priceWithTerms}，需自备境外网络。`,
+          body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，配套常见客户端及指纹浏览器配置说明；美区 ${priceWithTerms}，需自备境外网络。`,
           compactBody: `${passPrefix}，备线可配 ipsteady 固定家宽：按时续费保留原 IP，美区 ${priceWithTerms}，需自备境外网络。`,
           cta: '了解固定独享家宽',
           compactCta: '了解独享家宽',
@@ -954,7 +954,7 @@ function buildDefaultCopyForScenario(
             scenarioId: 'clean_price',
             href: 'https://ipsteady.com/static-residential?c=ipqc',
             headline: `${netPrefix}，主力账号可备一条固定独享家宽`,
-            body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，含小火箭/Clash 及 AdsPower/比特配置文本；美区 ${priceWithTerms}，需自备境外网络。`,
+            body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，配套常见客户端及指纹浏览器配置说明；美区 ${priceWithTerms}，需自备境外网络。`,
             compactBody: `${netPrefix}，备线可配 ipsteady 固定家宽：按时续费保留原 IP，美区 ${priceWithTerms}，需自备境外网络。`,
             cta: '了解固定独享家宽',
             compactCta: '了解独享家宽',
@@ -977,7 +977,7 @@ function buildDefaultCopyForScenario(
             scenarioId: 'clean_price',
             href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
             headline: `单次高分不等于长期独享，主力 ${platform} 可备固定出口`,
-            body: `ipsteady 美区原生静态住宅 IP 单账户独享、按时续费保留原 IP，含小火箭与 Clash 教程，${priceWithTerms}，需自备境外网络。`,
+            body: `ipsteady 美区原生静态住宅 IP 单账户独享、按时续费保留原 IP，配套常见客户端使用说明，${priceWithTerms}，需自备境外网络。`,
             compactBody: `单次高分不等于长期独享：主力 ${platform} 可备 ipsteady 固定家宽，${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
             cta: '了解 AI 独享方案',
             compactCta: '了解 AI 独享',
@@ -987,7 +987,7 @@ function buildDefaultCopyForScenario(
           scenarioId: 'clean_price',
           href: 'https://ipsteady.com/static-residential?c=ipqc',
           headline: `${isLookup ? '所查 IP 得分达标，' : ''}单次高分不等于长期独享，主力号可备固定家宽`,
-          body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，含小火箭/Clash 及 AdsPower/比特配置文本；美区 ${priceWithTerms}，需自备境外网络。`,
+          body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，配套常见客户端及指纹浏览器配置说明；美区 ${priceWithTerms}，需自备境外网络。`,
           compactBody: `${isLookup ? '所查 IP 得分达标，' : ''}单次高分不等于长期独享：备线可配 ipsteady 固定家宽，美区 ${priceWithTerms}，需自备境外网络。`,
           cta: '了解固定独享家宽',
           compactCta: '了解独享家宽',

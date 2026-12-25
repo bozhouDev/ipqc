@@ -11,21 +11,35 @@ import {
   type CSSProperties,
 } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
+import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { trackEvent } from '@/lib/analytics/client';
+import {
+  buildClockContradictionActionGuide,
+  buildDnsActionGuide,
+  buildPlatformMismatchActionGuide,
+  buildWebdriverActionGuide,
+  buildWebRtcActionGuide,
+} from '@/lib/probes/action-guides';
 import {
   buildFingerprintDossier,
   clearStorageTraces,
   collectLocalFingerprintSnapshot,
   inspectStorageTraces,
+  type DossierControllabilityItem,
   type DossierEvidenceItem,
   type FingerprintDossier,
   type LocalFingerprintSnapshot,
 } from '@/lib/probes/fingerprint-profile';
+import type { ActionGuide, DnsLeakReport, ProbeStatus } from '@/types/ipqc';
 import {
   subscribeLiveTelemetry,
   type LiveTelemetrySnapshot,
 } from '@/lib/probes/live-telemetry';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
+import {
+  getDirectBlacklistHitCount,
+  isExternalAbuseOnly,
+} from '@/lib/purity/blacklist-fact';
 import { tierIndexOfGrade } from '@/lib/purity/gauge';
 import s from './fingerprint.module.css';
 import {
@@ -121,7 +135,7 @@ function formatPrimaryLangZh(local: LocalFingerprintSnapshot): string {
   return local.locale.languages[0] || local.locale.intlLocale || '未读取';
 }
 
-function buildFourChapters(
+export function buildFourChapters(
   dossier: FingerprintDossier,
   local: LocalFingerprintSnapshot | null,
   scan: ReturnType<typeof useIpqcScan>['state'],
@@ -412,21 +426,64 @@ function buildFourChapters(
       { text: '，' },
     );
 
-    // Blacklist
-    const blHits = ipReport.flags.blacklistHitCount ?? 0;
+    // Blacklist（统一复用共享黑名单事实源；严格以有效答复数为分母，未响应绝不计作未命中）
+    const blHits = getDirectBlacklistHitCount(ipReport);
+    const externalAbuseOnly = isExternalAbuseOnly(ipReport);
     const dnsblList = ipReport.dnsblResults ?? [];
-    const dnsblAnswered = dnsblList.filter(
+    const answeredFromResults = dnsblList.filter(
       (r) => r.status === 'clean' || r.status === 'listed',
     ).length;
-    const listTotal = Math.max(dnsblAnswered, dnsblList.length);
+    const failedFromResults = dnsblList.filter(
+      (r) => r.status === 'error' || r.status === 'refused',
+    ).length;
+    const statsTotal =
+      typeof ipReport.dnsblStats?.succeeded === 'number' &&
+      typeof ipReport.dnsblStats?.failed === 'number'
+        ? ipReport.dnsblStats.succeeded + ipReport.dnsblStats.failed
+        : 0;
+    const dnsblAnswered =
+      statsTotal > 0 ? ipReport.dnsblStats!.succeeded : answeredFromResults;
+    const failedCount =
+      statsTotal > 0 ? ipReport.dnsblStats!.failed : failedFromResults;
     if (blHits > 0) {
       c4.push(
         { text: `黑名单命中 ${blHits} 类`, proofId: 'ip_purity', kind: 'bad', keep: true },
         { text: '，' },
       );
-    } else if (listTotal > 0) {
+    } else if (externalAbuseOnly) {
+      const externalAbuseText =
+        dnsblAnswered === 0
+          ? '外部风控源标为滥用（实时黑名单暂未取得有效回复）'
+          : failedCount > 0
+            ? `外部风控源标为滥用（已回复的 ${dnsblAnswered} 家黑名单未见命中，另有 ${failedCount} 家未响应）`
+            : `外部风控源标为滥用（${dnsblAnswered} 家实时黑名单未见命中）`;
       c4.push(
-        { text: `${listTotal} 家黑名单`, proofId: 'ip_purity', kind: 'ok', keep: true },
+        {
+          text: externalAbuseText,
+          proofId: 'ip_purity',
+          kind: 'warn',
+          keep: true,
+        },
+        { text: '，' },
+      );
+    } else if (dnsblAnswered === 0) {
+      c4.push(
+        { text: '实时黑名单暂未取得有效回复', proofId: 'ip_purity', kind: 'fact', keep: true },
+        { text: '，' },
+      );
+    } else if (failedCount > 0) {
+      c4.push(
+        {
+          text: `已回复的 ${dnsblAnswered} 家黑名单未见命中（另有 ${failedCount} 家未响应）`,
+          proofId: 'ip_purity',
+          kind: 'fact',
+          keep: true,
+        },
+        { text: '，' },
+      );
+    } else {
+      c4.push(
+        { text: `${dnsblAnswered} 家黑名单`, proofId: 'ip_purity', kind: 'ok', keep: true },
         { text: ' 均未命中，' },
       );
     }
@@ -619,6 +676,183 @@ function buildRailChecks(
   ];
 }
 
+export interface FingerprintGuideResolution {
+  guide: ActionGuide;
+  conciseSummary: string;
+  tone: 'bad' | 'warn';
+}
+
+export interface FingerprintGuideContext {
+  dnsLeakScope?: DnsLeakReport['cnLeakScope'] | null;
+  dnsStatus?: ProbeStatus | null;
+  hasWebdriver?: boolean;
+  hasClockContradiction?: boolean;
+}
+
+/** 为浏览器指纹页有明确浏览器改法的泄露/异常项匹配分步弹窗指引与 1 句精炼摘要 */
+export function resolveFingerprintItemGuide(
+  itemId: string,
+  ctx: FingerprintGuideContext = {},
+): FingerprintGuideResolution | null {
+  if (itemId === 'ctrl-webrtc' || itemId === 'webrtc') {
+    return {
+      guide: buildWebRtcActionGuide('global_leak'),
+      conciseSummary:
+        'WebRTC 通道返回了额外公网地址，按对应浏览器步骤限制即可，无需反复翻设置。',
+      tone: 'bad',
+    };
+  }
+
+  if (itemId === 'ctrl-dns' || itemId === 'dns') {
+    const variant =
+      ctx.dnsLeakScope === 'mixed_split'
+        ? 'mixed_split'
+        : ctx.dnsLeakScope === 'all_cn' || ctx.dnsStatus === 'critical'
+          ? 'all_cn'
+          : 'cross_region';
+    const conciseSummary =
+      variant === 'mixed_split'
+        ? '同时测到海外与国内 DNS（常见于按域名分流），如需统一走海外可按步骤调整浏览器安全 DNS。'
+        : variant === 'all_cn'
+          ? '域名解析经过国内运营商 DNS，在浏览器切换自定义加密 DNS 或交回系统统一管理即可。'
+          : 'DNS 解析服务商所在地区与当前出口不一致，调整浏览器安全 DNS 即可对齐。';
+    return {
+      guide: buildDnsActionGuide(variant),
+      conciseSummary,
+      tone: variant === 'all_cn' ? 'bad' : 'warn',
+    };
+  }
+
+  if (itemId === 'ctrl-integrity' || itemId === 'integrity') {
+    const guide = ctx.hasWebdriver
+      ? buildWebdriverActionGuide()
+      : ctx.hasClockContradiction
+        ? buildClockContradictionActionGuide()
+        : buildPlatformMismatchActionGuide();
+    return {
+      guide,
+      conciseSummary:
+        '浏览器底层参数存在自相矛盾，停用改写 UA 或时区的冲突扩展及设备模拟即可恢复自洽。',
+      tone: 'warn',
+    };
+  }
+
+  return null;
+}
+
+/** 三层可控性核对清单：建议优先核对项直出精炼摘要 + 一键步骤弹窗，其余可控边界克制收起 */
+export function FingerprintControllabilityPanel({
+  items,
+  guideContext,
+  onRetest,
+  onJumpProof,
+}: {
+  items: DossierControllabilityItem[];
+  guideContext?: FingerprintGuideContext;
+  onRetest?: () => void;
+  onJumpProof?: (proofId: string, origin?: HTMLElement | null) => void;
+}) {
+  if (items.length === 0) return null;
+
+  const verifyItems = items.filter((item) => item.tier === 'verify');
+  const secondaryItems = items.filter((item) => item.tier !== 'verify');
+
+  return (
+    <section
+      className={`${s.panel} qc-fp-ctrl`}
+      id="controllability"
+      aria-label="可控性与优先处理清单"
+      data-nosnippet
+      data-replay-block=""
+    >
+      <div className={s.panelHeading}>
+        <div>
+          <h2 className={s.h2}>
+            {verifyItems.length > 0
+              ? `建议优先核对（${verifyItems.length} 项）`
+              : '浏览器指纹可控边界'}
+          </h2>
+          <p className={s.caption}>
+            {verifyItems.length > 0
+              ? '先修明确泄露与自洽异常；固有硬件特征不必折腾。'
+              : '未发现高危通道泄露；以下说明哪些值得浏览器层微调、哪些属于固有特征不必折腾。'}
+          </p>
+        </div>
+      </div>
+
+      {verifyItems.length > 0 ? (
+        <div className="qc-fp-ctrl-list">
+          {verifyItems.map((item) => {
+            const resolved = resolveFingerprintItemGuide(item.id, guideContext);
+            const summaryText = resolved ? resolved.conciseSummary : item.summary;
+            const toneClass = resolved?.tone === 'bad' ? 'is-bad' : 'is-warn';
+
+            return (
+              <div key={item.id} className={`qc-fp-ctrl-card ${toneClass}`}>
+                <div className="qc-fp-ctrl-hd">
+                  <span className={`qc-fp-ctrl-badge ${toneClass}`}>{item.tierLabel}</span>
+                  <h3 className="qc-fp-ctrl-tt">{item.title}</h3>
+                </div>
+                <p className="qc-fp-ctrl-sum">{summaryText}</p>
+                <div className="qc-fp-ctrl-acts">
+                  {resolved ? (
+                    <ActionGuideTrigger
+                      title={item.title}
+                      guide={resolved.guide}
+                      tone={resolved.tone}
+                      onRetest={onRetest}
+                    />
+                  ) : null}
+                  {item.cta ? (
+                    <Link href={item.cta.href} className="qc-fp-ctrl-link">
+                      {item.cta.label}
+                    </Link>
+                  ) : null}
+                  {onJumpProof ? (
+                    <button
+                      type="button"
+                      className="qc-fp-ctrl-proof"
+                      onClick={(e) => onJumpProof(item.proofId, e.currentTarget)}
+                    >
+                      对应证据 ↓
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {secondaryItems.length > 0 ? (
+        <details className="qc-fp-ctrl-fold">
+          <summary>
+            <span>
+              {verifyItems.length > 0
+                ? `其余可调整项目与硬件特征（${secondaryItems.length} 项）`
+                : `浏览器可调整的项目与硬件特征（${secondaryItems.length} 项）`}
+            </span>
+            <span className="qc-fp-ctrl-chev" aria-hidden="true">
+              ⌄
+            </span>
+          </summary>
+          <div className="qc-fp-ctrl-sec-grid">
+            {secondaryItems.map((item) => (
+              <div key={item.id} className="qc-fp-ctrl-sec">
+                <div className="qc-fp-ctrl-sec-tag">
+                  {item.tierLabel}
+                </div>
+                <div className="qc-fp-ctrl-sec-tt">{item.title}</div>
+                <p className="qc-fp-ctrl-sec-d">{item.summary}</p>
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
 const SSR_LIVE_TELEMETRY_SNAPSHOT: LiveTelemetrySnapshot = {
   viewportWidth: 0,
   viewportHeight: 0,
@@ -652,6 +886,7 @@ export function FingerprintWorkbench() {
   const [viewMode, setViewMode] = useState<'report' | 'share'>('report');
   const [railTab, setRailTab] = useState<'all' | 'diff'>('all');
   const [evidenceFilter, setEvidenceFilter] = useState<'all' | 'diff' | 'missing'>('all');
+  const [evidenceLedgerOpen, setEvidenceLedgerOpen] = useState(false);
   const [openProofId, setOpenProofId] = useState<string | null>(null);
   const [flashProofId, setFlashProofId] = useState<string | null>(null);
   const [hideDeviceDetails, setHideDeviceDetails] = useState(false);
@@ -786,14 +1021,19 @@ export function FingerprintWorkbench() {
       if (evidenceFilter === 'diff' && !target.needsAttention) setEvidenceFilter('all');
       if (evidenceFilter === 'missing' && !target.isMissing) setEvidenceFilter('all');
 
+      setEvidenceLedgerOpen(true);
       setOpenProofId(proofId);
       setFlashProofId(null);
       requestAnimationFrame(() => {
-        setFlashProofId(proofId);
-        const el = document.getElementById(`proof-${proofId}`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
+        requestAnimationFrame(() => {
+          setFlashProofId(proofId);
+          const el = document.getElementById(`proof-${proofId}`);
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            const summaryEl = el.querySelector<HTMLElement>('summary');
+            summaryEl?.focus({ preventScroll: true });
+          }
+        });
       });
       trackEvent('tool_action', { tool: 'browser-fingerprint-test', action: 'proof_click' });
     },
@@ -926,6 +1166,23 @@ export function FingerprintWorkbench() {
   }, [showToast]);
 
   const myVs = useMemo(() => buildVsPayload(dossier), [dossier]);
+
+  const handleRescanSync = useCallback(() => {
+    void handleRescan();
+  }, [handleRescan]);
+
+  const fingerprintGuideContext = useMemo<FingerprintGuideContext>(
+    () => ({
+      dnsLeakScope: scan.state.dns?.data?.cnLeakScope ?? null,
+      dnsStatus: scan.state.dns?.status ?? null,
+      hasWebdriver: Boolean(
+        local &&
+          (local.browserSignals.webdriver || local.browserSignals.headlessHints.length > 0),
+      ),
+      hasClockContradiction: Boolean(local && !local.locale.clockInternalConsistent),
+    }),
+    [local, scan.state.dns?.data?.cnLeakScope, scan.state.dns?.status],
+  );
 
   // Viewbox rect proportions for live telemetry
   const rectStyle = useMemo((): CSSProperties => {
@@ -1512,144 +1769,196 @@ export function FingerprintWorkbench() {
             </div>
           </section>
 
-          {/* Evidence Accordion Panel */}
+          {/* Three-Tier Controllability & Action Guides */}
+          {dossier.controllability.length > 0 ? (
+            <FingerprintControllabilityPanel
+              items={dossier.controllability}
+              guideContext={fingerprintGuideContext}
+              onRetest={handleRescanSync}
+              onJumpProof={handleProofJump}
+            />
+          ) : null}
+
+          {/* Evidence Accordion Panel (default collapsed; auto-opens on proof anchor jump) */}
           <section className={s.panel} id="evidence" aria-label="探针证据明细">
-            <div className={s.panelHeading}>
-              <h2 className={s.h2}>探针证据</h2>
-              <div className={s.tabs} role="group" aria-label="证据筛选">
-                <button
-                  type="button"
-                  className={s.tabBtn}
-                  aria-pressed={evidenceFilter === 'all'}
-                  onClick={() => setEvidenceFilter('all')}
-                >
-                  全部
-                  <span className={s.tabCount}>{dossier.evidence.length}</span>
-                </button>
-                <button
-                  type="button"
-                  className={s.tabBtn}
-                  aria-pressed={evidenceFilter === 'diff'}
-                  onClick={() => setEvidenceFilter('diff')}
-                >
-                  需留意
-                  <span className={s.tabCount}>{dossier.alertCount}</span>
-                </button>
-                <button
-                  type="button"
-                  className={s.tabBtn}
-                  aria-pressed={evidenceFilter === 'missing'}
-                  onClick={() => setEvidenceFilter('missing')}
-                >
-                  未读到
-                  <span className={s.tabCount}>{dossier.missingCount}</span>
-                </button>
-              </div>
-            </div>
+            <details
+              className="qc-fp-evidence-fold"
+              open={evidenceLedgerOpen}
+              onToggle={(e) => {
+                setEvidenceLedgerOpen((e.currentTarget as HTMLDetailsElement).open);
+              }}
+            >
+              <summary className="qc-fp-evidence-summary">
+                <div className="qc-fp-evidence-summary-main">
+                  <h2 className={s.h2}>完整探针证据明细（{dossier.evidence.length} 项）</h2>
+                  <span className="qc-fp-evidence-meta">
+                    {dossier.alertCount > 0
+                      ? `${dossier.alertCount} 项需留意 · ${dossier.missingCount} 项未读到`
+                      : `${dossier.missingCount} 项未读到 · 点击任意侧写词可定位`}
+                  </span>
+                </div>
+                <span className="qc-fp-ctrl-chev" aria-hidden="true">
+                  ⌄
+                </span>
+              </summary>
 
-            <div className={s.evidenceList}>
-              {visibleEvidence.length === 0 ? (
-                <p className={s.emptyMsg}>本轮核对没有发现需要留意的差异或泄露。</p>
-              ) : (
-                visibleEvidence.map((item) => (
-                  <details
-                    key={item.id}
-                    id={`proof-${item.id}`}
-                    open={openProofId === item.id}
-                    className={`${s.fold} ${flashProofId === item.id ? s.foldFlash : ''}`}
-                    onToggle={(e) => {
-                      const isOpen = (e.currentTarget as HTMLDetailsElement).open;
-                      if (isOpen) setOpenProofId(item.id);
-                      else if (openProofId === item.id) setOpenProofId(null);
-                    }}
-                  >
-                    <summary className={s.foldSummary}>
-                      <span className={s.foldName}>{item.label}</span>
-                      <span className={s.foldVal}>{item.value}</span>
-                      <span className={s.foldState} data-tone={item.state}>
-                        {item.stateLabel}
-                      </span>
-                      <i className={s.caret} aria-hidden="true" />
-                    </summary>
-                    <div className={s.foldProof}>
-                      <code className={s.proofSrc}>{item.source}</code>
-                      <div className={s.proofDetail}>
-                        <p className="m-0">{item.detail}</p>
-                        {item.boundaryNote ? (
-                          <p className={s.proofBoundary}>{item.boundaryNote}</p>
-                        ) : null}
+              <div className="qc-fp-evidence-body">
+                <div className={s.panelHeading}>
+                  <span className={s.hint}>按状态筛选原始接口读数</span>
+                  <div className={s.tabs} role="group" aria-label="证据筛选">
+                    <button
+                      type="button"
+                      className={s.tabBtn}
+                      aria-pressed={evidenceFilter === 'all'}
+                      onClick={() => setEvidenceFilter('all')}
+                    >
+                      全部
+                      <span className={s.tabCount}>{dossier.evidence.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={s.tabBtn}
+                      aria-pressed={evidenceFilter === 'diff'}
+                      onClick={() => setEvidenceFilter('diff')}
+                    >
+                      需留意
+                      <span className={s.tabCount}>{dossier.alertCount}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={s.tabBtn}
+                      aria-pressed={evidenceFilter === 'missing'}
+                      onClick={() => setEvidenceFilter('missing')}
+                    >
+                      未读到
+                      <span className={s.tabCount}>{dossier.missingCount}</span>
+                    </button>
+                  </div>
+                </div>
 
-                        {/* Interactive 4-channel local storage trace demo */}
-                        {item.id === 'storage_traces' && local ? (
-                          <div className={s.storageLab}>
-                            <div className={s.storageChannels}>
-                              {local.storageTraces.channels.map((ch) => (
-                                <span
-                                  key={ch.id}
-                                  className={`${s.storageTag} ${ch.present ? s.storageTagOn : ''}`}
-                                >
-                                  {ch.label}：{ch.present ? '已留痕' : ch.supported ? '空白' : '不支持'}
-                                </span>
-                              ))}
-                            </div>
-                            <div className={s.storageBtns}>
+                <div className={s.evidenceList}>
+                  {visibleEvidence.length === 0 ? (
+                    <p className={s.emptyMsg}>本轮核对没有发现需要留意的差异或泄露。</p>
+                  ) : (
+                    visibleEvidence.map((item) => (
+                      <details
+                        key={item.id}
+                        id={`proof-${item.id}`}
+                        open={openProofId === item.id}
+                        className={`${s.fold} ${flashProofId === item.id ? s.foldFlash : ''}`}
+                        onToggle={(e) => {
+                          const isOpen = (e.currentTarget as HTMLDetailsElement).open;
+                          if (isOpen) setOpenProofId(item.id);
+                          else if (openProofId === item.id) setOpenProofId(null);
+                        }}
+                      >
+                        <summary className={s.foldSummary}>
+                          <span className={s.foldName}>{item.label}</span>
+                          <span className={s.foldVal}>{item.value}</span>
+                          <span className={s.foldState} data-tone={item.state}>
+                            {item.stateLabel}
+                          </span>
+                          <i className={s.caret} aria-hidden="true" />
+                        </summary>
+                        <div className={s.foldProof}>
+                          <code className={s.proofSrc}>{item.source}</code>
+                          <div className={s.proofDetail}>
+                            <p className="m-0">{item.detail}</p>
+                            {(() => {
+                              const resolvedGuide = item.needsAttention
+                                ? resolveFingerprintItemGuide(item.id, fingerprintGuideContext)
+                                : null;
+                              if (resolvedGuide) {
+                                return (
+                                  <>
+                                    <p className={s.proofBoundary}>{resolvedGuide.conciseSummary}</p>
+                                    <ActionGuideTrigger
+                                      title={item.label}
+                                      guide={resolvedGuide.guide}
+                                      tone={resolvedGuide.tone}
+                                      onRetest={handleRescanSync}
+                                    />
+                                  </>
+                                );
+                              }
+                              return item.boundaryNote ? (
+                                <p className={s.proofBoundary}>{item.boundaryNote}</p>
+                              ) : null;
+                            })()}
+
+                            {/* Interactive 4-channel local storage trace demo */}
+                            {item.id === 'storage_traces' && local ? (
+                              <div className={s.storageLab}>
+                                <div className={s.storageChannels}>
+                                  {local.storageTraces.channels.map((ch) => (
+                                    <span
+                                      key={ch.id}
+                                      className={`${s.storageTag} ${ch.present ? s.storageTagOn : ''}`}
+                                    >
+                                      {ch.label}：{ch.present ? '已留痕' : ch.supported ? '空白' : '不支持'}
+                                    </span>
+                                  ))}
+                                </div>
+                                <div className={s.storageBtns}>
+                                  <button
+                                    type="button"
+                                    className={s.storageMiniBtn}
+                                    disabled={storageBusy}
+                                    onClick={handleWriteStorageDemo}
+                                  >
+                                    写入 4 通道演示标记
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={s.storageMiniBtn}
+                                    disabled={storageBusy}
+                                    onClick={handleSimulatePartialClear}
+                                  >
+                                    仅清 localStorage 测试复活
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={s.storageMiniBtn}
+                                    disabled={storageBusy}
+                                    onClick={handleClearAllStorage}
+                                  >
+                                    一键彻底抹除
+                                  </button>
+                                </div>
+                              </div>
+                            ) : null}
+
+                            <div className={s.proofLinks}>
+                              {item.cta ? (
+                                <Link href={item.cta.href} className={s.proofAction}>
+                                  {item.cta.label}
+                                </Link>
+                              ) : null}
                               <button
                                 type="button"
-                                className={s.storageMiniBtn}
-                                disabled={storageBusy}
-                                onClick={handleWriteStorageDemo}
+                                className={s.proofAction}
+                                onClick={handleReturnToStory}
                               >
-                                写入 4 通道演示标记
-                              </button>
-                              <button
-                                type="button"
-                                className={s.storageMiniBtn}
-                                disabled={storageBusy}
-                                onClick={handleSimulatePartialClear}
-                              >
-                                仅清 localStorage 测试复活
-                              </button>
-                              <button
-                                type="button"
-                                className={s.storageMiniBtn}
-                                disabled={storageBusy}
-                                onClick={handleClearAllStorage}
-                              >
-                                一键彻底抹除
+                                回到侧写 ↑
                               </button>
                             </div>
                           </div>
-                        ) : null}
-
-                        <div className={s.proofLinks}>
-                          {item.cta ? (
-                            <Link href={item.cta.href} className={s.proofAction}>
-                              {item.cta.label}
-                            </Link>
-                          ) : null}
-                          <button
-                            type="button"
-                            className={s.proofAction}
-                            onClick={handleReturnToStory}
-                          >
-                            回到侧写 ↑
-                          </button>
                         </div>
-                      </div>
-                    </div>
-                  </details>
-                ))
-              )}
-            </div>
+                      </details>
+                    ))
+                  )}
+                </div>
 
-            <div className={s.subline}>
-              <span>
-                本地 40+ 项浏览器指纹 0 字节上传；网络核验仅复用 IPQC 只读公开接口（F12 Network 可逐条核对）。
-              </span>
-              <button type="button" className={s.proofAction} onClick={handleReturnToStory}>
-                回到顶部 ↑
-              </button>
-            </div>
+                <div className={s.subline}>
+                  <span>
+                    本地 40+ 项浏览器指纹 0 字节上传；网络核验仅复用 IPQC 只读公开接口（F12 Network 可逐条核对）。
+                  </span>
+                  <button type="button" className={s.proofAction} onClick={handleReturnToStory}>
+                    回到顶部 ↑
+                  </button>
+                </div>
+              </div>
+            </details>
           </section>
         </>
       )}

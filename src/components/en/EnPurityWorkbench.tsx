@@ -62,6 +62,83 @@ import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { tierIndexOfGrade } from '@/lib/purity/gauge';
 import type { NeighborPtrSummary } from '@/types/ipqc';
 
+const EN_HAN_OR_CJK_RE = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
+const PRIVATE_ADDR_HINT_RE = /\u5185\u7f51|\u4fdd\u7559|\u79c1\u6709|\u56de\u73af|private|loopback|reserved/i;
+const RATE_LIMIT_HINT_RE = /429|\u8fc7\u4e8e\u9891\u7e41|\u9650\u6d41|rate\s*limit/i;
+const INVALID_ADDR_HINT_RE = /\u5408\u6cd5\u7684\u516c\u7f51|\u8f93\u5165\u5408\u6cd5|\u683c\u5f0f|\u65e0\u6548/i;
+const EXIT_IP_HINT_RE = /\u516c\u7f51\u51fa\u53e3|\u672a\u80fd\u8bc6\u522b|\u672a\u53d6\u5f97/i;
+const TIMEOUT_HINT_RE = /\u8d85\u65f6|\u8fd4\u56de\u5f02\u5e38|\u4e0d\u53ef\u7528|502|504|timeout/i;
+const OFFLINE_REFRESH_HINT_RE = /\u79bb\u7ebf|\u5237\u65b0|\u4e0a\u6b21\u7ed3\u679c/i;
+
+export function formatEnTargetResolveError(
+  status: number,
+  serverError?: string | null,
+  host?: string | null,
+): string {
+  const trimmedHost = host?.trim() ?? '';
+  const safeHost = trimmedHost && !EN_HAN_OR_CJK_RE.test(trimmedHost) ? trimmedHost : null;
+  const raw = serverError?.trim() ?? '';
+
+  if (status === 429) {
+    return 'Too many domain lookup requests. Please wait a moment and try again.';
+  }
+  if (status === 422) {
+    return safeHost
+      ? `${safeHost} resolved only to private or reserved addresses, which cannot be audited.`
+      : 'This domain resolved only to private or reserved addresses, which cannot be audited.';
+  }
+  if (status === 404) {
+    return safeHost
+      ? `No public A or AAAA DNS records were found for ${safeHost}.`
+      : 'No public A or AAAA DNS records were found for this domain.';
+  }
+  if (status === 400) {
+    if (PRIVATE_ADDR_HINT_RE.test(raw)) {
+      return 'Private or reserved addresses cannot be audited. Enter a public IPv4/IPv6 address or domain name.';
+    }
+    return 'Enter a valid public IPv4/IPv6 address or domain name (for example, 1.1.1.1 or example.com).';
+  }
+  if (status === 502 || status === 504) {
+    return 'Domain resolution timed out or is temporarily unavailable. Please try again shortly.';
+  }
+  if (PRIVATE_ADDR_HINT_RE.test(raw)) {
+    return safeHost
+      ? `${safeHost} resolved only to private or reserved addresses, which cannot be audited.`
+      : 'Private or reserved addresses cannot be audited. Enter a public IPv4/IPv6 address or domain name.';
+  }
+  if (raw && !EN_HAN_OR_CJK_RE.test(raw)) {
+    return raw;
+  }
+  return safeHost
+    ? `Unable to resolve a public IP address for ${safeHost}.`
+    : 'Unable to resolve a public IP address for this domain.';
+}
+
+export function formatEnScanError(rawError?: string | null): string {
+  const raw = rawError?.trim() ?? '';
+  if (!raw) return 'Network probe request failed.';
+  if (!EN_HAN_OR_CJK_RE.test(raw)) return raw;
+  if (RATE_LIMIT_HINT_RE.test(raw)) {
+    return 'Too many requests (HTTP 429). Please wait a moment and try again.';
+  }
+  if (PRIVATE_ADDR_HINT_RE.test(raw)) {
+    return 'Private or reserved IP addresses cannot be audited. Enter a public IPv4 or IPv6 address.';
+  }
+  if (INVALID_ADDR_HINT_RE.test(raw)) {
+    return 'Enter a valid public IPv4 or IPv6 address (for example, 1.1.1.1 or 2606:4700:4700::1111).';
+  }
+  if (EXIT_IP_HINT_RE.test(raw)) {
+    return 'Unable to detect your public exit IP. Check your connection or enter an IP address directly.';
+  }
+  if (TIMEOUT_HINT_RE.test(raw)) {
+    return 'The IP audit request timed out or returned a temporary error. Please try again shortly.';
+  }
+  if (OFFLINE_REFRESH_HINT_RE.test(raw)) {
+    return 'Live refresh failed; showing the previous cached result. Try again shortly.';
+  }
+  return 'Network probe request failed. Check your connection and try again.';
+}
+
 const EN_GAUGE_COLORS = [
   '#EF4444', // 0: Critical Risk
   '#EA580C', // 1: High Risk
@@ -479,23 +556,21 @@ export function EnPurityWorkbench({
           `/api/resolve-target?host=${encodeURIComponent(host)}`,
           { cache: 'no-store' },
         );
-        const data = (await res.json()) as {
+        const data = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
           primaryIp?: string;
           ips?: string[];
           error?: string;
         };
         if (!res.ok || !data.ok || !data.primaryIp) {
-          setSearchError(
-            data.error || `Unable to resolve a public IP address for ${host}.`,
-          );
+          setSearchError(formatEnTargetResolveError(res.status, data.error, host));
           return;
         }
         const candidates = (data.ips ?? [data.primaryIp]).filter(
           (ip) => isValidIpInput(ip) && !isPrivateOrLoopbackIp(ip),
         );
         if (candidates.length === 0) {
-          setSearchError(`${host} resolved only to non-public addresses.`);
+          setSearchError(formatEnTargetResolveError(422, null, host));
           return;
         }
         if (candidates.length > 1) {
@@ -593,13 +668,19 @@ export function EnPurityWorkbench({
     ? countryCodeToFlag(liveReport.geo.primary.countryCode)
     : '🌐';
   const countryName = countryCodeToEnName(liveReport?.geo.primary.countryCode);
+  const hanOrCjkRe = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
+  const safeEnField = (v: string | null | undefined) => {
+    const trimmed = v?.trim();
+    return trimmed && !hanOrCjkRe.test(trimmed) ? trimmed : null;
+  };
   const cityParts = [
-    liveReport?.geo.primary.region,
-    liveReport?.geo.primary.city,
+    safeEnField(liveReport?.geo.primary.region),
+    safeEnField(liveReport?.geo.primary.city),
   ].filter(Boolean);
+  const safeAsnOrg = safeEnField(liveReport?.asn.org);
   const asnLabel = liveReport?.asn.asn
-    ? `AS${liveReport.asn.asn}${liveReport.asn.org ? ` · ${liveReport.asn.org}` : ''}`
-    : liveReport?.asn.org || 'ASN Unknown';
+    ? `AS${liveReport.asn.asn}${safeAsnOrg ? ` · ${safeAsnOrg}` : ''}`
+    : safeAsnOrg || 'ASN Unknown';
 
   const runKey = liveReport
     ? `en:${state.mode}:${state.startedAt ?? 'run'}:${liveReport.ip}`
@@ -694,7 +775,9 @@ export function EnPurityWorkbench({
             className="mt-2 flex items-center gap-1.5 text-[12.5px] text-rose-600 dark:text-rose-400"
           >
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{searchError}</span>
+            <span>
+              {EN_HAN_OR_CJK_RE.test(searchError) ? formatEnScanError(searchError) : searchError}
+            </span>
           </p>
         )}
 
@@ -753,7 +836,7 @@ export function EnPurityWorkbench({
             Unable to complete this IP check
           </p>
           <p className="mt-1 text-[13px]" style={{ color: 'var(--ink-secondary)' }}>
-            {state.error || 'Network probe request failed.'}
+            {formatEnScanError(state.error)}
           </p>
           <button
             type="button"
@@ -1383,8 +1466,8 @@ export function EnPurityWorkbench({
                       </div>
                       <p className="mt-2 text-[12px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
                         {view.nativeNote}
-                        {liveReport.subleaseInfo?.registrantOrg
-                          ? ` · Direct RDAP registrant: ${liveReport.subleaseInfo.registrantOrg}`
+                        {safeEnField(liveReport.subleaseInfo?.registrantOrg)
+                          ? ` · Direct RDAP registrant: ${safeEnField(liveReport.subleaseInfo?.registrantOrg)}`
                           : ''}
                       </p>
                     </div>

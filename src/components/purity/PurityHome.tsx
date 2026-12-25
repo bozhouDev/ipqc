@@ -287,20 +287,43 @@ export function PurityHome(props: PurityHomeProps) {
                 <span className={`qc-todo-n${t.severity === 'medium' ? ' is-medium' : ''}`}>{i + 1}</span>
                 <div>
                   <div className="qc-todo-tt">{maskIpsInText(t.title, maskIp)}</div>
-                  <div className="qc-todo-dd">{maskIpsInText(t.observed || t.action, maskIp)}</div>
+                  <div className="qc-todo-act">
+                    {maskIpsInText(t.action || t.observed || '', maskIp)}
+                  </div>
                   {t.observed && t.action ? (
-                    <div className="qc-todo-dd">{maskIpsInText(t.action, maskIp)}</div>
+                    <div className="qc-todo-obs">
+                      <span>测到：</span>
+                      {maskIpsInText(t.observed, maskIp)}
+                    </div>
                   ) : null}
-                  {/* 有结构化分步指引时用轻量弹窗承接，保持首页极度紧凑；无指引项保留原折叠详情 */}
+                  {/* 有结构化分步指引时用轻量弹窗承接，保持首页极度紧凑；指定查询换 IP 场景同时给出「查新 IP」入口 */}
                   {t.guide ? (
-                    <ActionGuideTrigger
-                      title={maskIpsInText(t.title, maskIp)}
-                      guide={t.guide}
-                      tone={t.severity === 'medium' ? 'warn' : 'bad'}
-                      observed={t.observed ? maskIpsInText(t.observed, maskIp) : null}
-                      whenToCare={t.whenToCare ? maskIpsInText(t.whenToCare, maskIp) : null}
-                      onRetest={props.onRetest}
-                    />
+                    <div className="qc-todo-actions">
+                      <ActionGuideTrigger
+                        title={maskIpsInText(t.title, maskIp)}
+                        guide={t.guide}
+                        tone={t.severity === 'medium' ? 'warn' : 'bad'}
+                        observed={t.observed ? maskIpsInText(t.observed, maskIp) : null}
+                        whenToCare={t.whenToCare ? maskIpsInText(t.whenToCare, maskIp) : null}
+                        onRetest={props.onRetest}
+                        lookupMode={isLookup && t.category === 'ip'}
+                        retestLabel={isLookup ? '复查当前 IP' : undefined}
+                        secondaryAction={
+                          isLookup && t.category === 'ip'
+                            ? { label: '查新 IP', onClick: props.onOpenSearch, primary: true }
+                            : undefined
+                        }
+                      />
+                      {isLookup && t.category === 'ip' ? (
+                        <button
+                          type="button"
+                          className="qc-todo-search-btn"
+                          onClick={props.onOpenSearch}
+                        >
+                          查新 IP
+                        </button>
+                      ) : null}
+                    </div>
                   ) : t.whenToCare || t.howToVerify || t.detail ? (
                     <details className="qc-todo-more">
                       <summary>什么时候需要管 · 怎么复测</summary>
@@ -456,18 +479,24 @@ function ExitStrip({
   );
 }
 
-/** 本机环境的一格 */
+/** 本机环境的一格（保持纯粹状态展示，操作按钮统一收口至紧邻的「需要处理」） */
 function EnvCell({ cell }: { cell: PurityEnvCell }) {
   const pending = cell.tone === 'pending';
+
   return (
-    <div className={`qc-cell${cell.tone === 'bad' ? ' is-bad' : ''}`}>
+    <div
+      className={`qc-cell${cell.tone === 'bad' ? ' is-bad' : cell.tone === 'warn' ? ' is-warn' : ''}`}
+    >
       <div className="qc-cell-t">
-        <span className={`qc-ic ${pending ? 'is-spin' : TONE_CLASS[cell.tone as Exclude<typeof cell.tone, 'pending'>]}`} aria-hidden="true">
+        <span
+          className={`qc-ic ${pending ? 'is-spin' : TONE_CLASS[cell.tone as Exclude<typeof cell.tone, 'pending'>]}`}
+          aria-hidden="true"
+        >
           {pending ? '' : ENV_ICON[cell.tone as Exclude<typeof cell.tone, 'pending'>]}
         </span>
-        {cell.label}
+        <span>{cell.label}</span>
       </div>
-      {cell.text}
+      <div className="qc-cell-b">{cell.text}</div>
     </div>
   );
 }

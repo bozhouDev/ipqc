@@ -111,12 +111,53 @@ export interface EnClaudeCheckupModel {
   paths: ThreePathSummary;
 }
 
+export type EnTerminalCmdMode = 'ipqc-cli' | 'deep' | 'simple';
+export type EnTerminalOsKind = 'unix' | 'powershell';
+
 export interface EnTerminalCommands {
   ipqcCli: string;
   unix: string;
   powershell: string;
   simpleCurl: string;
   claudeCodePrompt: string;
+}
+
+export function buildEnClaudeCodePrompt(
+  commands: Pick<EnTerminalCommands, 'ipqcCli' | 'unix' | 'powershell' | 'simpleCurl'>,
+  mode: EnTerminalCmdMode,
+  osKind: EnTerminalOsKind = 'unix',
+): string {
+  if (mode === 'simple') {
+    const simpleUrlMatch = commands.simpleCurl.match(/https?:\/\/[^\s"']+/);
+    const simpleSilentCmd = simpleUrlMatch
+      ? `curl -fsS -o /dev/null "${simpleUrlMatch[0]}" && echo "IPQC check submitted."`
+      : `${commands.simpleCurl} >/dev/null && echo "IPQC check submitted."`;
+    return [
+      'Please run this single read-only silent curl request in my local terminal within 2 minutes. Do not modify any files, environment variables, or system settings, and do not read or print any environment variables or raw IP response bodies:',
+      '',
+      simpleSilentCmd,
+      '',
+      'Report only whether the submission succeeded (do not print raw IP addresses or session tokens), and I will review the redacted comparison on the web page. Note: if you run inside a remote cloud sandbox, it measures the cloud runner exit rather than my local machine.',
+    ].join('\n');
+  }
+  if (mode === 'ipqc-cli') {
+    return [
+      'Please run this one-line read-only ipqc-cli check in my local terminal within 2 minutes. Do not modify any files, environment variables, or system settings, and never print any environment variable values (they may contain credentials):',
+      '',
+      commands.ipqcCli,
+      '',
+      'Report only the command output back to me without altering my configuration, and I will review the comparison on the web page. Note: if you run inside a remote cloud sandbox, it measures the cloud runner exit rather than my local machine.',
+    ].join('\n');
+  }
+  const shellLabel = osKind === 'powershell' ? 'PowerShell' : 'macOS / Linux shell';
+  const snippet = osKind === 'powershell' ? commands.powershell : commands.unix;
+  return [
+    `Please run this read-only ${shellLabel} check in my local terminal within 2 minutes. Do not modify any files, environment variables, or system settings, and never print any environment variable values (they may contain credentials):`,
+    '',
+    snippet,
+    '',
+    'Report only the command output back to me without altering my configuration, and I will review the comparison on the web page. Note: if you run inside a remote cloud sandbox, it measures the cloud runner exit rather than my local machine.',
+  ].join('\n');
 }
 
 export interface EnErrorPresetChip {
@@ -1309,16 +1350,11 @@ export function buildEnTerminalDeepCommands(
 
   const simpleCurl = `curl -s "${cleanOrigin}/api/cli-text?lang=en&t=${token}"`;
 
-  const claudeCodePrompt = [
-    'Please run a read-only egress check in my local terminal within 2 minutes. Do not modify any files, environment variables, or system settings, and never print any environment variable values (they may contain credentials). Run either the one-line ipqc-cli command or the transparent shell snippet below:',
-    '',
-    ipqcCli,
-    '',
-    '# Or transparent 5-field curl check:',
-    unix,
-    '',
-    'Report only the terminal command output back to me without altering my configuration, and I will review the comparison on the web page. Note: if you run inside a remote cloud sandbox, it measures the cloud runner exit rather than my local machine.',
-  ].join('\n');
+  const claudeCodePrompt = buildEnClaudeCodePrompt(
+    { ipqcCli, unix, powershell, simpleCurl },
+    'deep',
+    'unix',
+  );
 
   return { ipqcCli, unix, powershell, simpleCurl, claudeCodePrompt };
 }

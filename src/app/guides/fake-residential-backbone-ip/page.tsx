@@ -756,7 +756,7 @@ export default function FakeResidentialBackboneIpGuidePage() {
               再核对 ASN 属于纯骨干转接、数据中心还是接入型运营商
             </strong>
             ：对照 PeeringDB、CAIDA 与上方 {backboneEntries.length} 个纯骨干 ASN 名单，把 AS2914、AS3356、AS174、AS6461 等批发转接网与本土家庭宽带接入 ASN 分开。
-            需要拿结果和商家沟通时，可以用{' '}
+            需要逐项自查并留存脱敏结果时，可以用{' '}
             <Link href="/residential-ip-check" className="font-semibold underline underline-offset-3">
               住宅 IP 验收单
             </Link>

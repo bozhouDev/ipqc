@@ -5,7 +5,7 @@ import { useState, type ReactNode } from 'react';
 import { trackEvent } from '@/lib/analytics/client';
 import styles from './tools.module.css';
 
-export type Tone = 'good' | 'warn' | 'muted';
+export type Tone = 'good' | 'warn' | 'bad' | 'muted';
 
 export function Fact({
   label,
@@ -33,16 +33,52 @@ export function Finding({
   title,
   children,
   tone = 'muted',
+  badge,
+  action,
 }: {
   title: string;
   children: ReactNode;
   tone?: Tone;
+  badge?: string;
+  action?: ReactNode;
 }) {
   return (
     <div role="status" className={styles.finding} data-tone={tone}>
+      {badge ? (
+        <div className={styles.findingHead}>
+          <span className={styles.findingBadge} data-tone={tone}>
+            <span className={styles.findingDot} aria-hidden="true" />
+            {badge}
+          </span>
+        </div>
+      ) : null}
       <h2>{title}</h2>
       <p>{children}</p>
+      {action ? <div className={styles.findingAction}>{action}</div> : null}
     </div>
+  );
+}
+
+export function EvidenceFold({
+  title,
+  meta,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  meta?: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <details className={styles.evidenceFold} open={defaultOpen || undefined}>
+      <summary className={styles.evidenceSummary}>
+        <span className={styles.evidenceTitle}>{title}</span>
+        {meta ? <span className={styles.evidenceMeta}>{meta}</span> : null}
+        <ChevronDown size={14} className={styles.evidenceChevron} aria-hidden="true" />
+      </summary>
+      <div className={styles.evidenceBody}>{children}</div>
+    </details>
   );
 }
 

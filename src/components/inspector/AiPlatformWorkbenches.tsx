@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ComponentType } from 'react';
 import { AiPageHome, type TerminalEntrySource } from '@/components/ai-page/AiPageHome';
 import { AiEnvironmentMatrix } from '@/components/inspector/AiEnvironmentMatrix';
 import { AiRiskHeroCard } from '@/components/inspector/AiRiskHeroCard';
@@ -50,7 +50,6 @@ import { buildExitDrift, buildTerminalExitRow } from '@/lib/ai-page/view-model';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
-  extractIpFromUserInput,
   formatDisplayIp,
   formatDisplayPtr,
   formatEndpointLatency,
@@ -58,9 +57,11 @@ import {
   getToneColors,
   maskIpsInText,
 } from '@/components/ui/theme-tokens';
+import { getGeminiListSupport } from '@/lib/probes/ai-platforms';
 import { collectBrowserAuthenticitySignals } from '@/lib/probes/browser-signals';
 import { resolvePlatformLocaleAlignment } from '@/lib/probes/locale-alignment';
 import { resolveEffectivePlatformIpReport } from '@/lib/probes/orchestrator';
+import { normalizeCountryCode } from '@/lib/probes/utils';
 import {
   peekLatestPlatformExit,
   readPlatformStability,
@@ -69,6 +70,7 @@ import {
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
 import { AI_RISK_TIERS } from '@/lib/scoring/ai-risk-rules';
 import type {
+  ActionGuide,
   AiEnvCheckKey,
   AiEnvironmentAssessment,
   BrowserAuthenticitySignals,
@@ -81,7 +83,64 @@ import type {
   PlatformPrevExit,
   PlatformStabilitySummary,
   PlatformVerdict,
+  PrioritySuggestion,
 } from '@/types/ipqc';
+
+/** 将评估器已算出的优先行动指引按 9 维体检 key 建立索引，避免 9 宫格展开区重复推演或出现口径偏差 */
+function mapPriorityActionIdToEnvKey(actionId: string): AiEnvCheckKey | null {
+  switch (actionId) {
+    case 'ai_region_unsupported':
+    case 'ai_gemini_single_track':
+    case 'ai_api_blocked_unknown':
+      return 'region';
+    case 'ai_tor_exit':
+    case 'ai_spamhaus_drop':
+    case 'ai_ip_blacklist':
+    case 'ai_blacklist_low':
+    case 'ai_vpn_or_bot':
+    case 'ai_dirty_vps':
+    case 'ai_datacenter_clean':
+    case 'ai_neighbor_high':
+    case 'ai_gemini_broadcast':
+      return 'ip_reputation';
+    case 'ai_split_routing':
+    case 'ai_split_routing_same_country':
+    case 'ai_cli_mismatch':
+      return 'routing_parity';
+    case 'ai_dns_leak':
+    case 'ai_dns_leak_mixed':
+    case 'ai_dns_leak_cross_region':
+      return 'dns_leak';
+    case 'ai_webrtc_global_leak':
+      return 'webrtc_leak';
+    case 'ai_ipv6_mismatch':
+      return 'ipv6_stack';
+    case 'ai_clock_contradiction':
+    case 'ai_webdriver_detected':
+    case 'ai_platform_mismatch':
+    case 'ai_geolocation_granted':
+      return 'browser_integrity';
+    case 'ai_ip_hopping':
+      return 'ip_stability';
+    default:
+      return null;
+  }
+}
+
+function buildEnvActionGuidesMap(
+  actions: PrioritySuggestion[] | undefined,
+): Partial<Record<AiEnvCheckKey, ActionGuide>> {
+  const map: Partial<Record<AiEnvCheckKey, ActionGuide>> = {};
+  if (!actions || actions.length === 0) return map;
+  for (const act of actions) {
+    if (!act.guide) continue;
+    const key = mapPriorityActionIdToEnvKey(act.id);
+    if (key && !map[key]) {
+      map[key] = act.guide;
+    }
+  }
+  return map;
+}
 
 const ENDPOINT_STATUS_STYLE: Record<
   PlatformEndpointStatus,
@@ -124,41 +183,251 @@ function getPlaceholderHostsForPlatform(
 }
 
 /** 折叠态首屏 1 行紧凑核心域名状态胶囊条（SSR 直出静态域名，不输出「检测中…」占位文字） */
-function PlatformDomainPillStrip({
+export interface AdvancedPanelState {
+  open: boolean;
+  autoExpandedForAnomaly: boolean;
+}
+
+export type AdvancedPanelAction =
+  | { type: 'toggle' }
+  | { type: 'open' }
+  | { type: 'sync_anomaly'; hasAnomaly: boolean };
+
+/** 进阶工具折叠态状态机：首次检测到异常时自动展开一次，之后完全尊重用户手动「收起 / 展开」 */
+export function advancedPanelReducer(
+  state: AdvancedPanelState,
+  action: AdvancedPanelAction,
+): AdvancedPanelState {
+  switch (action.type) {
+    case 'open':
+      return state.open ? state : { ...state, open: true };
+    case 'toggle':
+      return { ...state, open: !state.open };
+    case 'sync_anomaly':
+      if (action.hasAnomaly) {
+        if (state.autoExpandedForAnomaly) return state;
+        return { open: true, autoExpandedForAnomaly: true };
+      }
+      return state.autoExpandedForAnomaly
+        ? { ...state, autoExpandedForAnomaly: false }
+        : state;
+  }
+}
+
+export interface GeminiDualTrackStatus {
+  hasSignal: boolean;
+  /** 参照地区在原始双轨名单中的状态（绝不被实测结果改写） */
+  rawAppSupported: boolean | null;
+  rawApiSupported: boolean | null;
+  listState: 'both_supported' | 'single_restricted' | 'both_restricted' | 'unknown';
+  listLabel: string;
+  apiProbeState: 'pass' | 'blocked' | 'restricted' | 'unmeasured';
+  apiProbeLabel: string;
+  pillLabel: string | null;
+  pillDot: string;
+  apiDetailBadgeLabel: string;
+  apiDetailBadgeTone: 'ok' | 'warn' | 'bad' | 'neutral';
+}
+
+/**
+ * 统一解析 Gemini「参照地区原始双轨名单状态」与「API 实测结果」（折叠胶囊与展开明细 100% 复用）：
+ * - 名单维度优先直接查 `getGeminiListSupport(seenCountry ?? referenceCountryCode)` 获取纯净原始名单值，
+ *   绝不被 `ai-platforms.ts` 按实测放行回写的 `verdict.apiSupported` 覆盖；
+ * - 实测维度仅由 `apiEndpoint.status` / `verdict.apiProbeStatus` / `verdict.evidenceBasis` 决定，
+ *   绝不被名单结论抢占或因地区未知而丢失。
+ */
+export function resolveGeminiDualTrackStatus(
+  verdict: PlatformVerdict | null | undefined,
+  options?: { isLookup?: boolean; referenceCountryCode?: string | null },
+): GeminiDualTrackStatus {
+  const isLookup = Boolean(options?.isLookup);
+  const geminiApiEp =
+    verdict?.endpoints?.find((ep) => ep.id === 'gemini-api') ??
+    verdict?.endpoints?.[0] ??
+    null;
+
+  // 1. API 实测维度（严格独立于地区名单）
+  let apiProbeState: GeminiDualTrackStatus['apiProbeState'] = 'unmeasured';
+  if (!isLookup && verdict) {
+    if (geminiApiEp?.status === 'restricted' || verdict.apiProbeStatus === 'restricted') {
+      apiProbeState = 'restricted';
+    } else if (geminiApiEp?.status === 'blocked' || verdict.apiProbeStatus === 'blocked') {
+      apiProbeState = 'blocked';
+    } else if (
+      verdict.evidenceBasis === 'live-api' &&
+      (geminiApiEp
+        ? geminiApiEp.status === 'ok' || geminiApiEp.status === 'slow'
+        : verdict.apiProbeStatus === 'pass' || !verdict.apiProbeStatus)
+    ) {
+      apiProbeState = 'pass';
+    }
+  }
+
+  const blockedHttpStatus =
+    apiProbeState === 'blocked'
+      ? typeof geminiApiEp?.httpStatus === 'number'
+        ? geminiApiEp.httpStatus
+        : typeof verdict?.apiHttpStatus === 'number'
+          ? verdict.apiHttpStatus
+          : null
+      : null;
+  const blockedProbeLabel =
+    blockedHttpStatus !== null && blockedHttpStatus !== 403
+      ? `API 响应未识别（HTTP ${blockedHttpStatus}）`
+      : 'API 实测被拦截';
+
+  const apiProbeLabel =
+    apiProbeState === 'blocked'
+      ? blockedProbeLabel
+      : apiProbeState === 'restricted'
+        ? 'API 地区受限'
+        : apiProbeState === 'pass'
+          ? 'API 已响应'
+          : 'API 未测得';
+
+  // 2. 参照地区原始双轨名单维度（直接查表，绝不被 API 实测覆盖）
+  const refCountry =
+    normalizeCountryCode(verdict?.seenCountry) ??
+    normalizeCountryCode(options?.referenceCountryCode);
+  let rawAppSupported: boolean | null;
+  let rawApiSupported: boolean | null;
+
+  if (refCountry) {
+    const rawList = getGeminiListSupport(refCountry);
+    rawAppSupported = rawList.appSupported;
+    rawApiSupported = rawList.apiSupported;
+  } else {
+    rawAppSupported =
+      typeof verdict?.appSupported === 'boolean' ? verdict.appSupported : null;
+    // 无有效参照国家码时回退 verdict，但若为 HK/CN 推断分流（appSupported=false 且实测放行回写了 apiSupported=true），仍还原原始受限口径
+    const isInferredOverwrittenApi = Boolean(
+      verdict?.usesDifferentEgress &&
+        verdict.apiProbeStatus === 'pass' &&
+        verdict.appSupported === false &&
+        verdict.apiSupported === true,
+    );
+    rawApiSupported = isInferredOverwrittenApi
+      ? false
+      : typeof verdict?.apiSupported === 'boolean'
+        ? verdict.apiSupported
+        : null;
+  }
+
+  let listState: GeminiDualTrackStatus['listState'] = 'unknown';
+  if (rawAppSupported === true && rawApiSupported === true) {
+    listState = 'both_supported';
+  } else if (rawAppSupported === false && rawApiSupported === false) {
+    listState = 'both_restricted';
+  } else if (
+    (rawAppSupported === false && rawApiSupported === true) ||
+    (rawAppSupported === true && rawApiSupported === false)
+  ) {
+    listState = 'single_restricted';
+  }
+
+  const listLabel =
+    listState === 'both_supported'
+      ? apiProbeState === 'pass'
+        ? 'App 未列为受限'
+        : apiProbeState === 'restricted'
+          ? '双轨名单未受限'
+          : '名单未列为受限'
+      : listState === 'both_restricted'
+        ? '双轨名单受限'
+        : listState === 'single_restricted'
+          ? '单轨名单受限'
+          : '地区未知';
+
+  const hasSignal = Boolean(
+    verdict && (listState !== 'unknown' || apiProbeState !== 'unmeasured'),
+  );
+
+  const pillLabel = hasSignal ? `${listLabel} · ${apiProbeLabel}` : null;
+
+  const pillDot = !hasSignal
+    ? 'var(--vivid-tier0)'
+    : apiProbeState === 'restricted' ||
+        (listState === 'both_restricted' && apiProbeState !== 'pass')
+      ? 'var(--vivid-tier1)'
+      : listState === 'both_restricted' ||
+          listState === 'single_restricted' ||
+          apiProbeState === 'blocked'
+        ? 'var(--vivid-tier3)'
+        : apiProbeState === 'pass' && listState === 'both_supported'
+          ? 'var(--vivid-tier5)'
+          : 'var(--vivid-tier0)';
+
+  // 3. 展开区 API 卡片徽章（同步并列名单与实测，与折叠胶囊 100% 一致）
+  let apiDetailBadgeLabel: string;
+  let apiDetailBadgeTone: GeminiDualTrackStatus['apiDetailBadgeTone'];
+  if (apiProbeState === 'restricted') {
+    apiDetailBadgeLabel = `${listLabel} · API 地区受限`;
+    apiDetailBadgeTone = 'bad';
+  } else if (apiProbeState === 'blocked') {
+    apiDetailBadgeLabel =
+      listState === 'both_restricted'
+        ? `双轨名单受限 · ${blockedProbeLabel}`
+        : listState === 'unknown'
+          ? `地区未知 · ${blockedProbeLabel}`
+          : blockedProbeLabel;
+    apiDetailBadgeTone = listState === 'both_restricted' ? 'bad' : 'warn';
+  } else if (apiProbeState === 'pass') {
+    apiDetailBadgeLabel =
+      listState === 'both_restricted'
+        ? '双轨名单受限 · API 已响应'
+        : rawApiSupported === false
+          ? '名单受限 · API 已响应'
+          : 'API 实测已响应';
+    apiDetailBadgeTone =
+      listState === 'both_restricted' || rawApiSupported === false ? 'warn' : 'ok';
+  } else if (rawApiSupported === false) {
+    apiDetailBadgeLabel = '位于受限名单 · API 未测得';
+    apiDetailBadgeTone = 'bad';
+  } else if (rawApiSupported === true) {
+    apiDetailBadgeLabel = '名单未列为受限 · API 未测得';
+    apiDetailBadgeTone = 'neutral';
+  } else {
+    apiDetailBadgeLabel = '地区未知 · API 未测得';
+    apiDetailBadgeTone = 'neutral';
+  }
+
+  return {
+    hasSignal,
+    rawAppSupported,
+    rawApiSupported,
+    listState,
+    listLabel,
+    apiProbeState,
+    apiProbeLabel,
+    pillLabel,
+    pillDot,
+    apiDetailBadgeLabel,
+    apiDetailBadgeTone,
+  };
+}
+
+export function PlatformDomainPillStrip({
   platform,
   verdict,
   mounted,
   onExpand,
+  referenceCountryCode = null,
 }: {
   platform: PlatformId;
   verdict: PlatformVerdict | null;
   mounted: boolean;
   onExpand: () => void;
+  referenceCountryCode?: string | null;
 }) {
   const hosts = getPlaceholderHostsForPlatform(platform);
   const endpointById = new Map((verdict?.endpoints ?? []).map((ep) => [ep.id, ep]));
 
-  const dualTrackReady =
-    mounted &&
-    platform === 'gemini' &&
-    typeof verdict?.appSupported === 'boolean' &&
-    typeof verdict?.apiSupported === 'boolean';
-
-  const dualTrackDot = !dualTrackReady
-    ? 'var(--vivid-tier0)'
-    : verdict.appSupported && verdict.apiSupported
-      ? 'var(--vivid-tier5)'
-      : !verdict.appSupported && !verdict.apiSupported
-        ? 'var(--vivid-tier1)'
-        : 'var(--vivid-tier3)';
-
-  const dualTrackBadge = !dualTrackReady
-    ? null
-    : verdict.appSupported && verdict.apiSupported
-      ? '双轨未受限'
-      : !verdict.appSupported && !verdict.apiSupported
-        ? '双轨受限'
-        : '单轨受限';
+  const geminiDualTrack =
+    mounted && platform === 'gemini'
+      ? resolveGeminiDualTrackStatus(verdict, { referenceCountryCode })
+      : null;
+  const dualTrackDot = geminiDualTrack?.pillDot ?? 'var(--vivid-tier0)';
+  const dualTrackBadge = geminiDualTrack?.pillLabel ?? null;
 
   const containerClass =
     platform === 'claude'
@@ -204,8 +473,8 @@ function PlatformDomainPillStrip({
             {latencyText ? (
               <span
                 data-nosnippet
-                className="font-mono-qc tabular-nums-qc shrink-0 text-[10.5px]"
-                style={{ color: 'var(--ink-muted)' }}
+                className="font-mono-qc tabular-nums-qc shrink-0 text-[12px]"
+                style={{ color: 'var(--ink-secondary)' }}
               >
                 {latencyText}
               </span>
@@ -238,8 +507,8 @@ function PlatformDomainPillStrip({
           {dualTrackBadge ? (
             <span
               data-nosnippet
-              className="shrink-0 text-[10.5px]"
-              style={{ color: 'var(--ink-muted)' }}
+              className="shrink-0 text-[12px] font-medium"
+              style={{ color: 'var(--ink-secondary)' }}
             >
               {dualTrackBadge}
             </span>
@@ -351,7 +620,7 @@ function PlatformEndpointMatrix({
             <CheckCircle2 className="mt-[2px] h-3.5 w-3.5 shrink-0" />
           )}
           <div className="min-w-0 space-y-0.5">
-            <div className="font-medium">{diag.summary}</div>
+            <div className="font-medium">{maskIpsInText(diag.summary, maskIp)}</div>
           </div>
         </div>
       ) : !mounted ? (
@@ -501,13 +770,13 @@ function PlatformEndpointMatrix({
                     <span
                       className="inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-[2px] text-[11px] font-medium"
                       style={{ background: st.bg, color: st.color }}
-                      title={ep.detail}
+                      title={maskIpsInText(ep.detail, maskIp)}
                     >
                       <span
                         className="h-1.5 w-1.5 shrink-0 rounded-full"
                         style={{ background: st.dot }}
                       />
-                      <span className="truncate">{ep.detail}</span>
+                      <span className="truncate">{maskIpsInText(ep.detail, maskIp)}</span>
                     </span>
                   </div>
                 </div>
@@ -770,7 +1039,7 @@ function LookupTargetFactsCard({
 }
 
 /** Platform-specific Endpoint Diagnostic Matrix Section */
-function PlatformEndpointDiagnosticSection({
+export function PlatformEndpointDiagnosticSection({
   platform,
   verdict,
   report,
@@ -779,6 +1048,7 @@ function PlatformEndpointDiagnosticSection({
   isErrorNoReport,
   maskIp,
   mounted = true,
+  referenceCountryCode = null,
 }: {
   platform: PlatformId;
   verdict: PlatformVerdict | null;
@@ -788,10 +1058,21 @@ function PlatformEndpointDiagnosticSection({
   isErrorNoReport: boolean;
   maskIp: boolean;
   mounted?: boolean;
+  referenceCountryCode?: string | null;
 }) {
-  const seenCountry = verdict?.seenCountry || report?.geo.primary.countryCode || null;
+  const seenCountry =
+    normalizeCountryCode(verdict?.seenCountry) ??
+    normalizeCountryCode(report?.geo.primary.countryCode) ??
+    normalizeCountryCode(referenceCountryCode);
+  const geminiStatus =
+    platform === 'gemini'
+      ? resolveGeminiDualTrackStatus(verdict, {
+          isLookup,
+          referenceCountryCode: seenCountry,
+        })
+      : null;
 
-  const renderGeminiSupportBadge = (supported: boolean | null | undefined) => {
+  const renderGeminiAppListBadge = (supported: boolean | null | undefined) => {
     if (!mounted) {
       return (
         <span
@@ -806,9 +1087,9 @@ function PlatformEndpointDiagnosticSection({
         <span
           data-nosnippet
           className="rounded-full px-2.5 py-[2px] text-[11.5px] font-semibold whitespace-nowrap"
-          style={{ background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }}
+          style={{ background: 'var(--tone-neutral-bg)', color: 'var(--ink-secondary)' }}
         >
-          不在受限名单
+          名单未列为受限
         </span>
       );
     }
@@ -830,6 +1111,47 @@ function PlatformEndpointDiagnosticSection({
         style={{ background: 'var(--tone-neutral-bg)', color: 'var(--tone-neutral)' }}
       >
         {isErrorNoReport ? '未识别' : !verdict ? '核验中' : '待核对'}
+      </span>
+    );
+  };
+
+  const renderGeminiApiBadge = () => {
+    if (!mounted) {
+      return (
+        <span
+          aria-hidden="true"
+          data-nosnippet
+          className="skeleton-shimmer inline-block h-[22px] w-14 rounded-full"
+        />
+      );
+    }
+    if (!verdict) {
+      return (
+        <span
+          data-nosnippet
+          className="rounded-full px-2.5 py-[2px] text-[11.5px] font-semibold whitespace-nowrap"
+          style={{ background: 'var(--tone-neutral-bg)', color: 'var(--tone-neutral)' }}
+        >
+          {isErrorNoReport ? '未识别' : '核验中'}
+        </span>
+      );
+    }
+    const status = geminiStatus ?? resolveGeminiDualTrackStatus(verdict, { isLookup, referenceCountryCode: seenCountry });
+    const toneStyle =
+      status.apiDetailBadgeTone === 'ok'
+        ? { background: 'var(--tone-ok-bg)', color: 'var(--tone-ok)' }
+        : status.apiDetailBadgeTone === 'bad'
+          ? { background: 'var(--tone-bad-bg)', color: 'var(--tone-bad)' }
+          : status.apiDetailBadgeTone === 'warn'
+            ? { background: 'var(--tone-warn-bg)', color: 'var(--tone-warn)' }
+            : { background: 'var(--tone-neutral-bg)', color: 'var(--ink-secondary)' };
+    return (
+      <span
+        data-nosnippet
+        className="rounded-full px-2.5 py-[2px] text-[11.5px] font-semibold whitespace-nowrap"
+        style={toneStyle}
+      >
+        {status.apiDetailBadgeLabel}
       </span>
     );
   };
@@ -871,10 +1193,10 @@ function PlatformEndpointDiagnosticSection({
                 <span>Gemini 网页 / App 地区政策</span>
               </div>
               <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                面向消费级网页与客户端的官方地区快照
+                面向消费级网页与客户端的官方地区快照（名单核对）
               </div>
             </div>
-            {renderGeminiSupportBadge(verdict?.appSupported)}
+            {renderGeminiAppListBadge(geminiStatus?.rawAppSupported)}
           </div>
 
           <div
@@ -884,13 +1206,13 @@ function PlatformEndpointDiagnosticSection({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                 <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--active-tone)' }} />
-                <span>Gemini API（AI Studio）地区政策</span>
+                <span>Gemini API（AI Studio）地区政策与实测</span>
               </div>
               <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                面向开发者接口与 AI Studio 的独立地区名单
+                区分开发者接口地区名单与浏览器实时探测结果
               </div>
             </div>
-            {renderGeminiSupportBadge(verdict?.apiSupported)}
+            {renderGeminiApiBadge()}
           </div>
         </div>
 
@@ -1056,7 +1378,7 @@ function PlatformEndpointDiagnosticSection({
             style={{ color: 'var(--ink-secondary)' }}
           >
             {verdict.reasons.slice(0, 3).map((r) => (
-              <li key={r}>{r}</li>
+              <li key={r}>{maskIpsInText(r, maskIp)}</li>
             ))}
           </ul>
         </div>
@@ -1391,10 +1713,13 @@ function AiPlatformDedicatedBody({
     !isErrorNoReport && (!hasRealIpReport || !effectiveAssessment || (!isLookup && isScanning));
   const cliCopy = PLATFORM_CLI_COPY[platform];
 
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedPanel, dispatchAdvancedPanel] = useReducer(advancedPanelReducer, {
+    open: false,
+    autoExpandedForAnomaly: false,
+  });
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onOpenAdvanced = () => setAdvancedOpen(true);
+    const onOpenAdvanced = () => dispatchAdvancedPanel({ type: 'open' });
     window.addEventListener('ipqc:open-advanced', onOpenAdvanced);
     return () => window.removeEventListener('ipqc:open-advanced', onOpenAdvanced);
   }, []);
@@ -1405,7 +1730,10 @@ function AiPlatformDedicatedBody({
         Boolean(verdict.diagnostics.splitRoutingNote) ||
         verdict.endpoints?.some((e) => e.status === 'restricted' || e.status === 'blocked')),
   );
-  const showAdvanced = advancedOpen || hasEndpointAnomaly;
+  useEffect(() => {
+    dispatchAdvancedPanel({ type: 'sync_anomaly', hasAnomaly: hasEndpointAnomaly });
+  }, [hasEndpointAnomaly]);
+  const showAdvanced = advancedPanel.open;
 
   const effectivePrevExit: PlatformPrevExit | null =
     isLookup || historyCleared
@@ -1459,6 +1787,23 @@ function AiPlatformDedicatedBody({
     });
   }, [exitDrift, platform, platformReport?.ip, state.startedAt]);
 
+  const handleToggleAdvanced = useCallback(() => {
+    const next = !advancedPanel.open;
+    dispatchAdvancedPanel({ type: 'toggle' });
+    trackEvent('details_interact', {
+      page: platform,
+      action: next ? 'expand_advanced' : 'collapse_advanced',
+    });
+  }, [advancedPanel.open, platform]);
+
+  const handleOpenAdvanced = useCallback(() => {
+    dispatchAdvancedPanel({ type: 'open' });
+    trackEvent('details_interact', {
+      page: platform,
+      action: 'expand_advanced',
+    });
+  }, [platform]);
+
   const handleDriftClick = useCallback(() => {
     if (exitDrift && exitDrift !== 'pending') {
       trackEvent('drift_view', {
@@ -1469,7 +1814,7 @@ function AiPlatformDedicatedBody({
         action: 'click',
       });
     }
-    setAdvancedOpen(true);
+    dispatchAdvancedPanel({ type: 'open' });
     jumpTo(`qc-history-${platform}`, { waitMs: 320, block: 'center' });
   }, [exitDrift, platform]);
 
@@ -1510,6 +1855,35 @@ function AiPlatformDedicatedBody({
     [platform],
   );
 
+  const envActionGuides = useMemo(
+    () => buildEnvActionGuidesMap(effectiveAssessment?.priorityActions),
+    [effectiveAssessment?.priorityActions],
+  );
+
+  const envFactorIds = useMemo(
+    () => (effectiveAssessment?.factors ?? []).map((f) => f.id),
+    [effectiveAssessment?.factors],
+  );
+
+  const ipReputationContext = useMemo(
+    () =>
+      platformReport
+        ? {
+            ipType: platformReport.ipType,
+            ipTypeReasonCode: platformReport.ipTypeReasonCode,
+            isDatacenter,
+            isRelay: Boolean(platformReport.flags.isRelay),
+            isMobile: Boolean(platformReport.flags.isMobile || platformReport.ipType === 'mobile'),
+            hasBlacklist: Boolean(
+              platformReport.flags.isTor ||
+                platformReport.flags.inSpamhausDrop ||
+                (platformReport.flags.blacklistHitCount ?? 0) > 0,
+            ),
+          }
+        : undefined,
+    [isDatacenter, platformReport],
+  );
+
   // 环境体检 3×3 + 本机信号：旧卡片布局和身份页布局共用
   const envSection = mounted ? (
     <>
@@ -1518,6 +1892,11 @@ function AiPlatformDedicatedBody({
         isLoading={isAssessmentLoading}
         isLookup={isLookup}
         maskIp={maskIp}
+        onRetest={onRetest}
+        actionGuides={envActionGuides}
+        platformName={platformName}
+        ipReputationContext={ipReputationContext}
+        factorIds={envFactorIds}
       />
       {!isLookup ? (
         <ChineseEnvSignalsCard
@@ -1597,6 +1976,12 @@ function AiPlatformDedicatedBody({
         platform={platform}
         verdict={verdict}
         report={platformReport}
+        referenceCountryCode={
+          verdict?.seenCountry ??
+          platformReport?.geo.primary.countryCode ??
+          state.ipReport?.geo.primary.countryCode ??
+          null
+        }
         hasRealIpReport={hasRealIpReport}
         isLookup={isLookup}
         isErrorNoReport={isErrorNoReport}
@@ -1728,15 +2113,7 @@ function AiPlatformDedicatedBody({
     );
 
   // 展开 / 收起进阶工具，并记一次交互
-  const toggleAdvanced = () =>
-    setAdvancedOpen((prev) => {
-      const next = !prev;
-      trackEvent('details_interact', {
-        page: platform,
-        action: next ? 'expand_advanced' : 'collapse_advanced',
-      });
-      return next;
-    });
+  const toggleAdvanced = handleToggleAdvanced;
 
   const aiPromoEligible =
     Boolean(ctx.promoEligible) &&
@@ -1821,6 +2198,7 @@ function AiPlatformDedicatedBody({
             isScanning={isScanning}
             isErrorNoReport={isErrorNoReport}
             maskIp={maskIp}
+            topAction={effectiveAssessment?.priorityActions?.[0] ?? null}
             onToggleMaskIp={onToggleMaskIp}
             onInspectScore={onInspectScore}
             onRetest={onRetest}
@@ -1982,6 +2360,7 @@ function AiPlatformDedicatedBody({
               isLookupMode={isLookup}
               maskIp={maskIp}
               channelSteps={channelSteps}
+              onRetest={onRetest}
             />
           </div>
         ) : (
@@ -2048,16 +2427,7 @@ function AiPlatformDedicatedBody({
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                setAdvancedOpen((prev) => {
-                  const next = !prev;
-                  trackEvent('details_interact', {
-                    page: platform,
-                    action: next ? 'expand_advanced' : 'collapse_advanced',
-                  });
-                  return next;
-                })
-              }
+              onClick={handleToggleAdvanced}
               aria-expanded={showAdvanced}
               className="cursor-pointer text-left text-[15px] font-bold"
               style={{ color: 'var(--ink-primary)' }}
@@ -2072,16 +2442,7 @@ function AiPlatformDedicatedBody({
           </div>
           <button
             type="button"
-            onClick={() =>
-              setAdvancedOpen((prev) => {
-                const next = !prev;
-                trackEvent('details_interact', {
-                  page: platform,
-                  action: next ? 'expand_advanced' : 'collapse_advanced',
-                });
-                return next;
-              })
-            }
+            onClick={handleToggleAdvanced}
             aria-expanded={showAdvanced}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
             style={{ color: 'var(--ink-secondary)' }}
@@ -2097,14 +2458,14 @@ function AiPlatformDedicatedBody({
           <PlatformDomainPillStrip
             platform={platform}
             verdict={verdict}
+            referenceCountryCode={
+              verdict?.seenCountry ??
+              platformReport?.geo.primary.countryCode ??
+              state.ipReport?.geo.primary.countryCode ??
+              null
+            }
             mounted={mounted}
-            onExpand={() => {
-              setAdvancedOpen(true);
-              trackEvent('details_interact', {
-                page: platform,
-                action: 'expand_advanced',
-              });
-            }}
+            onExpand={handleOpenAdvanced}
           />
         ) : null}
 
@@ -2156,8 +2517,6 @@ function AiLookupRejectedBanner({
 
   if (!rejectedLookupIp || dismissed) return null;
 
-  const validIp = extractIpFromUserInput(rejectedLookupIp)?.ip ?? null;
-
   return (
     <div
       role="status"
@@ -2174,17 +2533,15 @@ function AiLookupRejectedBanner({
         <div className="min-w-0">
           <p className="m-0">
             <strong>{platformName} IP 检测仅支持本机出口实测：</strong>
-            需要由当前设备直连目标接口并核验本机环境，不支持输入第三方 IP 检测。当前已自动为你检测本机出口。
+            本页仅检测当前设备出口，需要由当前设备直连目标接口并核验本机环境，不支持输入第三方 IP 检测。当前已自动为你检测本机出口。
           </p>
-          {validIp ? (
-            <Link
-              href={`/?ip=${encodeURIComponent(validIp)}`}
-              className="mt-1 inline-flex items-center gap-1 font-semibold underline underline-offset-3"
-              style={{ color: 'var(--ink-primary)' }}
-            >
-              <span>前往首页查询 {validIp} 纯净度 →</span>
-            </Link>
-          ) : null}
+          <Link
+            href="/"
+            className="mt-1 inline-flex items-center gap-1 font-semibold underline underline-offset-3"
+            style={{ color: 'var(--ink-primary)' }}
+          >
+            <span>前往 IP 纯净度查询 →</span>
+          </Link>
         </div>
       </div>
       <button
