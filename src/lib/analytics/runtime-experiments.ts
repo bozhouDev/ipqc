@@ -4,8 +4,10 @@
  */
 
 import {
+  hydrateV2ConfigForBrowser,
   runtimeExperimentsConfigSchema,
-  type RuntimeExperimentsConfig,
+  runtimeExperimentsV2ResponseSchema,
+  type RuntimeExperimentsV2Config,
 } from '@/lib/experiments/schema';
 import {
   getActiveRuntimeConfig,
@@ -18,6 +20,13 @@ import {
 export { getResolvedConfigSeq } from './entry-trial';
 import { clearLocalExitObservationState } from './exit-observation-store';
 import { isClientOptedOut } from './opt-out';
+import {
+  bumpRetentionLifecycleGeneration,
+  formatHomeBaselineExpKey,
+  getSafeLocalStorage,
+  handleRollbackRetentionBatch,
+  pruneBlockedExpKeysExcept,
+} from './retention-cohort';
 
 export const RUNTIME_CONFIG_TTL_MS = 60_000;
 export const RUNTIME_CONFIG_RETRY_COOLDOWN_MS = 5_000;
@@ -27,18 +36,18 @@ export type RuntimeConfigLoadStatus = 'idle' | 'loading' | 'ready' | 'failed';
 
 export interface RuntimeConfigLoadResult {
   ok: boolean;
-  config: RuntimeExperimentsConfig | null;
+  config: RuntimeExperimentsV2Config | null;
 }
 
 export interface RuntimeExperimentsSnapshot {
   status: RuntimeConfigLoadStatus;
   fetchedAt: number;
-  config: RuntimeExperimentsConfig | null;
+  config: RuntimeExperimentsV2Config | null;
 }
 
 let status: RuntimeConfigLoadStatus = 'idle';
 let lastFetchedAt = 0;
-let lastLoadedConfig: RuntimeExperimentsConfig | null = null;
+let lastLoadedConfig: RuntimeExperimentsV2Config | null = null;
 let hasAttemptedOrResolvedConfig = false;
 let inFlight: Promise<RuntimeConfigLoadResult> | null = null;
 let pendingEnrollments = 0;
@@ -73,10 +82,12 @@ export function getRuntimeConfigSignature(): string {
   const hm = cfg.experiments.home_mobile;
   const cd = cfg.experiments.claude_desktop;
   const ip = cfg.experiments.ipsteady_promo;
+  const hb = cfg.experiments.home_baseline;
   return [
     `hm:${hm.mode}:${hm.runId}`,
     `cd:${cd.mode}:${cd.runId}`,
     `ip:${ip.enabled ? 1 : 0}:${ip.mode}:${ip.runId}:${ip.triggerMode ?? ''}`,
+    `hb:${hb.mode}:${hb.runId}:${hb.phase}`,
   ].join('|');
 }
 
@@ -225,7 +236,7 @@ export function loadRuntimeExperiments(options?: {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), RUNTIME_CONFIG_FETCH_TIMEOUT_MS);
 
-  inFlight = fetch('/api/experiments', {
+  inFlight = fetch('/api/experiments?v=2', {
     method: 'GET',
     cache: 'no-store',
     headers: { Accept: 'application/json' },
@@ -234,9 +245,16 @@ export function loadRuntimeExperiments(options?: {
     .then(async (res): Promise<RuntimeConfigLoadResult> => {
       if (!res.ok) return { ok: false, config: null };
       const json = await res.json().catch(() => null);
-      const parsed = runtimeExperimentsConfigSchema.safeParse(json);
-      if (!parsed.success) return { ok: false, config: null };
-      return { ok: true, config: parsed.data };
+      const parsedV2 = runtimeExperimentsV2ResponseSchema.safeParse(json);
+      if (parsedV2.success) {
+        return { ok: true, config: hydrateV2ConfigForBrowser(parsedV2.data) };
+      }
+      // 兼容旧服务端忽略 ?v=2 直接返回无 sourceSchemaVersion 的 3 项响应（仅在浏览器本地降级 home_baseline=off）
+      const parsedV1 = runtimeExperimentsConfigSchema.safeParse(json);
+      if (parsedV1.success) {
+        return { ok: true, config: hydrateV2ConfigForBrowser(parsedV1.data) };
+      }
+      return { ok: false, config: null };
     })
     .catch((): RuntimeConfigLoadResult => ({ ok: false, config: null }))
     .then((result) => {
@@ -250,12 +268,20 @@ export function loadRuntimeExperiments(options?: {
         if (!result.config.experiments.ipsteady_promo.enabled) {
           clearLocalExitObservationState();
         }
+        // B06/P1-1/P1-2：若 home_baseline 处于 off，撤销在途留存待办并通知 UI；活跃批次时清理过往旧批次防重入键
+        const activeHbKey = formatHomeBaselineExpKey(result.config.experiments.home_baseline);
+        if (result.config.experiments.home_baseline.mode === 'off') {
+          handleRollbackRetentionBatch('', getSafeLocalStorage());
+        } else if (activeHbKey) {
+          pruneBlockedExpKeysExcept([activeHbKey], getSafeLocalStorage());
+        }
         scheduleNextRevalidation(RUNTIME_CONFIG_TTL_MS);
       } else {
         // P0-R2-02：复检失败必须立刻撤销旧活跃配置并广播，使已挂载推广立即隐藏且 trialFields 停止附着
         status = 'failed';
         lastLoadedConfig = null;
         setRuntimeConfigFailed(true);
+        handleRollbackRetentionBatch('', getSafeLocalStorage());
         scheduleNextRevalidation(RUNTIME_CONFIG_RETRY_COOLDOWN_MS);
       }
       notifyStateListeners();

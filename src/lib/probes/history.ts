@@ -21,7 +21,41 @@ import type {
 
 export const HISTORY_STORAGE_KEY = 'ipqc:history:v1';
 export const BASELINE_STORAGE_KEY = 'ipqc:normal:v1';
+export const AUTO_BASELINE_STORAGE_KEY = 'ipqc:auto-baseline:v1';
+export const AUTO_BASELINE_DISABLED_KEY = 'ipqc:auto-baseline-disabled:v1';
+export const AUTO_BASELINE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_HISTORY_ENTRIES = 30;
+
+export type BaselineReadStatus =
+  | { status: 'present'; value: HistoryEntry }
+  | { status: 'absent'; value: null }
+  | { status: 'corrupt_or_unreadable'; value: null };
+
+export interface AutoBaselineRecord {
+  entry: HistoryEntry;
+  savedAtMs: number;
+  expKey: string;
+  savedDay: string;
+}
+
+export interface EffectiveBaselineResult {
+  kind: 'manual' | 'auto' | 'none';
+  entry: HistoryEntry | null;
+  savedDay?: string;
+  expKey?: string;
+}
+
+const historyClearListeners = new Set<(storage: StorageLike | null) => boolean | void>();
+
+/** 允许留存队列模块注册 clearHistory 联动清理钩子（避免循环依赖） */
+export function registerHistoryClearListener(
+  listener: (storage: StorageLike | null) => boolean | void,
+): () => void {
+  historyClearListeners.add(listener);
+  return () => {
+    historyClearListeners.delete(listener);
+  };
+}
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -173,32 +207,286 @@ export function saveHistoryEntry(
   return next;
 }
 
-export function readBaseline(storage: StorageLike | null = getDefaultStorage()): HistoryEntry | null {
+/**
+ * 严格三态读取手动基线（闭环关口 A P0-2）：
+ * 精确区分「确无基线 absent」「存在合法手动基线 present」「读取抛错或 JSON 损坏 corrupt_or_unreadable」。
+ */
+export function readBaselineStatus(
+  storage: StorageLike | null = getDefaultStorage(),
+): BaselineReadStatus {
+  if (!storage) return { status: 'corrupt_or_unreadable', value: null };
+  let raw: string | null;
   try {
-    const value: unknown = JSON.parse(storage?.getItem(BASELINE_STORAGE_KEY) ?? 'null');
-    return isValidHistoryEntry(value) && Number.isFinite(Date.parse(value.timestamp)) ? value : null;
-  } catch { return null; }
+    raw = storage.getItem(BASELINE_STORAGE_KEY);
+  } catch {
+    return { status: 'corrupt_or_unreadable', value: null };
+  }
+  // 闭环 P1-1：仅 null 视为确无基线；空字符串 '' 视为损坏值，走 fail-closed
+  if (raw === null) return { status: 'absent', value: null };
+  if (raw === '') return { status: 'corrupt_or_unreadable', value: null };
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (isValidHistoryEntry(value) && Number.isFinite(Date.parse(value.timestamp))) {
+      return { status: 'present', value };
+    }
+    return { status: 'corrupt_or_unreadable', value: null };
+  } catch {
+    return { status: 'corrupt_or_unreadable', value: null };
+  }
+}
+
+export function readBaseline(storage: StorageLike | null = getDefaultStorage()): HistoryEntry | null {
+  const res = readBaselineStatus(storage);
+  return res.status === 'present' ? res.value : null;
+}
+
+export function isAutoBaselineDisabled(storage: StorageLike | null = getDefaultStorage()): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(AUTO_BASELINE_DISABLED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setAutoBaselineDisabled(
+  disabled: boolean,
+  storage: StorageLike | null = getDefaultStorage(),
+): boolean {
+  if (!storage) return false;
+  try {
+    if (disabled) {
+      storage.setItem(AUTO_BASELINE_DISABLED_KEY, '1');
+      storage.removeItem(AUTO_BASELINE_STORAGE_KEY);
+    } else {
+      storage.removeItem(AUTO_BASELINE_DISABLED_KEY);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidAutoBaselineRecord(value: unknown): value is AutoBaselineRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    isValidHistoryEntry(r.entry) &&
+    Number.isFinite(Date.parse(r.entry.timestamp)) &&
+    typeof r.savedAtMs === 'number' &&
+    Number.isFinite(r.savedAtMs) &&
+    typeof r.expKey === 'string' &&
+    r.expKey.length > 0 &&
+    typeof r.savedDay === 'string' &&
+    /^20\d{2}-\d{2}-\d{2}$/.test(r.savedDay)
+  );
+}
+
+/**
+ * 读取本机自动留作对照快照（含 30 天访问前惰性过期清理、停用状态检查与允许批次白名单校验）：
+ * - 若已停用自动留档，直接返回 null；
+ * - 若超过 30 天（savedAtMs + 30d <= nowMs），先惰性清理再返回 null；
+ * - 若传入 allowedExpKeys（例如只允许当前活跃有效批次，排除失败/回滚/A 组/off 批次），不匹配则拒绝读取。
+ */
+export function readAutoBaseline(options: {
+  storage?: StorageLike | null;
+  nowMs?: number;
+  allowedExpKeys?: readonly string[] | null;
+} = {}): AutoBaselineRecord | null {
+  const storage = options.storage !== undefined ? options.storage : getDefaultStorage();
+  const nowMs = options.nowMs ?? Date.now();
+  if (!storage) return null;
+  if (isAutoBaselineDisabled(storage)) return null;
+  try {
+    const raw = storage.getItem(AUTO_BASELINE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isValidAutoBaselineRecord(parsed)) return null;
+    if (parsed.savedAtMs + AUTO_BASELINE_TTL_MS <= nowMs) {
+      try {
+        storage.removeItem(AUTO_BASELINE_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+    if (options.allowedExpKeys !== undefined && options.allowedExpKeys !== null) {
+      if (!options.allowedExpKeys.includes(parsed.expKey)) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 写入本机自动留作对照快照（写入后必须回读校验成功才返回 true）：
+ * - 永不覆盖已有手动基线；
+ * - 若用户已停用自动留档则拒绝写入；
+ * - 默认首次有效锚点不覆写（仅同批次已存在且非 overwrite 时保持旧锚点；跨批次旧值绝不静默返回 true 误报写入成功，闭环 P1-1）。
+ */
+export function setAutoBaseline(
+  entry: HistoryEntry,
+  meta: { expKey: string; savedDay: string; savedAtMs?: number; overwrite?: boolean },
+  storage: StorageLike | null = getDefaultStorage(),
+): boolean {
+  if (!storage) return false;
+  if (isAutoBaselineDisabled(storage)) return false;
+  const manualStatus = readBaselineStatus(storage);
+  if (manualStatus.status !== 'absent') return false;
+
+  const nowMs = meta.savedAtMs ?? Date.now();
+  if (!meta.overwrite) {
+    const existingSameExp = readAutoBaseline({
+      storage,
+      nowMs,
+      allowedExpKeys: [meta.expKey],
+    });
+    if (existingSameExp) return true;
+  }
+
+  const record: AutoBaselineRecord = {
+    entry,
+    savedAtMs: nowMs,
+    expKey: meta.expKey,
+    savedDay: meta.savedDay,
+  };
+  try {
+    const serialized = JSON.stringify(record);
+    storage.setItem(AUTO_BASELINE_STORAGE_KEY, serialized);
+    const readback = storage.getItem(AUTO_BASELINE_STORAGE_KEY);
+    if (!readback) return false;
+    const parsed: unknown = JSON.parse(readback);
+    return (
+      isValidAutoBaselineRecord(parsed) &&
+      parsed.entry.id === entry.id &&
+      parsed.expKey === meta.expKey
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function clearAutoBaseline(
+  options: { disableFuture?: boolean; storage?: StorageLike | null } = {},
+): boolean {
+  const storage = options.storage !== undefined ? options.storage : getDefaultStorage();
+  if (!storage) return false;
+  try {
+    storage.removeItem(AUTO_BASELINE_STORAGE_KEY);
+    if (options.disableFuture) {
+      storage.setItem(AUTO_BASELINE_DISABLED_KEY, '1');
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 统一读取当前生效的对照基线（供首页灰条、历史抽屉、/compare 共用，避免多处参考冲突）：
+ * 优先级：手动固定基准 > 有效自动对照快照（受 allowedExpKeys 门控） > none。
+ */
+export function readEffectiveBaseline(options: {
+  storage?: StorageLike | null;
+  nowMs?: number;
+  allowedAutoExpKeys?: readonly string[] | null;
+} = {}): EffectiveBaselineResult {
+  const storage = options.storage !== undefined ? options.storage : getDefaultStorage();
+  const manual = readBaseline(storage);
+  if (manual) {
+    return { kind: 'manual', entry: manual };
+  }
+  const auto = readAutoBaseline({
+    storage,
+    nowMs: options.nowMs,
+    allowedExpKeys: options.allowedAutoExpKeys,
+  });
+  if (auto) {
+    return {
+      kind: 'auto',
+      entry: auto.entry,
+      savedDay: auto.savedDay,
+      expKey: auto.expKey,
+    };
+  }
+  return { kind: 'none', entry: null };
 }
 
 export function setBaseline(entry: HistoryEntry | null, storage: StorageLike | null = getDefaultStorage()): boolean {
   if (!storage) return false;
   try {
-    if (entry) storage.setItem(BASELINE_STORAGE_KEY, JSON.stringify(entry));
-    else storage.removeItem(BASELINE_STORAGE_KEY);
+    if (entry) {
+      storage.setItem(BASELINE_STORAGE_KEY, JSON.stringify(entry));
+      // 转手动固定后同步清除旧自动快照，永不复活
+      storage.removeItem(AUTO_BASELINE_STORAGE_KEY);
+    } else {
+      storage.removeItem(BASELINE_STORAGE_KEY);
+    }
     return true;
   } catch { return false; }
 }
 
 export function clearHistory(storage: StorageLike | null = getDefaultStorage()): boolean {
   clearLocalExitObservationState();
-  if (!storage) return false;
-  try {
-    storage.removeItem(HISTORY_STORAGE_KEY);
-    storage.removeItem(BASELINE_STORAGE_KEY);
-    return true;
-  } catch {
-    return false;
+  let storageOk = false;
+  if (storage) {
+    try {
+      storage.removeItem(HISTORY_STORAGE_KEY);
+      storage.removeItem(BASELINE_STORAGE_KEY);
+      storage.removeItem(AUTO_BASELINE_STORAGE_KEY);
+      // 刻意保留 AUTO_BASELINE_DISABLED_KEY（保留用户的停用选择，闭环 P1-3）
+      storageOk = true;
+    } catch {
+      storageOk = false;
+    }
   }
+  // 闭环 P1-1：先删存储释放配额再通知联动监听器写入防重入标记并刷新 UI，且不丢弃监听器失败状态
+  let listenersOk = true;
+  for (const listener of [...historyClearListeners]) {
+    try {
+      const res = listener(storage);
+      if (res === false) listenersOk = false;
+    } catch {
+      listenersOk = false;
+    }
+  }
+  return storageOk && listenersOk;
+}
+
+/**
+ * 统一解析当前对照参考来源（闭环 P1-3：首页灰条、/compare 与 HistoryDrawer 共用同一优先级）：
+ * 1. 用户手动固定（manual）
+ * 2. 当前活跃实验自动留作对照（auto）
+ * 3. 若无固定/自动对照：回退到最近一条不同出口历史，否则最近一条非本轮历史（history）
+ */
+export function resolveComparisonReference(params: {
+  current: HistoryEntry | null;
+  effectiveBaseline: EffectiveBaselineResult;
+  historyList: HistoryEntry[];
+}): {
+  kind: 'manual' | 'auto' | 'history' | 'none';
+  entry: HistoryEntry | null;
+  savedDay?: string;
+} {
+  const { current, effectiveBaseline, historyList } = params;
+  if (effectiveBaseline.kind !== 'none' && effectiveBaseline.entry) {
+    return {
+      kind: effectiveBaseline.kind,
+      entry: effectiveBaseline.entry,
+      ...(effectiveBaseline.savedDay ? { savedDay: effectiveBaseline.savedDay } : {}),
+    };
+  }
+  const prior = historyList.filter(
+    (h) =>
+      !current ||
+      (h.id !== current.id &&
+        h.timestamp !== current.timestamp &&
+        Date.parse(h.timestamp) < Date.parse(current.timestamp)),
+  );
+  if (prior.length === 0) return { kind: 'none', entry: null };
+  const ref = current ? findComparisonBaseline(prior, current.ip) ?? prior[0] : prior[0];
+  return { kind: 'history', entry: ref };
 }
 
 /**
@@ -207,6 +495,7 @@ export function clearHistory(storage: StorageLike | null = getDefaultStorage()):
 export function computeHistoryDiff(
   current: HistoryEntry,
   previous: HistoryEntry | null | undefined,
+  options?: { baselineLabelOverride?: string },
 ): HistoryDiff | null {
   if (!previous) return null;
 
@@ -230,7 +519,8 @@ export function computeHistoryDiff(
       : 0;
   const daysSinceLast = Number(rawDays.toFixed(2));
 
-  const baselineLabel = ipChanged ? '对比上一个不同出口' : '对比上一次检测';
+  const baselineLabel =
+    options?.baselineLabelOverride ?? (ipChanged ? '对比上一个不同出口' : '对比上一次检测');
 
   // 提取 1–2 项真实可证的维度变化（仅双方字段均存在时才纳入）
   const dimensionChanges: string[] = [];

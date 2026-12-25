@@ -74,6 +74,15 @@ const ALLOWED_EVENT_PROP_KEYS = new Set([
   'ft_ref',
   'ft_utm_medium',
   'ft_landing',
+  'cohort_day',
+  'cohort_hour',
+  'day_bucket',
+  'complete_day_delta',
+  'revisit_surface',
+  'browser_group',
+  'guardrail_kind',
+  'guardrail_window',
+  'event_type',
 ]);
 
 const BOOLEAN_PROP_KEYS = new Set([
@@ -186,6 +195,7 @@ const CLOSED_ENUM_BY_KEY = {
     'related',
     'pin',
     'unpin',
+    'dismiss',
     'expand_advanced',
     'collapse_advanced',
   ]),
@@ -242,6 +252,7 @@ const CLOSED_ENUM_BY_KEY = {
     'outbound',
     'tools',
     'compare',
+    'pin',
     'ip-outbound-test',
     'residential-ip-check',
     'native-ip-check',
@@ -252,6 +263,22 @@ const CLOSED_ENUM_BY_KEY = {
     'ipv6-test',
     'network-boost',
   ]),
+  day_bucket: new Set(['d1', 'd2_3', 'd4_7']),
+  complete_day_delta: new Set(['1', '2', '3', '4', '5', '6', '7']),
+  revisit_surface: new Set(['home', 'compare']),
+  browser_group: new Set(['safari_ios', 'safari_mac', 'chromium', 'other']),
+  guardrail_kind: new Set([
+    'promo_view',
+    'promo_click',
+    'next_scan_fail',
+    'adjacent_task',
+    'adjacent_network_boost',
+    'adjacent_residential',
+    'adjacent_outbound',
+    'auto_disable',
+  ]),
+  guardrail_window: new Set(['60m', '24h']),
+  event_type: new Set(['enroll', 'revisit', 'guardrail']),
   platform: new Set(['claude', 'chatgpt', 'gemini', 'general']),
   viewport: new Set(['mobile', 'desktop', 'tablet']),
   scenario_group: new Set(['issue', 'clean']),
@@ -260,8 +287,17 @@ const CLOSED_ENUM_BY_KEY = {
   last_unit: new Set(['ip_report', 'report', 'dns', 'webrtc', 'ipv6', 'connectivity', 'geo', 'rdap', 'latency', 'blacklist', 'unknown']),
 };
 
-/** 允许与 schema.ts SAFE_RUN_ID_RE 一致的实验键（支持大写与横杠如 home_mobile_ab_R-1，回应 P0-R2-12） */
-const SAFE_EXPERIMENT_KEY_RE = /^(?:home_mobile|claude_desktop|ipsteady_promo)_(?:aa|ab)(?:_[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})?$/;
+/** 允许与 schema.ts SAFE_RUN_ID_RE 一致的实验键（支持 home_baseline 及大写/横杠，回应 P0-R2-12 & L1 P1-3） */
+const SAFE_EXPERIMENT_KEY_RE = /^(?:home_mobile|claude_desktop|ipsteady_promo|home_baseline)_(?:aa|ab)(?:_[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})?$/;
+
+function isValidStrictCalendarDay(raw) {
+  if (typeof raw !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [y, m, d] = raw.split('-').map(Number);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
 /** 闭集路由白名单（回应 P0-13） */
 const ALLOWED_URL_PATHS = new Set([
@@ -347,6 +383,32 @@ export function sanitizeCachedPropValue(val, key = '') {
           : NaN;
     return Number.isInteger(n) && n >= 0 && n <= 10_000 ? n : '[redacted]';
   }
+  if (key === 'complete_day_delta') {
+    // 闭环 B07：Umami Pivot 的 parseTypedValue 会将 '1'..'7' 转为 number 1..7，此处专用规范化为统一单字符字符串 '1'..'7'，绝不放宽其他字符串枚举
+    if (typeof val === 'number') {
+      return Number.isInteger(val) && val >= 1 && val <= 7 ? String(val) : '[redacted]';
+    }
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      return /^[1-7]$/.test(trimmed) ? trimmed : '[redacted]';
+    }
+    return '[redacted]';
+  }
+  if (key === 'cohort_hour') {
+    // 闭环 B02/B08：粗粒度非个人上海小时桶 '00'..'23'（同步兼容 Pivot parseTypedValue 转出的整数 0..23）
+    if (typeof val === 'number') {
+      return Number.isInteger(val) && val >= 0 && val <= 23
+        ? String(val).padStart(2, '0')
+        : '[redacted]';
+    }
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (/^(?:[01]\d|2[0-3])$/.test(trimmed)) return trimmed;
+      if (/^\d$/.test(trimmed)) return `0${trimmed}`;
+      return '[redacted]';
+    }
+    return '[redacted]';
+  }
   if (key && Object.prototype.hasOwnProperty.call(CLOSED_ENUM_BY_KEY, key)) {
     if (typeof val !== 'string') return '[redacted]';
     const trimmed = val.trim();
@@ -356,6 +418,11 @@ export function sanitizeCachedPropValue(val, key = '') {
     if (typeof val !== 'string') return '[redacted]';
     const trimmed = val.trim();
     return SAFE_EXPERIMENT_KEY_RE.test(trimmed) ? trimmed : '[redacted]';
+  }
+  if (key === 'cohort_day') {
+    if (typeof val !== 'string') return '[redacted]';
+    const trimmed = val.trim();
+    return isValidStrictCalendarDay(trimmed) ? trimmed : '[redacted]';
   }
   if (key === 'ft_landing') {
     return typeof val === 'string' ? normalizeCachedUrlPath(val) : 'other';

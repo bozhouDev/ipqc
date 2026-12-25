@@ -8,6 +8,8 @@
  */
 
 import {
+  CANONICAL_L1_GUARDRAIL_DIRECTIONS,
+  CANONICAL_REQUIRED_GUARDRAILS_BY_EXPERIMENT,
   DEFAULT_EXPERIMENT_SPECS,
   RELATED_EVENTS,
   validatePreRegistration,
@@ -2322,6 +2324,384 @@ function redactPromoIntegrityDiagnostics(diag, threshold = SMALL_CELL_THRESHOLD)
  * - 全部小样本正向/互补计数（含分臂附着率 99/100）、关联单元格二次抑制（防 11-10=1 相减还原）、
  *   SRM 派生值、身份诊断计数/比率、batchContamination、rejectedBatchMismatch、preRegistration 与自然语言说明均零泄露
  */
+function sanitizeCohortRetentionExperimentForPublic(exp, threshold = SMALL_CELL_THRESHOLD) {
+  const enrolledC = exp.sample?.cumulativeEnrolled?.control ?? 0;
+  const enrolledV = exp.sample?.cumulativeEnrolled?.variant ?? 0;
+  const maturedC = exp.sample?.cumulativeMatured?.control ?? 0;
+  const maturedV = exp.sample?.cumulativeMatured?.variant ?? 0;
+  const immatureC = Math.max(0, enrolledC - maturedC);
+  const immatureV = Math.max(0, enrolledV - maturedV);
+
+  const enrolledPair = redactPairedArmCounts(enrolledC, enrolledV, threshold);
+  const maturedPair = redactPairedArmCounts(maturedC, maturedV, threshold);
+  const immaturePair = redactPairedArmCounts(immatureC, immatureV, threshold);
+  const srmPair = redactPairedArmCounts(
+    exp.gate0?.srm?.controlN ?? enrolledC,
+    exp.gate0?.srm?.variantN ?? enrolledV,
+    threshold,
+  );
+  const forceSuppressDenom = immaturePair.anySmall || enrolledPair.anySmall;
+  const suppressSrmAndDerived =
+    srmPair.anySmall || immaturePair.anySmall || enrolledPair.anySmall || maturedPair.anySmall;
+
+  const primaryPublic = exp.primary
+    ? redactMetricForPublicReport(exp.primary, threshold, { forceSuppressDenom })
+    : null;
+  const guardrailsPublic = (exp.guardrails ?? []).map((g) => {
+    if (g.measurable === false) {
+      return {
+        id: g.id,
+        label: g.label ?? g.id,
+        direction: g.direction,
+        decisionRole: 'required_guardrail',
+        nonInferiorityMargin: g.nonInferiorityMargin ?? g.margin ?? null,
+        measurable: false,
+        suppressed: true,
+        suppressionReason: g.status ?? 'UNMEASURABLE',
+        nonInferiorityStatus: g.status ?? 'UNMEASURABLE',
+        control: { hits: '未知', total: '未知', rate: null },
+        variant: { hits: '未知', total: '未知', rate: null },
+        diff: null,
+        ci95: null,
+        oneSided95Lower: null,
+        oneSided95Upper: null,
+        pValue: null,
+      };
+    }
+    return {
+      ...redactMetricForPublicReport(g, threshold, { forceSuppressDenom }),
+      measurable: true,
+    };
+  });
+
+  // 诊断计数脱敏（闭环 R8 P1 + P2：跨字段联动抑制，禁止由 attempted - expired - unexplained 反推被抑制小计；缺失不回填 0）
+  const rawDiag = exp.cohortRetention?.diagnosticsSummary ?? null;
+  const rawGuardrailById = new Map((exp.guardrails ?? []).map((g) => [g?.id, g]));
+
+  const isArmDiagSensitive = (businessCount, businessTotal, a, e, u, forceSuppressArm = false) => {
+    if (suppressSrmAndDerived || forceSuppressArm) return true;
+    if (Number.isFinite(businessCount) && isSmallCellCount(businessCount, threshold)) return true;
+    if (
+      Number.isFinite(businessTotal) &&
+      businessTotal > 0 &&
+      Number.isFinite(businessCount) &&
+      isSmallCellCount(Math.max(0, businessTotal - businessCount), threshold)
+    ) {
+      return true;
+    }
+    if (Number.isFinite(a) && isSmallCellCount(a, threshold)) return true;
+    if (Number.isFinite(e) && isSmallCellCount(e, threshold)) return true;
+    if (Number.isFinite(u) && isSmallCellCount(u, threshold)) return true;
+    if (Number.isFinite(a) && a > 0 && Number.isFinite(e) && isSmallCellCount(Math.max(0, a - e), threshold)) {
+      return true;
+    }
+    if (Number.isFinite(a) && a > 0 && Number.isFinite(u) && isSmallCellCount(Math.max(0, a - u), threshold)) {
+      return true;
+    }
+    if (
+      Number.isFinite(a) &&
+      a > 0 &&
+      Number.isFinite(e) &&
+      Number.isFinite(u) &&
+      isSmallCellCount(Math.max(0, a - e - u), threshold)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const redactSubDiag = (sub, ctx = {}) => {
+    if (!sub) return { status: 'MISSING' };
+    const cA = Number.isFinite(sub.controlAttempted) ? sub.controlAttempted : null;
+    const vA = Number.isFinite(sub.variantAttempted) ? sub.variantAttempted : null;
+    const cE = Number.isFinite(sub.controlExpiredUnknown) ? sub.controlExpiredUnknown : null;
+    const vE = Number.isFinite(sub.variantExpiredUnknown) ? sub.variantExpiredUnknown : null;
+    const cU = Number.isFinite(sub.controlUnexplainedDrop) ? sub.controlUnexplainedDrop : null;
+    const vU = Number.isFinite(sub.variantUnexplainedDrop) ? sub.variantUnexplainedDrop : null;
+
+    const cSensitive = isArmDiagSensitive(
+      ctx.businessC,
+      ctx.businessTotalC ?? null,
+      cA,
+      cE,
+      cU,
+      ctx.forceSuppressControl,
+    );
+    const vSensitive = isArmDiagSensitive(
+      ctx.businessV,
+      ctx.businessTotalV ?? null,
+      vA,
+      vE,
+      vU,
+      ctx.forceSuppressVariant,
+    );
+
+    return {
+      status: sub.status ?? 'UNKNOWN',
+      controlAttempted: cA === null ? null : cSensitive ? '已抑制' : redactCount(cA, threshold),
+      variantAttempted: vA === null ? null : vSensitive ? '已抑制' : redactCount(vA, threshold),
+      controlExpiredUnknown:
+        cE === null ? null : cSensitive ? '已抑制' : redactHitsWithComplementary(cE, cA ?? 0, threshold),
+      variantExpiredUnknown:
+        vE === null ? null : vSensitive ? '已抑制' : redactHitsWithComplementary(vE, vA ?? 0, threshold),
+      controlUnexplainedDrop:
+        cU === null ? null : cSensitive ? '已抑制' : redactHitsWithComplementary(cU, cA ?? 0, threshold),
+      variantUnexplainedDrop:
+        vU === null ? null : vSensitive ? '已抑制' : redactHitsWithComplementary(vU, vA ?? 0, threshold),
+      controlExpiredRate: cSensitive ? null : (sub.controlExpiredRate ?? null),
+      variantExpiredRate: vSensitive ? null : (sub.variantExpiredRate ?? null),
+      __cSensitive: cSensitive,
+      __vSensitive: vSensitive,
+    };
+  };
+
+  const stripInternalDiagFlags = (d) => {
+    if (!d) return d;
+    const { __cSensitive, __vSensitive, ...clean } = d;
+    return clean;
+  };
+
+  const NORMAL_DIAG_STATUSES = new Set(['OK', 'NO_EVENTS', 'NOT_YET_MATURE', 'VERIFIED_ZERO']);
+  let anyGuardrailControlSensitive = false;
+  let anyGuardrailVariantSensitive = false;
+  for (const g of exp.guardrails ?? []) {
+    if (!g || g.measurable === false) continue;
+    const cHits = g.control?.hits;
+    const cTotal = g.control?.total;
+    const vHits = g.variant?.hits;
+    const vTotal = g.variant?.total;
+    if (
+      (Number.isFinite(cHits) && isSmallCellCount(cHits, threshold)) ||
+      (Number.isFinite(cTotal) &&
+        cTotal > 0 &&
+        Number.isFinite(cHits) &&
+        isSmallCellCount(Math.max(0, cTotal - cHits), threshold))
+    ) {
+      anyGuardrailControlSensitive = true;
+    }
+    if (
+      (Number.isFinite(vHits) && isSmallCellCount(vHits, threshold)) ||
+      (Number.isFinite(vTotal) &&
+        vTotal > 0 &&
+        Number.isFinite(vHits) &&
+        isSmallCellCount(Math.max(0, vTotal - vHits), threshold))
+    ) {
+      anyGuardrailVariantSensitive = true;
+    }
+  }
+  const flaggedGuardrailDiags = [];
+
+  for (const [id, sub] of Object.entries(rawDiag?.guardrail?.byGuardrailId ?? {})) {
+    const g = rawGuardrailById.get(id);
+    const businessC = g?.control?.hits ?? null;
+    const businessTotalC = g?.control?.total ?? null;
+    const businessV = g?.variant?.hits ?? null;
+    const businessTotalV = g?.variant?.total ?? null;
+    const redactedItem = redactSubDiag(sub, { businessC, businessTotalC, businessV, businessTotalV });
+    if (redactedItem.__cSensitive) anyGuardrailControlSensitive = true;
+    if (redactedItem.__vSensitive) anyGuardrailVariantSensitive = true;
+    if (sub && !NORMAL_DIAG_STATUSES.has(sub.status)) {
+      flaggedGuardrailDiags.push({ id, ...stripInternalDiagFlags(redactedItem) });
+    }
+  }
+
+  const enrollBusinessC = exp.sample?.cumulativeEnrolled?.control ?? null;
+  const enrollBusinessV = exp.sample?.cumulativeEnrolled?.variant ?? null;
+  const revisitBusinessC = exp.primary?.control?.hits ?? null;
+  const revisitTotalC = exp.primary?.control?.total ?? null;
+  const revisitBusinessV = exp.primary?.variant?.hits ?? null;
+  const revisitTotalV = exp.primary?.variant?.total ?? null;
+  const totalGuardrailBusinessC = (exp.guardrails ?? []).reduce(
+    (s, g) => s + (Number.isFinite(g?.control?.hits) ? g.control.hits : 0),
+    0,
+  );
+  const totalGuardrailBusinessV = (exp.guardrails ?? []).reduce(
+    (s, g) => s + (Number.isFinite(g?.variant?.hits) ? g.variant.hits : 0),
+    0,
+  );
+
+  const enrollPublic = rawDiag
+    ? stripInternalDiagFlags(
+        redactSubDiag(rawDiag.enroll ?? rawDiag, {
+          businessC: enrollBusinessC,
+          businessV: enrollBusinessV,
+        }),
+      )
+    : { status: 'MISSING' };
+  const revisitPublic = rawDiag
+    ? stripInternalDiagFlags(
+        redactSubDiag(rawDiag.revisit, {
+          businessC: revisitBusinessC,
+          businessTotalC: revisitTotalC,
+          businessV: revisitBusinessV,
+          businessTotalV: revisitTotalV,
+        }),
+      )
+    : { status: 'MISSING' };
+  const guardrailPublicBase = rawDiag
+    ? stripInternalDiagFlags(
+        redactSubDiag(rawDiag.guardrail, {
+          businessC: totalGuardrailBusinessC,
+          businessV: totalGuardrailBusinessV,
+          forceSuppressControl: anyGuardrailControlSensitive,
+          forceSuppressVariant: anyGuardrailVariantSensitive,
+        }),
+      )
+    : { status: 'MISSING' };
+
+  const diagPublic = rawDiag
+    ? {
+        available: Boolean(rawDiag.available),
+        source: rawDiag.source ?? 'none',
+        controlAttempted: enrollPublic.controlAttempted ?? null,
+        variantAttempted: enrollPublic.variantAttempted ?? null,
+        controlExpiredUnknown: enrollPublic.controlExpiredUnknown ?? null,
+        variantExpiredUnknown: enrollPublic.variantExpiredUnknown ?? null,
+        controlExpiredRate: enrollPublic.controlExpiredRate ?? null,
+        variantExpiredRate: enrollPublic.variantExpiredRate ?? null,
+        byEventType: {
+          enroll: enrollPublic,
+          revisit: revisitPublic,
+          guardrail: {
+            ...guardrailPublicBase,
+            ...(flaggedGuardrailDiags.length > 0 ? { flaggedGuardrails: flaggedGuardrailDiags } : {}),
+          },
+        },
+      }
+    : { available: false, source: 'none', byEventType: { enroll: { status: 'MISSING' }, revisit: { status: 'MISSING' }, guardrail: { status: 'MISSING' } } };
+
+  const rt = exp.realtimeSafety ?? {
+    status: 'UNKNOWN_NO_3H_DATA',
+    triggered: false,
+    reasons: [],
+    metrics: {},
+  };
+  const rtMetricsPublic = {};
+  for (const [k, v] of Object.entries(rt.metrics ?? {})) {
+    if (!v || v.status === 'unknown') {
+      rtMetricsPublic[k] = { status: 'unknown' };
+    } else if (v.control && v.variant) {
+      rtMetricsPublic[k] = {
+        status: v.status ?? 'observed',
+        ...redactMetricForPublicReport(
+          {
+            id: k,
+            label: v.label ?? k,
+            direction: v.direction ?? 'lower_is_better',
+            decisionRole: 'realtime_safety',
+            nonInferiorityMargin: v.margin ?? null,
+            minimumBusinessLift: null,
+            rejectedBatchMismatch: 0,
+            control: v.control,
+            variant: v.variant,
+            diff: v.diff ?? null,
+            relLift: null,
+            ci95: v.ci95 ?? null,
+            oneSided95Lower: v.oneSided95Lower ?? null,
+            oneSided95Upper: v.oneSided95Upper ?? null,
+            pValue: v.pValue ?? null,
+            harmPValue: null,
+            nonInferiorityStatus: v.triggered ? 'INCIDENT' : 'OK',
+          },
+          threshold,
+        ),
+      };
+    } else if (v.variant) {
+      const small =
+        isSmallCellCount(v.variant.total, threshold) ||
+        isSmallCellCount(v.variant.hits, threshold) ||
+        (v.variant.total > 0 && isSmallCellCount(v.variant.total - v.variant.hits, threshold));
+      rtMetricsPublic[k] = {
+        status: v.status ?? 'observed',
+        suppressed: small,
+        variant: small
+          ? {
+              hits: isSmallCellCount(v.variant.hits, threshold) ? `<${threshold}` : '已抑制',
+              total: redactCount(v.variant.total, threshold),
+              rate: null,
+            }
+          : v.variant,
+        pValue: small ? null : (v.pValue ?? null),
+        triggered: Boolean(v.triggered),
+      };
+    } else {
+      rtMetricsPublic[k] = { status: 'unknown' };
+    }
+  }
+
+  return {
+    id: exp.id,
+    name: exp.name,
+    experimentKey: exp.experimentKey,
+    runId: exp.runId,
+    runType: exp.runType,
+    metricMode: 'cohort_day_retention',
+    cohortScope: exp.cohortScope ?? null,
+    preRegistration: {
+      valid: Boolean(exp.preRegistration?.valid),
+      errorCount: Array.isArray(exp.preRegistration?.errors)
+        ? exp.preRegistration.errors.length
+        : 0,
+    },
+    canShip: false,
+    allowAutoAdvance: false,
+    reachedFinalFreeze: Boolean(exp.cohortRetention?.reachedFinalFreeze),
+    verdict: exp.cohortRetention?.verdict ?? 'OBSERVING',
+    decisionState: exp.decisionState,
+    decisionReason: exp.publicDecisionReason ?? exp.decisionState,
+    sample: {
+      cumulativeEnrolled:
+        enrolledPair.anySmall || immaturePair.anySmall
+          ? {
+              control: isSmallCellCount(enrolledC, threshold) ? `<${threshold}` : '已抑制',
+              variant: isSmallCellCount(enrolledV, threshold) ? `<${threshold}` : '已抑制',
+            }
+          : { control: enrolledPair.control, variant: enrolledPair.variant },
+      cumulativeMatured: {
+        control: maturedPair.control,
+        variant: maturedPair.variant,
+        targetPerArm: exp.sample?.cumulativeMatured?.targetPerArm ?? 3780,
+      },
+      immatureTail: {
+        control: immaturePair.control,
+        variant: immaturePair.variant,
+      },
+    },
+    gate0: {
+      status: exp.gate0?.status ?? 'GATE_FAIL',
+      runtimeConfigVerificationStatus:
+        exp.gate0?.runtimeConfigVerificationStatus ?? 'FAILED',
+      failCount: (exp.gate0?.reasons ?? []).length,
+      srm: {
+        controlN: suppressSrmAndDerived
+          ? isSmallCellCount(exp.gate0?.srm?.controlN ?? enrolledC, threshold)
+            ? `<${threshold}`
+            : '已抑制'
+          : srmPair.control,
+        variantN: suppressSrmAndDerived
+          ? isSmallCellCount(exp.gate0?.srm?.variantN ?? enrolledV, threshold)
+            ? `<${threshold}`
+            : '已抑制'
+          : srmPair.variant,
+        expectedVariantRatio: exp.gate0?.srm?.expectedVariantRatio ?? 0.5,
+        pValue: suppressSrmAndDerived ? null : (exp.gate0?.srm?.pValue ?? null),
+        status: exp.gate0?.srm?.status ?? 'UNKNOWN',
+      },
+      diagnostics: diagPublic,
+      guardrailTelemetryStatus: exp.cohortRetention?.guardrailTelemetryStatus ?? 'UNKNOWN',
+    },
+    realtimeSafety: {
+      status: rt.status,
+      triggered: Boolean(rt.triggered),
+      reasonCount: Array.isArray(rt.reasons) ? rt.reasons.length : 0,
+      metrics: rtMetricsPublic,
+    },
+    primary: primaryPublic,
+    guardrails: guardrailsPublic,
+    manualGates: exp.manualGates ?? [],
+  };
+}
+
 export function buildSanitizedPublicReport(report, threshold = SMALL_CELL_THRESHOLD) {
   if (!report || typeof report !== 'object') return report;
   return {
@@ -2344,6 +2724,9 @@ export function buildSanitizedPublicReport(report, threshold = SMALL_CELL_THRESH
       : null,
     fetchStats: report.fetchStats ?? null,
     experiments: (report.experiments ?? []).map((exp) => {
+      if (exp?.metricMode === 'cohort_day_retention') {
+        return sanitizeCohortRetentionExperimentForPublic(exp, threshold);
+      }
       const srmPair = redactPairedArmCounts(exp.gate0.srm.controlN, exp.gate0.srm.variantN, threshold);
       const cumAllPair = redactPairedArmCounts(
         exp.sample.cumulativeAll.control,
@@ -2664,6 +3047,72 @@ export function renderExperimentMarkdownReport(rawReport) {
   lines.push('');
 
   for (const exp of report.experiments) {
+    if (exp?.metricMode === 'cohort_day_retention') {
+      lines.push(`### ${exp.id} — ${exp.name}（\`${exp.runId}\` · \`${exp.runType}\` · 跨日留存队列）`);
+      lines.push(`- **决策状态**：\`${exp.decisionState}\`（终点裁决 \`${exp.verdict}\` · 自动放行=\`false\`）`);
+      const rt = exp.realtimeSafety ?? { status: 'UNKNOWN_NO_3H_DATA', triggered: false, reasonCount: 0, metrics: {} };
+      lines.push(
+        `- **独立 3h 实时事故安全通道（不受 DATA_INVALID 阻断）**：\`${rt.status}\` · 触发回退 \`${rt.triggered ? 'YES' : 'NO'}\` · 告警数 ${rt.reasonCount}`,
+      );
+      const rtMetricEntries = Object.entries(rt.metrics ?? {});
+      if (rtMetricEntries.length > 0) {
+        const parts = rtMetricEntries.map(([k, v]) => `${k}=\`${v?.status ?? 'unknown'}\``);
+        lines.push(`  - 3h/辅助通道观测状态：${parts.join(' · ')}`);
+      }
+      const srmPText =
+        exp.gate0?.srm?.pValue == null ? '已抑制' : Number(exp.gate0.srm.pValue).toFixed(3);
+      const diagByType = exp.gate0?.diagnostics?.byEventType;
+      const diagStatusText = exp.gate0?.diagnostics?.available
+        ? `enroll=${diagByType?.enroll?.status ?? 'OK'} · revisit=${diagByType?.revisit?.status ?? 'UNKNOWN'} · guardrail=${diagByType?.guardrail?.status ?? 'UNKNOWN'}`
+        : 'MISSING';
+      lines.push(
+        `- **Gate 0 & 诊断**：\`${exp.gate0?.status}\` · 运行配置核验 \`${exp.gate0?.runtimeConfigVerificationStatus}\` · 预注册 \`${exp.preRegistration?.valid ? 'VALID' : 'INVALID'}\` · SRM \`${exp.gate0?.srm?.status}\` (p=${srmPText}) · 传输诊断 \`${diagStatusText}\` · 护栏遥测 \`${exp.gate0?.guardrailTelemetryStatus}\``,
+      );
+      const flaggedGuardrails = diagByType?.guardrail?.flaggedGuardrails ?? [];
+      if (flaggedGuardrails.length > 0) {
+        const flagDesc = flaggedGuardrails
+          .map((fg) => `${fg.id}=${fg.status}(缺口 ${fg.controlUnexplainedDrop ?? '未知'}/${fg.variantUnexplainedDrop ?? '未知'})`)
+          .join(' · ');
+        lines.push(`  - 护栏诊断异常明细（已脱敏）：${flagDesc}`);
+      }
+      lines.push(
+        `- **队列分母**：累计入组 ${exp.sample.cumulativeEnrolled.control}/${exp.sample.cumulativeEnrolled.variant} · 累计成熟 ${exp.sample.cumulativeMatured.control}/${exp.sample.cumulativeMatured.variant}（目标 ${exp.sample.cumulativeMatured.targetPerArm}/组） · 尾部未成熟 ${exp.sample.immatureTail.control}/${exp.sample.immatureTail.variant} · 末批冻结 \`${exp.reachedFinalFreeze ? 'YES' : 'NO'}\``,
+      );
+      lines.push('');
+      lines.push('| 角色 | 指标 | 对照组 | 实验组 | 差值 (95% Newcombe-Wilson CI) | 方向/状态 |');
+      lines.push('|---|---|---:|---:|---:|---|');
+      const cohortRows = [
+        ...(exp.primary ? [{ tag: '**主指标(D1–D7 成熟)**', m: exp.primary }] : []),
+        ...(exp.guardrails ?? []).map((m) => ({ tag: '必需硬护栏', m })),
+      ];
+      for (const { tag, m } of cohortRows) {
+        if (m.measurable === false) {
+          lines.push(`| ${tag} | ${m.label} | 未知 | 未知 | 不可测量 | ${m.nonInferiorityStatus ?? 'UNMEASURABLE'} |`);
+          continue;
+        }
+        if (m.suppressed) {
+          lines.push(
+            `| ${tag} | ${m.label} | ${m.control.hits}/${m.control.total} (已抑制) | ${m.variant.hits}/${m.variant.total} (已抑制) | 已抑制（小样本 <${SMALL_CELL_THRESHOLD}） | ${m.decisionRole === 'required_guardrail' ? m.nonInferiorityStatus : '已抑制'} |`,
+          );
+          continue;
+        }
+        const boundText =
+          m.decisionRole === 'required_guardrail'
+            ? m.direction === 'lower_is_better'
+              ? `上限 ${pp(m.oneSided95Upper)} (${m.nonInferiorityStatus})`
+              : `下限 ${pp(m.oneSided95Lower)} (${m.nonInferiorityStatus})`
+            : `p=${m.pValue.toFixed(3)}`;
+        lines.push(
+          `| ${tag} | ${m.label} | ${m.control.hits}/${m.control.total} (${pct(m.control.rate)}) | ${m.variant.hits}/${m.variant.total} (${pct(m.variant.rate)}) | ${pp(m.diff)} [${pp(m.ci95[0])}, ${pp(m.ci95[1])}] | ${boundText} |`,
+        );
+      }
+      lines.push('');
+      if ((exp.manualGates ?? []).length > 0) {
+        lines.push(`**人工回归必过项**：${exp.manualGates.join('；')}`);
+        lines.push('');
+      }
+      continue;
+    }
     lines.push(`### ${exp.id} — ${exp.name}（\`${exp.runId}\` · \`${exp.runType}\`）`);
     if (exp.proxyBadge) {
       lines.push(
@@ -2794,4 +3243,2274 @@ export function renderExperimentMarkdownReport(rawReport) {
   lines.push('3. [ ] 若发现工程事故（报错飙升/功能损坏），立即人工关闭对应开关。');
   lines.push('');
   return lines.join('\n');
+}
+
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function isValidStrictCalendarDayStr(raw) {
+  if (typeof raw !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [y, m, d] = raw.split('-').map(Number);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function shanghaiMidnightUtcMs(dayStr) {
+  if (!isValidStrictCalendarDayStr(dayStr)) return NaN;
+  const [y, m, d] = dayStr.split('-').map(Number);
+  return Date.UTC(y, m - 1, d) - SHANGHAI_OFFSET_MS;
+}
+
+function toShanghaiDayStr(ms) {
+  const d = new Date(ms + SHANGHAI_OFFSET_MS);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${dd}`;
+}
+
+function addDaysShanghai(dayStr, offset) {
+  const base = shanghaiMidnightUtcMs(dayStr);
+  if (!Number.isFinite(base)) return '';
+  return toShanghaiDayStr(base + offset * DAY_MS);
+}
+
+function isConsistentStartBucketAndCompleteDelta(dayBucket, completeDelta) {
+  if (!Number.isInteger(completeDelta) || completeDelta < 1 || completeDelta > 7) return false;
+  // 开始日最多早于完成日 1 天（允许 D1 23:55 开始、D2 00:02 完成，闭环 B07）
+  if (dayBucket === 'd1') return completeDelta === 1 || completeDelta === 2;
+  if (dayBucket === 'd2_3') return completeDelta >= 2 && completeDelta <= 4;
+  if (dayBucket === 'd4_7') return completeDelta >= 4 && completeDelta <= 7;
+  return false;
+}
+
+const DEFAULT_L1_REQUIRED_GUARDRAILS =
+  CANONICAL_REQUIRED_GUARDRAILS_BY_EXPERIMENT.home_baseline ?? [
+    'l1_promo_click_60m',
+    'l1_next_scan_fail_60m',
+    'l1_adjacent_task_60m',
+    'l1_adjacent_network_boost_60m',
+    'l1_adjacent_residential_60m',
+    'l1_adjacent_outbound_60m',
+    'l1_auto_disable_60m',
+  ];
+
+const L1_GUARDRAIL_LABELS = {
+  l1_promo_click_60m: '60m 广告点击率',
+  l1_next_scan_fail_60m: '入组后首次自检报错率',
+  l1_adjacent_task_60m: '60m 邻近核心工具完成率(并集)',
+  l1_adjacent_network_boost_60m: '60m 节点体检完成率',
+  l1_adjacent_residential_60m: '60m 住宅验货完成率',
+  l1_adjacent_outbound_60m: '60m 多站分流完成率',
+  l1_auto_disable_60m: '60m 自动留档停用率',
+};
+
+const L1_GUARDRAIL_KIND_MAP = {
+  l1_promo_click_60m: { kind: 'promo_click', win: '60m' },
+  l1_next_scan_fail_60m: { kind: 'next_scan_fail', win: '60m' },
+  l1_adjacent_task_60m: { kind: 'adjacent_task', win: '60m' },
+  l1_adjacent_network_boost_60m: { kind: 'adjacent_network_boost', win: '60m' },
+  l1_adjacent_residential_60m: { kind: 'adjacent_residential', win: '60m' },
+  l1_adjacent_outbound_60m: { kind: 'adjacent_outbound', win: '60m' },
+  l1_auto_disable_60m: { kind: 'auto_disable', win: '60m' },
+};
+
+const VALID_GUARDRAIL_PROOF_METHODS = new Set([
+  'e2e_canary',
+  'smoke_probe',
+  'synthetic_verification',
+]);
+
+const ALLOWED_V2_IPSTEADY_HREFS = new Set([
+  'https://ipsteady.com/?c=ipqc',
+  'https://ipsteady.com/pricing?c=ipqc',
+  'https://ipsteady.com/static-residential?c=ipqc',
+  'https://ipsteady.com/static-residential?c=ipqc#fixed-exit',
+  'https://ipsteady.com/quality?c=ipqc',
+  'https://ipsteady.com/quality?c=ipqc#delivery-checks',
+  'https://ipsteady.com/quality?c=ipqc#risk',
+  'https://ipsteady.com/use-cases/ai?c=ipqc',
+  'https://ipsteady.com/us-static-residential-proxy?c=ipqc',
+  'https://ipsteady.com/verify-residential-ip?c=ipqc',
+  'https://ipsteady.com/static-vs-rotating-proxies?c=ipqc',
+  'https://ipsteady.com/use-cases/social?c=ipqc',
+  'https://ipsteady.com/use-cases/ecommerce?c=ipqc',
+  'https://ipsteady.com/use-cases/tiktok?c=ipqc',
+]);
+
+const SAFE_V2_TEXT_RE = /^[^<>]{0,120}$/;
+const SAFE_V2_RUN_ID_RE = /^(?:|[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})$/;
+const VALID_PROMO_TRIGGER_MODES = new Set([
+  'issue_only',
+  'all',
+  'all_clean_ab',
+  'mobile_clean_ab',
+  'ai_risk_ab',
+]);
+
+function isStrictArmHealthProof(entry, bounds = {}) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  if (entry.verified !== true) return false;
+  if (!VALID_GUARDRAIL_PROOF_METHODS.has(entry.method)) return false;
+  if (typeof entry.verifiedAt !== 'string') return false;
+  const ts = Date.parse(entry.verifiedAt);
+  if (!Number.isFinite(ts)) return false;
+  if (Number.isFinite(bounds.minMs) && ts < bounds.minMs) return false;
+  if (Number.isFinite(bounds.maxMs) && ts > bounds.maxMs) return false;
+  if (typeof entry.evidence !== 'string' || entry.evidence.trim().length < 6) return false;
+  return true;
+}
+
+/**
+ * 校验逐项、逐臂零命中采集健康证明文件（覆盖 7 项必需护栏 + 回访通道，闭环 R5 P0-2 / P1-2）：
+ * - 强绑定 experimentKey 与 runId，禁止跨批次复用；
+ * - 每一项每一臂必须独立提供结构化证据对象（verified=true、合法校验方法、合法时间窗与非空证据文本），
+ *   严禁裸布尔值绕过校验；
+ * - 裁决边界统一调用，CLI 与程序调用口径 100% 一致。
+ */
+export function validateGuardrailHealthProof(rawProof, options = {}) {
+  if (!rawProof || typeof rawProof !== 'object' || Array.isArray(rawProof)) {
+    throw new Error('采集健康证明必须为合法 JSON 对象');
+  }
+  if (
+    options.expectedExperimentKey &&
+    rawProof.experimentKey !== options.expectedExperimentKey
+  ) {
+    throw new Error(
+      `采集健康证明 experimentKey(${String(rawProof.experimentKey ?? 'missing')}) 与当前实验(${options.expectedExperimentKey})不匹配`,
+    );
+  }
+  if (options.expectedRunId && rawProof.runId !== options.expectedRunId) {
+    throw new Error(
+      `采集健康证明 runId(${String(rawProof.runId ?? 'missing')}) 与当前批次(${options.expectedRunId})不匹配`,
+    );
+  }
+  const hasGuardrailsMap =
+    rawProof.guardrails && typeof rawProof.guardrails === 'object' && !Array.isArray(rawProof.guardrails);
+  const hasRevisitMap =
+    rawProof.revisit && typeof rawProof.revisit === 'object' && !Array.isArray(rawProof.revisit);
+  if (!hasGuardrailsMap && !hasRevisitMap) {
+    throw new Error('采集健康证明缺少 guardrails 或 revisit 映射对象');
+  }
+  const bounds = {
+    minMs: Number.isFinite(options.t0Ms) ? options.t0Ms - 7 * 24 * 3600_000 : -Infinity,
+    maxMs: Number.isFinite(options.reliableCutoffMs) ? options.reliableCutoffMs + 3600_000 : Infinity,
+  };
+  const guardrails = {};
+  if (hasGuardrailsMap) {
+    for (const reqId of DEFAULT_L1_REQUIRED_GUARDRAILS) {
+      const item = rawProof.guardrails[reqId];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      guardrails[reqId] = {
+        control: isStrictArmHealthProof(item.control, bounds),
+        variant: isStrictArmHealthProof(item.variant, bounds),
+      };
+    }
+  }
+  const revisit = hasRevisitMap
+    ? {
+        control: isStrictArmHealthProof(rawProof.revisit.control, bounds),
+        variant: isStrictArmHealthProof(rawProof.revisit.variant, bounds),
+      }
+    : { control: false, variant: false };
+  return { guardrails, revisit };
+}
+
+function assertBaseV2ExperimentFields(exp, expectedId, maxTtlDays = 60) {
+  if (!exp || typeof exp !== 'object' || Array.isArray(exp)) {
+    throw new Error(`原生 v2 实验 ${expectedId} 必须为对象`);
+  }
+  if (exp.id !== expectedId) {
+    throw new Error(`原生 v2 实验 ${expectedId} 的 id 字段不匹配（当前为 ${String(exp.id)}）`);
+  }
+  if (!['off', 'aa', 'ab'].includes(exp.mode)) {
+    throw new Error(`原生 v2 实验 ${expectedId} mode 非法：${String(exp.mode)}`);
+  }
+  if (typeof exp.runId !== 'string' || !SAFE_V2_RUN_ID_RE.test(exp.runId)) {
+    throw new Error(`原生 v2 实验 ${expectedId} runId 非法`);
+  }
+  if (typeof exp.trafficPercent !== 'number' || !Number.isFinite(exp.trafficPercent) || exp.trafficPercent < 0 || exp.trafficPercent > 100) {
+    throw new Error(`原生 v2 实验 ${expectedId} trafficPercent 非法`);
+  }
+  if (typeof exp.variantRatio !== 'number' || !Number.isFinite(exp.variantRatio) || exp.variantRatio < 0 || exp.variantRatio > 1) {
+    throw new Error(`原生 v2 实验 ${expectedId} variantRatio 非法`);
+  }
+  if (!Number.isInteger(exp.ttlDays) || exp.ttlDays < 1 || exp.ttlDays > maxTtlDays) {
+    throw new Error(`原生 v2 实验 ${expectedId} ttlDays 非法（需在 1..${maxTtlDays}）`);
+  }
+  if (!exp.control || typeof exp.control !== 'object' || Array.isArray(exp.control)) {
+    throw new Error(`原生 v2 实验 ${expectedId} 缺少合法 control 对象`);
+  }
+  if (!exp.variant || typeof exp.variant !== 'object' || Array.isArray(exp.variant)) {
+    throw new Error(`原生 v2 实验 ${expectedId} 缺少合法 variant 对象`);
+  }
+}
+
+function assertSafeV2Text(val, label) {
+  if (typeof val !== 'string' || !SAFE_V2_TEXT_RE.test(val)) {
+    throw new Error(`原生 v2 配置字段 ${label} 必须为 <=120 字符纯文本`);
+  }
+}
+
+const VALID_PROMO_STYLES = new Set(['card', 'compact', 'responsive']);
+const VALID_PROMO_PLACEMENTS = new Set(['after_card', 'after_todos']);
+const VALID_PROMO_COPY_MODES = new Set(['contextual', 'static']);
+const VALID_PROMO_CLEAN_ANGLES = new Set(['price', 'dedicated']);
+const VALID_PROMO_SCENARIO_KEYS = new Set([
+  'ai_risk',
+  'res_fail',
+  'blacklist_hit',
+  'broadcast_geo',
+  'retest_hopping',
+  'vps_clean',
+  'general_risk',
+  'res_pass_price',
+  'clean_price',
+]);
+const VALID_PROMO_OVERRIDE_FIELDS = new Set([
+  'href',
+  'headline',
+  'body',
+  'compactBody',
+  'cta',
+  'compactCta',
+]);
+const VALID_PROMO_ARM_KEYS = new Set([
+  'visible',
+  'href',
+  'headline',
+  'body',
+  'compactBody',
+  'cta',
+  'compactCta',
+  'style',
+  'placement',
+  'copyMode',
+  'cleanAngle',
+  'priceAnchor',
+  'scenarioOverrides',
+  'onlyWhenScoreBelow',
+]);
+const VALID_HOME_MOBILE_ARM_KEYS = new Set(['showClaude', 'cta', 'mobileTopSlot']);
+const VALID_CLAUDE_DESKTOP_ARM_KEYS = new Set(['explainTerminal', 'cta', 'note']);
+const VALID_HOME_BASELINE_ARM_KEYS = new Set(['autoSaveBaseline']);
+const VALID_BASE_EXP_KEYS = new Set([
+  'id',
+  'runId',
+  'mode',
+  'trafficPercent',
+  'variantRatio',
+  'ttlDays',
+  'control',
+  'variant',
+]);
+const VALID_PROMO_EXP_KEYS = new Set([...VALID_BASE_EXP_KEYS, 'enabled', 'triggerMode']);
+const VALID_HOME_BASELINE_EXP_KEYS = new Set([
+  ...VALID_BASE_EXP_KEYS,
+  'phase',
+  'recruitStartDay',
+  'recruitEndDay',
+]);
+const STRUCTURED_V2_PRICE_ANCHOR_RE = /^\$(\d{1,3}(?:\.\d{1,2})?)\/月起(?:·([^<>]{1,40}))?$/;
+const APPROVED_V2_DISCOUNT_CLAUSES = new Set(['本渠道注册新客首单月付首条可享95折']);
+const LEGACY_V2_PROMO_RUN_IDS = new Set(['', 'r001', 'r002', 'r003']);
+
+function assertOnlyAllowedKeys(obj, allowedSet, label) {
+  for (const k of Object.keys(obj)) {
+    if (!allowedSet.has(k)) {
+      throw new Error(`原生 v2 配置 ${label} 包含未注册字段：${k}`);
+    }
+  }
+}
+
+function isValidStrictV2PriceAnchor(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const m = STRUCTURED_V2_PRICE_ANCHOR_RE.exec(trimmed);
+  if (!m) return false;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num < 0.5 || num > 999) return false;
+  const clause = (m[2] ?? '').trim();
+  if (clause && !APPROVED_V2_DISCOUNT_CLAUSES.has(clause)) return false;
+  return true;
+}
+
+function assertStrictV2PromoArm(arm, label) {
+  assertOnlyAllowedKeys(arm, VALID_PROMO_ARM_KEYS, label);
+  if (typeof arm.visible !== 'boolean') throw new Error(`原生 v2 ${label}.visible 必须为布尔`);
+  if (typeof arm.href !== 'string' || !ALLOWED_V2_IPSTEADY_HREFS.has(arm.href)) {
+    throw new Error(`原生 v2 ${label}.href 缺失或不在白名单中`);
+  }
+  for (const k of ['headline', 'body', 'compactBody', 'cta', 'compactCta']) {
+    assertSafeV2Text(arm[k], `${label}.${k}`);
+  }
+  if (arm.style !== undefined && !VALID_PROMO_STYLES.has(arm.style)) {
+    throw new Error(`原生 v2 ${label}.style 非法：${String(arm.style)}`);
+  }
+  if (arm.placement !== undefined && !VALID_PROMO_PLACEMENTS.has(arm.placement)) {
+    throw new Error(`原生 v2 ${label}.placement 非法：${String(arm.placement)}`);
+  }
+  if (arm.copyMode !== undefined && !VALID_PROMO_COPY_MODES.has(arm.copyMode)) {
+    throw new Error(`原生 v2 ${label}.copyMode 非法：${String(arm.copyMode)}`);
+  }
+  if (arm.cleanAngle !== undefined && !VALID_PROMO_CLEAN_ANGLES.has(arm.cleanAngle)) {
+    throw new Error(`原生 v2 ${label}.cleanAngle 非法：${String(arm.cleanAngle)}`);
+  }
+  if (arm.priceAnchor !== undefined) {
+    assertSafeV2Text(arm.priceAnchor, `${label}.priceAnchor`);
+  }
+  if (arm.scenarioOverrides !== undefined) {
+    if (!arm.scenarioOverrides || typeof arm.scenarioOverrides !== 'object' || Array.isArray(arm.scenarioOverrides)) {
+      throw new Error(`原生 v2 ${label}.scenarioOverrides 必须为对象`);
+    }
+    for (const [scKey, ov] of Object.entries(arm.scenarioOverrides)) {
+      if (!VALID_PROMO_SCENARIO_KEYS.has(scKey)) {
+        throw new Error(`原生 v2 ${label}.scenarioOverrides 包含未注册场景：${scKey}`);
+      }
+      if (ov === undefined) continue;
+      if (!ov || typeof ov !== 'object' || Array.isArray(ov)) {
+        throw new Error(`原生 v2 ${label}.scenarioOverrides.${scKey} 必须为对象`);
+      }
+      assertOnlyAllowedKeys(ov, VALID_PROMO_OVERRIDE_FIELDS, `${label}.scenarioOverrides.${scKey}`);
+      if (ov.href !== undefined && (typeof ov.href !== 'string' || !ALLOWED_V2_IPSTEADY_HREFS.has(ov.href))) {
+        throw new Error(`原生 v2 ${label}.scenarioOverrides.${scKey}.href 不在白名单中`);
+      }
+      for (const tk of ['headline', 'body', 'compactBody', 'cta', 'compactCta']) {
+        if (ov[tk] !== undefined) {
+          assertSafeV2Text(ov[tk], `${label}.scenarioOverrides.${scKey}.${tk}`);
+        }
+      }
+    }
+  }
+  if (typeof arm.onlyWhenScoreBelow !== 'number' || !Number.isFinite(arm.onlyWhenScoreBelow) || arm.onlyWhenScoreBelow < 0 || arm.onlyWhenScoreBelow > 100) {
+    throw new Error(`原生 v2 ${label}.onlyWhenScoreBelow 必须为 0..100 数字`);
+  }
+}
+
+/**
+ * 断言管理端/报表端收到的运行时配置为服务端原生 v2（闭环关口 A P0-1、关口 B B02 与 R5 P1-1）：
+ * - 强制要求 sourceSchemaVersion === 'v2'（缺失或非 'v2' 一律拒绝）；
+ * - 完整复刻服务端四项实验严格 schema（home_mobile / claude_desktop / ipsteady_promo / home_baseline）；
+ * - 强制核验 mode / runId / experimentKey / C1 四条件 / trafficPercent / variantRatio / 日期 / 预注册 TTL 严格对齐。
+ */
+export function assertNativeV2ConfigForManagement(rawConfig, options = {}) {
+  if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+    throw new Error('管理端/报表端必须提供合法对象配置');
+  }
+  if (rawConfig.sourceSchemaVersion !== 'v2') {
+    throw new Error(
+      `拒绝使用非原生 v2 配置（sourceSchemaVersion=${String(rawConfig.sourceSchemaVersion ?? 'missing')}），仅允许原生 v2 磁盘就绪后执行管理/裁决`,
+    );
+  }
+  if (!Number.isInteger(rawConfig.version) || rawConfig.version < 1) {
+    throw new Error(`原生 v2 配置缺少合法正整数 version：${String(rawConfig.version)}`);
+  }
+  if (typeof rawConfig.updatedAt !== 'string' || !Number.isFinite(Date.parse(rawConfig.updatedAt))) {
+    throw new Error('原生 v2 配置缺少合法 ISO updatedAt');
+  }
+  if (!rawConfig.experiments || typeof rawConfig.experiments !== 'object' || Array.isArray(rawConfig.experiments)) {
+    throw new Error('缺少原生 experiments 对象，拒绝执行写入/统计/裁决');
+  }
+  const expKeys = Object.keys(rawConfig.experiments).sort();
+  const expectedKeys = ['claude_desktop', 'home_baseline', 'home_mobile', 'ipsteady_promo'];
+  if (expKeys.length !== expectedKeys.length || expectedKeys.some((k, i) => expKeys[i] !== k)) {
+    throw new Error(
+      `原生 v2 配置必须包含完整四项实验（${expectedKeys.join(', ')}），当前为 ${expKeys.join(', ')}`,
+    );
+  }
+
+  // 1) home_mobile 完整 schema 校验
+  const hm = rawConfig.experiments.home_mobile;
+  assertBaseV2ExperimentFields(hm, 'home_mobile', 60);
+  assertOnlyAllowedKeys(hm, VALID_BASE_EXP_KEYS, 'home_mobile');
+  for (const armName of ['control', 'variant']) {
+    const a = hm[armName];
+    assertOnlyAllowedKeys(a, VALID_HOME_MOBILE_ARM_KEYS, `home_mobile.${armName}`);
+    if (typeof a.showClaude !== 'boolean') {
+      throw new Error(`原生 v2 home_mobile.${armName}.showClaude 必须为布尔`);
+    }
+    assertSafeV2Text(a.cta, `home_mobile.${armName}.cta`);
+    if (a.mobileTopSlot !== undefined && a.mobileTopSlot !== 'network_boost' && a.mobileTopSlot !== 'residential') {
+      throw new Error(`原生 v2 home_mobile.${armName}.mobileTopSlot 非法`);
+    }
+  }
+
+  // 2) claude_desktop 完整 schema 校验
+  const cd = rawConfig.experiments.claude_desktop;
+  assertBaseV2ExperimentFields(cd, 'claude_desktop', 60);
+  assertOnlyAllowedKeys(cd, VALID_BASE_EXP_KEYS, 'claude_desktop');
+  for (const armName of ['control', 'variant']) {
+    const a = cd[armName];
+    assertOnlyAllowedKeys(a, VALID_CLAUDE_DESKTOP_ARM_KEYS, `claude_desktop.${armName}`);
+    if (typeof a.explainTerminal !== 'boolean') {
+      throw new Error(`原生 v2 claude_desktop.${armName}.explainTerminal 必须为布尔`);
+    }
+    assertSafeV2Text(a.cta, `claude_desktop.${armName}.cta`);
+    assertSafeV2Text(a.note, `claude_desktop.${armName}.note`);
+  }
+
+  // 3) ipsteady_promo 完整 schema 校验 + 与服务端 schema.ts 对齐的跨字段约束（闭环 R6 P1-3）
+  const promo = rawConfig.experiments.ipsteady_promo;
+  assertBaseV2ExperimentFields(promo, 'ipsteady_promo', 60);
+  assertOnlyAllowedKeys(promo, VALID_PROMO_EXP_KEYS, 'ipsteady_promo');
+  if (typeof promo.enabled !== 'boolean') {
+    throw new Error('原生 v2 ipsteady_promo 缺少布尔字段 enabled');
+  }
+  if (promo.triggerMode !== undefined && !VALID_PROMO_TRIGGER_MODES.has(promo.triggerMode)) {
+    throw new Error(`原生 v2 ipsteady_promo.triggerMode 非法：${String(promo.triggerMode)}`);
+  }
+  assertStrictV2PromoArm(promo.control, 'ipsteady_promo.control');
+  assertStrictV2PromoArm(promo.variant, 'ipsteady_promo.variant');
+  if (promo.enabled) {
+    if (promo.runId === 'r004' && (promo.mode !== 'ab' || promo.triggerMode !== 'all_clean_ab')) {
+      throw new Error('原生 v2 ipsteady_promo 启用态保留 runId=r004 必须为 mode=ab 且 triggerMode=all_clean_ab');
+    }
+    if (promo.triggerMode === 'mobile_clean_ab' && promo.mode !== 'ab') {
+      throw new Error('原生 v2 ipsteady_promo 启用态 triggerMode=mobile_clean_ab 必须为 mode=ab');
+    }
+    if ((promo.triggerMode === 'ai_risk_ab' || promo.runId === 'r006') && (promo.mode !== 'ab' || promo.triggerMode !== 'ai_risk_ab')) {
+      throw new Error('原生 v2 ipsteady_promo 启用态保留 C1/r006 必须为 mode=ab 且 triggerMode=ai_risk_ab（禁止 off/all 残留 r006）');
+    }
+    const requireStrictPriceAnchor =
+      promo.mode === 'ab' &&
+      (promo.triggerMode === 'all_clean_ab' ||
+        promo.triggerMode === 'mobile_clean_ab' ||
+        promo.triggerMode === 'ai_risk_ab' ||
+        !LEGACY_V2_PROMO_RUN_IDS.has(promo.runId));
+    if (requireStrictPriceAnchor) {
+      for (const armName of ['control', 'variant']) {
+        const pa = promo[armName].priceAnchor;
+        if (pa !== undefined && pa.trim() !== '' && !isValidStrictV2PriceAnchor(pa)) {
+          throw new Error(`原生 v2 ipsteady_promo.${armName}.priceAnchor 格式非法`);
+        }
+      }
+    }
+  }
+
+  // 4) home_baseline 完整 schema 校验
+  const hb = rawConfig.experiments.home_baseline;
+  assertBaseV2ExperimentFields(hb, 'home_baseline', 60);
+  assertOnlyAllowedKeys(hb, VALID_HOME_BASELINE_EXP_KEYS, 'home_baseline');
+  assertOnlyAllowedKeys(hb.control, VALID_HOME_BASELINE_ARM_KEYS, 'home_baseline.control');
+  assertOnlyAllowedKeys(hb.variant, VALID_HOME_BASELINE_ARM_KEYS, 'home_baseline.variant');
+  if (typeof hb.control.autoSaveBaseline !== 'boolean' || typeof hb.variant.autoSaveBaseline !== 'boolean') {
+    throw new Error('原生 v2 home_baseline control/variant.autoSaveBaseline 必须为布尔');
+  }
+  if (promo.mode !== 'off' && hb.mode !== 'off') {
+    throw new Error('违反双互斥红线：ipsteady_promo 与 home_baseline 不可同时激活');
+  }
+
+  // 当用于批次评估/裁决时，mode='off' 或 paused 不可作为有效运行/冻结裁决配置放行
+  if (options.expectedExperimentKey) {
+    if (hb.mode !== 'aa' && hb.mode !== 'ab') {
+      throw new Error(`运行时配置 home_baseline.mode=${String(hb.mode)} 非活跃/对账批次模式，禁止用于裁决`);
+    }
+    if (options.expectedRunType === 'aa_validation' && hb.mode !== 'aa') {
+      throw new Error(`预注册为 aa_validation，但运行时配置 mode=${String(hb.mode)}（必须为 aa）`);
+    }
+    if (
+      (options.expectedRunType === 'confirmatory' || options.expectedRunType === 'exploratory') &&
+      hb.mode !== 'ab'
+    ) {
+      throw new Error(`预注册为 ${options.expectedRunType}，但运行时配置 mode=${String(hb.mode)}（必须为 ab）`);
+    }
+    if (options.expectedRunId && hb.runId !== options.expectedRunId) {
+      throw new Error(`运行时配置 runId(${String(hb.runId)})与预注册 runId(${options.expectedRunId})不一致`);
+    }
+    const actualKey = hb.runId ? `home_baseline_${hb.mode}_${hb.runId}` : `home_baseline_${hb.mode}`;
+    if (actualKey !== options.expectedExperimentKey) {
+      throw new Error(
+        `运行时配置实验键(${actualKey})与预注册实验键(${options.expectedExperimentKey})不一致`,
+      );
+    }
+  }
+
+  if (hb.mode !== 'off') {
+    if (
+      promo.enabled !== true ||
+      promo.mode !== 'off' ||
+      promo.triggerMode !== 'all' ||
+      promo.control.visible !== true ||
+      promo.variant.visible !== true
+    ) {
+      throw new Error('C1 未满足 4 条件收口要求，拒绝放行 L1 管理/裁决');
+    }
+    if (!['recruiting', 'followup_only', 'reconciling'].includes(hb.phase)) {
+      throw new Error(`home_baseline.phase 非法：${String(hb.phase)}`);
+    }
+    if (!/^r\d+$/.test(String(hb.runId ?? ''))) {
+      throw new Error(`home_baseline.runId 必须为 r+数字，当前为 ${String(hb.runId ?? 'missing')}`);
+    }
+    if (hb.trafficPercent !== 100) {
+      throw new Error(`活跃/对账批次 trafficPercent 必须为 100，当前为 ${String(hb.trafficPercent)}`);
+    }
+    if (hb.variantRatio !== 0.5) {
+      throw new Error(`活跃/对账批次 variantRatio 必须锁定为 0.5，当前为 ${String(hb.variantRatio)}`);
+    }
+    if (hb.control.autoSaveBaseline !== false) {
+      throw new Error('home_baseline.control.autoSaveBaseline 必须为 false');
+    }
+    if (hb.mode === 'aa' && hb.variant.autoSaveBaseline !== false) {
+      throw new Error('A/A 批次 home_baseline.variant.autoSaveBaseline 必须为 false');
+    }
+    if (hb.mode === 'ab' && hb.variant.autoSaveBaseline !== true) {
+      throw new Error('A/B 批次 home_baseline.variant.autoSaveBaseline 必须为 true');
+    }
+    if (!isValidStrictCalendarDayStr(hb.recruitStartDay) || !isValidStrictCalendarDayStr(hb.recruitEndDay)) {
+      throw new Error('运行时配置缺少合法的 recruitStartDay / recruitEndDay');
+    }
+    if (hb.recruitEndDay < hb.recruitStartDay) {
+      throw new Error('运行时配置 recruitEndDay 早于 recruitStartDay');
+    }
+    const recruitDays =
+      Math.round(
+        (shanghaiMidnightUtcMs(hb.recruitEndDay) - shanghaiMidnightUtcMs(hb.recruitStartDay)) /
+          DAY_MS,
+      ) + 1;
+    if (!Number.isInteger(hb.ttlDays) || hb.ttlDays < recruitDays + 9) {
+      throw new Error(`运行时配置 ttlDays(${String(hb.ttlDays)}) 必须 >= recruitDays(${recruitDays}) + 9`);
+    }
+    if (
+      Number.isFinite(options.expectedAssignmentTtlHours) &&
+      hb.ttlDays * 24 !== options.expectedAssignmentTtlHours
+    ) {
+      throw new Error(
+        `运行时配置 ttlDays(${hb.ttlDays}d = ${hb.ttlDays * 24}h) 与预注册 assignmentTtlHours(${options.expectedAssignmentTtlHours}h) 不一致`,
+      );
+    }
+    if (options.expectedRecruitStartDay && hb.recruitStartDay !== options.expectedRecruitStartDay) {
+      throw new Error(`运行时配置 recruitStartDay(${hb.recruitStartDay}) 与预注册(${options.expectedRecruitStartDay})不一致`);
+    }
+    if (options.expectedRecruitEndDay && hb.recruitEndDay !== options.expectedRecruitEndDay) {
+      throw new Error(`运行时配置 recruitEndDay(${hb.recruitEndDay}) 与预注册(${options.expectedRecruitEndDay})不一致`);
+    }
+  }
+  return rawConfig;
+}
+
+/**
+ * 独立实时 3h 事故评估（与终点非劣 HARM 严格分离，DATA_INVALID 绝不得阻断安全回退）：
+ * - 基于真实 3h 可靠窗口事件计算：
+ *   1. scanError（报错率突增 >= +1.5pp 且 p < 0.01）；
+ *   2. autoDisable（B 组停用率 > 5% 且单样本显著 p < 0.05）；
+ *   3. promoVisibility（首页主位广告可见率骤降 <= -5pp 且 p < 0.01）；
+ *   4. adjacentTask（邻近核心任务完成率骤降 <= -5pp 且 p < 0.01）；
+ *   5. cls / commercial24h：无真实事件时显式标记 status='unknown'（绝不伪造 0）。
+ */
+export function evaluateRealtimeSafetyIncident(realtimeMetrics) {
+  const reasons = [];
+  const metrics = {
+    scanError: { status: 'unknown' },
+    autoDisable: { status: 'unknown' },
+    promoVisibility: { status: 'unknown' },
+    adjacentTask: { status: 'unknown' },
+    cls: { status: 'unknown' },
+    commercial24h: { status: 'unknown' },
+  };
+  if (!realtimeMetrics || typeof realtimeMetrics !== 'object') {
+    return { status: 'UNKNOWN_NO_3H_DATA', triggered: false, reasons, metrics };
+  }
+
+  let anyObserved = false;
+
+  const err = realtimeMetrics.scanError;
+  if (err && Number.isFinite(err.controlTotal) && Number.isFinite(err.variantTotal) && (err.controlTotal > 0 || err.variantTotal > 0)) {
+    anyObserved = true;
+    const t = twoProportionTest(err.controlHits ?? 0, err.controlTotal, err.variantHits ?? 0, err.variantTotal, {
+      direction: 'lower_is_better',
+      nonInferiorityMargin: 0.015,
+    });
+    const trig = err.controlTotal >= 200 && err.variantTotal >= 200 && t.diff >= 0.015 && t.pValue < 0.01;
+    if (trig) {
+      reasons.push(`实时报错率突增 +${(t.diff * 100).toFixed(2)}pp (p=${t.pValue.toFixed(4)})`);
+    }
+    metrics.scanError = {
+      status: trig ? 'incident' : err.controlTotal >= 200 && err.variantTotal >= 200 ? 'observed' : 'low_sample',
+      label: '3h 成熟入组首次复测失败率 (next_scan_fail)',
+      direction: 'lower_is_better',
+      margin: 0.015,
+      control: t.control,
+      variant: t.variant,
+      diff: t.diff,
+      ci95: t.ci95,
+      pValue: t.pValue,
+      triggered: trig,
+    };
+  }
+
+  const disable = realtimeMetrics.autoDisable;
+  if (disable && Number.isFinite(disable.variantTotal) && disable.variantTotal > 0) {
+    anyObserved = true;
+    const hits = disable.variantHits ?? 0;
+    const total = disable.variantTotal;
+    const rate = hits / total;
+    // 单样本单侧正态近似检验 H0: p <= 0.05 vs H1: p > 0.05（要求超过 5% 且显著 p < 0.05）
+    const p0 = 0.05;
+    const se0 = Math.sqrt((p0 * (1 - p0)) / total);
+    const z = se0 > 0 ? (rate - p0) / se0 : 0;
+    const oneSidedP = 1 - normalCdf(z);
+    const trig = total >= 200 && rate > p0 && oneSidedP < 0.05;
+    if (trig) {
+      reasons.push(
+        `实时 B 组停用自动留档率达 ${(rate * 100).toFixed(2)}% > 5% 且显著 (p=${oneSidedP.toFixed(4)})`,
+      );
+    }
+    metrics.autoDisable = {
+      status: trig ? 'incident' : total >= 200 ? 'observed' : 'low_sample',
+      variant: { hits, total, rate },
+      pValue: oneSidedP,
+      triggered: trig,
+    };
+  }
+
+  const promoVis = realtimeMetrics.promoVisibility;
+  if (promoVis && Number.isFinite(promoVis.controlTotal) && Number.isFinite(promoVis.variantTotal) && (promoVis.controlTotal > 0 || promoVis.variantTotal > 0)) {
+    anyObserved = true;
+    const t = twoProportionTest(
+      promoVis.controlHits ?? 0,
+      promoVis.controlTotal,
+      promoVis.variantHits ?? 0,
+      promoVis.variantTotal,
+      { direction: 'higher_is_better', nonInferiorityMargin: 0.05 },
+    );
+    const trig = promoVis.controlTotal >= 200 && promoVis.variantTotal >= 200 && t.diff <= -0.05 && t.pValue < 0.01;
+    if (trig) {
+      reasons.push(`首页主位广告可见率骤降 ${(t.diff * 100).toFixed(2)}pp (p=${t.pValue.toFixed(4)})`);
+    }
+    metrics.promoVisibility = {
+      status: trig ? 'incident' : promoVis.controlTotal >= 200 && promoVis.variantTotal >= 200 ? 'observed' : 'low_sample',
+      label: '3h 首页主位广告可见率 (after_card · 60m promo_view)',
+      direction: 'higher_is_better',
+      margin: 0.05,
+      control: t.control,
+      variant: t.variant,
+      diff: t.diff,
+      ci95: t.ci95,
+      pValue: t.pValue,
+      triggered: trig,
+    };
+  }
+
+  const adj = realtimeMetrics.adjacentTask;
+  if (adj && Number.isFinite(adj.controlTotal) && Number.isFinite(adj.variantTotal) && (adj.controlTotal > 0 || adj.variantTotal > 0)) {
+    anyObserved = true;
+    const t = twoProportionTest(
+      adj.controlHits ?? 0,
+      adj.controlTotal,
+      adj.variantHits ?? 0,
+      adj.variantTotal,
+      { direction: 'higher_is_better', nonInferiorityMargin: 0.05 },
+    );
+    const trig = adj.controlTotal >= 200 && adj.variantTotal >= 200 && t.diff <= -0.05 && t.pValue < 0.01;
+    if (trig) {
+      reasons.push(`3h 邻近核心任务完成率骤降 ${(t.diff * 100).toFixed(2)}pp (p=${t.pValue.toFixed(4)})`);
+    }
+    metrics.adjacentTask = {
+      status: trig ? 'incident' : adj.controlTotal >= 200 && adj.variantTotal >= 200 ? 'observed' : 'low_sample',
+      label: '3h 邻近核心任务完成率',
+      direction: 'higher_is_better',
+      margin: 0.05,
+      control: t.control,
+      variant: t.variant,
+      diff: t.diff,
+      ci95: t.ci95,
+      pValue: t.pValue,
+      triggered: trig,
+    };
+  }
+
+  if (realtimeMetrics.cls && realtimeMetrics.cls.status && realtimeMetrics.cls.status !== 'unknown') {
+    anyObserved = true;
+    metrics.cls = realtimeMetrics.cls;
+  }
+
+  const comm24 = realtimeMetrics.commercial24h;
+  if (comm24 && Number.isFinite(comm24.controlTotal) && Number.isFinite(comm24.variantTotal) && (comm24.controlTotal > 0 || comm24.variantTotal > 0)) {
+    anyObserved = true;
+    const t = twoProportionTest(
+      comm24.controlHits ?? 0,
+      comm24.controlTotal,
+      comm24.variantHits ?? 0,
+      comm24.variantTotal,
+      { direction: 'higher_is_better', nonInferiorityMargin: 0.01 },
+    );
+    metrics.commercial24h = {
+      status: 'observed',
+      label: '24h 商业辅助点击率',
+      direction: 'higher_is_better',
+      margin: 0.01,
+      control: t.control,
+      variant: t.variant,
+      diff: t.diff,
+      ci95: t.ci95,
+      pValue: t.pValue,
+      triggered: false,
+    };
+  }
+
+  return {
+    status: reasons.length > 0 ? 'INCIDENT_TRIGGERED' : anyObserved ? 'OK' : 'UNKNOWN_NO_3H_DATA',
+    triggered: reasons.length > 0,
+    reasons,
+    metrics,
+  };
+}
+
+function toShanghaiHourKey(ms) {
+  const shifted = new Date(ms + SHANGHAI_OFFSET_MS);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  const h = String(shifted.getUTCHours()).padStart(2, '0');
+  return `${y}-${m}-${d}|${h}`;
+}
+
+function normalizeCohortHourProp(raw) {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 23) {
+    return String(raw).padStart(2, '0');
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^(?:[01]\d|2[0-3])$/.test(trimmed)) return trimmed;
+    if (/^\d$/.test(trimmed)) return `0${trimmed}`;
+  }
+  return null;
+}
+
+/**
+ * 从真实缓存事件桶按冻结的 (cohort_day, cohort_hour) 完整观察小时桶聚合独立实时事故指标（闭环 B02/B08）：
+ * - 60m 护栏类：将截止向下取整到完整小时（H + 2h <= reliableCutoffMs，确保该小时内最后一位入组者亦已满完整 60m + 5m 缓冲），
+ *   取连续 3 个互不重叠的完整观察小时桶 [lastHour - 2h, lastHour - 1h, lastHour]，
+ *   分子与分母严格按同一冻结 (cohort_day, cohort_hour) 集合匹配，彻底杜绝同日早批/晚批跨窗串账与相邻 3h 窗重复计数！
+ * - 24h 商业辅助类：取已满完整 24h 观察窗的 24 个完整小时桶（H + 25h <= reliableCutoffMs）。
+ */
+export function buildRealtimeSafetyMetricsFromEvents(spec, eventsByName, reliableCutoffMs) {
+  if (!Number.isFinite(reliableCutoffMs)) return null;
+
+  // 向下取整到完整小时：小时桶 [H, H+1h) 的最晚入组在 H+1h，其 60m 观察窗结束于 H+2h <= W（W 已扣 5m 缓冲）
+  const lastCompleted60mHourStart =
+    Math.floor((reliableCutoffMs - 2 * ONE_HOUR_MS) / ONE_HOUR_MS) * ONE_HOUR_MS;
+  const targetHourKeys60m = new Set([
+    toShanghaiHourKey(lastCompleted60mHourStart - 2 * ONE_HOUR_MS),
+    toShanghaiHourKey(lastCompleted60mHourStart - ONE_HOUR_MS),
+    toShanghaiHourKey(lastCompleted60mHourStart),
+  ]);
+
+  const lastCompleted24hHourStart =
+    Math.floor((reliableCutoffMs - (DAY_MS + ONE_HOUR_MS)) / ONE_HOUR_MS) * ONE_HOUR_MS;
+  const targetHourKeys24h = new Set();
+  for (let i = 0; i < 24; i += 1) {
+    targetHourKeys24h.add(toShanghaiHourKey(lastCompleted24hHourStart - i * ONE_HOUR_MS));
+  }
+
+  const enrolls = eventsByName?.retention_enroll ?? [];
+  const guardrails = eventsByName?.retention_guardrail ?? [];
+
+  let cEnroll60m = 0;
+  let vEnroll60m = 0;
+  let cEnroll24h = 0;
+  let vEnroll24h = 0;
+
+  for (const ev of enrolls) {
+    const p = ev?.props ?? {};
+    const ts = Number(ev?.ts);
+    if (p.experiment !== spec.experimentKey || !Number.isFinite(ts) || ts >= reliableCutoffMs) continue;
+    const day = p.cohort_day;
+    const hour = normalizeCohortHourProp(p.cohort_hour);
+    if (!isValidStrictCalendarDayStr(day) || !hour) continue;
+    const hk = `${day}|${hour}`;
+    if (targetHourKeys60m.has(hk)) {
+      if (p.arm === 'control') cEnroll60m += 1;
+      else if (p.arm === 'variant') vEnroll60m += 1;
+    }
+    if (targetHourKeys24h.has(hk)) {
+      if (p.arm === 'control') cEnroll24h += 1;
+      else if (p.arm === 'variant') vEnroll24h += 1;
+    }
+  }
+
+  let cErr3h = 0;
+  let vErr3h = 0;
+  let vDisable3h = 0;
+  let cAdj3h = 0;
+  let vAdj3h = 0;
+  let cPromoView3h = 0;
+  let vPromoView3h = 0;
+  let cPromo24h = 0;
+  let vPromo24h = 0;
+
+  for (const ev of guardrails) {
+    const p = ev?.props ?? {};
+    const ts = Number(ev?.ts);
+    if (p.experiment !== spec.experimentKey || !Number.isFinite(ts) || ts >= reliableCutoffMs) continue;
+    const day = p.cohort_day;
+    const hour = normalizeCohortHourProp(p.cohort_hour);
+    if (!isValidStrictCalendarDayStr(day) || !hour) continue;
+    const hk = `${day}|${hour}`;
+    if (p.guardrail_window === '60m' && targetHourKeys60m.has(hk)) {
+      if (p.guardrail_kind === 'next_scan_fail') {
+        if (p.arm === 'control') cErr3h += 1;
+        else if (p.arm === 'variant') vErr3h += 1;
+      } else if (p.guardrail_kind === 'auto_disable' && p.arm === 'variant') {
+        vDisable3h += 1;
+      } else if (p.guardrail_kind === 'adjacent_task') {
+        if (p.arm === 'control') cAdj3h += 1;
+        else if (p.arm === 'variant') vAdj3h += 1;
+      } else if (p.guardrail_kind === 'promo_view') {
+        if (p.arm === 'control') cPromoView3h += 1;
+        else if (p.arm === 'variant') vPromoView3h += 1;
+      }
+    }
+    if (p.guardrail_kind === 'promo_click' && p.guardrail_window === '24h' && targetHourKeys24h.has(hk)) {
+      if (p.arm === 'control') cPromo24h += 1;
+      else if (p.arm === 'variant') vPromo24h += 1;
+    }
+  }
+
+  const valid60m = (cH, vH) =>
+    (cEnroll60m > 0 || vEnroll60m > 0) && cH <= cEnroll60m && vH <= vEnroll60m;
+
+  return {
+    scanError: valid60m(cErr3h, vErr3h)
+      ? { controlHits: cErr3h, controlTotal: cEnroll60m, variantHits: vErr3h, variantTotal: vEnroll60m }
+      : null,
+    autoDisable:
+      vEnroll60m > 0 && vDisable3h <= vEnroll60m
+        ? { variantHits: vDisable3h, variantTotal: vEnroll60m }
+        : null,
+    adjacentTask: valid60m(cAdj3h, vAdj3h)
+      ? { controlHits: cAdj3h, controlTotal: cEnroll60m, variantHits: vAdj3h, variantTotal: vEnroll60m }
+      : null,
+    promoVisibility:
+      (cPromoView3h > 0 || vPromoView3h > 0) && valid60m(cPromoView3h, vPromoView3h)
+        ? { controlHits: cPromoView3h, controlTotal: cEnroll60m, variantHits: vPromoView3h, variantTotal: vEnroll60m }
+        : null,
+    cls: { status: 'unknown' },
+    commercial24h:
+      (cPromo24h > 0 || vPromo24h > 0) &&
+      (cEnroll24h > 0 || vEnroll24h > 0) &&
+      cPromo24h <= cEnroll24h &&
+      vPromo24h <= vEnroll24h
+        ? { controlHits: cPromo24h, controlTotal: cEnroll24h, variantHits: vPromo24h, variantTotal: vEnroll24h }
+        : null,
+  };
+}
+
+const SAFE_OTHER_RETENTION_EXP_RE = /^home_baseline_(?:aa|ab)_[a-zA-Z0-9][a-zA-Z0-9_-]{0,23}$/;
+const VALID_RETENTION_ARMS = new Set(['control', 'variant']);
+const VALID_RETENTION_BROWSER_GROUPS = new Set(['safari_ios', 'safari_mac', 'chromium', 'other']);
+const VALID_RETENTION_COHORT_HOURS = new Set(Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0')));
+const VALID_RETENTION_DAY_BUCKETS = new Set(['d1', 'd2_3', 'd4_7']);
+const VALID_RETENTION_COMPLETE_DELTAS = new Set(['1', '2', '3', '4', '5', '6', '7']);
+const VALID_RETENTION_SURFACES = new Set(['home', 'compare']);
+const VALID_RETENTION_GUARDRAIL_KINDS = new Set([
+  'promo_view',
+  'promo_click',
+  'next_scan_fail',
+  'adjacent_task',
+  'adjacent_network_boost',
+  'adjacent_residential',
+  'adjacent_outbound',
+  'auto_disable',
+]);
+const VALID_RETENTION_GUARDRAIL_WINDOWS = new Set(['60m', '24h']);
+const VALID_RETENTION_DIAG_EVENT_TYPES = new Set(['enroll', 'revisit', 'guardrail']);
+const VALID_RETENTION_DIAG_OUTCOMES = new Set(['attempted', 'expired_unknown']);
+
+/** 闭环 R7 P1-2：与服务端 payload.ts 严格一致的 (guardrail_kind, guardrail_window) 合法组合校验 */
+function isValidRetentionGuardrailKindWindowPair(kind, win) {
+  if (typeof kind !== 'string' || typeof win !== 'string') return false;
+  if (!VALID_RETENTION_GUARDRAIL_KINDS.has(kind) || !VALID_RETENTION_GUARDRAIL_WINDOWS.has(win)) {
+    return false;
+  }
+  if (win === '24h') return kind === 'promo_click';
+  return true;
+}
+
+/** 闭环 R7 P1-3：精确 BigInt 整数比率比较，彻底消除 3/200 vs 5/200 等 1pp / 3% 边界的浮点误差 */
+function exceedsRatePctBigInt(num, den, maxPctInt) {
+  if (!Number.isInteger(num) || !Number.isInteger(den) || den <= 0) return false;
+  return BigInt(num) * 100n > BigInt(maxPctInt) * BigInt(den);
+}
+
+function exceedsRateDiffPctBigInt(numA, denA, numB, denB, maxDiffPctInt) {
+  if (
+    !Number.isInteger(numA) ||
+    !Number.isInteger(denA) ||
+    !Number.isInteger(numB) ||
+    !Number.isInteger(denB) ||
+    denA <= 0 ||
+    denB <= 0
+  ) {
+    return false;
+  }
+  const lhs = BigInt(numA) * BigInt(denB);
+  const rhs = BigInt(numB) * BigInt(denA);
+  const absDiff = lhs >= rhs ? lhs - rhs : rhs - lhs;
+  return absDiff * 100n > BigInt(maxDiffPctInt) * BigInt(denA) * BigInt(denB);
+}
+
+/**
+ * 统一在四桶分流前校验本批全部事件（enroll / revisit / guardrail / diag）的预期外 [redacted] 与必填字段完整性（闭环 R5 P0-1 + R6 P0-2）：
+ * - 合法属于其他批次的完整事件严格隔离跳过；
+ * - 属于本批（或 experiment 缺失/脱敏/非法无法归属）的事件，逐行校验预期外 [redacted] 与按事件名区分的 5 键/7 键必填字段及闭集枚举；
+ * - 即使单行缺失必填列（如 Pivot 缺 arm / guardrail_kind / guardrail_window），亦立即计入并阻止有效性通过！
+ */
+function validateRetentionBucketsIntegrity(spec, eventsByName) {
+  let redactedCount = 0;
+  let missingOrMalformedCount = 0;
+  const bucketSpecs = [
+    ['retention_enroll', eventsByName?.retention_enroll ?? []],
+    ['retention_revisit', eventsByName?.retention_revisit ?? []],
+    ['retention_guardrail', eventsByName?.retention_guardrail ?? []],
+    ['retention_diag', eventsByName?.retention_diag ?? []],
+  ];
+
+  for (const [evName, list] of bucketSpecs) {
+    for (const ev of list) {
+      const p = ev?.props ?? {};
+      // 严格隔离其他合法实验批次
+      if (
+        typeof p.experiment === 'string' &&
+        p.experiment !== spec.experimentKey &&
+        p.experiment !== '[redacted]' &&
+        SAFE_OTHER_RETENTION_EXP_RE.test(p.experiment)
+      ) {
+        continue;
+      }
+      if (Object.values(p).some((v) => v === '[redacted]')) {
+        redactedCount += 1;
+        continue;
+      }
+      const hasValidBase =
+        p.experiment === spec.experimentKey &&
+        typeof p.arm === 'string' &&
+        VALID_RETENTION_ARMS.has(p.arm) &&
+        isValidStrictCalendarDayStr(p.cohort_day);
+      if (!hasValidBase) {
+        missingOrMalformedCount += 1;
+        continue;
+      }
+      if (evName === 'retention_enroll') {
+        if (
+          typeof p.cohort_hour !== 'string' ||
+          !VALID_RETENTION_COHORT_HOURS.has(p.cohort_hour) ||
+          typeof p.browser_group !== 'string' ||
+          !VALID_RETENTION_BROWSER_GROUPS.has(p.browser_group)
+        ) {
+          missingOrMalformedCount += 1;
+        }
+      } else if (evName === 'retention_revisit') {
+        const deltaStr = p.complete_day_delta === undefined || p.complete_day_delta === null ? '' : String(p.complete_day_delta);
+        if (
+          typeof p.day_bucket !== 'string' ||
+          !VALID_RETENTION_DAY_BUCKETS.has(p.day_bucket) ||
+          !VALID_RETENTION_COMPLETE_DELTAS.has(deltaStr) ||
+          typeof p.revisit_surface !== 'string' ||
+          !VALID_RETENTION_SURFACES.has(p.revisit_surface) ||
+          typeof p.browser_group !== 'string' ||
+          !VALID_RETENTION_BROWSER_GROUPS.has(p.browser_group)
+        ) {
+          missingOrMalformedCount += 1;
+        }
+      } else if (evName === 'retention_guardrail') {
+        if (
+          typeof p.cohort_hour !== 'string' ||
+          !VALID_RETENTION_COHORT_HOURS.has(p.cohort_hour) ||
+          typeof p.browser_group !== 'string' ||
+          !VALID_RETENTION_BROWSER_GROUPS.has(p.browser_group) ||
+          !isValidRetentionGuardrailKindWindowPair(p.guardrail_kind, p.guardrail_window)
+        ) {
+          missingOrMalformedCount += 1;
+        }
+      } else if (evName === 'retention_diag') {
+        if (
+          typeof p.event_type !== 'string' ||
+          !VALID_RETENTION_DIAG_EVENT_TYPES.has(p.event_type) ||
+          typeof p.outcome !== 'string' ||
+          !VALID_RETENTION_DIAG_OUTCOMES.has(p.outcome)
+        ) {
+          missingOrMalformedCount += 1;
+        } else if (
+          p.event_type === 'guardrail' &&
+          !isValidRetentionGuardrailKindWindowPair(p.guardrail_kind, p.guardrail_window)
+        ) {
+          missingOrMalformedCount += 1;
+        }
+      }
+    }
+  }
+  return { redactedCount, missingOrMalformedCount };
+}
+
+const L1_KIND_WINDOW_TO_REQ_ID = new Map(
+  Object.entries(L1_GUARDRAIL_KIND_MAP).map(([reqId, { kind, win }]) => [`${kind}:${win}`, reqId]),
+);
+
+/**
+ * 从真实 retention_diag 事件桶分事件类型（enroll / revisit / guardrail）及逐项 60m 必需护栏聚合按臂可观测诊断（闭环 R5 P0-2）：
+ * - revisit 与 guardrail 诊断严格按同一有效成熟入组日集合（matureCohortDays，招募观察期用招募日）对齐；
+ * - guardrail 诊断严格按 (guardrail_kind, guardrail_window) 分桶到 7 项必需 60m 护栏，严禁 promo_view / 24h 点击补足或稀释必需护栏！
+ */
+export function buildExpiredUnknownDiagnosticsFromEvents(spec, diagEvents = [], options = {}) {
+  const matureCohortDays = options.matureCohortDays instanceof Set && options.matureCohortDays.size > 0
+    ? options.matureCohortDays
+    : null;
+  const emptyPair = () => ({
+    controlAttempted: 0,
+    variantAttempted: 0,
+    controlExpiredUnknown: 0,
+    variantExpiredUnknown: 0,
+  });
+  const byType = {
+    enroll: emptyPair(),
+    revisit: emptyPair(),
+    guardrail: emptyPair(),
+  };
+  const byGuardrailId = Object.fromEntries(
+    DEFAULT_L1_REQUIRED_GUARDRAILS.map((id) => [id, emptyPair()]),
+  );
+  let unscopedGuardrailCount = 0;
+
+  for (const ev of diagEvents ?? []) {
+    const p = ev?.props ?? {};
+    if (Object.values(p).some((v) => v === '[redacted]')) continue;
+    if (p.experiment !== spec.experimentKey) continue;
+    const type = p.event_type;
+    if (type !== 'enroll' && type !== 'revisit' && type !== 'guardrail') continue;
+    const day = p.cohort_day;
+    if (!isValidStrictCalendarDayStr(day)) continue;
+    if (spec.recruitStartDay && day < spec.recruitStartDay) continue;
+    if (spec.recruitEndDay && day > spec.recruitEndDay) continue;
+    if ((type === 'revisit' || type === 'guardrail') && matureCohortDays && !matureCohortDays.has(day)) {
+      continue;
+    }
+
+    const applyTo = (bucket) => {
+      if (p.arm === 'control') {
+        if (p.outcome === 'attempted') bucket.controlAttempted += 1;
+        else if (p.outcome === 'expired_unknown') bucket.controlExpiredUnknown += 1;
+      } else if (p.arm === 'variant') {
+        if (p.outcome === 'attempted') bucket.variantAttempted += 1;
+        else if (p.outcome === 'expired_unknown') bucket.variantExpiredUnknown += 1;
+      }
+    };
+
+    if (type === 'guardrail') {
+      const reqId =
+        typeof p.guardrail_kind === 'string' && typeof p.guardrail_window === 'string'
+          ? L1_KIND_WINDOW_TO_REQ_ID.get(`${p.guardrail_kind}:${p.guardrail_window}`)
+          : null;
+      if (reqId) {
+        applyTo(byGuardrailId[reqId]);
+        applyTo(byType.guardrail);
+      } else if (!p.guardrail_kind || !p.guardrail_window) {
+        unscopedGuardrailCount += 1;
+      }
+      // 辅助指标（如 promo_view、promo_click:24h）严禁计入 7 项必需 60m 护栏诊断分母，杜绝补足或稀释！
+      continue;
+    }
+
+    applyTo(byType[type]);
+  }
+
+  if (byType.enroll.controlAttempted <= 0 && byType.enroll.variantAttempted <= 0) {
+    return null;
+  }
+  return {
+    source: 'retention_diag_events',
+    controlAttempted: byType.enroll.controlAttempted,
+    variantAttempted: byType.enroll.variantAttempted,
+    controlExpiredUnknown: byType.enroll.controlExpiredUnknown,
+    variantExpiredUnknown: byType.enroll.variantExpiredUnknown,
+    revisit: byType.revisit,
+    guardrail: {
+      ...byType.guardrail,
+      byGuardrailId,
+      unscopedGuardrailCount,
+    },
+  };
+}
+
+/**
+ * L1（home_baseline）跨日留存队列聚合、方向性非劣护栏与 5 级优先裁决引擎（闭环 B02 + B07）：
+ * - 默认强制原生 v2 配置校验（requireNativeV2Config = true，含 mode/runId/experimentKey/C1/日期/TTL）；
+ * - 强制校验完整预注册（validatePreRegistration）与独立规范 7 项必需护栏清单及方向；
+ * - 强制要求可观测传输失败分母显式提供（缺失绝不当 0），区分“有证据的零”和“缺失采集遥测”；
+ * - 全量首次入组即时计算 SRM（覆盖招募期未成熟队列）；
+ * - 按可靠数据截止 W 判定成熟，排他上界 [D0, D9 00:00) 校验接收时间戳（缺 ts 或 === D9 00:00 一律拒收）；
+ * - 末批未满 D8 + 24h 冻结或 backfillPending 时绝不提前判胜；A/A 严检样本量、零误报与零分层异常；
+ * - realtimeSafetyRollbackTriggered 独立于终点 HARM 且不受 DATA_INVALID 阻断。
+ */
+export function evaluateCohortRetentionExperiment(input) {
+  const {
+    spec = null,
+    experimentKey,
+    runId = spec?.runId ?? null,
+    runType = spec?.runType ?? 'confirmatory',
+    recruitStartDay = spec?.recruitStartDay,
+    recruitEndDay = spec?.recruitEndDay,
+    cutoffMs,
+    isFrozen = false,
+    backfillPending = false,
+    minimumBusinessLift = spec?.primary?.minimumBusinessLift ?? 0.015,
+    targetSamplePerArm = spec?.targetSamplePerArm ?? 3780,
+    aaMinSamplePerArm = spec?.aaMinSamplePerArm ?? 100,
+    enrollEvents = [],
+    revisitEvents = [],
+    guardrails = [],
+    requiredGuardrailIds = DEFAULT_L1_REQUIRED_GUARDRAILS,
+    guardrailHealthProof = null,
+    unexpectedRedactedCount = 0,
+    missingRequiredFieldCount = 0,
+    expiredUnknownDiagnostics = null,
+    srmPThreshold = 0.001,
+    rollbackInterrupted = false,
+    dataIntegrityOk = true,
+    dataIntegrityErrors = [],
+    realtimeSafetyMetrics = null,
+    runtimeConfig = null,
+    runtimeConfigError = null,
+    requireNativeV2Config = true,
+  } = input;
+
+  const invalidReasons = [];
+
+  // 1. 强制预注册完整校验（若传入 spec）
+  let preRegistration = { valid: true, errors: [] };
+  if (spec) {
+    preRegistration = validatePreRegistration(spec);
+    if (!preRegistration.valid) {
+      invalidReasons.push(`预注册硬校验未通过：${preRegistration.errors.join('；')}`);
+    }
+  }
+
+  // 2. 强制原生 v2 配置校验（活跃/对账/关闭态均严格核对完整四项 schema 与预注册 TTL）
+  if (requireNativeV2Config) {
+    if (runtimeConfigError) {
+      invalidReasons.push(`原生 v2 配置读取/解析失败：${runtimeConfigError}`);
+    } else {
+      try {
+        assertNativeV2ConfigForManagement(runtimeConfig, {
+          expectedExperimentKey: experimentKey,
+          expectedRunId: runId,
+          expectedRunType: runType,
+          expectedRecruitStartDay: recruitStartDay,
+          expectedRecruitEndDay: recruitEndDay,
+          expectedAssignmentTtlHours: spec?.assignmentTtlHours,
+        });
+      } catch (err) {
+        invalidReasons.push(`原生 v2 配置门禁未通过：${err?.message ?? 'invalid_v2_config'}`);
+      }
+    }
+  }
+
+  // 3. 裁决边界统一校验结构化采集健康证明（严禁裸布尔值绕过，闭环 R5 P1-2）
+  let verifiedHealthProof = { guardrails: {}, revisit: { control: false, variant: false } };
+  if (guardrailHealthProof !== null && guardrailHealthProof !== undefined) {
+    try {
+      verifiedHealthProof = validateGuardrailHealthProof(guardrailHealthProof, {
+        expectedExperimentKey: experimentKey,
+        expectedRunId: runId,
+        t0Ms: spec?.t0Iso ? Date.parse(spec.t0Iso) : undefined,
+        reliableCutoffMs: cutoffMs,
+      });
+    } catch {
+      verifiedHealthProof = { guardrails: {}, revisit: { control: false, variant: false } };
+    }
+  }
+
+  if (!isValidStrictCalendarDayStr(recruitStartDay) || !isValidStrictCalendarDayStr(recruitEndDay)) {
+    invalidReasons.push('缺少合法的 recruitStartDay / recruitEndDay');
+  }
+  if (!Number.isFinite(cutoffMs)) {
+    invalidReasons.push('缺少合法的可靠数据截止时间 cutoffMs');
+  }
+  if (dataIntegrityOk === false) {
+    invalidReasons.push(`上游缓存对账失败：${(dataIntegrityErrors ?? []).join('; ') || 'DATA_INTEGRITY_FAIL'}`);
+  }
+
+  const rejectedEvents = {
+    invalidCalendarDay: 0,
+    outOfRecruitWindow: 0,
+    wrongExperimentKey: 0,
+    mismatchedDayBucket: 0,
+    invalidOrMissingCompleteDelta: 0,
+    missingTimestamp: 0,
+    receivedAfterReconcileCutoff: 0,
+    completedAtOrAfterD8: 0,
+    immatureCohort: 0,
+    redactedProp: 0,
+    missingOrMalformedRequiredField: 0,
+  };
+
+  if (rollbackInterrupted) {
+    invalidReasons.push('批次曾被回滚中断，按规定暂停判胜');
+  }
+
+  const cohorts = new Map();
+  const ensureCohort = (day) => {
+    if (!cohorts.has(day)) {
+      cohorts.set(day, {
+        cohortDay: day,
+        mature: false,
+        controlEnroll: 0,
+        variantEnroll: 0,
+        controlRevisit: 0,
+        variantRevisit: 0,
+        bySurface: { home: { control: 0, variant: 0 }, compare: { control: 0, variant: 0 } },
+        byBrowser: {},
+      });
+    }
+    return cohorts.get(day);
+  };
+
+  let allControlEnroll = 0;
+  let allVariantEnroll = 0;
+  const allEnrollByDay = new Map();
+  const allEnrollByBrowser = new Map();
+
+  for (const ev of enrollEvents) {
+    const props = ev?.props ?? ev ?? {};
+    if (Object.values(props).some((v) => v === '[redacted]')) {
+      rejectedEvents.redactedProp += 1;
+      continue;
+    }
+    if (props.experiment !== experimentKey) {
+      rejectedEvents.wrongExperimentKey += 1;
+      continue;
+    }
+    const day = props.cohort_day;
+    if (!isValidStrictCalendarDayStr(day)) {
+      rejectedEvents.invalidCalendarDay += 1;
+      continue;
+    }
+    if ((recruitStartDay && day < recruitStartDay) || (recruitEndDay && day > recruitEndDay)) {
+      rejectedEvents.outOfRecruitWindow += 1;
+      continue;
+    }
+    const arm = props.arm;
+    if (arm !== 'control' && arm !== 'variant') continue;
+
+    // 全部合格首次入组均纳入实时 SRM 及按日/按浏览器分层核查（闭环 B02）
+    if (arm === 'control') allControlEnroll += 1;
+    else allVariantEnroll += 1;
+
+    const dayAcc = allEnrollByDay.get(day) ?? { control: 0, variant: 0 };
+    if (arm === 'control') dayAcc.control += 1;
+    else dayAcc.variant += 1;
+    allEnrollByDay.set(day, dayAcc);
+
+    const bgAll = props.browser_group || 'other';
+    const bgAcc = allEnrollByBrowser.get(bgAll) ?? { control: 0, variant: 0 };
+    if (arm === 'control') bgAcc.control += 1;
+    else bgAcc.variant += 1;
+    allEnrollByBrowser.set(bgAll, bgAcc);
+
+    const d8Midnight = shanghaiMidnightUtcMs(addDaysShanghai(day, 8));
+    const isMature = Number.isFinite(cutoffMs) && cutoffMs >= d8Midnight;
+    const bucket = ensureCohort(day);
+    bucket.mature = isMature;
+    if (!isMature) {
+      rejectedEvents.immatureCohort += 1;
+      continue;
+    }
+    if (arm === 'control') bucket.controlEnroll += 1;
+    else bucket.variantEnroll += 1;
+
+    const bg = props.browser_group || 'other';
+    if (!bucket.byBrowser[bg]) {
+      bucket.byBrowser[bg] = { controlEnroll: 0, variantEnroll: 0, controlRevisit: 0, variantRevisit: 0 };
+    }
+    if (arm === 'control') bucket.byBrowser[bg].controlEnroll += 1;
+    else bucket.byBrowser[bg].variantEnroll += 1;
+  }
+
+  for (const ev of revisitEvents) {
+    const props = ev?.props ?? ev ?? {};
+    if (Object.values(props).some((v) => v === '[redacted]')) {
+      rejectedEvents.redactedProp += 1;
+      continue;
+    }
+    if (props.experiment !== experimentKey) {
+      rejectedEvents.wrongExperimentKey += 1;
+      continue;
+    }
+    const day = props.cohort_day;
+    if (!isValidStrictCalendarDayStr(day)) {
+      rejectedEvents.invalidCalendarDay += 1;
+      continue;
+    }
+    if ((recruitStartDay && day < recruitStartDay) || (recruitEndDay && day > recruitEndDay)) {
+      rejectedEvents.outOfRecruitWindow += 1;
+      continue;
+    }
+    const arm = props.arm;
+    if (arm !== 'control' && arm !== 'variant') continue;
+
+    const d8Midnight = shanghaiMidnightUtcMs(addDaysShanghai(day, 8));
+    const reconcileEndMs = d8Midnight + DAY_MS; // D9 00:00:00+08:00（排他上界）
+    if (!Number.isFinite(cutoffMs) || cutoffMs < d8Midnight) {
+      rejectedEvents.immatureCohort += 1;
+      continue;
+    }
+
+    // 闭环 B07：统一校验粗粒度完成日证明 complete_day_delta ∈ [1..7] 与 day_bucket 跨午夜一致性
+    const rawDelta = props.complete_day_delta;
+    const completeDelta =
+      typeof rawDelta === 'number'
+        ? rawDelta
+        : typeof rawDelta === 'string' && /^[1-7]$/.test(rawDelta.trim())
+          ? Number(rawDelta.trim())
+          : NaN;
+    if (!Number.isInteger(completeDelta) || completeDelta < 1 || completeDelta > 7) {
+      rejectedEvents.invalidOrMissingCompleteDelta += 1;
+      continue;
+    }
+    if (!isConsistentStartBucketAndCompleteDelta(props.day_bucket, completeDelta)) {
+      rejectedEvents.mismatchedDayBucket += 1;
+      continue;
+    }
+
+    // 若同时存在精确完成时间（离线测试场景），二次校验其严格早于 D8 00:00
+    if (Number.isFinite(ev?.completedAtMs) && ev.completedAtMs >= d8Midnight) {
+      rejectedEvents.completedAtOrAfterD8 += 1;
+      continue;
+    }
+
+    // 闭环 B07：必须存在有限接收时间 ev.ts / receivedAtMs，且采用排他上界 receivedAtMs >= D9 00:00:00 拒收！
+    const receivedAtMs = Number.isFinite(ev?.receivedAtMs)
+      ? ev.receivedAtMs
+      : Number.isFinite(ev?.ts)
+        ? ev.ts
+        : NaN;
+    if (!Number.isFinite(receivedAtMs)) {
+      rejectedEvents.missingTimestamp += 1;
+      continue;
+    }
+    if (receivedAtMs >= reconcileEndMs) {
+      rejectedEvents.receivedAfterReconcileCutoff += 1;
+      continue;
+    }
+
+    const bucket = ensureCohort(day);
+    bucket.mature = true;
+    if (arm === 'control') bucket.controlRevisit += 1;
+    else bucket.variantRevisit += 1;
+
+    const surface = props.revisit_surface === 'compare' ? 'compare' : 'home';
+    bucket.bySurface[surface][arm] += 1;
+
+    const bg = props.browser_group || 'other';
+    if (!bucket.byBrowser[bg]) {
+      bucket.byBrowser[bg] = { controlEnroll: 0, variantEnroll: 0, controlRevisit: 0, variantRevisit: 0 };
+    }
+    if (arm === 'control') bucket.byBrowser[bg].controlRevisit += 1;
+    else bucket.byBrowser[bg].variantRevisit += 1;
+  }
+
+  let controlEnroll = 0;
+  let variantEnroll = 0;
+  let controlRevisit = 0;
+  let variantRevisit = 0;
+  const browserTotals = new Map();
+
+  for (const c of cohorts.values()) {
+    if (!c.mature) continue;
+    if (c.controlRevisit > c.controlEnroll || c.variantRevisit > c.variantEnroll) {
+      invalidReasons.push(
+        `队列 ${c.cohortDay} 分子超过分母（control ${c.controlRevisit}/${c.controlEnroll}, variant ${c.variantRevisit}/${c.variantEnroll}）`,
+      );
+    }
+    controlEnroll += c.controlEnroll;
+    variantEnroll += c.variantEnroll;
+    controlRevisit += c.controlRevisit;
+    variantRevisit += c.variantRevisit;
+    for (const [bg, st] of Object.entries(c.byBrowser)) {
+      const acc = browserTotals.get(bg) ?? { controlEnroll: 0, variantEnroll: 0, controlRevisit: 0, variantRevisit: 0 };
+      acc.controlEnroll += st.controlEnroll;
+      acc.variantEnroll += st.variantEnroll;
+      acc.controlRevisit += st.controlRevisit;
+      acc.variantRevisit += st.variantRevisit;
+      browserTotals.set(bg, acc);
+    }
+  }
+
+  // 闭环 R5 P0-1 + R6 P0-2：汇总全桶（含护栏/诊断桶）预期外 [redacted] 与必填字段缺失/非法行，任意 >0 无条件 DATA_INVALID，绝不由健康证明豁免！
+  const totalUnexpectedRedacted = Math.max(
+    rejectedEvents.redactedProp,
+    Number.isFinite(unexpectedRedactedCount) && unexpectedRedactedCount > 0 ? unexpectedRedactedCount : 0,
+  );
+  rejectedEvents.redactedProp = totalUnexpectedRedacted;
+  if (totalUnexpectedRedacted > 0) {
+    invalidReasons.push(`检测到 ${totalUnexpectedRedacted} 条含预期外 [redacted] 属性事件（覆盖 enroll/revisit/guardrail/diag 全桶）`);
+  }
+  const totalMissingRequiredFields =
+    Number.isFinite(missingRequiredFieldCount) && missingRequiredFieldCount > 0 ? missingRequiredFieldCount : 0;
+  rejectedEvents.missingOrMalformedRequiredField = totalMissingRequiredFields;
+  if (totalMissingRequiredFields > 0) {
+    invalidReasons.push(`检测到 ${totalMissingRequiredFields} 条缺少必填字段或枚举非法的留存事件行（严禁静默丢弃）`);
+  }
+
+  // 末批 D8 + 24h 冻结门禁（提前计算以便诊断、回访健康与护栏统一区分“未成熟观察期”与“成熟/冻结裁决期”）
+  const finalBatchFreezeMs = isValidStrictCalendarDayStr(recruitEndDay)
+    ? shanghaiMidnightUtcMs(addDaysShanghai(recruitEndDay, 9)) // D8 00:00 + 24h = D9 00:00
+    : Infinity;
+  const reachedFinalFreeze =
+    Number.isFinite(cutoffMs) &&
+    Number.isFinite(finalBatchFreezeMs) &&
+    cutoffMs >= finalBatchFreezeMs &&
+    isFrozen === true &&
+    backfillPending !== true;
+
+  const hasMatureCohorts = controlEnroll > 0 && variantEnroll > 0;
+  const isImmatureObservationOnly = !hasMatureCohorts && !reachedFinalFreeze && isFrozen !== true;
+
+  // 全量首次入组实时 SRM（覆盖招募期）+ 成熟分母 SRM
+  const allEnrollSrm = srmTest(allControlEnroll, allVariantEnroll, 0.5);
+  const matureSrm = srmTest(controlEnroll, variantEnroll, 0.5);
+  if (allControlEnroll + allVariantEnroll > 0 && allEnrollSrm.pValue < srmPThreshold) {
+    invalidReasons.push(`全量 retention_enroll SRM 触发熔断（p=${allEnrollSrm.pValue.toExponential(2)} < ${srmPThreshold}）`);
+  } else if (controlEnroll + variantEnroll > 0 && matureSrm.pValue < srmPThreshold) {
+    invalidReasons.push(`成熟 retention_enroll SRM 触发熔断（p=${matureSrm.pValue.toExponential(2)} < ${srmPThreshold}）`);
+  }
+
+  // 闭环 B02/B06/R5 P0-2：按 enroll / revisit（含双臂独立健康门禁） / 逐项 60m guardrail 独立核验越界、覆盖率、失败率与臂差
+  let diagnosticsSummary = {
+    available: false,
+    source: 'none',
+    controlAttempted: 0,
+    variantAttempted: 0,
+    controlExpiredUnknown: 0,
+    variantExpiredUnknown: 0,
+    controlExpiredRate: null,
+    variantExpiredRate: null,
+    enroll: { status: 'MISSING', controlAttempted: 0, variantAttempted: 0, controlExpiredUnknown: 0, variantExpiredUnknown: 0, controlExpiredRate: null, variantExpiredRate: null },
+    revisit: { status: 'MISSING', controlAttempted: 0, variantAttempted: 0, controlExpiredUnknown: 0, variantExpiredUnknown: 0, controlExpiredRate: null, variantExpiredRate: null },
+    guardrail: { status: 'MISSING', controlAttempted: 0, variantAttempted: 0, controlExpiredUnknown: 0, variantExpiredUnknown: 0, controlExpiredRate: null, variantExpiredRate: null },
+  };
+
+  const canonicalIds =
+    Array.isArray(requiredGuardrailIds) && requiredGuardrailIds.length >= DEFAULT_L1_REQUIRED_GUARDRAILS.length
+      ? requiredGuardrailIds
+      : DEFAULT_L1_REQUIRED_GUARDRAILS;
+  const effectiveRequiredIds = Array.from(new Set([...DEFAULT_L1_REQUIRED_GUARDRAILS, ...canonicalIds]));
+  const providedById = new Map((guardrails ?? []).map((g) => [g?.id, g]));
+
+  const evaluateChannelDiag = (label, sub, expectedC, expectedV, opts = {}) => {
+    const cA = Number(sub?.controlAttempted ?? 0);
+    const vA = Number(sub?.variantAttempted ?? 0);
+    const cE = Number(sub?.controlExpiredUnknown ?? 0);
+    const vE = Number(sub?.variantExpiredUnknown ?? 0);
+
+    // 第一步：优先校验负值或 expired > attempted（含 0 尝试却有 500 过期！绝不可因 cA===0&&vA===0 提前放行）
+    if (
+      !Number.isFinite(cA) ||
+      !Number.isFinite(vA) ||
+      !Number.isFinite(cE) ||
+      !Number.isFinite(vE) ||
+      cA < 0 ||
+      vA < 0 ||
+      cE < 0 ||
+      vE < 0 ||
+      cE > cA ||
+      vE > vA
+    ) {
+      invalidReasons.push(`可观测 ${label} 诊断计数越界（attempted=${cA}/${vA}, expired=${cE}/${vE}）`);
+      return { status: 'OUT_OF_BOUNDS', controlAttempted: cA, variantAttempted: vA, controlExpiredUnknown: cE, variantExpiredUnknown: vE, controlExpiredRate: null, variantExpiredRate: null };
+    }
+
+    const hasBusiness = expectedC > 0 || expectedV > 0;
+    if (cA === 0 && vA === 0) {
+      if (opts.requireWhenZeroBusiness || hasBusiness) {
+        invalidReasons.push(`缺少可观测 ${label} 传输尝试诊断分母（已有业务事件 ${expectedC}/${expectedV}，缺数据不得当零）`);
+        return { status: 'MISSING', controlAttempted: 0, variantAttempted: 0, controlExpiredUnknown: 0, variantExpiredUnknown: 0, controlExpiredRate: null, variantExpiredRate: null };
+      }
+      if (opts.notYetMature) {
+        return { status: 'NOT_YET_MATURE', controlAttempted: 0, variantAttempted: 0, controlExpiredUnknown: 0, variantExpiredUnknown: 0, controlExpiredRate: null, variantExpiredRate: null };
+      }
+      if (opts.requirePerArmHealthWhenZero) {
+        const cOk = opts.skipControlHealth === true || opts.armHealthProof?.control === true;
+        const vOk = opts.armHealthProof?.variant === true;
+        if (!cOk || !vOk) {
+          invalidReasons.push(`成熟队列 ${label} 双臂均为 0 且缺少结构化采集健康证明（禁止把通道静默当作零）`);
+          return { status: 'MISSING_TELEMETRY', controlAttempted: 0, variantAttempted: 0, controlExpiredUnknown: 0, variantExpiredUnknown: 0, controlExpiredRate: null, variantExpiredRate: null };
+        }
+        return { status: 'VERIFIED_ZERO', controlAttempted: 0, variantAttempted: 0, controlExpiredUnknown: 0, variantExpiredUnknown: 0, controlExpiredRate: 0, variantExpiredRate: 0 };
+      }
+      return { status: 'NO_EVENTS', controlAttempted: 0, variantAttempted: 0, controlExpiredUnknown: 0, variantExpiredUnknown: 0, controlExpiredRate: null, variantExpiredRate: null };
+    }
+
+    // 第二步：按臂独立校验成熟零回访（闭环 R6 P0-1：即使 attempted>0 也绝不能替代成熟零回访的健康证明！）
+    if (opts.requirePerArmHealthWhenZero && !opts.notYetMature) {
+      const cSilent = !opts.skipControlHealth && expectedC === 0 && opts.armHealthProof?.control !== true;
+      const vSilent = expectedV === 0 && opts.armHealthProof?.variant !== true;
+      if (cSilent || vSilent) {
+        invalidReasons.push(
+          `成熟队列 ${label} 存在单臂零入账（business=${expectedC}/${expectedV}, attempted=${cA}/${vA}）且缺少该臂结构化采集健康证明`,
+        );
+        return {
+          status: 'MISSING_TELEMETRY',
+          controlAttempted: cA,
+          variantAttempted: vA,
+          controlExpiredUnknown: cE,
+          variantExpiredUnknown: vE,
+          controlExpiredRate: cA > 0 ? cE / cA : null,
+          variantExpiredRate: vA > 0 ? vE / vA : null,
+          controlUnexplainedDrop: Math.max(0, cA - expectedC - cE),
+          variantUnexplainedDrop: Math.max(0, vA - expectedV - vE),
+        };
+      }
+    }
+
+    // 第三步：正向覆盖度校验（有业务事件但诊断分母严重不足，如 7560 入组却只有 2 条尝试诊断，必判失效）
+    if ((expectedC > 0 && cA < Math.ceil(expectedC * 0.9)) || (expectedV > 0 && vA < Math.ceil(expectedV * 0.9))) {
+      invalidReasons.push(
+        `可观测 ${label} 诊断覆盖严重不足（attempted=${cA}/${vA} 远低于业务事件量 ${expectedC}/${expectedV}）`,
+      );
+      return {
+        status: 'INCOMPLETE_COVERAGE',
+        controlAttempted: cA,
+        variantAttempted: vA,
+        controlExpiredUnknown: cE,
+        variantExpiredUnknown: vE,
+        controlExpiredRate: cA > 0 ? cE / cA : null,
+        variantExpiredRate: vA > 0 ? vE / vA : null,
+        controlUnexplainedDrop: Math.max(0, cA - expectedC - cE),
+        variantUnexplainedDrop: Math.max(0, vA - expectedV - vE),
+      };
+    }
+
+    // 第四步：反向对账下界校验（闭环 R6 P0-1 + R7 P1-3：采用精确 BigInt 整数比率比较，彻底消除 3/200 vs 5/200 浮点误判！）
+    const unexplainedC = Math.max(0, cA - expectedC - cE);
+    const unexplainedV = Math.max(0, vA - expectedV - vE);
+    const lossC = cE + unexplainedC;
+    const lossV = vE + unexplainedV;
+    const cR = cA > 0 ? cE / cA : 0;
+    const vR = vA > 0 ? vE / vA : 0;
+    const effectiveLossC = cA > 0 ? lossC / cA : 0;
+    const effectiveLossV = vA > 0 ? lossV / vA : 0;
+
+    const lossRateExceeded =
+      exceedsRatePctBigInt(lossC, cA, 3) ||
+      exceedsRatePctBigInt(lossV, vA, 3) ||
+      exceedsRateDiffPctBigInt(lossC, cA, lossV, vA, 1);
+
+    if (!opts.skipReverseReconciliation && (unexplainedC > 0 || unexplainedV > 0) && lossRateExceeded) {
+      invalidReasons.push(
+        `可观测 ${label} 反向对账发现无法解释的业务丢失下界（control 缺口 ${unexplainedC}/${cA}，variant 缺口 ${unexplainedV}/${vA}，合并损失率 ${(effectiveLossC * 100).toFixed(2)}%/${(effectiveLossV * 100).toFixed(2)}% 超红线）`,
+      );
+      return {
+        status: 'UNEXPLAINED_DROP',
+        controlAttempted: cA,
+        variantAttempted: vA,
+        controlExpiredUnknown: cE,
+        variantExpiredUnknown: vE,
+        controlExpiredRate: cA > 0 ? cR : null,
+        variantExpiredRate: vA > 0 ? vR : null,
+        controlUnexplainedDrop: unexplainedC,
+        variantUnexplainedDrop: unexplainedV,
+        controlUnexplainedRate: cA > 0 ? unexplainedC / cA : null,
+        variantUnexplainedRate: vA > 0 ? unexplainedV / vA : null,
+      };
+    }
+
+    const expiredRateExceeded =
+      exceedsRatePctBigInt(cE, cA, 3) ||
+      exceedsRatePctBigInt(vE, vA, 3) ||
+      exceedsRateDiffPctBigInt(cE, cA, vE, vA, 1);
+
+    if (expiredRateExceeded) {
+      invalidReasons.push(
+        `可观测 ${label} expired_unknown 率超红线（control=${(cR * 100).toFixed(2)}%, variant=${(vR * 100).toFixed(2)}%）`,
+      );
+      return {
+        status: 'EXCEEDED',
+        controlAttempted: cA,
+        variantAttempted: vA,
+        controlExpiredUnknown: cE,
+        variantExpiredUnknown: vE,
+        controlExpiredRate: cA > 0 ? cR : null,
+        variantExpiredRate: vA > 0 ? vR : null,
+        controlUnexplainedDrop: unexplainedC,
+        variantUnexplainedDrop: unexplainedV,
+        controlUnexplainedRate: cA > 0 ? unexplainedC / cA : null,
+        variantUnexplainedRate: vA > 0 ? unexplainedV / vA : null,
+      };
+    }
+
+    return {
+      status: 'OK',
+      controlAttempted: cA,
+      variantAttempted: vA,
+      controlExpiredUnknown: cE,
+      variantExpiredUnknown: vE,
+      controlExpiredRate: cA > 0 ? cR : null,
+      variantExpiredRate: vA > 0 ? vR : null,
+      controlUnexplainedDrop: unexplainedC,
+      variantUnexplainedDrop: unexplainedV,
+      controlUnexplainedRate: cA > 0 ? unexplainedC / cA : null,
+      variantUnexplainedRate: vA > 0 ? unexplainedV / vA : null,
+    };
+  };
+
+  if (!expiredUnknownDiagnostics || typeof expiredUnknownDiagnostics !== 'object') {
+    invalidReasons.push('缺少可观测传输尝试与 expired_unknown 分母诊断（缺数据不得当零）');
+  } else {
+    const enrollDiag = evaluateChannelDiag(
+      'enroll',
+      expiredUnknownDiagnostics,
+      allControlEnroll,
+      allVariantEnroll,
+      {
+        requireWhenZeroBusiness: true,
+        // 观察期排除未满重试截止的在途项；成熟/冻结队列零在途项严格反向对账
+        skipReverseReconciliation: isImmatureObservationOnly,
+      },
+    );
+    const revisitDiag = evaluateChannelDiag(
+      'revisit',
+      expiredUnknownDiagnostics.revisit,
+      controlRevisit,
+      variantRevisit,
+      {
+        notYetMature: isImmatureObservationOnly,
+        requirePerArmHealthWhenZero: hasMatureCohorts && !isImmatureObservationOnly,
+        armHealthProof: verifiedHealthProof.revisit,
+        skipReverseReconciliation: isImmatureObservationOnly,
+      },
+    );
+
+    // 闭环 R5 P0-2 + R6 P0-1：当存在按指标分桶的护栏诊断时，逐项对 7 个必需 60m 护栏独立核验覆盖率、反向对账下界与失败率
+    const rawGuardrailDiag = expiredUnknownDiagnostics.guardrail;
+    const perIdDiags = rawGuardrailDiag?.byGuardrailId;
+    let guardrailDiag;
+    if (perIdDiags && typeof perIdDiags === 'object') {
+      const perGuardrailSummaries = {};
+      let sumCA = 0;
+      let sumVA = 0;
+      let sumCE = 0;
+      let sumVE = 0;
+      let sumCU = 0;
+      let sumVU = 0;
+      let hasComputedCU = false;
+      let hasComputedVU = false;
+      let worstStatus = isImmatureObservationOnly ? 'NOT_YET_MATURE' : 'OK';
+      const severity = {
+        OUT_OF_BOUNDS: 6,
+        UNEXPLAINED_DROP: 6,
+        MISSING: 5,
+        MISSING_TELEMETRY: 5,
+        INCOMPLETE_COVERAGE: 4,
+        EXCEEDED: 3,
+        NOT_YET_MATURE: 2,
+        VERIFIED_ZERO: 1,
+        NO_EVENTS: 1,
+        OK: 0,
+      };
+      for (const reqId of effectiveRequiredIds) {
+        if (runType === 'aa_validation' && reqId === 'l1_auto_disable_60m') continue;
+        const g = providedById.get(reqId);
+        const expC = Number.isFinite(g?.controlHits) && g.controlHits > 0 ? g.controlHits : 0;
+        const expV = Number.isFinite(g?.variantHits) && g.variantHits > 0 ? g.variantHits : 0;
+        const sub = perIdDiags[reqId];
+        const res = evaluateChannelDiag(`guardrail:${reqId}`, sub, expC, expV, {
+          notYetMature: isImmatureObservationOnly,
+          skipReverseReconciliation: isImmatureObservationOnly,
+        });
+        perGuardrailSummaries[reqId] = res;
+        sumCA += res.controlAttempted;
+        sumVA += res.variantAttempted;
+        sumCE += res.controlExpiredUnknown;
+        sumVE += res.variantExpiredUnknown;
+        if (Number.isFinite(res.controlUnexplainedDrop)) {
+          sumCU += res.controlUnexplainedDrop;
+          hasComputedCU = true;
+        }
+        if (Number.isFinite(res.variantUnexplainedDrop)) {
+          sumVU += res.variantUnexplainedDrop;
+          hasComputedVU = true;
+        }
+        if ((severity[res.status] ?? 0) > (severity[worstStatus] ?? 0)) {
+          worstStatus = res.status;
+        }
+      }
+      if (Number(rawGuardrailDiag.unscopedGuardrailCount ?? 0) > 0 && hasMatureCohorts) {
+        invalidReasons.push(
+          `检测到 ${rawGuardrailDiag.unscopedGuardrailCount} 条缺少 guardrail_kind/guardrail_window 的未归属护栏诊断`,
+        );
+        worstStatus = 'INCOMPLETE_COVERAGE';
+      }
+      guardrailDiag = {
+        status: worstStatus,
+        controlAttempted: sumCA,
+        variantAttempted: sumVA,
+        controlExpiredUnknown: sumCE,
+        variantExpiredUnknown: sumVE,
+        controlExpiredRate: sumCA > 0 ? sumCE / sumCA : null,
+        variantExpiredRate: sumVA > 0 ? sumVE / sumVA : null,
+        controlUnexplainedDrop: hasComputedCU ? sumCU : null,
+        variantUnexplainedDrop: hasComputedVU ? sumVU : null,
+        controlUnexplainedRate: hasComputedCU && sumCA > 0 ? sumCU / sumCA : null,
+        variantUnexplainedRate: hasComputedVU && sumVA > 0 ? sumVU / sumVA : null,
+        byGuardrailId: perGuardrailSummaries,
+      };
+    } else {
+      const totalObservedGuardrailControlHits = (guardrails ?? []).reduce(
+        (s, g) => s + (Number.isFinite(g?.controlHits) && g.controlHits > 0 ? g.controlHits : 0),
+        0,
+      );
+      const totalObservedGuardrailVariantHits = (guardrails ?? []).reduce(
+        (s, g) => s + (Number.isFinite(g?.variantHits) && g.variantHits > 0 ? g.variantHits : 0),
+        0,
+      );
+      guardrailDiag = evaluateChannelDiag(
+        'guardrail',
+        rawGuardrailDiag,
+        totalObservedGuardrailControlHits,
+        totalObservedGuardrailVariantHits,
+        { notYetMature: isImmatureObservationOnly },
+      );
+    }
+
+    diagnosticsSummary = {
+      available: enrollDiag.status !== 'MISSING',
+      source: expiredUnknownDiagnostics.source ?? 'injected',
+      controlAttempted: enrollDiag.controlAttempted,
+      variantAttempted: enrollDiag.variantAttempted,
+      controlExpiredUnknown: enrollDiag.controlExpiredUnknown,
+      variantExpiredUnknown: enrollDiag.variantExpiredUnknown,
+      controlExpiredRate: enrollDiag.controlExpiredRate,
+      variantExpiredRate: enrollDiag.variantExpiredRate,
+      enroll: enrollDiag,
+      revisit: revisitDiag,
+      guardrail: guardrailDiag,
+    };
+  }
+
+  // 闭环 B02 + R5 P1-2：逐项、逐臂独立验证必需硬护栏可测证据（仅认观测命中或裁决边界校验通过的结构化证明，绝不接受裸布尔值！）
+  const healthyById = verifiedHealthProof.guardrails ?? {};
+
+  const guardrailResults = [];
+  let anyGuardrailUnmeasurable = false;
+  let anyGuardrailMissingTelemetry = false;
+  let anyGuardrailHarm = false;
+  let allGuardrailsPass = true;
+
+  for (const reqId of effectiveRequiredIds) {
+    const g = providedById.get(reqId);
+    const expectedDir = CANONICAL_L1_GUARDRAIL_DIRECTIONS[reqId];
+
+    // 结构性不适用：A/A 两臂均无自动留档与停用入口，auto_disable 标为 NOT_APPLICABLE
+    if (runType === 'aa_validation' && reqId === 'l1_auto_disable_60m') {
+      guardrailResults.push({
+        id: reqId,
+        label: L1_GUARDRAIL_LABELS[reqId] ?? reqId,
+        direction: expectedDir ?? 'lower_is_better',
+        margin: g?.margin ?? 0.01,
+        measurable: false,
+        status: 'NOT_APPLICABLE',
+        nonInferiorityStatus: 'NOT_APPLICABLE',
+      });
+      continue;
+    }
+
+    // 招募期尚未有任何队列满 D8 成熟：记为 NOT_YET_MATURE 继续 OBSERVING，不误判 DATA_INVALID
+    if (isImmatureObservationOnly) {
+      allGuardrailsPass = false;
+      guardrailResults.push({
+        id: reqId,
+        label: L1_GUARDRAIL_LABELS[reqId] ?? reqId,
+        direction: g?.direction ?? expectedDir ?? 'higher_is_better',
+        margin: g?.margin ?? 0,
+        measurable: false,
+        status: 'NOT_YET_MATURE',
+        nonInferiorityStatus: 'NOT_YET_MATURE',
+      });
+      continue;
+    }
+
+    const invalidBounds =
+      !g ||
+      g.measurable === false ||
+      (g.direction !== 'higher_is_better' && g.direction !== 'lower_is_better') ||
+      (expectedDir && g.direction !== expectedDir) ||
+      !Number.isFinite(g.margin) ||
+      g.margin <= 0 ||
+      !Number.isFinite(g.controlTotal) ||
+      !Number.isFinite(g.variantTotal) ||
+      !Number.isFinite(g.controlHits) ||
+      !Number.isFinite(g.variantHits) ||
+      g.controlTotal <= 0 ||
+      g.variantTotal <= 0 ||
+      g.controlHits < 0 ||
+      g.variantHits < 0 ||
+      g.controlHits > g.controlTotal ||
+      g.variantHits > g.variantTotal;
+
+    if (invalidBounds) {
+      anyGuardrailUnmeasurable = true;
+      allGuardrailsPass = false;
+      guardrailResults.push({
+        id: reqId,
+        label: L1_GUARDRAIL_LABELS[reqId] ?? reqId,
+        direction: g?.direction ?? expectedDir ?? 'higher_is_better',
+        margin: g?.margin ?? 0,
+        measurable: false,
+        status: 'UNMEASURABLE',
+        nonInferiorityStatus: 'UNMEASURABLE',
+      });
+      continue;
+    }
+
+    // 闭环 B02/R5 P1-2：仅认逐项、逐臂观测命中或经裁决边界 validateGuardrailHealthProof 校验通过的结构化证明，彻底拒绝裸布尔值！
+    const proof = healthyById[reqId] ?? null;
+    const isVariantOnlyStructural = reqId === 'l1_auto_disable_60m';
+    const controlEvidenced = isVariantOnlyStructural
+      ? true
+      : g.controlHits > 0 || proof?.control === true;
+    const variantEvidenced = g.variantHits > 0 || proof?.variant === true;
+    const hasPerGuardrailEvidence = controlEvidenced && variantEvidenced;
+
+    if (!hasPerGuardrailEvidence) {
+      anyGuardrailMissingTelemetry = true;
+      allGuardrailsPass = false;
+      guardrailResults.push({
+        id: g.id,
+        label: L1_GUARDRAIL_LABELS[g.id] ?? g.id,
+        direction: g.direction,
+        decisionRole: 'required_guardrail',
+        nonInferiorityMargin: g.margin,
+        margin: g.margin,
+        measurable: false,
+        status: 'MISSING_TELEMETRY',
+        nonInferiorityStatus: 'MISSING_TELEMETRY',
+        control: { hits: g.controlHits, total: g.controlTotal, rate: g.controlHits / g.controlTotal },
+        variant: { hits: g.variantHits, total: g.variantTotal, rate: g.variantHits / g.variantTotal },
+      });
+      continue;
+    }
+
+    const test = twoProportionTest(g.controlHits, g.controlTotal, g.variantHits, g.variantTotal, {
+      direction: g.direction,
+      nonInferiorityMargin: g.margin,
+    });
+    if (test.nonInferiorityStatus === 'HARM') {
+      anyGuardrailHarm = true;
+      allGuardrailsPass = false;
+    } else if (test.nonInferiorityStatus !== 'PASS') {
+      allGuardrailsPass = false;
+    }
+    guardrailResults.push({
+      id: g.id,
+      label: L1_GUARDRAIL_LABELS[g.id] ?? g.id,
+      direction: g.direction,
+      decisionRole: 'required_guardrail',
+      nonInferiorityMargin: g.margin,
+      margin: g.margin,
+      measurable: true,
+      status: test.nonInferiorityStatus,
+      nonInferiorityStatus: test.nonInferiorityStatus,
+      control: test.control,
+      variant: test.variant,
+      diff: test.diff,
+      ci95: test.ci95,
+      oneSided95Lower: test.oneSided95Lower,
+      oneSided95Upper: test.oneSided95Upper,
+      pValue: test.pValue,
+    });
+  }
+
+  const guardrailTelemetryStatus = isImmatureObservationOnly
+    ? 'NOT_YET_MATURE'
+    : anyGuardrailUnmeasurable
+      ? 'UNMEASURABLE'
+      : anyGuardrailMissingTelemetry
+        ? 'MISSING_PER_GUARDRAIL_TELEMETRY'
+        : 'HEALTHY';
+
+  if (!isImmatureObservationOnly) {
+    if (anyGuardrailUnmeasurable) {
+      invalidReasons.push('存在缺失、方向错配、越界或不可测量的必需硬护栏（缺失/无法测量绝不得默认通过）');
+    }
+    if (anyGuardrailMissingTelemetry) {
+      invalidReasons.push('存在缺少逐项/逐臂采集证据的必需硬护栏（单条其他护栏事件不可替代缺失项通过）');
+    }
+  }
+
+  const primaryTest =
+    controlEnroll > 0 && variantEnroll > 0
+      ? twoProportionTest(controlRevisit, controlEnroll, variantRevisit, variantEnroll, {
+          direction: 'higher_is_better',
+          nonInferiorityMargin: 0,
+        })
+      : null;
+
+  const sampleSufficient =
+    controlEnroll >= targetSamplePerArm && variantEnroll >= targetSamplePerArm;
+
+  // 实时事故安全回退完全独立于终点非劣 HARM，且不受 DATA_INVALID 阻断
+  const realtimeIncident = evaluateRealtimeSafetyIncident(realtimeSafetyMetrics);
+  const realtimeSafetyRollbackTriggered = realtimeIncident.triggered;
+
+  // A/A 分层异常核查（闭环 P1-2：同时检验按招募自然日分层与按浏览器分层，防 D0 400:0 / D1 0:400 相互抵消！）
+  let aaStratumAnomaly = false;
+  const stratumByDay = [];
+  for (const [day, st] of [...allEnrollByDay.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const total = st.control + st.variant;
+    if (total < 20) {
+      stratumByDay.push({ day, control: st.control, variant: st.variant, status: 'UNKNOWN_LOW_SAMPLE', pValue: null });
+    } else {
+      const dsrm = srmTest(st.control, st.variant, 0.5);
+      const anomaly = dsrm.pValue < 0.01;
+      if (anomaly) aaStratumAnomaly = true;
+      stratumByDay.push({ day, control: st.control, variant: st.variant, status: anomaly ? 'FAIL' : 'PASS', pValue: dsrm.pValue });
+    }
+  }
+  const stratumByBrowser = [];
+  for (const [bg, st] of [...allEnrollByBrowser.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const total = st.control + st.variant;
+    if (total < 20) {
+      stratumByBrowser.push({ browserGroup: bg, control: st.control, variant: st.variant, status: 'UNKNOWN_LOW_SAMPLE', pValue: null });
+    } else {
+      const bsrm = srmTest(st.control, st.variant, 0.5);
+      const anomaly = bsrm.pValue < 0.01;
+      if (anomaly) aaStratumAnomaly = true;
+      stratumByBrowser.push({ browserGroup: bg, control: st.control, variant: st.variant, status: anomaly ? 'FAIL' : 'PASS', pValue: bsrm.pValue });
+    }
+  }
+  const aaIntegrityViolations =
+    rejectedEvents.mismatchedDayBucket +
+    rejectedEvents.invalidOrMissingCompleteDelta +
+    rejectedEvents.missingTimestamp +
+    rejectedEvents.completedAtOrAfterD8 +
+    rejectedEvents.invalidCalendarDay +
+    rejectedEvents.outOfRecruitWindow +
+    rejectedEvents.redactedProp;
+
+  let verdict = 'OBSERVING';
+  if (invalidReasons.length > 0) {
+    verdict = 'DATA_INVALID';
+  } else if (realtimeSafetyRollbackTriggered) {
+    verdict = 'KILL_INCIDENT';
+  } else if (backfillPending === true) {
+    verdict = runType === 'aa_validation' ? 'AA_OBSERVING' : 'OBSERVING';
+  } else if (!reachedFinalFreeze) {
+    verdict = runType === 'aa_validation' ? 'AA_OBSERVING' : 'OBSERVING';
+  } else if (runType === 'aa_validation') {
+    const aaSampleOk =
+      controlEnroll >= aaMinSamplePerArm && variantEnroll >= aaMinSamplePerArm;
+    // 闭环 R5 P0-2：A/A 必须两臂均存在真实可观测回访基线，零回访无基线不得 AA_PASS！
+    const aaHasObservableBaseline = controlRevisit > 0 && variantRevisit > 0;
+    const aaOk =
+      aaSampleOk &&
+      aaHasObservableBaseline &&
+      aaIntegrityViolations === 0 &&
+      !aaStratumAnomaly &&
+      !anyGuardrailHarm &&
+      !anyGuardrailUnmeasurable &&
+      !anyGuardrailMissingTelemetry &&
+      primaryTest !== null &&
+      Math.abs(primaryTest.diff) <= 0.01 &&
+      primaryTest.ci95[0] <= 0 &&
+      primaryTest.ci95[1] >= 0 &&
+      primaryTest.pValue >= 0.05 &&
+      allEnrollSrm.pValue >= 0.05;
+    verdict = aaOk ? 'AA_PASS' : 'AA_FAIL';
+  } else if (anyGuardrailHarm) {
+    verdict = 'HARM';
+  } else if (
+    sampleSufficient &&
+    allGuardrailsPass &&
+    primaryTest &&
+    primaryTest.ci95[0] > 0 &&
+    primaryTest.pValue < 0.05 &&
+    primaryTest.diff >= minimumBusinessLift
+  ) {
+    verdict = runType === 'exploratory' ? 'EXPLORATORY_POSITIVE' : 'WIN';
+  } else if (
+    sampleSufficient &&
+    allGuardrailsPass &&
+    primaryTest &&
+    (primaryTest.diff <= 0 || primaryTest.ci95[1] < minimumBusinessLift)
+  ) {
+    verdict = 'NO_LIFT';
+  } else {
+    verdict = 'INCONCLUSIVE';
+  }
+
+  return {
+    experimentKey,
+    runType,
+    preRegistration,
+    verdict,
+    allowAutoAdvance: false,
+    reachedFinalFreeze,
+    finalBatchFreezeMs,
+    realtimeSafety: realtimeIncident,
+    realtimeSafetyRollbackTriggered,
+    realtimeSafetyReasons: realtimeIncident.reasons,
+    invalidReasons,
+    sampleSufficient,
+    srm: allEnrollSrm,
+    matureSrm,
+    stratumChecks: {
+      byDay: stratumByDay,
+      byBrowser: stratumByBrowser,
+      anyAnomaly: aaStratumAnomaly,
+    },
+    diagnosticsSummary,
+    guardrailTelemetryStatus,
+    primary: primaryTest,
+    guardrails: guardrailResults,
+    rejectedEvents,
+    allEnrollTotals: { controlEnroll: allControlEnroll, variantEnroll: allVariantEnroll },
+    matureTotals: { controlEnroll, variantEnroll, controlRevisit, variantRevisit },
+    cohorts: [...cohorts.values()].sort((a, b) => a.cohortDay.localeCompare(b.cohortDay)),
+  };
+}
+
+/**
+ * 供 scripts/ab-report.mjs 增量与冻结 CLI 直接调用的 L1 跨日留存报表适配器（闭环 B01 + B02）：
+ * - 使用可靠数据截止 W（reliableCutoffMs）而非 scheduledRunMs 判定成熟；
+ * - 独立从真实 3h 缓存事件桶聚合 realtimeSafety（不受主指标 DATA_INVALID 阻断）；
+ * - 强制调用 validatePreRegistration 与 7 项独立必需护栏，按同一有效成熟入组日集合计算护栏；
+ * - 绝不读取 spec.expiredUnknownDiagnostics 冒充实时诊断，仅取真实 retention_diag 事件桶或显式测试注入；
+ * - WIN 保留人工放行（READY_FOR_MANUAL_REVIEW），绝不映射为可执行的 SHIP_VARIANT。
+ */
+export function evaluateCohortRetentionForReport(spec, eventsByName, options = {}) {
+  const reliableCutoffMs = Number.isFinite(options.reliableCutoffMs)
+    ? options.reliableCutoffMs
+    : Number.isFinite(options.scheduledRunMs)
+      ? options.scheduledRunMs - 5 * 60_000
+      : Date.now() - 5 * 60_000;
+
+  const enrollEvents = eventsByName?.retention_enroll ?? [];
+  const revisitEvents = eventsByName?.retention_revisit ?? [];
+  const guardrailEvents = eventsByName?.retention_guardrail ?? [];
+  const diagEvents = eventsByName?.retention_diag ?? [];
+
+  const hbSpec = options.runtimeConfig?.experiments?.home_baseline;
+  const isFrozen =
+    options.backfillPending !== true &&
+    (options.isFinalEndpoint === true ||
+      ((hbSpec?.mode === 'aa' || hbSpec?.mode === 'ab') &&
+        hbSpec?.phase === 'reconciling' &&
+        isValidStrictCalendarDayStr(spec.recruitEndDay) &&
+        reliableCutoffMs >= shanghaiMidnightUtcMs(addDaysShanghai(spec.recruitEndDay, 9))));
+
+  // 按与主指标完全相同的有效成熟入组日集合统计分母与护栏命中（闭环 B02）
+  const matureCohortDays = new Set();
+  let matureControlDenom = 0;
+  let matureVariantDenom = 0;
+
+  for (const ev of enrollEvents) {
+    const p = ev?.props ?? {};
+    if (Object.values(p).some((v) => v === '[redacted]')) continue;
+    if (p.experiment !== spec.experimentKey) continue;
+    const day = p.cohort_day;
+    if (!isValidStrictCalendarDayStr(day)) continue;
+    if (spec.recruitStartDay && day < spec.recruitStartDay) continue;
+    if (spec.recruitEndDay && day > spec.recruitEndDay) continue;
+    const d8Midnight = shanghaiMidnightUtcMs(addDaysShanghai(day, 8));
+    if (reliableCutoffMs < d8Midnight) continue;
+    matureCohortDays.add(day);
+    if (p.arm === 'control') matureControlDenom += 1;
+    else if (p.arm === 'variant') matureVariantDenom += 1;
+  }
+
+  const declaredGuardrailById = new Map((spec.guardrails ?? []).map((g) => [g?.id, g]));
+  let totalValidGuardrailEvents = 0;
+
+  const guardrailsInput = DEFAULT_L1_REQUIRED_GUARDRAILS.map((reqId) => {
+    const declared = declaredGuardrailById.get(reqId);
+    const target = L1_GUARDRAIL_KIND_MAP[reqId];
+    if (!declared || !target) {
+      return {
+        id: reqId,
+        direction: declared?.direction ?? CANONICAL_L1_GUARDRAIL_DIRECTIONS[reqId],
+        margin: declared?.nonInferiorityMargin ?? 0,
+        measurable: false,
+      };
+    }
+    let cHits = 0;
+    let vHits = 0;
+    for (const ev of guardrailEvents) {
+      const p = ev?.props ?? {};
+      if (Object.values(p).some((v) => v === '[redacted]')) continue;
+      if (
+        p.experiment === spec.experimentKey &&
+        p.guardrail_kind === target.kind &&
+        p.guardrail_window === target.win &&
+        matureCohortDays.has(p.cohort_day)
+      ) {
+        totalValidGuardrailEvents += 1;
+        if (p.arm === 'control') cHits += 1;
+        else if (p.arm === 'variant') vHits += 1;
+      }
+    }
+    return {
+      id: reqId,
+      direction: declared.direction,
+      margin: declared.nonInferiorityMargin,
+      controlHits: cHits,
+      controlTotal: matureControlDenom,
+      variantHits: vHits,
+      variantTotal: matureVariantDenom,
+      measurable:
+        matureControlDenom > 0 &&
+        matureVariantDenom > 0 &&
+        cHits <= matureControlDenom &&
+        vHits <= matureVariantDenom,
+    };
+  });
+
+  // 闭环 R5 P0-1 + R6 P0-2：分流前先对本批全部 4 桶（enroll/revisit/guardrail/diag）统一做预期外 [redacted] 与必填字段完整性核验
+  const bucketIntegrity = validateRetentionBucketsIntegrity(spec, eventsByName);
+
+  // 独立实时 3h 事故输入：优先使用调用方显式传入的真实实时度量，否则从真实缓存桶按 W-3h..W 聚合
+  const realtimeSafetyMetrics =
+    options.realtimeSafetyMetrics ??
+    buildRealtimeSafetyMetricsFromEvents(spec, eventsByName, reliableCutoffMs);
+
+  // 匿名投递诊断：禁止从静态 spec 读取！严格按同一成熟入组日集合与逐项 60m 护栏归因（闭环 R5 P0-2）
+  const expiredUnknownDiagnostics =
+    options.expiredUnknownDiagnostics ??
+    buildExpiredUnknownDiagnosticsFromEvents(spec, diagEvents, { matureCohortDays });
+
+  const evalRes = evaluateCohortRetentionExperiment({
+    spec,
+    experimentKey: spec.experimentKey,
+    runId: spec.runId,
+    runType: spec.runType ?? 'confirmatory',
+    recruitStartDay: spec.recruitStartDay,
+    recruitEndDay: spec.recruitEndDay,
+    cutoffMs: reliableCutoffMs,
+    isFrozen,
+    backfillPending: options.backfillPending === true,
+    minimumBusinessLift: spec.primary?.minimumBusinessLift ?? 0.015,
+    targetSamplePerArm: spec.targetSamplePerArm ?? 3780,
+    enrollEvents,
+    revisitEvents,
+    guardrails: guardrailsInput,
+    requiredGuardrailIds: DEFAULT_L1_REQUIRED_GUARDRAILS,
+    guardrailHealthProof: options.guardrailHealthProof ?? null,
+    unexpectedRedactedCount: bucketIntegrity.redactedCount,
+    missingRequiredFieldCount: bucketIntegrity.missingOrMalformedCount,
+    expiredUnknownDiagnostics,
+    rollbackInterrupted: Boolean(options.rollbackInterrupted),
+    dataIntegrityOk: options.dataIntegrityOk !== false,
+    dataIntegrityErrors: options.dataIntegrityErrors ?? [],
+    realtimeSafetyMetrics,
+    runtimeConfig: options.runtimeConfig ?? null,
+    runtimeConfigError: options.runtimeConfigError ?? null,
+    requireNativeV2Config: true,
+  });
+
+  const decisionStateMap = {
+    DATA_INVALID: 'GATE_FAIL',
+    KILL_INCIDENT: 'KILL_INCIDENT',
+    HARM: 'CLOSED_KEEP_CONTROL',
+    WIN: 'READY_FOR_MANUAL_REVIEW',
+    NO_LIFT: 'CLOSED_KEEP_CONTROL',
+    INCONCLUSIVE: 'INCONCLUSIVE',
+    OBSERVING: 'OBSERVING',
+    AA_OBSERVING: 'OBSERVING',
+    AA_PASS: 'AA_PASS',
+    AA_FAIL: 'GATE_FAIL',
+    EXPLORATORY_POSITIVE: 'EXPLORATORY_OBSERVATION',
+  };
+
+  const gate0Status =
+    evalRes.invalidReasons.length > 0
+      ? 'GATE_FAIL'
+      : options.backfillPending === true
+        ? 'GATE_PENDING'
+        : 'GATE_PASS';
+
+  const decisionState = evalRes.realtimeSafetyRollbackTriggered
+    ? 'KILL_INCIDENT'
+    : options.backfillPending === true && evalRes.invalidReasons.length === 0
+      ? 'GATE_PENDING'
+      : decisionStateMap[evalRes.verdict] ?? 'OBSERVING';
+
+  const primaryRaw = evalRes.primary
+    ? {
+        id: 'd1_d7_cohort_retention',
+        label: 'D1–D7 跨日实时完检率',
+        decisionRole: 'primary',
+        direction: 'higher_is_better',
+        nonInferiorityMargin: null,
+        minimumBusinessLift: spec.primary?.minimumBusinessLift ?? 0.015,
+        rejectedBatchMismatch: evalRes.rejectedEvents.wrongExperimentKey,
+        control: evalRes.primary.control,
+        variant: evalRes.primary.variant,
+        diff: evalRes.primary.diff,
+        relLift: evalRes.primary.relLift ?? null,
+        ci95: evalRes.primary.ci95,
+        oneSided95Lower: evalRes.primary.oneSided95Lower ?? null,
+        oneSided95Upper: evalRes.primary.oneSided95Upper ?? null,
+        pValue: evalRes.primary.pValue,
+        harmPValue: null,
+        nonInferiorityStatus: null,
+      }
+    : null;
+
+  const primarySanitized = primaryRaw
+    ? redactMetricForPublicReport(primaryRaw, SMALL_CELL_THRESHOLD)
+    : null;
+
+  return {
+    id: spec.id,
+    name: spec.name ?? 'L1 自动留作对照',
+    experimentKey: spec.experimentKey,
+    runId: spec.runId,
+    runType: spec.runType ?? 'confirmatory',
+    cohortScope: spec.cohortScope ?? null,
+    metricMode: 'cohort_day_retention',
+    preRegistration: evalRes.preRegistration,
+    canShip: false,
+    allowAutoAdvance: false,
+    decisionState,
+    decisionReason:
+      evalRes.invalidReasons.length > 0
+        ? evalRes.invalidReasons.join('；')
+        : evalRes.realtimeSafetyRollbackTriggered
+          ? `实时事故回退：${evalRes.realtimeSafetyReasons.join('；')}`
+          : options.backfillPending === true
+            ? '缓存仍在回填中（GATE_PENDING），暂不判胜负'
+            : `跨日留存裁决=${evalRes.verdict}`,
+    publicDecisionReason: decisionState,
+    gate0: {
+      status: gate0Status,
+      reasons: evalRes.invalidReasons,
+      srm: evalRes.srm,
+      attachmentByEvent: [],
+      runtimeConfigVerificationStatus:
+        evalRes.invalidReasons.some((r) => r.includes('原生 v2')) ? 'FAILED' : 'VERIFIED',
+    },
+    realtimeSafety: evalRes.realtimeSafety,
+    sample: {
+      cumulativeEnrolled: {
+        control: evalRes.allEnrollTotals.controlEnroll,
+        variant: evalRes.allEnrollTotals.variantEnroll,
+      },
+      cumulativeMatured: {
+        control: evalRes.matureTotals.controlEnroll,
+        variant: evalRes.matureTotals.variantEnroll,
+        targetPerArm: spec.targetSamplePerArm ?? 3780,
+      },
+    },
+    primary: primaryRaw,
+    guardrails: evalRes.guardrails,
+    metrics: primarySanitized ? [primarySanitized] : [],
+    manualGates: [
+      '确认 C1 已独立收口且原生 v2 配置核对无误',
+      '确认末批满 D8 00:00 + 24h 对账冻结后再人工复核裁决（严禁自动放量）',
+    ],
+    cohortRetention: evalRes,
+  };
 }

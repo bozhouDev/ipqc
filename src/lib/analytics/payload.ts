@@ -35,7 +35,127 @@ const BLOCKED_DATA_KEYS = new Set([
   'email',
   'token',
   'cookie',
+  'dedupe_key',
 ]);
+
+const DEDUPE_KEY_RE = /^[a-zA-Z0-9_-]{12,64}$/;
+const RETENTION_EVENT_NAMES = new Set([
+  'retention_enroll',
+  'retention_revisit',
+  'retention_guardrail',
+]);
+const SAFE_RETENTION_EXP_RE = /^home_baseline_(?:aa|ab)_[a-zA-Z0-9][a-zA-Z0-9_-]{0,23}$/;
+const RETENTION_ARMS = new Set(['control', 'variant']);
+const RETENTION_BROWSER_GROUPS = new Set(['safari_ios', 'safari_mac', 'chromium', 'other']);
+const RETENTION_DAY_BUCKETS = new Set(['d1', 'd2_3', 'd4_7']);
+const RETENTION_COHORT_HOURS = new Set(
+  Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0')),
+);
+const RETENTION_COMPLETE_DELTAS = new Set(['1', '2', '3', '4', '5', '6', '7']);
+const RETENTION_SURFACES = new Set(['home', 'compare']);
+const RETENTION_GUARDRAIL_KINDS = new Set([
+  'promo_view',
+  'promo_click',
+  'next_scan_fail',
+  'adjacent_task',
+  'adjacent_network_boost',
+  'adjacent_residential',
+  'adjacent_outbound',
+  'auto_disable',
+]);
+const RETENTION_GUARDRAIL_WINDOWS = new Set(['60m', '24h']);
+const RETENTION_DIAG_EVENT_TYPES = new Set(['enroll', 'revisit', 'guardrail']);
+const RETENTION_DIAG_OUTCOMES = new Set(['attempted', 'expired_unknown']);
+
+/** 闭环 R7 P1-2：8 种护栏指标均支持 60m，仅 promo_click 支持 24h；业务与诊断端统一执行 */
+function isValidRetentionGuardrailKindWindowPair(kind: unknown, win: unknown): boolean {
+  if (typeof kind !== 'string' || typeof win !== 'string') return false;
+  if (!RETENTION_GUARDRAIL_KINDS.has(kind) || !RETENTION_GUARDRAIL_WINDOWS.has(win)) return false;
+  if (win === '24h') return kind === 'promo_click';
+  return true;
+}
+
+function isValidStrictCalendarDay(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [y, m, d] = raw.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function isRetentionEventName(name: unknown): name is 'retention_enroll' | 'retention_revisit' | 'retention_guardrail' {
+  return typeof name === 'string' && RETENTION_EVENT_NAMES.has(name);
+}
+
+export function isRetentionDiagEventName(name: unknown): name is 'retention_diag' {
+  return name === 'retention_diag';
+}
+
+export function validateRetentionDiagEventData(
+  data: Record<string, UmamiScalar> | null | undefined,
+): boolean {
+  if (!data) return false;
+  if (typeof data.experiment !== 'string' || !SAFE_RETENTION_EXP_RE.test(data.experiment)) return false;
+  if (typeof data.arm !== 'string' || !RETENTION_ARMS.has(data.arm)) return false;
+  if (!isValidStrictCalendarDay(data.cohort_day)) return false;
+  if (typeof data.event_type !== 'string' || !RETENTION_DIAG_EVENT_TYPES.has(data.event_type)) return false;
+  if (typeof data.outcome !== 'string' || !RETENTION_DIAG_OUTCOMES.has(data.outcome)) return false;
+  if (data.event_type === 'guardrail') {
+    if (!isValidRetentionGuardrailKindWindowPair(data.guardrail_kind, data.guardrail_window)) {
+      return false;
+    }
+    return Object.keys(data).length === 7;
+  }
+  return Object.keys(data).length === 5;
+}
+
+/**
+ * 留存一次性事件专用闭集载荷校验（闭环 B05）：缺键或非法枚举直接 400 拒收，绝不落入普通事件路径。
+ */
+export function validateRetentionEventData(
+  name: 'retention_enroll' | 'retention_revisit' | 'retention_guardrail',
+  data: Record<string, UmamiScalar> | null | undefined,
+): boolean {
+  if (!data) return false;
+  if (typeof data.experiment !== 'string' || !SAFE_RETENTION_EXP_RE.test(data.experiment)) return false;
+  if (typeof data.arm !== 'string' || !RETENTION_ARMS.has(data.arm)) return false;
+  if (!isValidStrictCalendarDay(data.cohort_day)) return false;
+  if (typeof data.browser_group !== 'string' || !RETENTION_BROWSER_GROUPS.has(data.browser_group)) return false;
+
+  if (name === 'retention_enroll') {
+    if (typeof data.cohort_hour !== 'string' || !RETENTION_COHORT_HOURS.has(data.cohort_hour)) {
+      return false;
+    }
+    return Object.keys(data).length === 5;
+  }
+  if (name === 'retention_revisit') {
+    if (typeof data.day_bucket !== 'string' || !RETENTION_DAY_BUCKETS.has(data.day_bucket)) return false;
+    const deltaStr = String(data.complete_day_delta ?? '');
+    if (!RETENTION_COMPLETE_DELTAS.has(deltaStr)) return false;
+    if (typeof data.revisit_surface !== 'string' || !RETENTION_SURFACES.has(data.revisit_surface)) return false;
+    return Object.keys(data).length === 7;
+  }
+  if (name === 'retention_guardrail') {
+    if (typeof data.cohort_hour !== 'string' || !RETENTION_COHORT_HOURS.has(data.cohort_hour)) {
+      return false;
+    }
+    if (!isValidRetentionGuardrailKindWindowPair(data.guardrail_kind, data.guardrail_window)) {
+      return false;
+    }
+    return Object.keys(data).length === 7;
+  }
+  return false;
+}
+
+/**
+ * 提取并校验顶层短期单事件幂等键（仅用于服务端 10m 去重，绝不写入 Umami payload 或长期日志）。
+ */
+export function extractDedupeKey(input: unknown): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const raw = (input as Record<string, unknown>).dedupe_key;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return DEDUPE_KEY_RE.test(trimmed) ? trimmed : null;
+}
 
 const IPV4_LITERAL_RE = /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/;
 const IPV6_LITERAL_RE =

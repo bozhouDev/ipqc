@@ -200,7 +200,87 @@ function assertArmShape(id, arm, label) {
   }
 }
 
-function assertConfigShape(cfg) {
+const ALLOWED_HOME_BASELINE_SPEC_KEYS = new Set([
+  'id',
+  'runId',
+  'mode',
+  'phase',
+  'trafficPercent',
+  'variantRatio',
+  'ttlDays',
+  'recruitStartDay',
+  'recruitEndDay',
+  'control',
+  'variant',
+]);
+const ALLOWED_HOME_BASELINE_PHASES = new Set(['recruiting', 'followup_only', 'reconciling']);
+const STRICT_CALENDAR_DAY_RE = /^20\d{2}-\d{2}-\d{2}$/;
+
+function isValidStrictDay(raw) {
+  if (typeof raw !== 'string' || !STRICT_CALENDAR_DAY_RE.test(raw)) return false;
+  const [y, m, d] = raw.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function assertHomeBaselineSpec(s) {
+  if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('home_baseline 必须为对象');
+  for (const k of Object.keys(s)) {
+    if (!ALLOWED_HOME_BASELINE_SPEC_KEYS.has(k)) throw new Error(`home_baseline.${k} 为未允许字段`);
+  }
+  if (s.id !== 'home_baseline') throw new Error('home_baseline.id 错配');
+  if (typeof s.runId !== 'string' || !SAFE_RUN_ID_RE.test(s.runId)) throw new Error('home_baseline.runId 不合法');
+  if (!['off', 'aa', 'ab'].includes(s.mode)) throw new Error('home_baseline.mode 不合法');
+  if (!ALLOWED_HOME_BASELINE_PHASES.has(s.phase)) throw new Error('home_baseline.phase 不合法');
+  if (
+    typeof s.trafficPercent !== 'number' ||
+    !Number.isFinite(s.trafficPercent) ||
+    s.trafficPercent < 0 ||
+    s.trafficPercent > 100
+  ) {
+    throw new Error('home_baseline.trafficPercent 不合法');
+  }
+  if (
+    typeof s.variantRatio !== 'number' ||
+    !Number.isFinite(s.variantRatio) ||
+    s.variantRatio < 0 ||
+    s.variantRatio > 1
+  ) {
+    throw new Error('home_baseline.variantRatio 不合法');
+  }
+  if (!Number.isInteger(s.ttlDays) || s.ttlDays < 1 || s.ttlDays > 60) {
+    throw new Error('home_baseline.ttlDays 不合法');
+  }
+  if (s.recruitStartDay !== undefined && !isValidStrictDay(s.recruitStartDay)) {
+    throw new Error('home_baseline.recruitStartDay 不合法');
+  }
+  if (s.recruitEndDay !== undefined && !isValidStrictDay(s.recruitEndDay)) {
+    throw new Error('home_baseline.recruitEndDay 不合法');
+  }
+  if (s.recruitStartDay && s.recruitEndDay && s.recruitEndDay < s.recruitStartDay) {
+    throw new Error('home_baseline.recruitEndDay 不得早于 recruitStartDay');
+  }
+  for (const armName of ['control', 'variant']) {
+    const arm = s[armName];
+    if (!arm || typeof arm !== 'object' || Array.isArray(arm)) throw new Error(`home_baseline.${armName} 必须为对象`);
+    const keys = Object.keys(arm);
+    if (keys.length !== 1 || keys[0] !== 'autoSaveBaseline' || typeof arm.autoSaveBaseline !== 'boolean') {
+      throw new Error(`home_baseline.${armName} 仅允许布尔字段 autoSaveBaseline`);
+    }
+  }
+  if (s.mode === 'aa' && (s.control.autoSaveBaseline || s.variant.autoSaveBaseline)) {
+    throw new Error('home_baseline A/A 期间两臂均禁止自动保存快照');
+  }
+  if (s.mode === 'ab') {
+    if (s.control.autoSaveBaseline !== false || s.variant.autoSaveBaseline !== true) {
+      throw new Error('home_baseline A/B 必须锁定 control=false、variant=true');
+    }
+    if (s.variantRatio !== 0.5) throw new Error('home_baseline A/B 必须为 50/50 分流');
+  }
+}
+
+function assertConfigShape(cfg, options = {}) {
+  const allowV2 = Boolean(options.allowV2);
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('配置必须为对象');
   const topKeys = Object.keys(cfg).sort();
   if (topKeys.join(',') !== 'experiments,updatedAt,version') throw new Error('顶层字段不合法');
@@ -211,8 +291,60 @@ function assertConfigShape(cfg) {
   const exps = cfg.experiments;
   if (!exps || typeof exps !== 'object' || Array.isArray(exps)) throw new Error('缺少 experiments');
   const expIds = Object.keys(exps).sort();
-  if (expIds.join(',') !== 'claude_desktop,home_mobile,ipsteady_promo') {
-    throw new Error('experiments 键集合不合法');
+  const isV1 = expIds.join(',') === 'claude_desktop,home_mobile,ipsteady_promo';
+  const isV2 = expIds.join(',') === 'claude_desktop,home_baseline,home_mobile,ipsteady_promo';
+  if (!isV1 && !(allowV2 && isV2)) {
+    throw new Error(
+      isV2
+        ? '禁止将 4 项 v2 配置写入 3 项 v1 目标文件（防止旧服务回滚 503），请使用 --v2 写入 experiments.v2.json'
+        : 'experiments 键集合不合法',
+    );
+  }
+  if (allowV2 && !isV2) {
+    throw new Error('v2 模式必须提供原生完整 4 项配置（含 home_baseline），拒绝写入 3 项 v1 草稿覆盖随访配置');
+  }
+  if (isV2) {
+    assertHomeBaselineSpec(exps.home_baseline);
+    const promo = exps.ipsteady_promo;
+    const hb = exps.home_baseline;
+    if (promo.mode !== 'off' && hb.mode !== 'off') {
+      throw new Error('单槽双互斥红线：禁止 ipsteady_promo（C1）与 home_baseline（L1）同时激活');
+    }
+    if (hb.mode !== 'off') {
+      // 闭环 B04：与 schema.ts 保持 100% 一致的活跃 L1 硬门禁
+      if (
+        promo.enabled !== true ||
+        promo.mode !== 'off' ||
+        promo.triggerMode !== 'all' ||
+        promo.control.visible !== true ||
+        promo.variant.visible !== true
+      ) {
+        throw new Error(
+          '启用 home_baseline 前必须确认 C1 已按 4 条件独立收口：enabled=true, mode=off, triggerMode=all, visible=true',
+        );
+      }
+      if (!/^r\d+$/.test(hb.runId)) {
+        throw new Error('活跃 home_baseline.runId 必须符合 r+数字 规范');
+      }
+      if (hb.trafficPercent !== 100) {
+        throw new Error('活跃 home_baseline 必须锁定 trafficPercent=100');
+      }
+      if (!hb.recruitStartDay || !hb.recruitEndDay) {
+        throw new Error('活跃 home_baseline 必须配置 recruitStartDay 与 recruitEndDay');
+      }
+      const recruitDays =
+        Math.round(
+          (Date.parse(`${hb.recruitEndDay}T00:00:00+08:00`) -
+            Date.parse(`${hb.recruitStartDay}T00:00:00+08:00`)) /
+            86_400_000,
+        ) + 1;
+      if (hb.mode === 'ab' && recruitDays < 7) {
+        throw new Error(`正式 A/B 招募至少完整覆盖 7 个上海自然日，当前仅 ${recruitDays} 天`);
+      }
+      if (hb.ttlDays < recruitDays + 9) {
+        throw new Error(`home_baseline.ttlDays(${hb.ttlDays}) 必须 >= recruitDays(${recruitDays}) + 9`);
+      }
+    }
   }
   for (const id of ['home_mobile', 'claude_desktop', 'ipsteady_promo']) {
     const s = exps[id];
@@ -480,13 +612,25 @@ function assertConfigShape(cfg) {
 function parseArgs(argv) {
   const out = {
     file: null,
-    target: path.join(process.env.IPQC_CACHE_DIR || '/opt/ipqc/cache', 'experiments.json'),
+    target: null,
+    v2: false,
+    migrateFromV1: false,
     expectedVersion: NaN,
   };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--file' && argv[i + 1]) out.file = argv[++i];
     else if (argv[i] === '--target' && argv[i + 1]) out.target = argv[++i];
-    else if (argv[i] === '--expected-version' && argv[i + 1]) out.expectedVersion = Number(argv[++i]);
+    else if (argv[i] === '--v2') out.v2 = true;
+    else if (argv[i] === '--migrate-from-v1') {
+      out.v2 = true;
+      out.migrateFromV1 = true;
+    } else if (argv[i] === '--expected-version' && argv[i + 1]) out.expectedVersion = Number(argv[++i]);
+  }
+  if (!out.target) {
+    out.target = path.join(
+      process.env.IPQC_CACHE_DIR || '/opt/ipqc/cache',
+      out.v2 ? 'experiments.v2.json' : 'experiments.json',
+    );
   }
   return out;
 }
@@ -494,7 +638,9 @@ function parseArgs(argv) {
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.file || !Number.isSafeInteger(args.expectedVersion) || args.expectedVersion < 1) {
-    console.error('用法：node deploy/apply-experiments-config.mjs --file <incoming.json> --expected-version <N> [--target <path>]');
+    console.error(
+      '用法：node deploy/apply-experiments-config.mjs --file <incoming.json> --expected-version <N> [--v2] [--migrate-from-v1] [--target <path>]',
+    );
     process.exitCode = 1;
     return;
   }
@@ -503,11 +649,24 @@ function main() {
     throw new Error(`输入文件超限或非普通文件（禁止符号链接，上限 ${MAX_BYTES} 字节）`);
   }
   const incoming = JSON.parse(fs.readFileSync(args.file, 'utf8'));
-  assertConfigShape(incoming);
+  assertConfigShape(incoming, { allowV2: args.v2 });
 
   const targetPath = path.resolve(args.target);
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const lockPath = `${targetPath}.lock`;
+  const targetDir = path.dirname(targetPath);
+  const targetBase = path.basename(targetPath);
+  // 闭环 B03：协议与规范化目标文件名强绑定，严禁错写导致 503
+  if (args.v2 && targetBase !== 'experiments.v2.json') {
+    throw new Error(`协议与目标文件名不匹配：--v2 仅允许写入 experiments.v2.json，拒绝写入 ${targetBase}`);
+  }
+  if (!args.v2 && targetBase !== 'experiments.json') {
+    throw new Error(`协议与目标文件名不匹配：v1 仅允许写入 experiments.json，拒绝写入 ${targetBase}`);
+  }
+
+  fs.mkdirSync(targetDir, { recursive: true });
+  const v1Path = path.join(targetDir, 'experiments.json');
+  const v2Path = path.join(targetDir, 'experiments.v2.json');
+  // 跨版本全局锁（与 store.ts 共享同一路径）
+  const lockPath = path.join(targetDir, '.experiments.global.lock');
   const token = crypto.randomBytes(12).toString('hex');
   const tmpLock = `${lockPath}.tmp.${process.pid}.${token}`;
   fs.writeFileSync(tmpLock, JSON.stringify({ pid: process.pid, token, startedAt: Date.now() }), {
@@ -525,26 +684,174 @@ function main() {
   }
 
   try {
-    let currentVersion = 1;
-    if (fs.existsSync(targetPath)) {
-      const cur = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
-      if (!Number.isSafeInteger(cur?.version) || cur.version < 1) throw new Error('现有活动配置损坏，请人工先备份修复');
-      currentVersion = cur.version;
+    const hasV1 = fs.existsSync(v1Path);
+    const hasV2 = fs.existsSync(v2Path);
+
+    if (!args.v2 && hasV2) {
+      throw new Error('目录已存在 experiments.v2.json，禁止旧 v1 路径篡改回滚垫 experiments.json');
     }
-    if (currentVersion !== args.expectedVersion) {
-      throw new Error(`版本冲突：expectedVersion=${args.expectedVersion}, actual=${currentVersion}`);
+
+    let v1Cur = null;
+    let v2Cur = null;
+    if (hasV1) {
+      v1Cur = JSON.parse(fs.readFileSync(v1Path, 'utf8'));
+      if (!Number.isSafeInteger(v1Cur?.version) || v1Cur.version < 1) {
+        throw new Error('现有 experiments.json 损坏，请人工先备份修复');
+      }
     }
-    if (incoming.version <= currentVersion) {
-      throw new Error(`新版本(${incoming.version})必须严格大于当前版本(${currentVersion})`);
+    if (hasV2) {
+      v2Cur = JSON.parse(fs.readFileSync(v2Path, 'utf8'));
+      if (!Number.isSafeInteger(v2Cur?.version) || v2Cur.version < 1) {
+        throw new Error('现有 experiments.v2.json 损坏，请人工先备份修复');
+      }
     }
+
+    const currentMaxVersion = Math.max(v1Cur?.version ?? 1, v2Cur?.version ?? 0);
+    if (currentMaxVersion !== args.expectedVersion) {
+      throw new Error(`跨版本冲突：expectedVersion=${args.expectedVersion}, actual=${currentMaxVersion}`);
+    }
+    if (incoming.version <= currentMaxVersion) {
+      throw new Error(`新版本(${incoming.version})必须严格大于当前最大版本(${currentMaxVersion})`);
+    }
+
+    if (args.migrateFromV1 && hasV2) {
+      throw new Error('experiments.v2.json 已存在，禁止重复执行 --migrate-from-v1');
+    }
+
+    if (args.v2 && !hasV2) {
+      if (!args.migrateFromV1) {
+        throw new Error('首次创建 experiments.v2.json 必须显式传入 --migrate-from-v1');
+      }
+      if (!hasV1 || !v1Cur) {
+        throw new Error('首次迁移至 v2 要求目录内已存在合法的 experiments.json 基线文件');
+      }
+      const p = v1Cur.experiments?.ipsteady_promo;
+      if (
+        p?.enabled !== true ||
+        p?.mode !== 'off' ||
+        p?.triggerMode !== 'all' ||
+        p?.control?.visible !== true ||
+        p?.variant?.visible !== true
+      ) {
+        throw new Error(
+          '现有 experiments.json 中 C1（ipsteady_promo）未满足全部 4 项收口条件（enabled=true, mode=off, triggerMode=all, control/variant.visible=true），拒绝迁移至 v2',
+        );
+      }
+      if (incoming.experiments.home_baseline.mode !== 'off') {
+        throw new Error('首次迁移至 v2 必须先以 home_baseline.mode=off 落盘，禁止一步抢跑激活 L1');
+      }
+      const canonicalize = (val) => {
+        if (val === null || typeof val !== 'object') return JSON.stringify(val);
+        if (Array.isArray(val)) return `[${val.map(canonicalize).join(',')}]`;
+        const ks = Object.keys(val)
+          .filter((k) => val[k] !== undefined)
+          .sort();
+        return `{${ks.map((k) => `${JSON.stringify(k)}:${canonicalize(val[k])}`).join(',')}}`;
+      };
+      for (const k of ['home_mobile', 'claude_desktop', 'ipsteady_promo']) {
+        if (canonicalize(v1Cur.experiments?.[k]) !== canonicalize(incoming.experiments?.[k])) {
+          throw new Error(
+            `首次迁移至 v2 严禁修改既有 v1 实验基线（${k} 与当前磁盘 experiments.json 不一致，禁止借迁移关闭或篡改广告配置）`,
+          );
+        }
+      }
+    }
+
     const serialized = `${JSON.stringify(incoming, null, 2)}\n`;
     if (Buffer.byteLength(serialized, 'utf8') > MAX_BYTES) {
       throw new Error('序列化后超过 16KB 上限');
     }
-    const tmpTarget = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmpTarget, serialized, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpTarget, targetPath);
-    console.log(JSON.stringify({ ok: true, target: targetPath, version: incoming.version }));
+
+    const prevTargetRaw = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : null;
+    const prevV1Raw = args.v2 && fs.existsSync(v1Path) ? fs.readFileSync(v1Path, 'utf8') : null;
+    const nonce = `${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
+    const tmpTarget = `${targetPath}.tmp.${nonce}`;
+    const v1Tmp = `${v1Path}.tmp.${nonce}`;
+
+    let v1Serialized = null;
+    if (args.v2) {
+      const v1Projection = {
+        version: incoming.version,
+        updatedAt: incoming.updatedAt,
+        experiments: {
+          home_mobile: incoming.experiments.home_mobile,
+          claude_desktop: incoming.experiments.claude_desktop,
+          ipsteady_promo: incoming.experiments.ipsteady_promo,
+        },
+      };
+      assertConfigShape(v1Projection, { allowV2: false });
+      v1Serialized = `${JSON.stringify(v1Projection, null, 2)}\n`;
+      if (Buffer.byteLength(v1Serialized, 'utf8') > MAX_BYTES) {
+        throw new Error('v1 回滚垫序列化后超过 16KB 上限');
+      }
+    }
+
+    let primaryRenamed = false;
+    try {
+      fs.writeFileSync(tmpTarget, serialized, { encoding: 'utf8', mode: 0o600 });
+      if (args.v2 && v1Serialized !== null) {
+        fs.writeFileSync(v1Tmp, v1Serialized, { encoding: 'utf8', mode: 0o600 });
+      }
+      fs.renameSync(tmpTarget, targetPath);
+      primaryRenamed = true;
+
+      if (args.v2 && v1Serialized !== null) {
+        fs.renameSync(v1Tmp, v1Path);
+      }
+
+      // 写后回读一致性校验
+      const verifyTarget = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+      assertConfigShape(verifyTarget, { allowV2: args.v2 });
+      if (verifyTarget.version !== incoming.version) {
+        throw new Error('主文件写后回读版本不一致');
+      }
+      if (args.v2) {
+        const verifyV1 = JSON.parse(fs.readFileSync(v1Path, 'utf8'));
+        assertConfigShape(verifyV1, { allowV2: false });
+        if (verifyV1.version !== incoming.version) {
+          throw new Error('v1 回滚垫写后回读版本不一致');
+        }
+      }
+    } catch (writeErr) {
+      if (primaryRenamed) {
+        try {
+          if (prevTargetRaw !== null) {
+            const recTarget = `${targetPath}.recover.${nonce}`;
+            fs.writeFileSync(recTarget, prevTargetRaw, { encoding: 'utf8', mode: 0o600 });
+            fs.renameSync(recTarget, targetPath);
+          } else if (fs.existsSync(targetPath)) {
+            fs.unlinkSync(targetPath);
+          }
+          if (args.v2 && prevV1Raw !== null) {
+            const recV1 = `${v1Path}.recover.${nonce}`;
+            fs.writeFileSync(recV1, prevV1Raw, { encoding: 'utf8', mode: 0o600 });
+            fs.renameSync(recV1, v1Path);
+          }
+        } catch {
+          // best-effort rollback
+        }
+      }
+      try {
+        if (fs.existsSync(tmpTarget)) fs.unlinkSync(tmpTarget);
+      } catch {
+        // ignore
+      }
+      try {
+        if (fs.existsSync(v1Tmp)) fs.unlinkSync(v1Tmp);
+      } catch {
+        // ignore
+      }
+      throw writeErr;
+    }
+
+    console.log(
+      JSON.stringify({
+        ok: true,
+        schemaVersion: args.v2 ? 'v2' : 'v1',
+        target: targetPath,
+        version: incoming.version,
+      }),
+    );
   } finally {
     try {
       const curLock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));

@@ -148,7 +148,7 @@ export default function PrivacyPage() {
           隐私政策
         </h1>
         <p className="font-mono-qc m-0 mt-1.5 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-          生效与更新日期：2026-12-22 · 适用站点：ipqc.cc
+          生效与更新日期：2026-12-25 · 适用站点：ipqc.cc
         </p>
 
         <div
@@ -178,7 +178,7 @@ export default function PrivacyPage() {
               、Canvas 2D 与 OfflineAudioContext 两次渲染一致性比对、WebGPU 适配器基本非敏感信息以及本地历史对比记录，全部仅在你的浏览器本地内存中实时运算处理，绝不上传本站服务器；历史对比记录仅存储在浏览器本地{' '}
               <code className="font-mono-qc">localStorage</code> 中（同时在启用匿名统计的当前标签页内，浏览器可能将最近一次主站自检出口临时存放在标签页级{' '}
               <code className="font-mono-qc">sessionStorage</code> 中，仅用于本地识别出口切换与去重，绝不上传，关闭标签页、开启{' '}
-              <code className="font-mono-qc">?aoff=1</code> 或清空历史时即同步清除）。你主动固定的正常状态单独保留一份，含出口 IP 和检测摘要，可取消固定，清空历史也会一并删除。当你在搜索框粘贴代理分享链接（如{' '}
+              <code className="font-mono-qc">?aoff=1</code> 或清空历史时即同步清除）。你主动固定的正常状态单独保留一份，含出口 IP 和检测摘要，可取消固定，清空历史也会一并删除。在参与本机对照功能试验时，浏览器也可能在本地 <code className="font-mono-qc">localStorage</code> 中为你自动保存一份对照记录（仅存于当前浏览器本地、含出口 IP 与网络信号摘要、访问前按 30 天惰性过期自动清理，可随时一键清除、转为手动固定或停用自动留档；清空历史也会同步删除）；该本地对照记录与用于产品统计的匿名聚合计数严格区分，绝不将你的历史记录或对照原文上传服务器。当你在搜索框粘贴代理分享链接（如{' '}
               <code className="font-mono-qc">vless://</code>、<code className="font-mono-qc">trojan://</code>、
               <code className="font-mono-qc">vmess://</code>、<code className="font-mono-qc">ss://</code>、
               <code className="font-mono-qc">socks5://</code>、<code className="font-mono-qc">hysteria2://</code>）或带参数的网页 URL 时，浏览器会在本地内存中先剥离并彻底丢弃密码、UUID、查询参数与备注，仅提取纯 IP 或纯公网域名用于后续查询，绝不将节点凭据写入页面标题、历史记录或发往服务端。本站服务器不会收集、上传或关联你的设备指纹档案，也不会在{' '}

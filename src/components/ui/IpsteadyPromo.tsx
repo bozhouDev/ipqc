@@ -3,7 +3,17 @@
 import { ArrowRight } from 'lucide-react';
 import Image from 'next/image';
 import { useEffect, useRef, useState } from 'react';
-import { trackEvent } from '@/lib/analytics/client';
+import { sendConfirmedAnalyticsEvent, trackEvent } from '@/lib/analytics/client';
+import { isClientOptedOut, OPT_OUT_STORAGE_KEY } from '@/lib/analytics/opt-out';
+import {
+  formatHomeBaselineExpKey,
+  getSafeLocalStorage,
+  markPromoViewAfterEnrollment,
+  readRetentionCohort,
+  recordL1GuardrailEvent,
+  RETENTION_COHORT_STORAGE_KEY,
+  subscribeRetentionCohortChange,
+} from '@/lib/analytics/retention-cohort';
 import {
   formatExperimentKey,
   getActiveExperimentSpec,
@@ -158,6 +168,142 @@ export function createPromoViewTracker(params: PromoViewTrackerParams): () => vo
   let inView = false;
   let timer: number | undefined;
   let observer: IntersectionObserver | null = null;
+  let unsubCohortWait: (() => void) | null = null;
+  let storageWaitHandler: ((e: StorageEvent) => void) | null = null;
+  let l1PromoViewSent = false;
+
+  const stopWaitingForCohort = () => {
+    if (unsubCohortWait) {
+      unsubCohortWait();
+      unsubCohortWait = null;
+    }
+    if (storageWaitHandler && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('storage', storageWaitHandler);
+      storageWaitHandler = null;
+    }
+  };
+
+  interface FrozenPromoExposure {
+    observedAtMs: number;
+    expectedCohortExpKey: string;
+    expectedEnrolledAtMs: number;
+    visibilityOrigin: 'initial_viewport' | 'scroll';
+  }
+  let frozenExposure: FrozenPromoExposure | null = null;
+
+  const commitFrozenL1PromoView = (exposure: FrozenPromoExposure) => {
+    if (disposed || l1PromoViewSent) return;
+    const storage = getSafeLocalStorage();
+    const hbSpec = getActiveExperimentSpec('home_baseline');
+    if (!hbSpec || hbSpec.mode === 'off') return;
+    if (formatHomeBaselineExpKey(hbSpec) !== exposure.expectedCohortExpKey) return;
+    void markPromoViewAfterEnrollment({
+      spec: hbSpec,
+      viewDedupKey: params.viewDedupKey,
+      observedAtMs: exposure.observedAtMs,
+      expectedCohortExpKey: exposure.expectedCohortExpKey,
+      expectedEnrolledAtMs: exposure.expectedEnrolledAtMs,
+      storage,
+    }).then((marked) => {
+      if (disposed || l1PromoViewSent || !marked) return;
+      l1PromoViewSent = true;
+      stopWaitingForCohort();
+      // 仅对中文首页主位 after_card 且实时自检模式上报冻结臂去重 promo_view 护栏（使用冻结的原始曝光时点；60m 后自动不发 promo_view 但保留 24h 点击资格）
+      if (params.page === 'home' && params.mode === 'self' && params.placement === 'after_card') {
+        void recordL1GuardrailEvent({
+          spec: getActiveExperimentSpec('home_baseline'),
+          getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+          isCurrentlyOptedOut: isClientOptedOut,
+          kind: 'promo_view',
+          viewDedupKey: params.viewDedupKey,
+          eventOccurredAtMs: exposure.observedAtMs,
+          optedOut: isClientOptedOut(),
+          storage,
+          sender: sendConfirmedAnalyticsEvent,
+        });
+      }
+    });
+  };
+
+  const tryRecordL1HomePromoView = () => {
+    if (disposed || l1PromoViewSent) return;
+    const storage = getSafeLocalStorage();
+    const hbSpec = getActiveExperimentSpec('home_baseline');
+    const activeExpKey = formatHomeBaselineExpKey(hbSpec);
+    if (!hbSpec || hbSpec.mode === 'off' || !activeExpKey || !storage) return;
+
+    // 闭环 R5 P0-4：在曝光达标当下冻结原始曝光时点与原始队列；若此刻尚无队列或早于入组时刻，严禁事后追认！
+    const observedAtMs = Date.now();
+    const cohortAtObservation = readRetentionCohort(storage);
+    if (
+      !cohortAtObservation ||
+      cohortAtObservation.tombstoned ||
+      cohortAtObservation.expKey !== activeExpKey ||
+      observedAtMs < cohortAtObservation.enrolledAtMs
+    ) {
+      return;
+    }
+    if (cohortAtObservation.enroll.state !== 'pending' && cohortAtObservation.enroll.state !== 'confirmed') {
+      return;
+    }
+
+    const visibilityOrigin: 'initial_viewport' | 'scroll' =
+      typeof window !== 'undefined' && (window.scrollY ?? 0) <= 2 ? 'initial_viewport' : 'scroll';
+    frozenExposure = {
+      observedAtMs,
+      expectedCohortExpKey: cohortAtObservation.expKey,
+      expectedEnrolledAtMs: cohortAtObservation.enrolledAtMs,
+      visibilityOrigin,
+    };
+
+    if (cohortAtObservation.enroll.state === 'confirmed') {
+      commitFrozenL1PromoView(frozenExposure);
+      return;
+    }
+
+    const recheckFrozenCohort = () => {
+      if (disposed || l1PromoViewSent || !frozenExposure) return;
+      if (isClientOptedOut()) {
+        stopWaitingForCohort();
+        return;
+      }
+      const latest = readRetentionCohort(storage);
+      if (
+        latest &&
+        !latest.tombstoned &&
+        latest.expKey === frozenExposure.expectedCohortExpKey &&
+        latest.enrolledAtMs === frozenExposure.expectedEnrolledAtMs &&
+        latest.enroll.state === 'confirmed'
+      ) {
+        commitFrozenL1PromoView(frozenExposure);
+      } else if (
+        !latest ||
+        latest.tombstoned ||
+        latest.expKey !== frozenExposure.expectedCohortExpKey ||
+        latest.enroll.state === 'expired_unknown'
+      ) {
+        stopWaitingForCohort();
+      }
+    };
+
+    // 闭环 R5 P0-4 + R6 P1-1：同时订阅同标签内存通知与跨标签 storage 事件，订阅后立即复查一次防竞态
+    if (!unsubCohortWait) {
+      unsubCohortWait = subscribeRetentionCohortChange(recheckFrozenCohort);
+    }
+    if (!storageWaitHandler && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      storageWaitHandler = (e: StorageEvent) => {
+        if (
+          e.key === null ||
+          e.key === RETENTION_COHORT_STORAGE_KEY ||
+          e.key === OPT_OUT_STORAGE_KEY
+        ) {
+          recheckFrozenCohort();
+        }
+      };
+      window.addEventListener('storage', storageWaitHandler);
+    }
+    recheckFrozenCohort();
+  };
 
   const clearTimer = () => {
     if (timer !== undefined) {
@@ -184,6 +330,7 @@ export function createPromoViewTracker(params: PromoViewTrackerParams): () => vo
       }
       rememberViewedKey(params.viewDedupKey);
       observer?.disconnect();
+      tryRecordL1HomePromoView();
       // 严格 9 自有键（+ 2 实验字段 = 11 键 <= 12 键上限）
       emitEvent('promo_view', {
         page: params.page,
@@ -214,6 +361,7 @@ export function createPromoViewTracker(params: PromoViewTrackerParams): () => vo
     disposed = true;
     inView = false;
     clearTimer();
+    stopWaitingForCohort();
     observer?.disconnect();
     document.removeEventListener('visibilitychange', schedule);
   };
@@ -501,7 +649,7 @@ export function IpsteadyPromo({
         href={resolvedHref}
         target="_blank"
         rel="sponsored noopener noreferrer"
-        onClick={() =>
+        onClick={() => {
           trackEvent(
             'promo_click',
             buildPromoClickEventData({
@@ -515,8 +663,18 @@ export function IpsteadyPromo({
               destination: resolvedDestination,
               viewDedupKey,
             }),
-          )
-        }
+          );
+          void recordL1GuardrailEvent({
+            spec: getActiveExperimentSpec('home_baseline'),
+            getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+            isCurrentlyOptedOut: isClientOptedOut,
+            kind: 'promo_click',
+            viewDedupKey,
+            optedOut: isClientOptedOut(),
+            storage: getSafeLocalStorage(),
+            sender: sendConfirmedAnalyticsEvent,
+          });
+        }}
         className={`inline-flex shrink-0 items-center gap-1.5 justify-self-start font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${
           effectiveCompact
             ? 'text-[var(--tone-tier4)] hover:underline max-md:ml-auto md:ml-auto'

@@ -1,15 +1,41 @@
 'use client';
 
 import { Pin, PinOff } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
-import { trackEvent } from '@/lib/analytics/client';
 import {
-  loadHistory,
-  readBaseline,
-  setBaseline,
+  ensureRetentionPendingSchedulerStarted,
+  sendConfirmedAnalyticsEvent,
+  sendRetentionDiagEvent,
+  trackEvent,
+} from '@/lib/analytics/client';
+import { getActiveExperimentSpec, subscribeActiveRuntimeConfig } from '@/lib/analytics/entry-trial';
+import { isClientOptedOut, OPT_OUT_STORAGE_KEY } from '@/lib/analytics/opt-out';
+import {
+  checkAndReportL1Revisit,
+  disableAutoBaselineWithTracking,
+  getAllowedAutoBaselineExpKeys,
+  getSafeLocalStorage,
+  handleConvertAutoToManualBaseline,
+  recordFirstPostEnrollSelfOutcome,
+  registerFirstPostEnrollSelfStart,
+  RETENTION_COHORT_STORAGE_KEY,
+  subscribeRetentionCohortChange,
+} from '@/lib/analytics/retention-cohort';
+import {
+  getRuntimeExperimentsSnapshot,
+  subscribeRuntimeExperimentsState,
+} from '@/lib/analytics/runtime-experiments';
+import {
+  AUTO_BASELINE_STORAGE_KEY,
   BASELINE_STORAGE_KEY,
   HISTORY_STORAGE_KEY,
+  loadHistory,
+  readAutoBaseline,
+  readEffectiveBaseline,
+  resolveComparisonReference,
+  setBaseline,
+  type EffectiveBaselineResult,
 } from '@/lib/probes/history';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
 import { compareSnapshots, snapshot, type Baseline } from '@/lib/tools/comparison';
@@ -28,12 +54,163 @@ function timestamp(date: string) {
 
 export function CompareTool() {
   const { historyVersion, bumpHistory, showToast } = useUi();
-  const { state, rescan } = useIpqcScan({ scanOptions: { skipAi: true, egressProfile: 'home' } });
+  const unmountedRef = useRef(false);
+  const activeCompareRoundIdRef = useRef<string | null>(null);
+  const lateConfigCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    ensureRetentionPendingSchedulerStarted();
+    return () => {
+      unmountedRef.current = true;
+      if (lateConfigCleanupRef.current) {
+        lateConfigCleanupRef.current();
+        lateConfigCleanupRef.current = null;
+      }
+    };
+  }, []);
+
+  const { state, rescan } = useIpqcScan({
+    scanOptions: { skipAi: true, egressProfile: 'home' },
+    onLiveScanEvent(event, liveState) {
+      if (event !== 'completed' || liveState.mode !== 'self' || !liveState.ipReport || !liveState.startedAt) {
+        return;
+      }
+      if (lateConfigCleanupRef.current) {
+        lateConfigCleanupRef.current();
+        lateConfigCleanupRef.current = null;
+      }
+      const storage = getSafeLocalStorage();
+      const startedMs = Date.parse(liveState.startedAt);
+      const completedMs = liveState.completedAt ? Date.parse(liveState.completedAt) : Date.now();
+      const degraded = Boolean(liveState.ipReport.dataFreshness?.degraded);
+      const isPrerendered = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      const frozenRoundId = `compare:${startedMs}`;
+      activeCompareRoundIdRef.current = frozenRoundId;
+
+      const runCompareRound = async () => {
+        if (unmountedRef.current || activeCompareRoundIdRef.current !== frozenRoundId) return;
+        const hbSpec = getActiveExperimentSpec('home_baseline');
+        if (!hbSpec || (hbSpec.mode !== 'aa' && hbSpec.mode !== 'ab')) return;
+        const optedOut = isClientOptedOut();
+        await recordFirstPostEnrollSelfOutcome({
+          spec: hbSpec,
+          getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+          isCurrentlyOptedOut: isClientOptedOut,
+          outcome: 'succeeded',
+          roundId: frozenRoundId,
+          startedAtMs: startedMs,
+          nowMs: completedMs,
+          optedOut,
+          storage,
+          sender: sendConfirmedAnalyticsEvent,
+        });
+        await checkAndReportL1Revisit({
+          spec: hbSpec,
+          getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+          isCurrentlyOptedOut: isClientOptedOut,
+          surface: 'compare',
+          scanStartMs: startedMs,
+          scanCompleteMs: completedMs,
+          restoredFromCache: false,
+          isPrerendered,
+          phase: liveState.phase,
+          error: liveState.error,
+          degraded,
+          optedOut,
+          storage,
+          sender: sendConfirmedAnalyticsEvent,
+          diagSender: sendRetentionDiagEvent,
+        });
+      };
+
+      const loaderSnap = getRuntimeExperimentsSnapshot();
+      if (loaderSnap.status === 'ready') {
+        void runCompareRound();
+      } else if (loaderSnap.status === 'idle' || loaderSnap.status === 'loading') {
+        let settled = false;
+        const cleanup = () => {
+          if (!settled) {
+            settled = true;
+            unsub();
+            clearTimeout(timer);
+          }
+        };
+        const unsub = subscribeRuntimeExperimentsState((snap) => {
+          if (settled) return;
+          if (snap.status === 'ready') {
+            cleanup();
+            lateConfigCleanupRef.current = null;
+            void runCompareRound();
+          } else if (snap.status === 'failed') {
+            cleanup();
+            lateConfigCleanupRef.current = null;
+          }
+        });
+        const timer = window.setTimeout(() => {
+          cleanup();
+          if (lateConfigCleanupRef.current === cleanup) {
+            lateConfigCleanupRef.current = null;
+          }
+        }, 5_000);
+        lateConfigCleanupRef.current = cleanup;
+      }
+    },
+  });
   const current = useMemo(() => snapshot(state), [state]);
   useEffect(() => {
     if (state.completedAt) bumpHistory();
   }, [state.completedAt, bumpHistory]);
-  const [pinned, setPinned] = useState<Baseline | null>(null);
+
+  // 闭环 B08 + P1-4：/compare 启动 self 扫描时立即取消旧 5s 订阅并登记首轮起点
+  useEffect(() => {
+    if (state.mode !== 'self' || !state.startedAt) return;
+    const startedMs = Date.parse(state.startedAt);
+    if (!Number.isFinite(startedMs)) return;
+    const roundId = `compare:${startedMs}`;
+    activeCompareRoundIdRef.current = roundId;
+    if (lateConfigCleanupRef.current) {
+      lateConfigCleanupRef.current();
+      lateConfigCleanupRef.current = null;
+    }
+    const hbSpec = getActiveExperimentSpec('home_baseline');
+    if (!hbSpec || hbSpec.mode === 'off') return;
+    void registerFirstPostEnrollSelfStart({
+      spec: hbSpec,
+      roundId,
+      startedAtMs: startedMs,
+      storage: getSafeLocalStorage(),
+    });
+  }, [state.mode, state.startedAt]);
+
+  useEffect(() => {
+    if (state.phase !== 'error' || !state.startedAt) return;
+    const startedMs = Date.parse(state.startedAt);
+    if (!Number.isFinite(startedMs)) return;
+    const storage = getSafeLocalStorage();
+    const hbSpec = getActiveExperimentSpec('home_baseline');
+    if (!hbSpec || hbSpec.mode === 'off') return;
+    void recordFirstPostEnrollSelfOutcome({
+      spec: hbSpec,
+      getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+      isCurrentlyOptedOut: isClientOptedOut,
+      outcome: 'failed',
+      roundId: `compare:${startedMs}`,
+      startedAtMs: startedMs,
+      optedOut: isClientOptedOut(),
+      storage,
+      sender: sendConfirmedAnalyticsEvent,
+    });
+  }, [state.phase, state.startedAt]);
+
+  const [effectiveBaseline, setEffectiveBaseline] = useState<EffectiveBaselineResult>({
+    kind: 'none',
+    entry: null,
+  });
+  const [hasHiddenAutoBaseline, setHasHiddenAutoBaseline] = useState(false);
+  const pinned = effectiveBaseline.entry as Baseline | null;
+  const isManualPinned = effectiveBaseline.kind === 'manual';
+  const isAutoPinned = effectiveBaseline.kind === 'auto';
   const [list, setList] = useState<Baseline[]>([]);
   const [choice, setChoice] = useState('');
   const [onlyChanges, setOnlyChanges] = useState(false);
@@ -44,27 +221,57 @@ export function CompareTool() {
 
   useEffect(() => {
     function read() {
-      setPinned(readBaseline());
+      const storage = getSafeLocalStorage();
+      const hbSpec = getActiveExperimentSpec('home_baseline');
+      const allowed = getAllowedAutoBaselineExpKeys(hbSpec, storage);
+      const eff = readEffectiveBaseline({ storage, allowedAutoExpKeys: allowed });
+      setEffectiveBaseline(eff);
+      // 闭环 P1-2：若本地存在因退出/回滚而隐藏但仍保留的自动快照，提供可见清除路径兑现隐私页承诺
+      const anyLocalAuto = readAutoBaseline({ storage, allowedExpKeys: null });
+      setHasHiddenAutoBaseline(Boolean(anyLocalAuto) && eff.kind !== 'auto');
       setList(
-        loadHistory().filter(
-          (h) => !current || Date.parse(h.timestamp) < Date.parse(current.timestamp),
+        loadHistory(storage).filter(
+          (h) =>
+            !current ||
+            (h.id !== current.id && Date.parse(h.timestamp) < Date.parse(current.timestamp)),
         ),
       );
     }
     read();
+    const unsubRuntime = subscribeActiveRuntimeConfig(read);
+    const unsubLoader = subscribeRuntimeExperimentsState(read);
+    const unsubCohort = subscribeRetentionCohortChange(read);
     function sync(e: StorageEvent) {
-      if (!e.key || e.key === BASELINE_STORAGE_KEY || e.key === HISTORY_STORAGE_KEY) read();
+      if (
+        !e.key ||
+        e.key === BASELINE_STORAGE_KEY ||
+        e.key === AUTO_BASELINE_STORAGE_KEY ||
+        e.key === HISTORY_STORAGE_KEY ||
+        e.key === RETENTION_COHORT_STORAGE_KEY ||
+        e.key === OPT_OUT_STORAGE_KEY
+      ) {
+        read();
+      }
     }
     window.addEventListener('storage', sync);
-    return () => window.removeEventListener('storage', sync);
+    return () => {
+      unsubRuntime();
+      unsubLoader();
+      unsubCohort();
+      window.removeEventListener('storage', sync);
+    };
   }, [historyVersion, current]);
 
   function pin(value: Baseline | null) {
-    if (!setBaseline(value)) {
+    const storage = getSafeLocalStorage();
+    const ok = value
+      ? handleConvertAutoToManualBaseline(value, storage)
+      : setBaseline(null, storage);
+    if (!ok) {
       showToast('当前浏览器无法保存本地记录，请检查存储设置', 'warn');
       return;
     }
-    setPinned(value);
+    setEffectiveBaseline(value ? { kind: 'manual', entry: value } : { kind: 'none', entry: null });
     setChoice('');
     setOnlyChanges(false);
     bumpHistory();
@@ -72,13 +279,48 @@ export function CompareTool() {
     trackEvent('tool_action', { tool: 'compare', action: value ? 'pin' : 'unpin' });
   }
 
-  const before = list.find((h) => h.id === choice) ?? pinned ?? list[0];
-  const rows = before && current ? compareSnapshots(before, current, reveal) : [];
+  async function clearAuto() {
+    const storage = getSafeLocalStorage();
+    const res = await disableAutoBaselineWithTracking({
+      spec: getActiveExperimentSpec('home_baseline'),
+      getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+      isCurrentlyOptedOut: isClientOptedOut,
+      optedOut: isClientOptedOut(),
+      storage,
+      sender: sendConfirmedAnalyticsEvent,
+    });
+    if (!res.cleared) {
+      showToast('清除失败，请检查浏览器的本地存储设置', 'warn');
+      return;
+    }
+    setEffectiveBaseline((prev) => (prev.kind === 'auto' ? { kind: 'none', entry: null } : prev));
+    setHasHiddenAutoBaseline(false);
+    setChoice('');
+    bumpHistory();
+    showToast('已清除本机自动对照并停用自动留档', 'info');
+  }
+
+  const fallbackRef = useMemo(
+    () =>
+      resolveComparisonReference({
+        current,
+        effectiveBaseline,
+        historyList: list,
+      }),
+    [current, effectiveBaseline, list],
+  );
+  const before = list.find((h) => h.id === choice) ?? (fallbackRef.entry as Baseline | null);
+  const same = Boolean(
+    current && before && (current.timestamp === before.timestamp || current.id === before.id),
+  );
+  // 闭环 P1-3：永不与本轮自身比较生成 rows
+  const rows = before && current && !same ? compareSnapshots(before, current, reveal) : [];
   const changed = rows.filter((r) => r.changed);
   const unknown = rows.filter((r) => r.changed === null).length;
-  const same = current && before && current.timestamp === before.timestamp;
   const title = same
-    ? '正常状态已固定，等待下一次复测'
+    ? isAutoPinned
+      ? '已自动留作本机对照，等待下一次复测'
+      : '正常状态已固定，等待下一次复测'
     : !before
       ? '从一次正常的连接开始'
       : changed.length
@@ -86,7 +328,9 @@ export function CompareTool() {
         : '可比较的项目没有变化';
   const advice =
     !before || same
-      ? '网络正常时固定本次结果。换网或遇到问题后，再点重新检测。'
+      ? isAutoPinned
+        ? '对照记录仅存于当前浏览器本地（非手动确认正常）。换网或遇到问题后，再点重新检测。'
+        : '网络正常时固定本次结果。换网或遇到问题后，再点重新检测。'
       : changed.length
         ? '先核对变化项是否符合预期。数据库更新和解析器轮换也可能影响结果。'
         : '如果问题依旧，继续核对目标服务的状态和具体报错。';
@@ -110,6 +354,15 @@ export function CompareTool() {
       {state.phase === 'error' && (
         <p role="alert">未获取有效出口，请稍后重试。已固定的记录不受影响。</p>
       )}
+      {/* 闭环 P1-2：即使离线或本轮扫描失败（!current），仍允许随时清除本机自动对照或残留快照 */}
+      {!current && (isAutoPinned || hasHiddenAutoBaseline) && (
+        <div className={s.toolbar}>
+          <button className={s.secondary} type="button" onClick={() => void clearAuto()}>
+            <PinOff size={15} />
+            {isAutoPinned ? '清除并停用自动对照' : '清除本机残留自动对照'}
+          </button>
+        </div>
+      )}
       {current && (
         <>
           <Finding title={title} tone={changed.length ? 'warn' : 'muted'}>
@@ -119,13 +372,19 @@ export function CompareTool() {
             {!same && (
               <button className={s.primary} type="button" onClick={() => pin(current)}>
                 <Pin size={16} />
-                {pinned ? '改用本次作为正常状态' : '固定本次为正常状态'}
+                {isManualPinned ? '改用本次作为正常状态' : '固定本次为正常状态'}
               </button>
             )}
-            {pinned && (
+            {isManualPinned && (
               <button className={s.secondary} type="button" onClick={() => pin(null)}>
                 <PinOff size={15} />
                 取消固定
+              </button>
+            )}
+            {(isAutoPinned || hasHiddenAutoBaseline) && (
+              <button className={s.secondary} type="button" onClick={() => void clearAuto()}>
+                <PinOff size={15} />
+                {isAutoPinned ? '清除并停用自动对照' : '清除本机残留自动对照'}
               </button>
             )}
           </div>
@@ -140,7 +399,12 @@ export function CompareTool() {
                     setOnlyChanges(false);
                   }}
                 >
-                  {pinned && <option value="">已固定 · {timestamp(pinned.timestamp)}</option>}
+                  {pinned && (
+                    <option value="">
+                      {isAutoPinned ? '自动留作对照（非手动确认正常）' : '已固定'} ·{' '}
+                      {timestamp(pinned.timestamp)}
+                    </option>
+                  )}
                   {list.map((h) => (
                     <option key={h.id} value={h.id}>
                       {timestamp(h.timestamp)} · {h.ipTypeLabel}

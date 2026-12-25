@@ -31,9 +31,13 @@ import {
   syncEventsWithStatefulCache,
 } from './lib/ab/cache.mjs';
 import {
+  assertNativeV2ConfigForManagement,
+  buildRealtimeSafetyMetricsFromEvents,
   buildSanitizedPublicReport,
   computeWindows,
+  evaluateCohortRetentionForReport,
   evaluateExperiment,
+  evaluateRealtimeSafetyIncident,
   renderExperimentMarkdownReport,
 } from './lib/ab/stats.mjs';
 import {
@@ -57,8 +61,10 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const REGISTRY_PATH = path.join(REPO_ROOT, 'docs', 'experiments', 'registry.json');
-const REPORTS_DIR = path.join(REPO_ROOT, 'docs', 'experiments', 'reports');
+const REGISTRY_PATH =
+  process.env.IPQC_AB_REGISTRY_PATH?.trim() || path.join(REPO_ROOT, 'docs', 'experiments', 'registry.json');
+const REPORTS_DIR =
+  process.env.IPQC_AB_REPORTS_DIR?.trim() || path.join(REPO_ROOT, 'docs', 'experiments', 'reports');
 
 function parseArgs(argv) {
   const args = {
@@ -70,6 +76,7 @@ function parseArgs(argv) {
     driftCheck: false,
     revise: false,
     runtimeConfigPath: null,
+    guardrailHealthProofPath: null,
     fetchProdConfig: false,
     autoBackfill: false,
     intervalHours: 3,
@@ -90,6 +97,8 @@ function parseArgs(argv) {
       args.windowEnd = argv[++i];
     } else if (a === '--runtime-config' && argv[i + 1]) {
       args.runtimeConfigPath = argv[++i];
+    } else if (a === '--guardrail-health-proof' && argv[i + 1]) {
+      args.guardrailHealthProofPath = argv[++i];
     } else if (a === '--interval-hours' && argv[i + 1]) {
       args.intervalHours = parseIntervalHours(argv[++i]);
     } else if (a === '--budget' && argv[i + 1]) {
@@ -483,35 +492,71 @@ async function main() {
       return;
     }
 
+    const needsNativeV2 = specs.some(
+      (s) => s.id === 'home_baseline' || s.metricMode === 'cohort_day_retention',
+    );
+
+    // 闭环 B02/P0-4：配置读取、JSON 解析与结构验证全链隔离，文件截断/损坏时绝不阻断独立 3h 安全告警通道！
     let runtimeConfig = null;
-    if (args.runtimeConfigPath) {
-      runtimeConfig = JSON.parse(fs.readFileSync(args.runtimeConfigPath, 'utf8'));
-    } else if (args.fetchProdConfig) {
-      try {
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(), 5000);
+    let nativeV2ConfigError = null;
+    try {
+      if (args.runtimeConfigPath) {
+        runtimeConfig = JSON.parse(fs.readFileSync(args.runtimeConfigPath, 'utf8'));
+      } else if (args.fetchProdConfig) {
         try {
-          const res = await fetch('https://ipqc.cc/api/experiments', {
-            headers: { Accept: 'application/json' },
-            redirect: 'error',
-            signal: ac.signal,
-          });
-          if (res.ok) {
-            runtimeConfig = await res.json();
+          const ac = new AbortController();
+          const timer = setTimeout(() => ac.abort(), 5000);
+          try {
+            const url = needsNativeV2
+              ? 'https://ipqc.cc/api/experiments?v=2'
+              : 'https://ipqc.cc/api/experiments';
+            const res = await fetch(url, {
+              headers: { Accept: 'application/json' },
+              redirect: 'error',
+              signal: ac.signal,
+            });
+            if (res.ok) {
+              runtimeConfig = await res.json();
+            }
+          } finally {
+            clearTimeout(timer);
           }
-        } finally {
-          clearTimeout(timer);
+        } catch {
+          runtimeConfig = null;
         }
-      } catch {
-        runtimeConfig = null;
+      } else {
+        const cacheDir = process.env.IPQC_CACHE_DIR?.trim() || path.join(REPO_ROOT, '.cache');
+        const v2RuntimePath = path.join(cacheDir, 'experiments.v2.json');
+        const defaultRuntimePath = path.join(cacheDir, 'experiments.json');
+        if (needsNativeV2 && fs.existsSync(v2RuntimePath)) {
+          runtimeConfig = {
+            ...JSON.parse(fs.readFileSync(v2RuntimePath, 'utf8')),
+            sourceSchemaVersion: 'v2',
+          };
+        } else if (fs.existsSync(defaultRuntimePath)) {
+          runtimeConfig = {
+            ...JSON.parse(fs.readFileSync(defaultRuntimePath, 'utf8')),
+            ...(needsNativeV2 ? { sourceSchemaVersion: 'v1' } : {}),
+          };
+        }
       }
-    } else {
-      const defaultRuntimePath = path.join(
-        process.env.IPQC_CACHE_DIR?.trim() || path.join(REPO_ROOT, '.cache'),
-        'experiments.json',
-      );
-      if (fs.existsSync(defaultRuntimePath)) {
-        runtimeConfig = JSON.parse(fs.readFileSync(defaultRuntimePath, 'utf8'));
+      if (needsNativeV2) {
+        assertNativeV2ConfigForManagement(runtimeConfig);
+      }
+    } catch (cfgErr) {
+      runtimeConfig = null;
+      nativeV2ConfigError = cfgErr?.message ?? 'INVALID_V2_CONFIG';
+    }
+
+    // 闭环 B02/P0-4：可选逐项、逐臂零命中护栏采集健康证明文件（读取/解析异常同样隔离，绝不阻断 3h 安全通道）
+    let rawGuardrailHealthProof = null;
+    if (args.guardrailHealthProofPath) {
+      try {
+        rawGuardrailHealthProof = JSON.parse(
+          fs.readFileSync(args.guardrailHealthProofPath, 'utf8'),
+        );
+      } catch {
+        rawGuardrailHealthProof = null;
       }
     }
 
@@ -656,6 +701,69 @@ async function main() {
         const specT0 = Date.parse(spec.t0Iso);
         const specWindows = computeWindows(scheduledRunMs, specT0, 5, args.intervalHours);
         const sync = scopeSyncResults.get(spec.cohortScope || 'default');
+        if (spec.metricMode === 'cohort_day_retention') {
+          try {
+            return evaluateCohortRetentionForReport(spec, sync?.eventsByName ?? {}, {
+              scheduledRunMs,
+              reliableCutoffMs: specWindows.reliableCutoffMs,
+              dataIntegrityOk: sync?.dataIntegrityOk ?? false,
+              backfillPending: sync?.backfillPending ?? anyBackfillPending,
+              dataIntegrityErrors: sync?.errors ?? ['BACKFILL_PENDING'],
+              isFinalEndpoint: false,
+              runtimeConfig,
+              runtimeConfigError: nativeV2ConfigError,
+              guardrailHealthProof: rawGuardrailHealthProof,
+            });
+          } catch (evalErr) {
+            // 闭环 B02：即使主统计异常，也必须独立输出 3h 实时事故安全状态，绝不静默吞没告警
+            const rtMetrics = buildRealtimeSafetyMetricsFromEvents(
+              spec,
+              sync?.eventsByName ?? {},
+              specWindows.reliableCutoffMs,
+            );
+            const rtSafety = evaluateRealtimeSafetyIncident(rtMetrics);
+            return {
+              id: spec.id,
+              name: spec.name ?? 'L1 自动留作对照',
+              experimentKey: spec.experimentKey,
+              runId: spec.runId,
+              runType: spec.runType ?? 'confirmatory',
+              cohortScope: spec.cohortScope ?? null,
+              metricMode: 'cohort_day_retention',
+              preRegistration: { valid: false, errors: [evalErr?.message ?? 'EVAL_ERROR'] },
+              canShip: false,
+              allowAutoAdvance: false,
+              decisionState: rtSafety.triggered ? 'KILL_INCIDENT' : 'GATE_FAIL',
+              decisionReason: `统计异常降级（已保留独立实时安全通道）：${evalErr?.message ?? 'unknown'}`,
+              publicDecisionReason: rtSafety.triggered ? 'KILL_INCIDENT' : 'GATE_FAIL',
+              gate0: {
+                status: 'GATE_FAIL',
+                reasons: [evalErr?.message ?? 'EVAL_ERROR'],
+                srm: { controlN: 0, variantN: 0, expectedVariantRatio: 0.5, pValue: null, status: 'FAIL' },
+                attachmentByEvent: [],
+                runtimeConfigVerificationStatus: 'FAILED',
+              },
+              realtimeSafety: rtSafety,
+              sample: {
+                cumulativeEnrolled: { control: 0, variant: 0 },
+                cumulativeMatured: { control: 0, variant: 0, targetPerArm: spec.targetSamplePerArm ?? 3780 },
+              },
+              primary: null,
+              guardrails: [],
+              metrics: [],
+              manualGates: ['请立即核查实时事故告警与统计异常日志'],
+              cohortRetention: {
+                verdict: rtSafety.triggered ? 'KILL_INCIDENT' : 'DATA_INVALID',
+                reachedFinalFreeze: false,
+                guardrailTelemetryStatus: 'UNMEASURABLE',
+                diagnosticsSummary: { available: false, source: 'none' },
+                realtimeSafety: rtSafety,
+                realtimeSafetyRollbackTriggered: rtSafety.triggered,
+                realtimeSafetyReasons: rtSafety.reasons,
+              },
+            };
+          }
+        }
         const effectiveSpec =
           spec.runType === 'confirmatory'
             ? { ...spec, decisionEnabled: false, interimKillCalibrated: false }
@@ -674,11 +782,15 @@ async function main() {
         scopeSyncResults.size === specsByScope.size &&
         [...scopeSyncResults.values()].every((s) => s?.dataIntegrityOk === true);
 
-      const runStatus = anyBackfillPending
-        ? 'BACKFILL_PENDING'
-        : experiments.some((e) => e.decisionState === 'GATE_FAIL')
-          ? 'GATE_FAIL'
-          : 'OK';
+      const runStatus = experiments.some(
+        (e) => e.decisionState === 'KILL_INCIDENT' || e.realtimeSafety?.triggered === true,
+      )
+        ? 'KILL_INCIDENT'
+        : anyBackfillPending
+          ? 'BACKFILL_PENDING'
+          : experiments.some((e) => e.decisionState === 'GATE_FAIL')
+            ? 'GATE_FAIL'
+            : 'OK';
 
       const rawReport = {
         schemaVersion: SCHEMA_VERSION,

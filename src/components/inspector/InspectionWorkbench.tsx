@@ -44,10 +44,37 @@ import {
   bucketRevisitDays,
   bucketScanLatencyMs,
   bucketScanTotalMs,
+  ensureRetentionPendingSchedulerStarted,
   observeSelfScanExitForRound,
   resolveAnalyticsPage,
+  sendConfirmedAnalyticsEvent,
+  sendRetentionDiagEvent,
   trackEvent,
 } from '@/lib/analytics/client';
+import { getActiveExperimentSpec, subscribeActiveRuntimeConfig } from '@/lib/analytics/entry-trial';
+import { isClientOptedOut } from '@/lib/analytics/opt-out';
+import {
+  checkAndReportL1Revisit,
+  enrollL1Cohort,
+  getAllowedAutoBaselineExpKeys,
+  getSafeLocalStorage,
+  recordFirstPostEnrollSelfOutcome,
+  registerFirstPostEnrollSelfStart,
+  subscribeRetentionCohortChange,
+} from '@/lib/analytics/retention-cohort';
+import {
+  getRuntimeExperimentsSnapshot,
+  subscribeRuntimeExperimentsState,
+} from '@/lib/analytics/runtime-experiments';
+import {
+  computeHistoryDiff,
+  createHistoryEntry,
+  loadHistory,
+  readEffectiveBaseline,
+  resolveComparisonReference,
+  type EffectiveBaselineResult,
+} from '@/lib/probes/history';
+import { snapshot as buildComparisonSnapshot } from '@/lib/tools/comparison';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -159,6 +186,7 @@ export function InspectionWorkbench({
   const pathname = usePathname() || '/';
   const {
     openHistory,
+    historyVersion,
     bumpHistory,
     showToast,
     maskIp,
@@ -245,11 +273,229 @@ export function InspectionWorkbench({
         },
         { includeFirstTouch: true },
       );
+
+      // L1（home_baseline）一次性跨日留存计数与受控自动留档（仅中文首页全新实时 self 完检，10m 缓存不触发）
+      if (analyticsPage === 'home' && liveState.mode === 'self' && typeof window !== 'undefined') {
+        ensureRetentionPendingSchedulerStarted();
+        // 先注销上一轮可能残留的 5 秒晚到订阅（闭环 P1-4）
+        if (lateConfigCleanupRef.current) {
+          lateConfigCleanupRef.current();
+          lateConfigCleanupRef.current = null;
+        }
+        const storage = getSafeLocalStorage();
+        const isPrerendered = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+        const frozenSnapshot = buildComparisonSnapshot(liveState);
+        // 闭环 B08：首页启动、成功、失败三处统一使用 home:${startedMs} 作为轮次 ID（与 frozenSnapshot.id 严格分离）
+        const frozenRoundId = `home:${startedMs}`;
+        activeHomeRoundIdRef.current = frozenRoundId;
+
+        const runL1Round = async () => {
+          if (unmountedRef.current || activeHomeRoundIdRef.current !== frozenRoundId) return;
+          const hbSpec = getActiveExperimentSpec('home_baseline');
+          if (!hbSpec || (hbSpec.mode !== 'aa' && hbSpec.mode !== 'ab')) return;
+          const optedOut = isClientOptedOut();
+          const degraded = Boolean(liveReport.dataFreshness?.degraded);
+          await recordFirstPostEnrollSelfOutcome({
+            spec: hbSpec,
+            getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+            isCurrentlyOptedOut: isClientOptedOut,
+            outcome: 'succeeded',
+            roundId: frozenRoundId,
+            startedAtMs: startedMs,
+            nowMs: completedMs,
+            optedOut,
+            storage,
+            sender: sendConfirmedAnalyticsEvent,
+          });
+          if (unmountedRef.current || activeHomeRoundIdRef.current !== frozenRoundId) return;
+          await checkAndReportL1Revisit({
+            spec: hbSpec,
+            getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+            isCurrentlyOptedOut: isClientOptedOut,
+            surface: 'home',
+            scanStartMs: startedMs,
+            scanCompleteMs: completedMs,
+            restoredFromCache: false,
+            isPrerendered,
+            phase: liveState.phase,
+            error: liveState.error,
+            degraded,
+            optedOut,
+            storage,
+            sender: sendConfirmedAnalyticsEvent,
+            diagSender: sendRetentionDiagEvent,
+          });
+          if (hbSpec.phase === 'recruiting') {
+            const res = await enrollL1Cohort({
+              spec: hbSpec,
+              getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+              isCurrentlyOptedOut: isClientOptedOut,
+              eligibility: {
+                page: 'home',
+                mode: 'self',
+                restoredFromCache: false,
+                isPrerendered,
+                phase: liveState.phase,
+                error: liveState.error,
+                reportFailure: liveState.reportFailure,
+                report: liveReport,
+                optedOut,
+                storage,
+              },
+              snapshotEntry: frozenSnapshot,
+              sender: sendConfirmedAnalyticsEvent,
+              diagSender: sendRetentionDiagEvent,
+              nowMs: completedMs,
+            });
+            if (res.autoSaved) {
+              bumpHistory();
+            }
+          }
+        };
+
+        const loaderSnap = getRuntimeExperimentsSnapshot();
+        if (loaderSnap.status === 'ready') {
+          void runL1Round();
+        } else if (loaderSnap.status === 'idle' || loaderSnap.status === 'loading') {
+          // 闭环 P1-4：配置晚于完检到达时，对冻结轮次做 5 秒内有界重判，离开页面或开启新轮时立即注销
+          let settled = false;
+          const cleanup = () => {
+            if (!settled) {
+              settled = true;
+              unsub();
+              clearTimeout(timer);
+            }
+          };
+          const unsub = subscribeRuntimeExperimentsState((snap) => {
+            if (settled) return;
+            if (snap.status === 'ready') {
+              cleanup();
+              lateConfigCleanupRef.current = null;
+              void runL1Round();
+            } else if (snap.status === 'failed') {
+              cleanup();
+              lateConfigCleanupRef.current = null;
+            }
+          });
+          const timer = window.setTimeout(() => {
+            cleanup();
+            if (lateConfigCleanupRef.current === cleanup) {
+              lateConfigCleanupRef.current = null;
+            }
+          }, 5_000);
+          lateConfigCleanupRef.current = cleanup;
+        }
+      }
     },
   });
 
   const errorTrackedRef = useRef<string | null>(null);
   const urlLookupTrackedRef = useRef<string | null>(null);
+  const unmountedRef = useRef(false);
+  const activeHomeRoundIdRef = useRef<string | null>(null);
+  const lateConfigCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (lateConfigCleanupRef.current) {
+        lateConfigCleanupRef.current();
+        lateConfigCleanupRef.current = null;
+      }
+    };
+  }, []);
+
+  // 闭环 B08 + P1-4：新 self 扫描启动时立即取消上一轮 5s 晚到配置订阅，并登记首个入组后轮次起点
+  useEffect(() => {
+    if (analyticsPage !== 'home' || state.mode !== 'self' || !state.startedAt) return;
+    const startedMs = Date.parse(state.startedAt);
+    if (!Number.isFinite(startedMs)) return;
+    const roundId = `home:${startedMs}`;
+    activeHomeRoundIdRef.current = roundId;
+    if (lateConfigCleanupRef.current) {
+      lateConfigCleanupRef.current();
+      lateConfigCleanupRef.current = null;
+    }
+    const hbSpec = getActiveExperimentSpec('home_baseline');
+    if (!hbSpec || hbSpec.mode === 'off') return;
+    void registerFirstPostEnrollSelfStart({
+      spec: hbSpec,
+      roundId,
+      startedAtMs: startedMs,
+      storage: getSafeLocalStorage(),
+    });
+  }, [analyticsPage, state.mode, state.startedAt]);
+
+  // 闭环 P1-3：首页灰条统一读取与 /compare、HistoryDrawer 一致的对照基准并标明来源与日期
+  const [effectiveBaseline, setEffectiveBaseline] = useState<EffectiveBaselineResult>({
+    kind: 'none',
+    entry: null,
+  });
+  useEffect(() => {
+    const syncBaseline = () => {
+      const storage = getSafeLocalStorage();
+      const hbSpec = getActiveExperimentSpec('home_baseline');
+      const allowed = getAllowedAutoBaselineExpKeys(hbSpec, storage);
+      setEffectiveBaseline(readEffectiveBaseline({ storage, allowedAutoExpKeys: allowed }));
+    };
+    syncBaseline();
+    const u1 = subscribeActiveRuntimeConfig(syncBaseline);
+    const u2 = subscribeRuntimeExperimentsState(syncBaseline);
+    const u3 = subscribeRetentionCohortChange(syncBaseline);
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [historyVersion, state.completedAt]);
+
+  const unifiedHistoryDiff = useMemo<{
+    summary: string;
+    source: 'manual' | 'auto' | 'history';
+  } | null>(() => {
+    if (state.phase !== 'complete' || state.ipReport?.isPrivate) return null;
+    if (state.ipReport) {
+      const storage = getSafeLocalStorage();
+      const curEntry = createHistoryEntry(state.ipReport, {
+        envStatus: state.environment?.status,
+        claudeStatus: state.platforms.claude?.status,
+        webrtcHasExtraIp: state.webrtc?.data ? state.webrtc.data.leakedIps.length > 0 : undefined,
+        hasSplitEgress: state.egress?.data ? state.egress.data.splitRoutingDetected : undefined,
+        timestamp: state.startedAt ?? state.completedAt ?? new Date().toISOString(),
+      });
+      const ref = resolveComparisonReference({
+        current: curEntry,
+        effectiveBaseline,
+        historyList: loadHistory(storage),
+      });
+      if (ref.kind !== 'none' && ref.entry) {
+        const base = ref.entry;
+        const isSameRound =
+          curEntry.id === base.id ||
+          curEntry.timestamp === base.timestamp ||
+          (state.completedAt != null && base.timestamp === state.completedAt);
+        if (!isSameRound) {
+          const dayLabel =
+            ref.savedDay ??
+            (Number.isFinite(Date.parse(base.timestamp))
+              ? new Date(base.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+              : '');
+          const baselineLabelOverride =
+            ref.kind === 'manual'
+              ? `对比手动固定正常状态（${dayLabel}）`
+              : ref.kind === 'auto'
+                ? `对比本机自动对照（${dayLabel}，非手动确认正常）`
+                : curEntry.ip !== base.ip
+                  ? `对比上一个不同出口（${dayLabel}）`
+                  : `对比上一次检测（${dayLabel}）`;
+          const diff = computeHistoryDiff(curEntry, base, { baselineLabelOverride });
+          if (diff) return { summary: diff.summary, source: ref.kind };
+        }
+      }
+    }
+    return state.historyDiff?.summary ? { summary: state.historyDiff.summary, source: 'history' } : null;
+  }, [effectiveBaseline, state]);
 
   // SSR 与首次整页水合时会话缓存必为空（state.phase === 'idle'），故 mounted 必为 false 不破坏水合；
   // 仅客户端站内切换命中已完成缓存时首帧即视为已挂载，避免 1 帧骨架闪烁。
@@ -499,6 +745,24 @@ export function InspectionWorkbench({
       stage: !report ? 'ip_report' : 'probes',
       reason: state.reportFailure,
     });
+    // 闭环 B08：首页失败使用与启动/成功完全一致的轮次 ID 与真实开始时刻封账
+    if (analyticsPage === 'home' && state.mode === 'self') {
+      const startedMs = Date.parse(state.startedAt);
+      const hbSpec = getActiveExperimentSpec('home_baseline');
+      if (hbSpec && hbSpec.mode !== 'off' && Number.isFinite(startedMs)) {
+        void recordFirstPostEnrollSelfOutcome({
+          spec: hbSpec,
+          getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+          isCurrentlyOptedOut: isClientOptedOut,
+          outcome: 'failed',
+          roundId: `home:${startedMs}`,
+          startedAtMs: startedMs,
+          optedOut: isClientOptedOut(),
+          storage: getSafeLocalStorage(),
+          sender: sendConfirmedAnalyticsEvent,
+        });
+      }
+    }
   }, [state.phase, state.startedAt, state.mode, report, analyticsPage]);
 
   useModalA11y({
@@ -1329,8 +1593,11 @@ export function InspectionWorkbench({
           </div>
         </section>
 
-        {/* 历史摘要长度随检测结果变化，单独排版，避免挤压标题和操作按钮。 */}
-        {state.phase === 'complete' && state.historyDiff ? (
+        {/* 历史摘要长度随检测结果变化，单独排版，避免挤压标题和操作按钮。
+            L1 自动对照摘要放在主卡与广告位之后渲染，彻底杜绝首屏 CLS 跳动与挤压广告位。 */}
+        {state.phase === 'complete' &&
+        unifiedHistoryDiff &&
+        !(isHome && unifiedHistoryDiff.source === 'auto') ? (
           <button
             type="button"
             onClick={openHistory}
@@ -1345,7 +1612,7 @@ export function InspectionWorkbench({
           >
             <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
             <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
-              {state.historyDiff.summary.match(/[^，]+，?/gu)?.map((part, index) => (
+              {unifiedHistoryDiff.summary.match(/[^，]+，?/gu)?.map((part, index) => (
                 <span key={index} className="max-sm:inline-block max-sm:max-w-full">{part}</span>
               ))}
             </span>
@@ -1379,6 +1646,32 @@ export function InspectionWorkbench({
             taskSlot={
               mounted && report ? (
                 <HomeTasks state={state} showClaude={showClaude} claudeCta={claudeCta} />
+              ) : null
+            }
+            autoBaselineDiffSlot={
+              state.phase === 'complete' && unifiedHistoryDiff?.source === 'auto' ? (
+                <button
+                  type="button"
+                  onClick={openHistory}
+                  title="查看本机自动对照变化"
+                  data-nosnippet
+                  data-replay-block=""
+                  data-l1-auto-diff="true"
+                  className="lift-hover mt-2.5 flex w-full cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-left text-[0.75rem] leading-relaxed"
+                  style={{
+                    background: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--ink-secondary)',
+                  }}
+                >
+                  <History className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
+                  <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+                    {unifiedHistoryDiff.summary}
+                  </span>
+                  <span className="shrink-0 font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                    对比 →
+                  </span>
+                </button>
               ) : null
             }
             searchSlot={searchArea}

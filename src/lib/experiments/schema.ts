@@ -14,14 +14,22 @@ import {
 } from '@/lib/promo/ipsteady-scenarios';
 import type { IpReport, ResidentialEvaluationResult } from '@/types/ipqc';
 
-export const EXPERIMENT_TEST_IDS = [
+export const V1_EXPERIMENT_TEST_IDS = [
   'home_mobile',
   'claude_desktop',
   'ipsteady_promo',
 ] as const;
 
+export const EXPERIMENT_TEST_IDS = [
+  ...V1_EXPERIMENT_TEST_IDS,
+  'home_baseline',
+] as const;
+
+export type V1ExperimentTestId = (typeof V1_EXPERIMENT_TEST_IDS)[number];
 export type ExperimentTestId = (typeof EXPERIMENT_TEST_IDS)[number];
 export type ExperimentMode = 'off' | 'aa' | 'ab';
+export type HomeBaselinePhase = 'recruiting' | 'followup_only' | 'reconciling';
+export type ExperimentSchemaVersion = 'v1' | 'v2';
 export type ExperimentParamScalar = string | number | boolean;
 export type ExperimentArmParams = Record<string, unknown>;
 export type IpsteadyTriggerMode =
@@ -489,6 +497,73 @@ export function validateActiveR004ReleaseConfig(cfg: RuntimeExperimentsConfig): 
   };
 }
 
+export const homeBaselineArmSchema = z
+  .object({
+    autoSaveBaseline: z.boolean(),
+  })
+  .strict();
+
+const SAFE_CALENDAR_DAY_RE = /^20\d{2}-\d{2}-\d{2}$/;
+
+function isValidStrictCalendarDay(day: string): boolean {
+  if (!SAFE_CALENDAR_DAY_RE.test(day)) return false;
+  const [yStr, mStr, dStr] = day.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+const strictCalendarDaySchema = z
+  .string()
+  .refine(isValidStrictCalendarDay, '必须为合法的 YYYY-MM-DD 日历日期');
+
+export const homeBaselineSpecSchema = z
+  .object({
+    ...makeBaseExperimentShape('home_baseline', homeBaselineArmSchema),
+    phase: z.enum(['recruiting', 'followup_only', 'reconciling']),
+    recruitStartDay: strictCalendarDaySchema.optional(),
+    recruitEndDay: strictCalendarDaySchema.optional(),
+  })
+  .strict()
+  .superRefine((spec, ctx) => {
+    if (spec.recruitStartDay && spec.recruitEndDay && spec.recruitEndDay < spec.recruitStartDay) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['recruitEndDay'],
+        message: 'recruitEndDay 不得早于 recruitStartDay',
+      });
+    }
+    if (spec.mode === 'aa') {
+      if (spec.control.autoSaveBaseline || spec.variant.autoSaveBaseline) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['variant', 'autoSaveBaseline'],
+          message: 'A/A 期间两臂均严禁自动保存对照快照',
+        });
+      }
+    }
+    if (spec.mode === 'ab') {
+      if (spec.control.autoSaveBaseline !== false || spec.variant.autoSaveBaseline !== true) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['variant', 'autoSaveBaseline'],
+          message: 'L1 A/B 必须严格锁定 A=手动(false) vs B=自动留作对照(true)',
+        });
+      }
+      if (spec.variantRatio !== 0.5) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['variantRatio'],
+          message: 'L1 A/B 必须为 50/50 对等分流',
+        });
+      }
+    }
+  });
+
 export const runtimeExperimentsConfigSchema = z
   .object({
     version: z.number().int().min(1),
@@ -503,14 +578,119 @@ export const runtimeExperimentsConfigSchema = z
   })
   .strict();
 
+export const runtimeExperimentsV2ConfigSchema = z
+  .object({
+    version: z.number().int().min(1),
+    updatedAt: z.string().min(1).max(64),
+    experiments: z
+      .object({
+        home_mobile: homeMobileSpecSchema,
+        claude_desktop: claudeDesktopSpecSchema,
+        ipsteady_promo: ipsteadyPromoSpecSchema,
+        home_baseline: homeBaselineSpecSchema,
+      })
+      .strict(),
+  })
+  .strict()
+  .superRefine((cfg, ctx) => {
+    const promo = cfg.experiments.ipsteady_promo;
+    const hb = cfg.experiments.home_baseline;
+    const promoActive = promo.mode !== 'off';
+    const baselineActive = hb.mode !== 'off';
+    if (promoActive && baselineActive) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['experiments', 'home_baseline', 'mode'],
+        message: '单槽隔离红线：禁止 ipsteady_promo（C1）与 home_baseline（L1，含 aa/ab/followup_only）同时激活',
+      });
+    }
+    if (baselineActive) {
+      // 闭环 B04：活跃 L1 在 schema 层强制贯穿 C1 四条件、r+数字批次、全流量、完整日期与 TTL 约束，任何读写路径不可绕过
+      if (
+        promo.enabled !== true ||
+        promo.mode !== 'off' ||
+        promo.triggerMode !== 'all' ||
+        promo.control.visible !== true ||
+        promo.variant.visible !== true
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['experiments', 'ipsteady_promo'],
+          message:
+            '启用 home_baseline 前必须确认 C1 已按 4 条件独立收口：enabled=true, mode=off, triggerMode=all, control/variant.visible=true',
+        });
+      }
+      if (!/^r\d+$/.test(hb.runId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['experiments', 'home_baseline', 'runId'],
+          message: '活跃 home_baseline.runId 必须符合 r+数字 规范（如 r001/r002）',
+        });
+      }
+      if (hb.trafficPercent !== 100) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['experiments', 'home_baseline', 'trafficPercent'],
+          message: '活跃 home_baseline 必须锁定 trafficPercent=100（禁止 0 流量或未授权灰度）',
+        });
+      }
+      if (!hb.recruitStartDay || !hb.recruitEndDay) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['experiments', 'home_baseline', 'recruitStartDay'],
+          message: '活跃 home_baseline 必须显式配置合法的 recruitStartDay 与 recruitEndDay',
+        });
+      } else {
+        const startMs = Date.parse(`${hb.recruitStartDay}T00:00:00+08:00`);
+        const endMs = Date.parse(`${hb.recruitEndDay}T00:00:00+08:00`);
+        const recruitDays = Math.round((endMs - startMs) / 86_400_000) + 1;
+        if (hb.mode === 'ab' && recruitDays < 7) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['experiments', 'home_baseline', 'recruitEndDay'],
+            message: `正式 A/B 招募至少完整覆盖 7 个上海自然日，当前仅 ${recruitDays} 天`,
+          });
+        }
+        const requiredTtlDays = recruitDays + 9;
+        if (hb.ttlDays < requiredTtlDays) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['experiments', 'home_baseline', 'ttlDays'],
+            message: `home_baseline.ttlDays (${hb.ttlDays}) 必须 >= recruitDays(${recruitDays}) + 9 天（D8 + 24h）`,
+          });
+        }
+      }
+    }
+  });
+
+/**
+ * GET /api/experiments?v=2 响应协议：
+ * - 当磁盘为原生 v2（experiments.v2.json）：返回 sourceSchemaVersion='v2' 且原生包含 home_baseline；
+ * - 当磁盘仅剩 3 项旧盘（experiments.json）：返回 sourceSchemaVersion='v1' 且不含 home_baseline（服务端绝不伪补 off）；
+ * - 只有浏览器展示端允许在本地把缺失的 home_baseline 降级为 off；管理端/报表/裁决只接受原生 v2。
+ */
+export const runtimeExperimentsV2ResponseSchema = z.discriminatedUnion('sourceSchemaVersion', [
+  runtimeExperimentsV2ConfigSchema.extend({
+    sourceSchemaVersion: z.literal('v2'),
+  }),
+  runtimeExperimentsConfigSchema.extend({
+    sourceSchemaVersion: z.literal('v1'),
+  }),
+]);
+
 export type HomeMobileArmParams = z.infer<typeof homeMobileArmSchema>;
 export type ClaudeDesktopArmParams = z.infer<typeof claudeDesktopArmSchema>;
 export type IpsteadyPromoArmParams = z.infer<typeof ipsteadyPromoArmSchema>;
+export type HomeBaselineArmParams = z.infer<typeof homeBaselineArmSchema>;
+export type HomeBaselineSpec = z.infer<typeof homeBaselineSpecSchema>;
 export type RuntimeExperimentsConfig = z.infer<typeof runtimeExperimentsConfigSchema>;
+export type RuntimeExperimentsV2Config = z.infer<typeof runtimeExperimentsV2ConfigSchema>;
+export type RuntimeExperimentsV2Response = z.infer<typeof runtimeExperimentsV2ResponseSchema>;
 export type RuntimeExperimentSpec =
   | z.infer<typeof homeMobileSpecSchema>
   | z.infer<typeof claudeDesktopSpecSchema>
-  | z.infer<typeof ipsteadyPromoSpecSchema>;
+  | z.infer<typeof ipsteadyPromoSpecSchema>
+  | HomeBaselineSpec;
 
 /**
  * 全站 v4_price 清爽响应式常驻基线（桌面卡片 + 手机无图紧凑条 + 高分价格锚点），
@@ -1512,4 +1692,236 @@ export function buildV4PriceBaselineConfig(
     variant: structuredClone(baselineArm),
   };
   return runtimeExperimentsConfigSchema.parse(next);
+}
+
+/** 构造默认关闭态 home_baseline（仅用于浏览器本地降级或初始化原生 v2 文件，严禁在服务端对 v1 盘伪补下发给管理端） */
+export function buildDefaultHomeBaselineSpec(): HomeBaselineSpec {
+  return {
+    id: 'home_baseline',
+    runId: '',
+    mode: 'off',
+    phase: 'recruiting',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: 30,
+    control: { autoSaveBaseline: false },
+    variant: { autoSaveBaseline: true },
+  };
+}
+
+export function buildDefaultRuntimeV2Config(): RuntimeExperimentsV2Config {
+  const base = buildDefaultRuntimeConfig();
+  return runtimeExperimentsV2ConfigSchema.parse({
+    ...base,
+    experiments: {
+      ...base.experiments,
+      home_baseline: buildDefaultHomeBaselineSpec(),
+    },
+  });
+}
+
+/** 将 v2 配置安全投影为严格 3 项 v1 响应（供旧网页 /api/experiments 及旧服回滚垫使用） */
+export function projectV2ToV1Config(
+  cfg: RuntimeExperimentsConfig | RuntimeExperimentsV2Config,
+): RuntimeExperimentsConfig {
+  return runtimeExperimentsConfigSchema.parse({
+    version: cfg.version,
+    updatedAt: cfg.updatedAt,
+    experiments: {
+      home_mobile: structuredClone(cfg.experiments.home_mobile),
+      claude_desktop: structuredClone(cfg.experiments.claude_desktop),
+      ipsteady_promo: structuredClone(cfg.experiments.ipsteady_promo),
+    },
+  });
+}
+
+/** 浏览器展示端本地升级辅助：仅在前端收到 v1 响应时在本地补齐 home_baseline=off */
+export function hydrateV2ConfigForBrowser(
+  res: RuntimeExperimentsV2Response | RuntimeExperimentsConfig,
+): RuntimeExperimentsV2Config {
+  if ('sourceSchemaVersion' in res) {
+    if (res.sourceSchemaVersion === 'v2') {
+      const { sourceSchemaVersion: _ignored, ...rest } = res;
+      return runtimeExperimentsV2ConfigSchema.parse(rest);
+    }
+    const { sourceSchemaVersion: _ignored, ...rest } = res;
+    return runtimeExperimentsV2ConfigSchema.parse({
+      ...rest,
+      experiments: {
+        ...rest.experiments,
+        home_baseline: buildDefaultHomeBaselineSpec(),
+      },
+    });
+  }
+  return runtimeExperimentsV2ConfigSchema.parse({
+    ...res,
+    experiments: {
+      ...res.experiments,
+      home_baseline: buildDefaultHomeBaselineSpec(),
+    },
+  });
+}
+
+/** 校验 C1 与 L1 单槽双互斥，以及 C1 4 条件独立收口要求 */
+export function validateCrossExperimentExclusivity(
+  cfg: RuntimeExperimentsV2Config,
+): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  const promo = cfg.experiments.ipsteady_promo;
+  const baseline = cfg.experiments.home_baseline;
+  if (promo.mode !== 'off' && baseline.mode !== 'off') {
+    errors.push('禁止 ipsteady_promo（C1）与 home_baseline（L1）同时激活（含 aa/ab/followup_only）');
+  }
+  if (baseline.mode !== 'off') {
+    if (promo.mode !== 'off') {
+      errors.push('启用 L1 前，ipsteady_promo.mode 必须为 off');
+    }
+    if (promo.enabled && promo.triggerMode === 'ai_risk_ab') {
+      errors.push('C1 收口未完成：禁止在 triggerMode=ai_risk_ab 时启用 L1（会隐藏 AI 页广告）');
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/** 校验 L1（home_baseline）激活与随访发布的完整发布门禁（含 C1 4 条件收口校验与 r+数字批次规范） */
+export function validateActiveL1ReleaseConfig(
+  cfg: unknown,
+  options: { expectedMode?: 'aa' | 'ab'; requireActivePromoBaseline?: boolean } = {},
+): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  const parsed = runtimeExperimentsV2ConfigSchema.safeParse(cfg);
+  if (!parsed.success) {
+    return {
+      valid: false,
+      errors: parsed.error.issues.map((i) => `${i.path.join('.') || 'root'}: ${i.message}`),
+    };
+  }
+  const data = parsed.data;
+  const excl = validateCrossExperimentExclusivity(data);
+  errors.push(...excl.errors);
+
+  const promo = data.experiments.ipsteady_promo;
+  const requirePromo = options.requireActivePromoBaseline !== false;
+  if (requirePromo) {
+    if (
+      promo.enabled !== true ||
+      promo.mode !== 'off' ||
+      promo.triggerMode !== 'all' ||
+      promo.control.visible !== true ||
+      promo.variant.visible !== true
+    ) {
+      errors.push(
+        '启动 L1 前必须确认 C1 已按 4 条件独立收口：ipsteady_promo 须满足 enabled=true, mode=off, triggerMode=all, visible=true',
+      );
+    }
+  }
+
+  const hb = data.experiments.home_baseline;
+  if (hb.mode === 'off') {
+    errors.push('home_baseline.mode 为 off，非活跃 L1 配置');
+  }
+  if (options.expectedMode && hb.mode !== options.expectedMode) {
+    errors.push(`home_baseline.mode 预期为 ${options.expectedMode}，实际为 ${hb.mode}`);
+  }
+  if (!/^r\d+$/.test(hb.runId)) {
+    errors.push(`home_baseline.runId 必须符合正式 r+数字 规范（如 r001/r002），当前为 ${hb.runId || '空'}`);
+  }
+  if (hb.ttlDays < 16) {
+    errors.push(`home_baseline.ttlDays 至少需覆盖招募 + D8 随访 + 24h 对账（>= 16 天），当前为 ${hb.ttlDays}`);
+  }
+  if (hb.recruitStartDay && hb.recruitEndDay) {
+    const startMs = Date.parse(`${hb.recruitStartDay}T00:00:00+08:00`);
+    const endMs = Date.parse(`${hb.recruitEndDay}T00:00:00+08:00`);
+    const recruitDays = Math.round((endMs - startMs) / 86_400_000) + 1;
+    if (hb.mode === 'ab' && recruitDays < 7) {
+      errors.push(`正式 A/B 招募至少完整覆盖 7 个上海自然日，当前仅 ${recruitDays} 天`);
+    }
+    const requiredTtlDays = recruitDays + 9; // 192h (8d) + 24h (1d)
+    if (hb.ttlDays < requiredTtlDays) {
+      errors.push(`home_baseline.ttlDays (${hb.ttlDays}) 小于 recruitDays(${recruitDays}) + 9 天安全下限`);
+    }
+  }
+  if (hb.mode === 'aa' && (hb.control.autoSaveBaseline || hb.variant.autoSaveBaseline)) {
+    errors.push('A/A 批次两臂均严禁自动保存对照快照');
+  }
+  if (hb.mode === 'ab' && (hb.control.autoSaveBaseline !== false || hb.variant.autoSaveBaseline !== true)) {
+    errors.push('A/B 批次必须锁定 control.autoSaveBaseline=false、variant.autoSaveBaseline=true');
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+export function buildHomeBaselineAaConfig(
+  base: RuntimeExperimentsV2Config,
+  options: {
+    runId?: string;
+    recruitStartDay?: string;
+    recruitEndDay?: string;
+    ttlDays?: number;
+    nowIso?: string;
+    incrementVersion?: boolean;
+  } = {},
+): RuntimeExperimentsV2Config {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  next.experiments.home_baseline = {
+    id: 'home_baseline',
+    runId: options.runId ?? 'r001',
+    mode: 'aa',
+    phase: 'recruiting',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: options.ttlDays ?? 21,
+    ...(options.recruitStartDay ? { recruitStartDay: options.recruitStartDay } : {}),
+    ...(options.recruitEndDay ? { recruitEndDay: options.recruitEndDay } : {}),
+    control: { autoSaveBaseline: false },
+    variant: { autoSaveBaseline: false },
+  };
+  return runtimeExperimentsV2ConfigSchema.parse(next);
+}
+
+export function buildHomeBaselineAbConfig(
+  base: RuntimeExperimentsV2Config,
+  options: {
+    runId?: string;
+    recruitStartDay?: string;
+    recruitEndDay?: string;
+    ttlDays?: number;
+    nowIso?: string;
+    incrementVersion?: boolean;
+  } = {},
+): RuntimeExperimentsV2Config {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  next.experiments.home_baseline = {
+    id: 'home_baseline',
+    runId: options.runId ?? 'r002',
+    mode: 'ab',
+    phase: 'recruiting',
+    trafficPercent: 100,
+    variantRatio: 0.5,
+    ttlDays: options.ttlDays ?? 28,
+    ...(options.recruitStartDay ? { recruitStartDay: options.recruitStartDay } : {}),
+    ...(options.recruitEndDay ? { recruitEndDay: options.recruitEndDay } : {}),
+    control: { autoSaveBaseline: false },
+    variant: { autoSaveBaseline: true },
+  };
+  return runtimeExperimentsV2ConfigSchema.parse(next);
+}
+
+export function buildHomeBaselinePhaseConfig(
+  base: RuntimeExperimentsV2Config,
+  phase: HomeBaselinePhase,
+  options: { nowIso?: string; incrementVersion?: boolean } = {},
+): RuntimeExperimentsV2Config {
+  const next = structuredClone(base);
+  next.version = options.incrementVersion === false ? base.version : base.version + 1;
+  next.updatedAt = options.nowIso ?? new Date().toISOString();
+  next.experiments.home_baseline = {
+    ...next.experiments.home_baseline,
+    phase,
+  };
+  return runtimeExperimentsV2ConfigSchema.parse(next);
 }

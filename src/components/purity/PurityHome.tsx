@@ -50,6 +50,7 @@ export interface PurityHomeProps {
   /** 完整证据明细（DetailsSection） */
   detailsSlot: ReactNode;
   taskSlot?: ReactNode;
+  autoBaselineDiffSlot?: ReactNode;
   detailsOpen: boolean;
   onToggleDetails: () => void;
   /** "为什么是 N 分"：滚到账单 */
@@ -209,6 +210,8 @@ export function PurityHome(props: PurityHomeProps) {
           decisionOverride={homePromoDecision}
         />
       ) : null}
+
+      {props.autoBaselineDiffSlot ?? null}
 
       {/* ---- 出口一览（自查才有） ---- */}
       {showSelfPanels ? (

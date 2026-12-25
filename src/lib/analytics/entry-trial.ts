@@ -1,9 +1,11 @@
 import {
-  buildDefaultRuntimeConfig,
+  buildDefaultHomeBaselineSpec,
+  buildDefaultRuntimeV2Config,
   EXPERIMENT_TEST_IDS,
   type ExperimentTestId,
   type RuntimeExperimentSpec,
   type RuntimeExperimentsConfig,
+  type RuntimeExperimentsV2Config,
 } from '@/lib/experiments/schema';
 
 export type EntryTest = ExperimentTestId;
@@ -22,7 +24,7 @@ export type Assignment = {
 
 export const ENTRY_TRIAL_STORAGE_KEY = 'ipqc:entry-trial:v1';
 
-let runtimeOverrideConfig: RuntimeExperimentsConfig | null = null;
+let runtimeOverrideConfig: RuntimeExperimentsV2Config | null = null;
 /** 每次非空运行时配置成功落地时单调递增，供 client.ts 防止首次加载队列跨越两次配置落地重绑（回应 Codex R3 P1-1） */
 let resolvedConfigSeq = 0;
 /** 运行时配置拉取或复检失败标志：为 true 时强制 trialFields() 返回 null，与 UI 降级严格一致（回应 P0-R2-02 / P0-R2-04） */
@@ -35,9 +37,23 @@ export function getResolvedConfigSeq(): number {
   return resolvedConfigSeq;
 }
 
-/** 注入客户端从 /api/experiments 拉取到的运行时配置（测试中可传 null 复位） */
-export function setActiveRuntimeConfig(config: RuntimeExperimentsConfig | null): void {
-  runtimeOverrideConfig = config;
+/** 注入客户端从 /api/experiments?v=2 拉取到的运行时配置（测试中可传 null 复位；兼容 v1 传入并仅在本地降级 home_baseline=off） */
+export function setActiveRuntimeConfig(
+  config: RuntimeExperimentsV2Config | RuntimeExperimentsConfig | null,
+): void {
+  if (!config) {
+    runtimeOverrideConfig = null;
+  } else if ('home_baseline' in config.experiments) {
+    runtimeOverrideConfig = config as RuntimeExperimentsV2Config;
+  } else {
+    runtimeOverrideConfig = {
+      ...config,
+      experiments: {
+        ...config.experiments,
+        home_baseline: buildDefaultHomeBaselineSpec(),
+      },
+    };
+  }
   if (config !== null) {
     runtimeConfigFailed = false;
     resolvedConfigSeq += 1;
@@ -85,27 +101,38 @@ export function hasRuntimeConfigOverride(): boolean {
   return runtimeOverrideConfig !== null;
 }
 
-export function getActiveRuntimeConfig(): RuntimeExperimentsConfig {
-  return runtimeOverrideConfig ?? buildDefaultRuntimeConfig();
+export function getActiveRuntimeConfig(): RuntimeExperimentsV2Config {
+  return runtimeOverrideConfig ?? buildDefaultRuntimeV2Config();
 }
 
 export function getActiveExperimentSpec<T extends EntryTest>(
   test: T,
-): RuntimeExperimentsConfig['experiments'][T] {
+): RuntimeExperimentsV2Config['experiments'][T] {
   return getActiveRuntimeConfig().experiments[test];
 }
 
+/** 是否允许给新浏览器做分流分配（home_baseline 仅在 phase==='recruiting' 允许新分配） */
 export function isSpecAllocatable(spec: RuntimeExperimentSpec): boolean {
   if (spec.mode !== 'aa' && spec.mode !== 'ab') return false;
   if (!Number.isFinite(spec.trafficPercent) || spec.trafficPercent <= 0) return false;
   if (spec.id === 'ipsteady_promo' && !spec.enabled) return false;
+  if (spec.id === 'home_baseline' && spec.phase !== 'recruiting') return false;
+  return true;
+}
+
+/** 已分配浏览器在停招随访期（followup_only）仍须保持原臂有效（闭环 P1-1） */
+export function isSpecReadableForExistingAssignment(spec: RuntimeExperimentSpec): boolean {
+  if (spec.mode !== 'aa' && spec.mode !== 'ab') return false;
+  if (!Number.isFinite(spec.trafficPercent) || spec.trafficPercent <= 0) return false;
+  if (spec.id === 'ipsteady_promo' && !spec.enabled) return false;
+  if (spec.id === 'home_baseline' && spec.phase === 'reconciling') return false;
   return true;
 }
 
 function isAssignmentActiveForCurrentSpec(item: Assignment, now: number): boolean {
   if (!Number.isFinite(item.expires) || item.expires <= now) return false;
   const spec = getActiveExperimentSpec(item.test);
-  if (!isSpecAllocatable(spec)) return false;
+  if (!isSpecReadableForExistingAssignment(spec)) return false;
   if (spec.mode !== item.mode || spec.runId !== item.runId) return false;
   return true;
 }
@@ -151,7 +178,7 @@ export function readAssignment(storage: Storage, now: number): Assignment | null
   }
   const spec = getActiveExperimentSpec(item.test);
   const itemRunId = typeof item.runId === 'string' ? item.runId : '';
-  if (!isSpecAllocatable(spec) || spec.mode !== item.mode || spec.runId !== itemRunId) {
+  if (!isSpecReadableForExistingAssignment(spec) || spec.mode !== item.mode || spec.runId !== itemRunId) {
     return null;
   }
   const parsed: Assignment = {
@@ -298,7 +325,9 @@ export const RELATED_EVENTS = new Set([
 export function trialFields(name: string): { experiment: string; arm: string } | null {
   if (!RELATED_EVENTS.has(name)) return null;
   if (runtimeConfigFailed) return null;
-  const activeAny = EXPERIMENT_TEST_IDS.some((id) => trialMode(id) !== null);
+  const activeAny = EXPERIMENT_TEST_IDS.some((id) =>
+    isSpecReadableForExistingAssignment(getActiveExperimentSpec(id)),
+  );
   if (!activeAny) return null;
   const now = Date.now();
   const pinned = getPinnedDocumentAssignment(now);

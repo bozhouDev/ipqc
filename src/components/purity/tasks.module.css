@@ -150,3 +150,64 @@
 @media (max-width: 767px) {
   .terminalNote { display: none; }
 }
+
+.autoNote {
+  margin: 8px 2px 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font: 400 0.78125rem/1.5 var(--font-sans);
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.autoManageBtn {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font: 600 0.78125rem/1.5 var(--font-sans);
+  color: var(--tone-tier4);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.autoManagePanel {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  font: 400 0.78125rem/1.55 var(--font-sans);
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.autoManageActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.autoManageActions button {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-paper);
+  color: var(--ink-primary);
+  font: 600 0.75rem/1.4 var(--font-sans);
+  cursor: pointer;
+}
+
+.autoManageActions button:hover {
+  background: var(--bg-subtle);
+}
+
+@media (max-width: 767px) {
+  .autoNote,
+  .autoManageBtn {
+    font-size: 0.75rem;
+  }
+}

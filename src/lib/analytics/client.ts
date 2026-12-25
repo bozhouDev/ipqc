@@ -20,6 +20,14 @@ import {
   trialFields,
 } from './entry-trial';
 import {
+  getSafeLocalStorage,
+  isRetentionPendingSchedulerActive,
+  recordL1GuardrailEvent,
+  startRetentionPendingScheduler,
+  wakeRetentionPendingScheduler,
+  type RetentionDiagPayload,
+} from './retention-cohort';
+import {
   clearLocalExitObservationState,
   getCachedRoundExitChange,
   readLastObservedSelfExitIp,
@@ -1030,6 +1038,127 @@ export async function ensureExperimentEnterConfirmed(
   }
 }
 
+export async function sendRetentionDiagEvent(
+  payload: RetentionDiagPayload,
+  dedupeKey: string,
+  options?: { timeoutMs?: number; fetcher?: typeof fetch },
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (!isAnalyticsEnabledOnClient()) return false;
+  if (!dedupeKey) return false;
+  const fetcher = options?.fetcher ?? fetch;
+  if (typeof fetcher !== 'function') return false;
+  const timeoutMs = options?.timeoutMs ?? 2_500;
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const url = cleanPath(window.location.pathname) + cleanQuery(window.location.search);
+    const cache = getUmamiCacheToken();
+    const res = await fetcher('/api/e', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cache ? { 'x-umami-cache': cache } : {}),
+      },
+      body: JSON.stringify({
+        type: 'event',
+        name: 'retention_diag',
+        url,
+        hostname: window.location.hostname || 'ipqc.cc',
+        language: navigator.language || 'zh-CN',
+        screen: `${window.screen?.width ?? 0}x${window.screen?.height ?? 0}`,
+        title: document.title || 'IPQC',
+        data: payload,
+        dedupe_key: dedupeKey,
+        ...(cache ? { cache } : {}),
+      }),
+      keepalive: true,
+      signal: controller.signal,
+    });
+    // 闭环 B02/B06：诊断事件绝不把 204（未配置/降级）当成功，仅认精确 HTTP 200 + confirmed=true
+    if (res.status !== 200) return false;
+    const json = (await res.json().catch(() => null)) as { ok?: unknown; confirmed?: unknown } | null;
+    return Boolean(json?.ok === true && json?.confirmed === true);
+  } catch {
+    return false;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+export function ensureRetentionPendingSchedulerStarted(): void {
+  if (typeof window === 'undefined') return;
+  if (isRetentionPendingSchedulerActive()) {
+    wakeRetentionPendingScheduler();
+    return;
+  }
+  startRetentionPendingScheduler({
+    getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+    isCurrentlyOptedOut: isClientOptedOut,
+    sender: sendConfirmedAnalyticsEvent,
+    diagSender: sendRetentionDiagEvent,
+  });
+}
+
+export async function sendConfirmedAnalyticsEvent(
+  name: 'retention_enroll' | 'retention_revisit' | 'retention_guardrail',
+  data: Record<string, UmamiScalar>,
+  dedupeKey: string,
+  options?: { timeoutMs?: number; fetcher?: typeof fetch },
+): Promise<{ confirmed: boolean }> {
+  if (typeof window === 'undefined') return { confirmed: false };
+  if (!isAnalyticsEnabledOnClient()) return { confirmed: false };
+  const fetcher = options?.fetcher ?? fetch;
+  if (typeof fetcher !== 'function') return { confirmed: false };
+
+  const timeoutMs = options?.timeoutMs ?? 2_500;
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const url = cleanPath(window.location.pathname) + cleanQuery(window.location.search);
+    const cache = getUmamiCacheToken();
+    const res = await fetcher('/api/e', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cache ? { 'x-umami-cache': cache } : {}),
+      },
+      body: JSON.stringify({
+        type: 'event',
+        name,
+        url,
+        hostname: window.location.hostname || 'ipqc.cc',
+        language: navigator.language || 'zh-CN',
+        screen: `${window.screen?.width ?? 0}x${window.screen?.height ?? 0}`,
+        title: document.title || 'IPQC',
+        // 使用队列冻结的 experiment/arm，绝不被页面实时 trialFields() 覆写
+        data,
+        dedupe_key: dedupeKey,
+        ...(cache ? { cache } : {}),
+      }),
+      keepalive: true,
+      signal: controller.signal,
+    });
+
+    // 严格要求精确 HTTP 200 + { ok: true, confirmed: true }，绝不将 204/201/202 当成确认（闭环 B05）
+    if (res.status !== 200) return { confirmed: false };
+    const json = (await res.json().catch(() => null)) as {
+      ok?: unknown;
+      confirmed?: unknown;
+      cache?: unknown;
+    } | null;
+    if (json && typeof json.cache === 'string') {
+      setUmamiCacheToken(json.cache);
+    }
+    return { confirmed: Boolean(json?.ok === true && json?.confirmed === true) };
+  } catch {
+    return { confirmed: false };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 export function trackEvent(
   name: string,
   data: Record<string, UmamiScalar | null | undefined> = {},
@@ -1053,6 +1182,86 @@ export function trackEvent(
     for (const [k, v] of Object.entries(data)) {
       if (v === null || v === undefined) continue;
       ownData[k] = v;
+    }
+
+    // L1（home_baseline）按臂冻结窗去重护栏精准桥接（闭环 B08：promo_click/promo_view 在 IpsteadyPromo 触发，next_scan_fail 在首页/对比页按轮次 ID 与真实 startedAtMs 触发）
+    try {
+      const storage = getSafeLocalStorage();
+      const hbSpec = getActiveExperimentSpec('home_baseline');
+      if (hbSpec && hbSpec.mode !== 'off' && storage) {
+        ensureRetentionPendingSchedulerStarted();
+        const latestHbSpec = () => getActiveExperimentSpec('home_baseline');
+        if (
+          name === 'tool_result' &&
+          ownData.tool === 'residential-ip-check' &&
+          ownData.mode === 'self' &&
+          ownData.state === 'ready'
+        ) {
+          void recordL1GuardrailEvent({
+            spec: hbSpec,
+            getLatestSpec: latestHbSpec,
+            isCurrentlyOptedOut: isClientOptedOut,
+            kind: 'adjacent_residential',
+            optedOut: false,
+            storage,
+            sender: sendConfirmedAnalyticsEvent,
+          });
+          void recordL1GuardrailEvent({
+            spec: hbSpec,
+            getLatestSpec: latestHbSpec,
+            isCurrentlyOptedOut: isClientOptedOut,
+            kind: 'adjacent_task',
+            optedOut: false,
+            storage,
+            sender: sendConfirmedAnalyticsEvent,
+          });
+        } else if (
+          name === 'tool_result' &&
+          ownData.tool === 'ip-outbound-test' &&
+          ownData.state === 'finished'
+        ) {
+          // NetworkTool 不传 mode，此处精准识别查分流完成（闭环 B08，不误计 VPS）
+          void recordL1GuardrailEvent({
+            spec: hbSpec,
+            getLatestSpec: latestHbSpec,
+            isCurrentlyOptedOut: isClientOptedOut,
+            kind: 'adjacent_outbound',
+            optedOut: false,
+            storage,
+            sender: sendConfirmedAnalyticsEvent,
+          });
+          void recordL1GuardrailEvent({
+            spec: hbSpec,
+            getLatestSpec: latestHbSpec,
+            isCurrentlyOptedOut: isClientOptedOut,
+            kind: 'adjacent_task',
+            optedOut: false,
+            storage,
+            sender: sendConfirmedAnalyticsEvent,
+          });
+        } else if (name === 'boost_scan_done' && ownData.origin === 'live') {
+          void recordL1GuardrailEvent({
+            spec: hbSpec,
+            getLatestSpec: latestHbSpec,
+            isCurrentlyOptedOut: isClientOptedOut,
+            kind: 'adjacent_network_boost',
+            optedOut: false,
+            storage,
+            sender: sendConfirmedAnalyticsEvent,
+          });
+          void recordL1GuardrailEvent({
+            spec: hbSpec,
+            getLatestSpec: latestHbSpec,
+            isCurrentlyOptedOut: isClientOptedOut,
+            kind: 'adjacent_task',
+            optedOut: false,
+            storage,
+            sender: sendConfirmedAnalyticsEvent,
+          });
+        }
+      }
+    } catch {
+      // ignore storage access errors
     }
     const snapshotTrial = RELATED_EVENTS.has(name) ? trialFields(name) : null;
     const item: QueuedTrackEvent = {

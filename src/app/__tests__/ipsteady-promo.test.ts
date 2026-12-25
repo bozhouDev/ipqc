@@ -1115,7 +1115,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       };
       const setItemSpy = vi.spyOn(memStorage, 'setItem');
       const fetchMock = vi.fn((url: string) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(
             new Response(JSON.stringify(cfg), {
               status: 200,

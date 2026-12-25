@@ -214,7 +214,7 @@ it('P0-07 / P0-R2-04：experiment_enter 慢于 scan_result 时，仍严格等待
   const startedOrder: string[] = [];
   const completedOrder: Array<{ name: string; data?: Record<string, unknown> }> = [];
   const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-    if (url === '/api/experiments') {
+    if (url === '/api/experiments' || url === '/api/experiments?v=2') {
       return new Promise<Response>((resolve) => {
         resolveExpFetch = resolve;
       });
@@ -308,7 +308,7 @@ it('P0-R2-04 异常归因阻断：pagehide、真实代理上游 503 降级 204�
     const pageListeners = new Map<string, Array<() => void>>();
 
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-      if (url === '/api/experiments') {
+      if (url === '/api/experiments' || url === '/api/experiments?v=2') {
         return Promise.resolve(
           new Response(JSON.stringify(cfg), {
             status: 200,
@@ -417,7 +417,7 @@ it('#13 / P0-08 / Section 5.2：正常可写 storage 下用真实 createExperime
   const cfg = buildDefaultRuntimeConfig();
   cfg.experiments.home_mobile.mode = 'ab';
   const fetchMock = vi.fn((url: string) => {
-    if (url === '/api/experiments') {
+    if (url === '/api/experiments' || url === '/api/experiments?v=2') {
       return Promise.resolve(
         new Response(JSON.stringify(cfg), {
           status: 200,
@@ -628,7 +628,7 @@ it('r002 迟到入组恢复与中继校验：1.2s 超时放行队列不错绑，
   const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
   let enterResolveMode: 'ok' | 'fail' = 'ok';
   const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-    if (url === '/api/experiments') {
+    if (url === '/api/experiments' || url === '/api/experiments?v=2') {
       return Promise.resolve(
         new Response(JSON.stringify(cfg), {
           status: 200,
@@ -761,7 +761,7 @@ it('r003 同会话 20 分钟已确认入组去重：刷新/切页重建控制器
 
   const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
   const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-    if (url === '/api/experiments') {
+    if (url === '/api/experiments' || url === '/api/experiments?v=2') {
       return Promise.resolve(
         new Response(JSON.stringify(cfg), {
           status: 200,
@@ -833,7 +833,7 @@ it('r004 P0-1 真实父组件分类换出口链路：高分入组 -> 换出口�
 
   const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
   const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-    if (url === '/api/experiments') {
+    if (url === '/api/experiments' || url === '/api/experiments?v=2') {
       return Promise.resolve(
         new Response(JSON.stringify(cfg), {
           status: 200,
@@ -1041,7 +1041,7 @@ it('r004 P0-2 入组确认门控、控制器内自动有界重试、跨重建共
       const sessDb = memory();
       let enterCalls = 0;
       const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(
             new Response(JSON.stringify(cfg), {
               status: 200,
@@ -1195,7 +1195,7 @@ it('r004 P0-3 队列空快照防跨批次重绑：r004 尚未分组时排入的 
   let activeCfg = cfgR004;
   const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
   const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-    if (url === '/api/experiments') {
+    if (url === '/api/experiments' || url === '/api/experiments?v=2') {
       return Promise.resolve(
         new Response(JSON.stringify(activeCfg), {
           status: 200,
@@ -1299,7 +1299,7 @@ it('R3 阻断项全覆盖：AI 固定分流不增代次、新标签/过期确认
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(new Response(JSON.stringify(cfgR004), { status: 200 }));
         }
         if (url === '/api/e' && typeof init?.body === 'string') {
@@ -1354,7 +1354,7 @@ it('R3 阻断项全覆盖：AI 固定分流不增代次、新标签/过期确认
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(new Response(JSON.stringify(cfgR004), { status: 200 }));
         }
         if (url === '/api/e' && typeof init?.body === 'string') {
@@ -1433,7 +1433,7 @@ it('R3 阻断项全覆盖：AI 固定分流不增代次、新标签/过期确认
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(new Response(JSON.stringify(cfgR004), { status: 200 }));
         }
         if (url === '/api/e' && typeof init?.body === 'string') {
@@ -1483,7 +1483,7 @@ it('R3 阻断项全覆盖：AI 固定分流不增代次、新标签/过期确认
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(new Response(JSON.stringify(cfgR004), { status: 200 }));
         }
         if (url === '/api/e' && typeof init?.body === 'string') {
@@ -1533,7 +1533,7 @@ it('R3 阻断项全覆盖：AI 固定分流不增代次、新标签/过期确认
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(new Response(JSON.stringify(activeCfg4), { status: 200 }));
         }
         if (url === '/api/e' && typeof init?.body === 'string') {
@@ -1600,7 +1600,7 @@ it('R3 阻断项全覆盖：AI 固定分流不增代次、新标签/过期确认
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(new Response(JSON.stringify(activeCfg5), { status: 200 }));
         }
         if (url === '/api/e' && typeof init?.body === 'string') {
@@ -1661,7 +1661,7 @@ it('r005 手机端高分样式 AB（mobile_clean_ab）：仅手机高分入组�
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => {
-        if (url === '/api/experiments') {
+        if (url === '/api/experiments' || url === '/api/experiments?v=2') {
           return Promise.resolve(new Response(JSON.stringify(cfgR005), { status: 200 }));
         }
         if (url === '/api/e' && typeof init?.body === 'string') {
@@ -1760,7 +1760,7 @@ it('P1（home_mobile r002）：仅 <768px 手机入组、电脑端不入组，�
     const cfg = buildP1ActivationConfig(base);
     const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-      if (url === '/api/experiments') {
+      if (url === '/api/experiments' || url === '/api/experiments?v=2') {
         return Promise.resolve(
           new Response(JSON.stringify(cfg), {
             status: 200,
@@ -1862,7 +1862,7 @@ it('C1（ipsteady_promo r006 / ai_risk_ab）：仅 AI 专页 ai_risk 入组 50/5
     const cfg = buildC1ActivationConfig(buildDefaultRuntimeConfig());
     const sent: Array<{ name: string; data?: Record<string, unknown> }> = [];
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-      if (url === '/api/experiments') {
+      if (url === '/api/experiments' || url === '/api/experiments?v=2') {
         return Promise.resolve(
           new Response(JSON.stringify(cfg), {
             status: 200,

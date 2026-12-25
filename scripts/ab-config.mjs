@@ -29,23 +29,39 @@ import {
   DEFAULT_IPSTEADY_HREF,
   EXPERIMENT_TEST_IDS,
   runtimeExperimentsConfigSchema,
+  runtimeExperimentsV2ConfigSchema,
+  runtimeExperimentsV2ResponseSchema,
+  V1_EXPERIMENT_TEST_IDS,
   validateActiveC1ReleaseConfig,
+  validateActiveL1ReleaseConfig,
   validateActiveP1ReleaseConfig,
   validateActiveR004ReleaseConfig,
   validateActiveR005ReleaseConfig,
 } from '../src/lib/experiments/schema.ts';
 import {
   getRuntimeExperimentsConfig,
+  getRuntimeExperimentsV2Config,
+  migrateV1ToV2Config,
   resolveExperimentsConfigPath,
+  resolveExperimentsV2ConfigPath,
+  rollbackV2ToV1Config,
   writeRuntimeExperimentsConfig,
+  writeRuntimeExperimentsV2Config,
 } from '../src/lib/experiments/store.ts';
 
 const PINNED_PROD_URL = 'https://ipqc.cc/api/experiments';
+const PINNED_PROD_V2_URL = 'https://ipqc.cc/api/experiments?v=2';
 
 function parseArgs(argv) {
   const out = {
     show: null,
+    showV2: null,
     validate: null,
+    validateV2: null,
+    verifyL1: false,
+    killL1: false,
+    migrateToV2: false,
+    rollbackV2ToV1: false,
     verifyR004: false,
     enableR004: false,
     verifyR005: false,
@@ -74,8 +90,21 @@ function parseArgs(argv) {
       } else {
         out.show = 'local';
       }
+    } else if (a === '--show-v2') {
+      const next = argv[i + 1];
+      out.showV2 = next && !next.startsWith('--') ? argv[++i] : 'local';
     } else if (a === '--validate' && argv[i + 1]) {
       out.validate = argv[++i];
+    } else if (a === '--validate-v2' && argv[i + 1]) {
+      out.validateV2 = argv[++i];
+    } else if (a === '--verify-l1') {
+      out.verifyL1 = true;
+    } else if (a === '--kill-l1') {
+      out.killL1 = true;
+    } else if (a === '--migrate-to-v2') {
+      out.migrateToV2 = true;
+    } else if (a === '--rollback-v2-to-v1') {
+      out.rollbackV2ToV1 = true;
     } else if (a === '--verify-r004') {
       out.verifyR004 = true;
     } else if (a === '--enable-r004') {
@@ -133,6 +162,28 @@ async function fetchProdBaseline() {
   return parsed.data;
 }
 
+async function fetchProdNativeV2Baseline() {
+  const res = await fetch(PINNED_PROD_V2_URL, {
+    headers: { Accept: 'application/json' },
+    redirect: 'error',
+  });
+  if (!res.ok) {
+    throw new Error(`GET ${PINNED_PROD_V2_URL} 失败：HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  const parsed = runtimeExperimentsV2ResponseSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new Error('线上 /api/experiments?v=2 响应未通过严格 v2 schema 校验');
+  }
+  if (parsed.data.sourceSchemaVersion !== 'v2') {
+    throw new Error(
+      `拒绝操作：线上目前仅为 3 项旧盘（sourceSchemaVersion=${parsed.data.sourceSchemaVersion}），禁止管理端基于旧盘执行 v2/L1 写入或裁决`,
+    );
+  }
+  const { sourceSchemaVersion: _ignored, ...cfg } = parsed.data;
+  return runtimeExperimentsV2ConfigSchema.parse(cfg);
+}
+
 function canonicalTargetPath(filePath) {
   const abs = path.resolve(filePath);
   try {
@@ -148,6 +199,22 @@ function canonicalTargetPath(filePath) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+
+  // 闭环 B03：所有草稿 --out 出口统一前置校验规范化路径，严禁指向任一活动配置文件或其符号链接/别名
+  if (args.outFile) {
+    const outCanonical = canonicalTargetPath(args.outFile);
+    const activeTargets = [
+      canonicalTargetPath(resolveExperimentsConfigPath()),
+      canonicalTargetPath(resolveExperimentsV2ConfigPath()),
+    ];
+    if (activeTargets.includes(outCanonical)) {
+      console.error(
+        '拒绝写入：--out 草稿出口禁止指向活动中的 experiments.json 或 experiments.v2.json（含符号链接/别名）。请输出到临时草稿路径，再经持锁、校验版本的应用入口生效。',
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
 
   if (args.show) {
     if (args.show === 'local') {
@@ -798,9 +865,134 @@ async function main() {
     return;
   }
 
+  if (args.showV2) {
+    if (args.showV2 === 'prod') {
+      const data = await fetchProdNativeV2Baseline();
+      console.log(JSON.stringify({ source: 'prod_v2', sourceSchemaVersion: 'v2', config: data }, null, 2));
+      return;
+    }
+    const localV2 = getRuntimeExperimentsV2Config({ forceReload: true });
+    if (localV2.source === 'corrupt_fallback' || localV2.sourceSchemaVersion !== 'v2' || !localV2.rawV2) {
+      console.error(
+        `拒绝输出 v2 管理视图：本地磁盘当前为 source=${localV2.source}, sourceSchemaVersion=${localV2.sourceSchemaVersion}（缺少原生 experiments.v2.json）`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    console.log(
+      JSON.stringify({ source: localV2.source, sourceSchemaVersion: 'v2', config: localV2.rawV2 }, null, 2),
+    );
+    return;
+  }
+
+  if (args.validateV2) {
+    const raw = JSON.parse(fs.readFileSync(args.validateV2, 'utf8'));
+    if (raw?.sourceSchemaVersion && raw.sourceSchemaVersion !== 'v2') {
+      throw new Error(`拒绝非原生 v2 配置（sourceSchemaVersion=${raw.sourceSchemaVersion}）`);
+    }
+    const { sourceSchemaVersion: _ignored, ...cleanRaw } = raw ?? {};
+    const parsed = runtimeExperimentsV2ConfigSchema.safeParse(cleanRaw);
+    if (!parsed.success) {
+      console.error('v2 校验失败：', parsed.error.issues);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify({ ok: true, schemaVersion: 'v2', version: parsed.data.version }));
+    return;
+  }
+
+  if (args.verifyL1) {
+    const raw = args.file
+      ? JSON.parse(fs.readFileSync(args.file, 'utf8'))
+      : args.fromProd
+        ? await fetchProdNativeV2Baseline()
+        : (() => {
+            const st = getRuntimeExperimentsV2Config({ forceReload: true });
+            if (st.sourceSchemaVersion !== 'v2' || !st.rawV2) {
+              throw new Error(`本地无原生 v2 配置（sourceSchemaVersion=${st.sourceSchemaVersion}），拒绝校验 L1`);
+            }
+            return st.rawV2;
+          })();
+    const check = validateActiveL1ReleaseConfig(raw);
+    console.log(JSON.stringify(check, null, 2));
+    if (!check.valid) process.exitCode = 1;
+    return;
+  }
+
+  if (args.migrateToV2) {
+    if (!Number.isInteger(args.expectedVersion) || args.expectedVersion < 1) {
+      console.error('用法：--migrate-to-v2 --expected-version <N>');
+      process.exitCode = 1;
+      return;
+    }
+    const migrated = migrateV1ToV2Config({ expectedVersion: args.expectedVersion });
+    console.log(JSON.stringify({ ok: true, schemaVersion: 'v2', version: migrated.version }, null, 2));
+    return;
+  }
+
+  if (args.killL1) {
+    const cur = args.fromProd
+      ? await fetchProdNativeV2Baseline()
+      : args.baseFile
+        ? runtimeExperimentsV2ConfigSchema.parse(JSON.parse(fs.readFileSync(args.baseFile, 'utf8')))
+        : (() => {
+            const st = getRuntimeExperimentsV2Config({ forceReload: true });
+            if (st.sourceSchemaVersion !== 'v2' || !st.rawV2) {
+              throw new Error(`本地无原生 v2 配置（sourceSchemaVersion=${st.sourceSchemaVersion}），无法执行 --kill-l1`);
+            }
+            return st.rawV2;
+          })();
+    const next = structuredClone(cur);
+    next.version = cur.version + 1;
+    next.updatedAt = new Date().toISOString();
+    next.experiments.home_baseline.mode = 'off';
+    next.experiments.home_baseline.phase = 'reconciling';
+    const validated = runtimeExperimentsV2ConfigSchema.parse(next);
+    if (args.outFile) {
+      const activeV1Canonical = canonicalTargetPath(resolveExperimentsConfigPath());
+      const activeV2Canonical = canonicalTargetPath(resolveExperimentsV2ConfigPath());
+      const outCanonical = canonicalTargetPath(args.outFile);
+      if (outCanonical === activeV1Canonical || outCanonical === activeV2Canonical) {
+        console.error(
+          '拒绝写入：--out 草稿目标禁止指向活动中的 experiments.json 或 experiments.v2.json（含符号链接/别名）。请输出到临时草稿路径，再经持锁、校验版本的应用入口生效。',
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const outAbs = path.resolve(args.outFile);
+      fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+      const tmpOut = `${outAbs}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmpOut, `${JSON.stringify(validated, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpOut, outAbs);
+      console.log(JSON.stringify({ ok: true, killed: 'home_baseline', schemaVersion: 'v2', outFile: outAbs, version: validated.version }));
+      return;
+    }
+    const saved = writeRuntimeExperimentsV2Config(validated, { expectedVersion: cur.version });
+    console.log(JSON.stringify({ ok: true, killed: 'home_baseline', schemaVersion: 'v2', version: saved.version }));
+    return;
+  }
+
+  if (args.rollbackV2ToV1) {
+    if (!Number.isInteger(args.expectedVersion) || args.expectedVersion < 1) {
+      console.error('用法：--rollback-v2-to-v1 --expected-version <N>');
+      process.exitCode = 1;
+      return;
+    }
+    const res = rollbackV2ToV1Config({ expectedVersion: args.expectedVersion });
+    console.log(JSON.stringify({ ok: true, ...res }, null, 2));
+    return;
+  }
+
   if (args.kill) {
-    if (!EXPERIMENT_TEST_IDS.includes(args.kill)) {
-      console.error(`未知实验 ID：${args.kill}`);
+    if (args.kill === 'home_baseline') {
+      console.error('请使用原生 v2 安全止损命令 --kill-l1（不回滚整个 v2 协议），或旧服回滚使用 --rollback-v2-to-v1 --expected-version <N>');
+      process.exitCode = 1;
+      return;
+    }
+    if (!V1_EXPERIMENT_TEST_IDS.includes(args.kill)) {
+      console.error(
+        `未知或需走 v2 回滚的实验 ID：${args.kill}（v1 --kill 仅支持 ${V1_EXPERIMENT_TEST_IDS.join(' | ')}；L1 请使用 --rollback-v2-to-v1）`,
+      );
       process.exitCode = 1;
       return;
     }

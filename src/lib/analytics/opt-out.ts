@@ -7,6 +7,7 @@
  */
 
 import { clearLocalExitObservationState } from './exit-observation-store';
+import { handleOptOutForRetention } from './retention-cohort';
 
 export const OPT_OUT_STORAGE_KEY = 'umami.disabled';
 export const OPT_OUT_COOKIE = 'aoff';
@@ -108,6 +109,11 @@ export function applyOptOutQueryParam(): 'enabled' | 'disabled' | 'unchanged' {
     documentOptedOut = shouldOptOut;
     if (shouldOptOut) {
       clearLocalExitObservationState();
+      try {
+        handleOptOutForRetention(window.localStorage);
+      } catch {
+        handleOptOutForRetention(null);
+      }
       try {
         window.localStorage.setItem(OPT_OUT_STORAGE_KEY, '1');
       } catch {

@@ -1,8 +1,18 @@
 import { NextResponse } from 'next/server';
 import { cleanUmamiErrorBody, MAX_ERROR_BODY_BYTES } from './error-sanitize';
+import { executeIdempotentRelay } from './idempotency';
 import { UMAMI_ERROR_INGEST_ENABLED } from './ingest-flags';
 import { hasOptOutCookie } from './opt-out';
-import { cleanUmamiBody, MAX_BODY_BYTES } from './payload';
+import {
+  cleanUmamiBody,
+  extractDedupeKey,
+  isRetentionDiagEventName,
+  isRetentionEventName,
+  MAX_BODY_BYTES,
+  validateRetentionDiagEventData,
+  validateRetentionEventData,
+  type UmamiScalar,
+} from './payload';
 import {
   extractUmamiClientIp,
   getUmamiServerConfig,
@@ -122,7 +132,41 @@ export async function handleUmamiProxyRequest(
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
   }
 
+  const dedupeKey = !isErrorType ? extractDedupeKey(parsed) : null;
+  const eventPayloadRecord = !isErrorType ? (body.payload as Record<string, unknown>) : null;
+  const eventName = eventPayloadRecord?.name;
+  const isRetentionEvent = !isErrorType && isRetentionEventName(eventName);
+  const isRetentionDiagEvent = !isErrorType && isRetentionDiagEventName(eventName);
+
+  // 闭环 B05：留存事件强制要求合法 dedupe_key 与闭集字段，缺键或错键直接 400 拒收，绝不落入普通事件路径
+  if (isRetentionEvent) {
+    const cleanedData = eventPayloadRecord?.data as Record<string, UmamiScalar> | undefined;
+    if (!dedupeKey || !validateRetentionEventData(eventName, cleanedData)) {
+      return NextResponse.json(
+        { ok: false, confirmed: false, error: 'invalid_retention_event' },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
+  // 匿名投递诊断事件 retention_diag 同样强制闭集字段与短期 dedupe_key（闭环 B02/B06：显式 200 确认，不把 204 当成功）
+  if (isRetentionDiagEvent) {
+    const cleanedData = eventPayloadRecord?.data as Record<string, UmamiScalar> | undefined;
+    if (!dedupeKey || !validateRetentionDiagEventData(cleanedData)) {
+      return NextResponse.json(
+        { ok: false, confirmed: false, error: 'invalid_retention_diag_event' },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
   if (!config) {
+    if (dedupeKey || isRetentionEvent || isRetentionDiagEvent) {
+      return NextResponse.json(
+        { ok: false, confirmed: false, error: 'analytics_unconfigured' },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
     return new NextResponse(null, { status: 204 });
   }
 
@@ -137,6 +181,66 @@ export async function handleUmamiProxyRequest(
   const bodyCache = pickCache(parsed);
   const cache = headerCache ?? bodyCache;
   if (cache) headers['x-umami-cache'] = cache;
+
+  // 一次性留存计数事件（带 dedupe_key）：
+  // 1. cleanUmamiBody 已彻底剥离 dedupe_key，绝不进入 Umami 或长期日志；
+  // 2. 上游严格仅认精确 HTTP 200 + 合法非空 JSON 体（204 / 201 / 空体绝不算确认！）；
+  // 3. 超时/异常/非 200 落入 unknown_upstream，10m 内同键重试绝不再次盲发上游（防上游双写）！
+  if (dedupeKey) {
+    const outcome = await executeIdempotentRelay(dedupeKey, async () => {
+      const res = await fetcher(`${config.base}/api/send`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
+      });
+      if (res.status !== 200) return { confirmed: false };
+      const upstream = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) {
+        return { confirmed: false };
+      }
+      // 闭环 B05：显式失败体一律优先拒认，仅接受 Umami 明确成功结构（cache / sessionId / ok:true）
+      if (
+        upstream.ok === false ||
+        upstream.success === false ||
+        upstream.error != null ||
+        upstream.status === 'error'
+      ) {
+        return { confirmed: false };
+      }
+      const nextCache = pickCache(upstream);
+      const hasSessionAck =
+        typeof upstream.sessionId === 'string' && upstream.sessionId.trim().length > 0;
+      const hasExplicitSuccess = Boolean(nextCache) || hasSessionAck || upstream.ok === true;
+      if (!hasExplicitSuccess) return { confirmed: false };
+      return { confirmed: true, ...(nextCache ? { cache: nextCache } : {}) };
+    });
+
+    if (outcome.status === 'confirmed') {
+      return NextResponse.json(
+        {
+          ok: true,
+          confirmed: true,
+          deduplicated: outcome.deduplicated,
+          ...(outcome.cache ? { cache: outcome.cache } : {}),
+        },
+        {
+          status: 200,
+          headers: { 'Cache-Control': 'no-store' },
+        },
+      );
+    }
+    return NextResponse.json(
+      {
+        ok: false,
+        confirmed: false,
+        uncertain: true,
+        deduplicated: outcome.deduplicated,
+        error: 'upstream_unconfirmed',
+      },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
 
   try {
     const res = await fetcher(`${config.base}/api/send`, {

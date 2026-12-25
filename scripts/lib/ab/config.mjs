@@ -24,6 +24,15 @@ export const CANONICAL_REQUIRED_GUARDRAILS_BY_EXPERIMENT = {
     'promo_post_tool_engagement',
     'promo_post_scan_error',
   ],
+  home_baseline: [
+    'l1_promo_click_60m',
+    'l1_next_scan_fail_60m',
+    'l1_adjacent_task_60m',
+    'l1_adjacent_network_boost_60m',
+    'l1_adjacent_residential_60m',
+    'l1_adjacent_outbound_60m',
+    'l1_auto_disable_60m',
+  ],
 };
 
 /** 源码 entry-trial.ts 中自动附着 experiment/arm 的白名单事件 */
@@ -76,6 +85,16 @@ export const ALLOWED_UMAMI_WEBSITE_IDS = [DEFAULT_UMAMI_WEBSITE_ID];
  * 当前 2 个实验（home_mobile + claude_desktop）仅拉取 14 个必需事件，150 请求预算留足余量；
  * 仅当 ipsteady_promo 注册进激活清单时才纳入 promo_view / promo_click。
  */
+export const CANONICAL_L1_GUARDRAIL_DIRECTIONS = {
+  l1_promo_click_60m: 'higher_is_better',
+  l1_next_scan_fail_60m: 'lower_is_better',
+  l1_adjacent_task_60m: 'higher_is_better',
+  l1_adjacent_network_boost_60m: 'higher_is_better',
+  l1_adjacent_residential_60m: 'higher_is_better',
+  l1_adjacent_outbound_60m: 'higher_is_better',
+  l1_auto_disable_60m: 'lower_is_better',
+};
+
 export function collectRequiredEventsForSpecs(specs) {
   const events = new Set(['experiment_enter']);
   const addPredicate = (pred) => {
@@ -87,6 +106,14 @@ export function collectRequiredEventsForSpecs(specs) {
     if (pred.eventName) events.add(pred.eventName);
   };
   for (const spec of specs ?? []) {
+    if (spec?.metricMode === 'cohort_day_retention') {
+      events.add('retention_enroll');
+      events.add('retention_revisit');
+      events.add('retention_guardrail');
+      events.add('retention_diag');
+      events.add('promo_view');
+      events.add('promo_click');
+    }
     for (const chk of spec.attachmentChecks ?? []) {
       if (chk?.eventName) events.add(chk.eventName);
     }
@@ -846,6 +873,127 @@ export function validatePreRegistration(spec, { checkIdentity = true } = {}) {
         `缓存保留期不足：earliestAssignmentAt + ${cacheDays}d 早于终局对账冻结时间（T0 + ${maxDurH}h + 24h），缺口 ${deficitH}h`,
       );
     }
+  }
+
+  if (spec.metricMode === 'cohort_day_retention') {
+    if (spec.autoAdvanceAllowed === true || spec.earlyWinStopAllowed === true) {
+      errors.push('跨日留存实验严禁自动接力启动或提前判胜早停（仅事故止损独立生效）');
+    }
+    if (!['aa_validation', 'exploratory', 'confirmatory'].includes(String(spec.runType))) {
+      errors.push(`跨日留存实验 runType 必须为 aa_validation | exploratory | confirmatory，当前为 ${JSON.stringify(spec.runType)}`);
+    }
+    if (spec.retentionWindowDays !== 7) {
+      errors.push(`跨日留存实验 retentionWindowDays 必须为 7，当前为 ${JSON.stringify(spec.retentionWindowDays)}`);
+    }
+    const isStrictDay = (raw) => {
+      if (typeof raw !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(raw)) return false;
+      const [y, m, d] = raw.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+    };
+    const shanghaiDayFromMs = (ms) => {
+      const shifted = new Date(ms + 8 * 3_600_000);
+      const y = shifted.getUTCFullYear();
+      const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(shifted.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    };
+    const shanghaiMidnight = (day) => {
+      const [y, m, d] = day.split('-').map(Number);
+      return Date.UTC(y, m - 1, d) - 8 * 3_600_000;
+    };
+    let expectedRecruitHours = NaN;
+    if (!isStrictDay(spec.recruitStartDay) || !isStrictDay(spec.recruitEndDay)) {
+      errors.push('跨日留存实验必须预注册真实合法日历日期 recruitStartDay 与 recruitEndDay');
+    } else if (spec.recruitEndDay < spec.recruitStartDay) {
+      errors.push('跨日留存实验 recruitEndDay 不得早于 recruitStartDay');
+    } else {
+      const recruitDays =
+        Math.round((shanghaiMidnight(spec.recruitEndDay) - shanghaiMidnight(spec.recruitStartDay)) / (24 * 3_600_000)) + 1;
+      expectedRecruitHours = recruitDays * 24;
+      if (Number.isFinite(t0Ms) && shanghaiDayFromMs(t0Ms) !== spec.recruitStartDay) {
+        errors.push(
+          `跨日留存实验 t0Iso 上海自然日(${shanghaiDayFromMs(t0Ms)})与 recruitStartDay(${spec.recruitStartDay})不一致`,
+        );
+      }
+    }
+    const recruitH = Number(spec.recruitWindowHours ?? 0);
+    if (!Number.isFinite(recruitH) || recruitH <= 0) {
+      errors.push(`跨日留存实验缺少合法 recruitWindowHours，当前为 ${JSON.stringify(spec.recruitWindowHours)}`);
+    } else {
+      if (Number.isFinite(expectedRecruitHours) && recruitH !== expectedRecruitHours) {
+        errors.push(
+          `跨日留存实验 recruitWindowHours(${recruitH}h)与招募自然日跨度(${expectedRecruitHours}h)不一致`,
+        );
+      }
+      if (typeof minDurH === 'number' && Number.isFinite(minDurH) && minDurH < recruitH) {
+        errors.push(`跨日留存实验 minDurationHours(${minDurH}h)不得小于 recruitWindowHours(${recruitH}h)`);
+      }
+      if (typeof maxDurH === 'number' && Number.isFinite(maxDurH) && maxDurH < recruitH + 192) {
+        errors.push(
+          `跨日留存实验 maxDurationHours(${maxDurH}h)必须 >= recruitWindowHours(${recruitH}h) + 192h(D8 成熟)`,
+        );
+      }
+      if (
+        typeof spec.assignmentTtlHours !== 'number' ||
+        spec.assignmentTtlHours < recruitH + 192 + 24
+      ) {
+        errors.push(
+          `跨日留存实验 assignmentTtlHours(${spec.assignmentTtlHours}) 必须 >= recruitWindowHours(${recruitH}) + 192h(D8) + 24h 对账`,
+        );
+      }
+    }
+    if (!spec.runId || !/^r\d+$/.test(String(spec.runId))) {
+      errors.push(`跨日留存实验 runId 必须符合 r+数字 规范（如 r001/r002），当前为 ${spec.runId ?? 'missing'}`);
+    }
+    const modeTag = spec.runType === 'aa_validation' ? 'aa' : 'ab';
+    const expectedKey = `${spec.id}_${modeTag}_${spec.runId}`;
+    if (spec.experimentKey !== expectedKey) {
+      errors.push(`跨日留存实验 experimentKey 必须严格等于 ${expectedKey}，当前为 ${spec.experimentKey ?? 'missing'}`);
+    }
+    if (
+      typeof spec.targetSamplePerArm !== 'number' ||
+      !Number.isInteger(spec.targetSamplePerArm) ||
+      spec.targetSamplePerArm <= 0
+    ) {
+      errors.push(`跨日留存实验 targetSamplePerArm 必须为正整数，当前为 ${JSON.stringify(spec.targetSamplePerArm)}`);
+    }
+    if (
+      typeof spec.primary?.minimumBusinessLift !== 'number' ||
+      !Number.isFinite(spec.primary.minimumBusinessLift) ||
+      spec.primary.minimumBusinessLift <= 0
+    ) {
+      errors.push('跨日留存实验必须预注册正数 primary.minimumBusinessLift');
+    }
+    const canonicalGuardrails = CANONICAL_REQUIRED_GUARDRAILS_BY_EXPERIMENT[spec.id] ?? [];
+    const declaredGuardrails = Array.isArray(spec.guardrails) ? spec.guardrails : [];
+    const declaredById = new Map(declaredGuardrails.map((g) => [g?.id, g]));
+    for (const reqId of canonicalGuardrails) {
+      const g = declaredById.get(reqId);
+      const expectedDir = CANONICAL_L1_GUARDRAIL_DIRECTIONS[reqId];
+      if (!g) {
+        errors.push(`跨日留存实验缺少必需保护项 ${reqId}`);
+      } else if (
+        (g.direction !== 'higher_is_better' && g.direction !== 'lower_is_better') ||
+        (expectedDir && g.direction !== expectedDir) ||
+        typeof g.nonInferiorityMargin !== 'number' ||
+        !Number.isFinite(g.nonInferiorityMargin) ||
+        g.nonInferiorityMargin <= 0
+      ) {
+        errors.push(
+          `跨日留存保护项 ${reqId} 必须声明正确 direction(${expectedDir ?? 'valid'}) 与正数 nonInferiorityMargin`,
+        );
+      }
+    }
+    if (spec.runType === 'confirmatory') {
+      if (recruitH < 168) {
+        errors.push(`正式跨日留存 A/B 招募至少完整 168h（7 个上海自然日），当前为 ${recruitH}h`);
+      }
+      if (spec.aaGatePassed !== true) {
+        errors.push('正式跨日留存 A/B 要求先通过独立批次 A/A 满 D8 成熟验收（aaGatePassed === true）');
+      }
+    }
+    return { valid: errors.length === 0, errors };
   }
 
   if (spec.runType === 'confirmatory') {

@@ -14,11 +14,19 @@ import {
 } from '@/components/ui/theme-tokens';
 import { useModalA11y } from '@/components/ui/use-modal-a11y';
 import { bucketHistoryCount, trackEvent } from '@/lib/analytics/client';
+import { getActiveExperimentSpec, subscribeActiveRuntimeConfig } from '@/lib/analytics/entry-trial';
+import {
+  getAllowedAutoBaselineExpKeys,
+  getSafeLocalStorage,
+  subscribeRetentionCohortChange,
+} from '@/lib/analytics/retention-cohort';
+import { subscribeRuntimeExperimentsState } from '@/lib/analytics/runtime-experiments';
 import {
   clearHistory,
   getHistoryEntryEnvBadges,
   loadHistory,
-  readBaseline,
+  readEffectiveBaseline,
+  type EffectiveBaselineResult,
 } from '@/lib/probes/history';
 import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
 import type { HistoryEntry } from '@/types/ipqc';
@@ -63,7 +71,10 @@ function HistoryDrawerModal() {
   const effectiveMaskIp = maskIpReady ? maskIp : true;
 
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
-  const [hasBaseline, setHasBaseline] = useState(false);
+  const [effectiveBaseline, setEffectiveBaseline] = useState<EffectiveBaselineResult>({
+    kind: 'none',
+    entry: null,
+  });
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -74,14 +85,29 @@ function HistoryDrawerModal() {
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const loaded = loadHistory();
-    setEntries(loaded);
-    setHasBaseline(Boolean(readBaseline()));
+    const syncState = () => {
+      const storage = getSafeLocalStorage();
+      const loaded = loadHistory(storage);
+      setEntries(loaded);
+      const hbSpec = getActiveExperimentSpec('home_baseline');
+      const allowed = getAllowedAutoBaselineExpKeys(hbSpec, storage);
+      setEffectiveBaseline(readEffectiveBaseline({ storage, allowedAutoExpKeys: allowed }));
+      return loaded;
+    };
+    const loaded = syncState();
     if (historyOpen) {
       trackEvent('history_open', {
         entry_count_bucket: bucketHistoryCount(loaded.length),
       });
     }
+    const u1 = subscribeActiveRuntimeConfig(syncState);
+    const u2 = subscribeRuntimeExperimentsState(syncState);
+    const u3 = subscribeRetentionCohortChange(syncState);
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
   }, [historyOpen, historyVersion]);
 
   useEffect(() => {
@@ -126,7 +152,7 @@ function HistoryDrawerModal() {
       return;
     }
     setEntries([]);
-    setHasBaseline(false);
+    setEffectiveBaseline({ kind: 'none', entry: null });
     setConfirmClear(false);
     bumpHistory();
     trackEvent('history_clear');
@@ -202,7 +228,11 @@ function HistoryDrawerModal() {
             </h3>
             <Link href="/compare" onClick={closeHistory}
               className="text-sm font-semibold text-[var(--tone-tier4)] hover:underline">
-              固定正常状态，逐项对比
+              {effectiveBaseline.kind === 'manual' && effectiveBaseline.entry
+                ? `当前对照：手动固定正常状态（${new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}）→ 去对比`
+                : effectiveBaseline.kind === 'auto' && effectiveBaseline.entry
+                  ? `当前对照：本机自动留作对照（${effectiveBaseline.savedDay ?? new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}，非手动确认正常）→ 去管理`
+                  : '固定正常状态，逐项对比'}
             </Link>
             <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
               仅保存在当前浏览器本地，不上传服务器 · 换节点或调整设置后可随时比对前后变化
@@ -433,9 +463,11 @@ function HistoryDrawerModal() {
             >
               <span className="min-w-0 flex-1 text-[11.5px] leading-snug">
                 确定清空 {entries.length} 条检测记录？
-                {hasBaseline
-                  ? '已固定的对比基线也会被删除，删除后无法恢复。'
-                  : '删除后无法恢复。'}
+                {effectiveBaseline.kind === 'manual'
+                  ? '已手动固定的正常状态也会一并删除，删除后无法恢复。'
+                  : effectiveBaseline.kind === 'auto'
+                    ? '本机自动留作对照也会一并删除，删除后无法恢复。'
+                    : '删除后无法恢复。'}
               </span>
               <div className="flex shrink-0 items-center gap-2">
                 <button
