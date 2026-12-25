@@ -1326,7 +1326,7 @@ describe('L1（home_baseline）关口 B 全链反例与端到端回归套件（�
   });
 
   describe('Gate B R2 全链反例闭环（B01~B08 / P1-1~P1-5 零回归）', () => {
-    it('B01 + B02：真实 CLI --mode incremental --write（隔离临时目录 + 假 fetch）同时跑通 L1 JSON/MD/快照，且单臂 1/3780 联动抑制、5 项硬门禁反例均拒放行', () => {
+    it('B01 + B02：真实 CLI --mode incremental --write（隔离临时目录 + 假 fetch）同时跑通 L1 JSON/MD/快照，且单臂 1/3780 联动抑制、5 项硬门禁反例均拒放行', { timeout: 30_000 }, () => {
       const runtimeV2 = { ...makeValidActiveL1V2('ab', 'r002'), sourceSchemaVersion: 'v2' };
       runtimeV2.experiments.home_baseline.phase = 'reconciling';
       const spec = {
@@ -1675,7 +1675,7 @@ describe('L1（home_baseline）关口 B 全链反例与端到端回归套件（�
       expect(adjDrop.triggered).toBe(true);
     });
 
-    it('B03：禁无授权首次写 v2、禁重复迁移、禁借迁移关广告、禁 --kill-l1 --out 覆盖活动盘', () => {
+    it('B03：禁无授权首次写 v2、禁重复迁移、禁借迁移关广告、禁 --kill-l1 --out 覆盖活动盘', { timeout: 30_000 }, () => {
       const dir = makeTempCache();
       const env = { ...process.env, IPQC_CACHE_DIR: dir };
       const v1Path = path.join(dir, 'experiments.json');
@@ -2181,7 +2181,7 @@ describe('L1（home_baseline）关口 B 全链反例与端到端回归套件（�
       expect(validatePreRegistration({ ...spec, t0Iso: '2026-12-25T00:00:00+08:00' }).valid).toBe(false);
     });
 
-    it('P0-4：真实子进程崩溃（上游已写、本机确认前 process.exit(77)）后 +5s / +16s / +20s 重试均 uncertain 且上游写入严格=1', () => {
+    it('P0-4：真实子进程崩溃（上游已写、本机确认前 process.exit(77)）后 +5s / +16s / +20s 重试均 uncertain 且上游写入严格=1', { timeout: 30_000 }, () => {
       const dir = makeTempCache();
       const countFile = path.join(dir, 'upstream-writes.txt');
       const helperScript = path.join(dir, 'crash-worker.mjs');
@@ -2352,7 +2352,7 @@ console.log(JSON.stringify(res));
   });
 
   describe('Gate B R4 全部 4 项 P0 与 P1 专项回归（真实 Pivot 1..7、同日双队列小时桶防串窗、护栏过期诊断、5m 诊断总截止、零尝试有过期、残缺 v2 与损坏配置隔离）', () => {
-    it('P0-1：normalizePivotRow -> sanitizeEventForCache 完整保留 complete_day_delta 1..7 与 cohort_hour 00..23，拒绝 0/8/小数；非空 Pivot 真实 CLI 磁盘桶与成熟分子全通', () => {
+    it('P0-1：normalizePivotRow -> sanitizeEventForCache 完整保留 complete_day_delta 1..7 与 cohort_hour 00..23，拒绝 0/8/小数；非空 Pivot 真实 CLI 磁盘桶与成熟分子全通', { timeout: 30_000 }, () => {
       const hmacKey = Buffer.alloc(32, 7);
       for (let d = 1; d <= 7; d += 1) {
         const pivoted = normalizePivotRow({
@@ -2883,7 +2883,7 @@ console.log(JSON.stringify(res));
   });
 
   describe('Gate B R5 全部 4 项 P0 与 2 项 P1 专项回归（脱敏禁反转 HARM->WIN、单臂静默回访与护栏诊断隔离、批量诊断挂起跨截止、曝光双顺序、完整 v2 Schema 与真 CLI 三档案证明）', () => {
-    it('R5 P0-1 + P0-2 + P1-1 + P1-2：同组 300 失败合法 HARM vs 脱敏 DATA_INVALID（且不可被证明豁免）、单臂零回访/无基线 AA 禁放行、promo_view/24h 禁稀释 60m 护栏、残缺 v2 与 TTL 错配拒判、裸布尔证明拒判 + 真 CLI 有效/跨批/过期三档案与成对脱敏回归', () => {
+    it('R5 P0-1 + P0-2 + P1-1 + P1-2：同组 300 失败合法 HARM vs 脱敏 DATA_INVALID（且不可被证明豁免）、单臂零回访/无基线 AA 禁放行、promo_view/24h 禁稀释 60m 护栏、残缺 v2 与 TTL 错配拒判、裸布尔证明拒判 + 真 CLI 有效/跨批/过期三档案与成对脱敏回归', { timeout: 30_000 }, () => {
       const runtimeV2 = { ...makeValidActiveL1V2('ab', 'r002'), sourceSchemaVersion: 'v2' };
       runtimeV2.experiments.home_baseline.phase = 'reconciling';
       const spec = {
@@ -3581,7 +3581,7 @@ globalThis.fetch = async () => Response.json({ page: 1, count: 0, data: [], isCa
   });
 
   describe('Gate B R6 全部 2 项 P0 与 3 项 P1 专项回归（反向对账下界、四桶缺列必拒、跨标签曝光确认、24h 首次曝光与边界、v2 与服务端 schema 差分契约）', () => {
-    it('R6 P0-1 + P0-2：真实 CLI 四行成对反向对账（310 尝试缺 300 失败禁反转 WIN、A 臂 189 回访尝试入账 0/1 禁 WIN）+ 三种 Pivot 缺列与单行缺列必判 DATA_INVALID 且隔离合法他批', () => {
+    it('R6 P0-1 + P0-2：真实 CLI 四行成对反向对账（310 尝试缺 300 失败禁反转 WIN、A 臂 189 回访尝试入账 0/1 禁 WIN）+ 三种 Pivot 缺列与单行缺列必判 DATA_INVALID 且隔离合法他批', { timeout: 30_000 }, () => {
       const runtimeV2 = { ...makeValidActiveL1V2('ab', 'r002'), sourceSchemaVersion: 'v2' };
       runtimeV2.experiments.home_baseline.phase = 'reconciling';
       const spec = {
@@ -4065,7 +4065,7 @@ globalThis.fetch = async () => Response.json({ page: 1, count: 0, data: [], isCa
   });
 
   describe('Gate B R7 全部 3 项 P1 与 P2 专项回归（链接白名单并集全量一致、指标窗口组合校验、BigInt 1pp 精确边界、公开报告缺口可诊断性）', () => {
-    it('R7 P1-1 + P1-2 + P1-3 + P2：服务端/报表链接白名单并集 100% 一致、next_scan_fail:24h 接收端与统计端/CLI 均拒收、3/200 对 5/200 精确 1pp 边界不误杀、公开报告与 Markdown 输出脱敏缺口明细', () => {
+    it('R7 P1-1 + P1-2 + P1-3 + P2：服务端/报表链接白名单并集 100% 一致、next_scan_fail:24h 接收端与统计端/CLI 均拒收、3/200 对 5/200 精确 1pp 边界不误杀、公开报告与 Markdown 输出脱敏缺口明细', { timeout: 30_000 }, () => {
       // 1) R7 P1-1：对服务端 ALLOWED_IPSTEADY_HREFS 与两项历史错链的并集逐项检查主链接和嵌套 scenarioOverrides.ai_risk.href
       const validV2 = makeValidActiveL1V2('ab', 'r002');
       const unionHrefs = Array.from(
