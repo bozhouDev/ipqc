@@ -140,6 +140,7 @@ export function HomeTasks({
       busy={busy}
       cached={restoredFromCache}
       failed={failed}
+      retryAbove={failed && !report}
       automatic={baselineInfo.kind === 'auto'}
       onRetest={() => { revealPanel.current = true; onRetest(); }}
       onRemove={baselineInfo.kind === 'manual' ? removeManual : undefined}

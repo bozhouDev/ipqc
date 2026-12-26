@@ -59,6 +59,9 @@ describe('home retest comparison', () => {
     expect(render({ busy: true })).not.toContain('<table');
     expect(render({ failed: true })).toContain('对照已保留');
     expect(render({ failed: true })).not.toContain('<table');
+    const errorWithRetry = render({ failed: true, current: null, retryAbove: true });
+    expect(errorWithRetry).toContain('恢复网络后点「重新识别」');
+    expect(errorWithRetry).not.toContain('重新检测');
     expect(render({ current: { ...before, id: current.id, timestamp: current.timestamp } }))
       .toContain('8 项已核对，未见变化');
   });

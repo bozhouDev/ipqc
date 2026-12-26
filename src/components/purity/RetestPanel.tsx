@@ -11,6 +11,7 @@ interface Props {
   busy: boolean;
   cached: boolean;
   failed: boolean;
+  retryAbove?: boolean;
   automatic: boolean;
   onRetest: () => void;
   panelRef?: RefObject<HTMLElement | null>;
@@ -24,7 +25,9 @@ function dateLabel(iso: string) {
   return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function RetestPanel({ before, current, busy, cached, failed, automatic, onRetest, onRemove, panelRef }: Props) {
+export function RetestPanel({
+  before, current, busy, cached, failed, automatic, onRetest, onRemove, panelRef, retryAbove,
+}: Props) {
   const [confirm, setConfirm] = useState(false);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
@@ -50,7 +53,7 @@ export function RetestPanel({ before, current, busy, cached, failed, automatic, 
     : unchanged ? `${unchanged} 项已核对，未见变化`
     : '本次没有可比项目';
   const note = busy ? '正在核对本轮结果，不使用上一轮的缓存。'
-    : failed ? '请检查网络连接后重试。本次不判断变化。'
+    : failed ? retryAbove ? '恢复网络后点「重新识别」，即可继续对比。' : '请检查网络连接后重试。本次不判断变化。'
     : waiting ? cached ? '当前是上次结果，复测会重新检查本机。' : '换节点或 Wi-Fi 后，再测一次。'
     : [changed.length > 0 && `${unchanged} 项未变`, unknown > 0 && `${unknown} 项不可比`].filter(Boolean).join(' · ');
 
@@ -74,9 +77,11 @@ export function RetestPanel({ before, current, busy, cached, failed, automatic, 
           <strong>{title}</strong>
           {note && <span>{note}</span>}
         </div>
-        <button className={styles.retest} disabled={busy} type="button" onClick={onRetest}>
-          <RefreshCw size={15} />{busy ? '检测中…' : failed ? '重新检测' : fresh ? '再测一次' : '复测并对比'}
-        </button>
+        {!retryAbove && (
+          <button className={styles.retest} disabled={busy} type="button" onClick={onRetest}>
+            <RefreshCw size={15} />{busy ? '检测中…' : failed ? '重新检测' : fresh ? '再测一次' : '复测并对比'}
+          </button>
+        )}
       </div>
       {fresh && (
         <>
