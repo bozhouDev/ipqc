@@ -352,8 +352,20 @@ describe('benchmark-ips.json real-data redlines (integration)', () => {
         if (report.ipType === 'residential') {
           failures.push(`${item.ip} (${item.label}): backbone_transit redline misclassified as residential`);
         }
-        if (score > 94) {
-          failures.push(`${item.ip} (${item.label}): backbone_transit redline >94, got ${score}`);
+        // A split between sources does not necessarily differ from the registration country.
+        const split = report.geo.discrepancyLevel === 'country';
+        const registered = offline.registeredCountry ?? offline.asn.country;
+        const located = report.geo.primary.countryCode;
+        const broadcast = Boolean(registered && located && registered !== located);
+        const deductions = new Map(report.score.breakdown.map((row) => [row.id, row.delta]));
+        const ceiling = 94 - (split ? 4 : 0) - (broadcast ? 5 : 0);
+        if (
+          deductions.get('backbone_transit') !== -6 ||
+          deductions.get('geo_country_split') !== (split ? -4 : undefined) ||
+          deductions.get('broadcast_ip') !== (broadcast ? -5 : undefined) ||
+          score > ceiling
+        ) {
+          failures.push(`${item.ip} (${item.label}): inconsistent backbone/geo deductions or score ${score} > ${ceiling}`);
         }
       }
 

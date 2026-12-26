@@ -1732,10 +1732,10 @@
       },
       "expected_score_range": [
         80,
-        89
+        90
       ],
       "expected_ai_claude_verdict": "ip_risk",
-      "notes": "Tier-1 骨干网络 GTT (AS3257)，跨区宣告（US→IT）叠骨干扣分后落于 80–89 区间。"
+      "notes": "Tier-1 骨干网络 GTT (AS3257)，双库国家分歧扣 4 分。主定位与登记国不同时另扣 5 分广播分。"
     },
     {
       "ip": "213.155.130.1",
@@ -1753,10 +1753,10 @@
       },
       "expected_score_range": [
         80,
-        89
+        90
       ],
       "expected_ai_claude_verdict": "ip_risk",
-      "notes": "Tier-1 骨干网络 Arelion (AS1299)，跨区宣告（SE→PL）叠骨干扣分后落于 80–89 区间。"
+      "notes": "Tier-1 骨干网络 Arelion (AS1299)，双库国家分歧扣 4 分。主定位与登记国不同时另扣 5 分广播分。"
     },
     {
       "ip": "1.11.92.10",
