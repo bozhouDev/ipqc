@@ -108,3 +108,57 @@ export async function buildGeoLite2(dir, { streamLines, parseCsvRow, ipv6ToFull 
     url: 'https://www.maxmind.com/',
   };
 }
+
+// Keep a transient supplier outage from blocking the independent daily risk feeds.
+// Only a previously verified reference is eligible; copying it never resets its age.
+/** @returns {Promise<Record<string, import('../../src/types/ipqc').DatasetSourceMeta>>} */
+export async function refreshReference({ dir, prevDir, file, keys, build, now = Date.now() }) {
+  const target = path.join(dir, file);
+  try {
+    const entries = await build();
+    return Object.fromEntries(keys.map((key) => [
+      key, { ...entries[key], retrievedAt: new Date(now).toISOString() },
+    ]));
+  } catch (err) {
+    fs.rmSync(target, { force: true });
+    console.warn(`[reference] Cannot build ${file}: ${err.message}`);
+  }
+
+  try {
+    const previous = JSON.parse(fs.readFileSync(path.join(prevDir, 'manifest.json'), 'utf8'));
+    const entries = {};
+    for (const key of keys) {
+      const source = previous.sources[key];
+      const age = now - Date.parse(source?.retrievedAt);
+      if (source?.usage !== 'reference' || !Number.isFinite(age) || age < 0 || age > 7 * 86400000) {
+        throw new Error('missing or expired snapshot');
+      }
+      entries[key] = { ...source, reused: true };
+    }
+    const src = path.join(prevDir, file);
+    const db = new DatabaseSync(src, { readOnly: true });
+    try {
+      db.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON');
+      if (db.prepare('PRAGMA user_version').get().user_version !== 1 ||
+          db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') {
+        throw new Error('invalid database');
+      }
+      for (const key of keys) {
+        const table = key === 'iplocate-asn' ? 'networks' : 'locations';
+        const row = db.prepare('SELECT v4, v6 FROM counts WHERE name = ?').get(table);
+        if (!row?.v4 || !row.v6 || row.v4 + row.v6 !== entries[key].records) {
+          throw new Error('record counts do not match');
+        }
+      }
+    } finally {
+      db.close();
+    }
+    fs.copyFileSync(src, target);
+    console.warn(`[reference] Reusing ${file} from ${entries[keys[0]].retrievedAt}`);
+    return entries;
+  } catch (err) {
+    fs.rmSync(target, { force: true });
+    console.warn(`[reference] Omitting ${file}: ${err.message}`);
+    return {};
+  }
+}

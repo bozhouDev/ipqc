@@ -15,7 +15,7 @@
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { buildGeoLite2 } from './lib/reference-db.mjs';
+import { buildGeoLite2, refreshReference } from './lib/reference-db.mjs';
 import { buildIPLocate } from './lib/iplocate.mjs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -913,13 +913,19 @@ async function buildAsnDatasets(manifestSources) {
 }
 
 export async function buildReferences(dir, sources) {
-  sources['maxmind-geolite2'] = await buildGeoLite2(dir, { streamLines, parseCsvRow, ipv6ToFull });
-  console.log('  ✓ MaxMind GeoLite2 仅作对照:', sources['maxmind-geolite2'].records);
-  try {
-    Object.assign(sources, await buildIPLocate(dir, { cidrV4ToRange, cidrV6ToFullRange, parseCsvRow }));
-    console.log('  ✓ IPLocate 仅作对照:', sources['iplocate-country'].records, sources['iplocate-asn'].records);
-  } catch (err) {
-    console.warn('  [warn] IPLocate unavailable, keeping core checks independent:', err.message);
+  const prevDir = process.env.IPQC_REFERENCE_PREV_DIR || DATA_DIR;
+  Object.assign(sources, await refreshReference({
+    dir, prevDir, file: 'geolite2-reference.sqlite', keys: ['maxmind-geolite2'],
+    build: async () => ({
+      'maxmind-geolite2': await buildGeoLite2(dir, { streamLines, parseCsvRow, ipv6ToFull }),
+    }),
+  }));
+  Object.assign(sources, await refreshReference({
+    dir, prevDir, file: 'iplocate-reference.sqlite', keys: ['iplocate-country', 'iplocate-asn'],
+    build: () => buildIPLocate(dir, { cidrV4ToRange, cidrV6ToFullRange, parseCsvRow }),
+  }));
+  for (const key of ['maxmind-geolite2', 'iplocate-country', 'iplocate-asn']) {
+    if (sources[key]) console.log(`  ✓ ${key} 仅作对照: ${sources[key].records}`);
   }
   fs.copyFileSync(new URL('./lib/REFERENCE-LICENSES.txt', import.meta.url), path.join(dir, 'REFERENCE-LICENSES.txt'));
 }
@@ -2205,6 +2211,9 @@ async function main() {
 
     const manifest = {
       version: 3,
+      unavailableReferences: ['maxmind-geolite2', 'iplocate-country', 'iplocate-asn'].filter(
+        (key) => !manifestSources[key]
+      ),
       builtAt: new Date().toISOString(),
       sources: manifestSources,
     };

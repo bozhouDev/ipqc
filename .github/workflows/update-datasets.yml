@@ -211,14 +211,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Restore previous public rolling artifacts (avastel-1d & own-library)
+      - name: Restore public rolling artifacts and reference indexes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p .prev-release .prev-data
           if gh release download datasets-latest -p ipqc-data-latest.tar.gz -D .prev-release >/dev/null 2>&1; then
-            for f in avastel-1d.bin avastel-1d-v6.json own-library-public.json; do
+            for f in manifest.json geolite2-reference.sqlite iplocate-reference.sqlite avastel-1d.bin avastel-1d-v6.json own-library-public.json; do
               tar -xzf .prev-release/ipqc-data-latest.tar.gz -C .prev-data "$f" 2>/dev/null || \
                 tar -xzf .prev-release/ipqc-data-latest.tar.gz -C .prev-data "./$f" 2>/dev/null || true
             done
@@ -232,6 +232,7 @@ jobs:
 
       - name: Build multi-source compact binary indexes
         env:
+          IPQC_REFERENCE_PREV_DIR: .prev-data
           IPQC_AVASTEL_PREV_DIR: .prev-data
           IPQC_AVASTEL_STATE_FILE: .cache/avastel-1d-state.json
         run: node scripts/build-datasets.mjs
@@ -296,7 +297,7 @@ jobs:
         id: verify
         run: |
           set -euo pipefail
-          for f in manifest.json geolite2-reference.sqlite REFERENCE-LICENSES.txt geo-v4.bin risk-v4.bin risk-v6.bin drop-v4.bin drop-v6.bin asn-v4.bin asn-v6.bin reg-v4.bin cloud-v4.bin cloud-v6.bin asn-meta.json geo-strings.json; do
+          for f in manifest.json REFERENCE-LICENSES.txt geo-v4.bin risk-v4.bin risk-v6.bin drop-v4.bin drop-v6.bin asn-v4.bin asn-v6.bin reg-v4.bin cloud-v4.bin cloud-v6.bin asn-meta.json geo-strings.json; do
             if [ ! -s "data/${f}" ]; then
               echo "::error::Missing or empty dataset file: data/${f}"
               exit 1
@@ -309,7 +310,6 @@ jobs:
             const m = JSON.parse(fs.readFileSync("data/manifest.json", "utf8"));
             // 严格发布质量门禁：任一核心数据源异常直接阻断发布，严禁拿残缺包覆盖线上 datasets-latest
             const gates = [
-              ["maxmind-geolite2", 1100000],
               ["dbip-lite", 1000000],
               ["origin-asn", 200000],
               ["ipverse-as-metadata", 80000],
@@ -326,7 +326,7 @@ jobs:
               }
             }
             // 可选扩展数据源仅作告警记录，不因单源网络波动阻塞主包发布
-            for (const optKey of ["iplocate-country", "iplocate-asn", "spamhaus-dropv6", "blocklist-de", "x4bnet-vpn", "x4bnet-datacenter", "cloudflare-warp", "avastel-1d"]) {
+            for (const optKey of ["maxmind-geolite2", "iplocate-country", "iplocate-asn", "spamhaus-dropv6", "blocklist-de", "x4bnet-vpn", "x4bnet-datacenter", "cloudflare-warp", "avastel-1d"]) {
               const rec = m.sources?.[optKey]?.records ?? 0;
               if (rec === 0) {
                 console.warn(`::warning::Optional source ${optKey} produced 0 records in this run`);
@@ -638,7 +638,6 @@ jobs:
           # Plan B §3.1 发布裁剪：严禁整目录打包 `data/`，仅允许显式白名单内的公开二进制/派生文件与 manifest.json
           REQUIRED_PUBLIC_FILES=(
             manifest.json
-            geolite2-reference.sqlite
             REFERENCE-LICENSES.txt
             asn-v4.bin
             asn-v6.bin
@@ -661,6 +660,7 @@ jobs:
             cloud-providers.json
           )
           OPTIONAL_PUBLIC_FILES=(
+            geolite2-reference.sqlite
             iplocate-reference.sqlite
             bgp-adj.bin
             bgp-meta.json

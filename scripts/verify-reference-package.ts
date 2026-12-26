@@ -8,18 +8,25 @@ import { evaluateIpReport } from '@/lib/scoring/engine';
 // Exercise the tarball using the same store and scorer as /api/ip, never the build directory.
 const store = new DatasetStore(process.argv[2]);
 const meta = store.getMetadata();
-assert(meta.loaded && !meta.unavailableReferences?.length, 'Missing reference data in release');
-assert.equal(meta.sources['maxmind-geolite2']?.usage, 'reference');
-const hasIPLocate = fs.existsSync(path.join(process.argv[2], 'iplocate-reference.sqlite'));
-for (const source of ['iplocate-country', 'iplocate-asn']) {
-  assert.equal(meta.sources[source]?.usage === 'reference', hasIPLocate, 'Unexpected IPLocate package contents');
+const manifest = JSON.parse(fs.readFileSync(path.join(process.argv[2], 'manifest.json'), 'utf8'));
+assert(meta.loaded && manifest.version === 3);
+assert.deepEqual(meta.unavailableReferences ?? [], manifest.unavailableReferences ?? []);
+function checkProvider(filename: string, keys: string[]) {
+  const present = fs.existsSync(path.join(process.argv[2], filename));
+  for (const key of keys) {
+    assert.equal(meta.sources[key]?.usage === 'reference', present, `Missing or undeclared ${key} file`);
+    assert.equal(Boolean(manifest.unavailableReferences?.includes(key)), !present, `Invalid availability: ${key}`);
+  }
+  return present;
 }
+const hasGeoLite = checkProvider('geolite2-reference.sqlite', ['maxmind-geolite2']);
+const hasIPLocate = checkProvider('iplocate-reference.sqlite', ['iplocate-country', 'iplocate-asn']);
 for (const ip of ['8.8.8.8', '2001:4860:4860::8888']) {
   const parsed = parseIp(ip)!;
   const offline = store.lookup(parsed);
   assert.equal(offline.geoLite2, null);
   const report = evaluateIpReport({ parsed, offline });
-  assert(report.geo.references?.some((r) => r.source === 'MaxMind GeoLite2' && r.countryCode));
+  if (hasGeoLite) assert(report.geo.references?.some((r) => r.source === 'MaxMind GeoLite2' && r.countryCode));
   if (hasIPLocate) {
     assert(report.geo.references?.some((r) => r.source === 'IPLocate' && r.countryCode));
     assert.equal(report.asn.domainSource, 'IPLocate');
@@ -37,4 +44,4 @@ for (const ip of ['8.8.8.8', '2001:4860:4860::8888']) {
   assert.deepEqual(report.flags, control.flags);
   assert.deepEqual(report.score, control.score);
 }
-console.log('Packaged IPv4/IPv6 reference lookups passed without changing the scoring inputs.');
+console.log('Reference package verified against the scorer:', { hasGeoLite, hasIPLocate });

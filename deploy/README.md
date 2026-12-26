@@ -61,3 +61,11 @@ curl -sI -X POST https://ipqc.cc/api/card
 curl -s https://ipqc.cc/api/version | jq .cardMetrics
 # 字段：startedAt / requests / rateLimited / rateLimitedBy.{ip,referer,global}
 ```
+
+## 5. 归属地对照库（数据包 v3）
+
+使用带 `node:sqlite` 的 Node.js 22.13 及以上版本。应用和数据分别更新，先更新应用，再从可信发布包切换数据。应用更新流程不会同步 VPS 的 `/opt/ipqc/bin/update-data.sh`，部署新检查时同时更新该脚本。旧应用不会将新文件当作参与计分的旧版地理库。
+
+- `geolite2-reference.sqlite` 和 `iplocate-reference.sqlite` 与 `REFERENCE-LICENSES.txt` 单独打包。部署前按随包说明核对适用的许可、署名和保留期限。
+- `/api/version` 的 `datasets.sources` 只列出可用的对照库。对照来源带有 `usage=reference`。如果下载失败，最多沿用 7 天内获取且重新校验通过的同一套数据，标为 `reused=true`，保留原始 `retrievedAt`。没有可用快照时，缺失来源列在 `datasets.unavailableReferences`，核心数据仍可更新。清单承诺提供却缺文件或损坏时，拒绝热切换。
+- 验收时对解包目录执行 `pnpm exec tsx scripts/verify-reference-package.ts <解包目录>`。启动服务后用 `/api/ip/8.8.8.8?offline=1` 和 `/api/ip/2001:4860:4860::8888?offline=1` 核验。对照只出现在 `geo.references` 及同 ASN 的空缺机构域名 `asn.domain` / `asn.domainSource`，不计入 `geo.sources`、主定位、风险证据和评分。

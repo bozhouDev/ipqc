@@ -164,7 +164,14 @@ if command -v node >/dev/null 2>&1; then
           }
         } finally { db.close(); }
       }
-      checkReference("geolite2-reference.sqlite", [["locations", "maxmind-geolite2"]]);
+      for (const key of ["maxmind-geolite2", "iplocate-country", "iplocate-asn"]) {
+        if (Boolean(m.sources[key]) === Boolean(m.unavailableReferences?.includes(key))) {
+          throw new Error("Missing or conflicting reference status for " + key);
+        }
+      }
+      if (m.sources["maxmind-geolite2"]) {
+        checkReference("geolite2-reference.sqlite", [["locations", "maxmind-geolite2"]]);
+      }
       if (m.sources["iplocate-country"] || m.sources["iplocate-asn"]) {
         checkReference("iplocate-reference.sqlite", [["locations", "iplocate-country"], ["networks", "iplocate-asn"]]);
       }
@@ -335,10 +342,10 @@ if [ "${SERVICE_RUNNING}" -eq 1 ]; then
       const expectedBuiltAt = process.argv[4];
       const manifest = JSON.parse(require("node:fs").readFileSync(process.argv[5], "utf8"));
       if (!ver?.datasets?.loaded) throw new Error("datasets.loaded is false");
-      if (ver.datasets.unavailableReferences?.length && manifest.version >= 3) {
+      if (manifest.version >= 3 && ver.datasets.unavailableReferences?.some(k => manifest.sources[k])) {
         throw new Error("Reference lookup unavailable");
       }
-      if (manifest.version >= 3 && !rep?.geo?.references?.some(r => r.source === "MaxMind GeoLite2" && r.countryCode)) {
+      if (manifest.version >= 3 && manifest.sources["maxmind-geolite2"] && !rep?.geo?.references?.some(r => r.source === "MaxMind GeoLite2" && r.countryCode)) {
         throw new Error("GeoLite2 post-reload check failed");
       }
       if (manifest.sources["iplocate-country"] && !rep?.geo?.references?.some(r => r.source === "IPLocate" && r.countryCode)) {

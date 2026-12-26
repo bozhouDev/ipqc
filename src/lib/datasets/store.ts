@@ -89,6 +89,7 @@ export interface BgpAdjacencyMeta {
 
 export interface DatasetManifest {
   version: number;
+  unavailableReferences?: string[];
   builtAt: string;
   sources: Record<string, DatasetSourceMeta>;
 }
@@ -498,7 +499,10 @@ export class DatasetStore {
         throw new Error('Reload integrity check failed: geo-strings.json empty');
       }
 
-      const unavailableReferences: string[] = [];
+      const unavailableReferences = [...(manifest.unavailableReferences ?? [])];
+      if (unavailableReferences.some((key) => manifest.sources[key])) {
+        throw new Error('Conflicting reference availability metadata');
+      }
       const references = legacyGeo
         ? []
         : openReferences(resolvedDir, manifest.sources, unavailableReferences, !!prev);

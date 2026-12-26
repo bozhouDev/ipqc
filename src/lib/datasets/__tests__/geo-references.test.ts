@@ -11,7 +11,7 @@ import { DatasetStore } from '@/lib/datasets/store';
 import { evaluateIpReport } from '@/lib/scoring/engine';
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
 import { prefixWriter, safeDomain } from '../../../../scripts/lib/iplocate.mjs';
-import { buildReferenceDb } from '../../../../scripts/lib/reference-db.mjs';
+import { buildReferenceDb, refreshReference } from '../../../../scripts/lib/reference-db.mjs';
 
 type TableWriter = (table: string, fields: string, options?: { sorted: boolean }) =>
   (...values: unknown[]) => void;
@@ -299,5 +299,56 @@ describe('IPLocate references', () => {
     expect(missing.getMetadata().unavailableReferences).toEqual(['iplocate-country', 'iplocate-asn']);
     expect(missing.getMetadata().sources['iplocate-asn']).toBeUndefined();
     expect(missing.lookup(ip).asn.asn).toBe(8075);
+  });
+});
+
+describe('reference refresh outages', () => {
+  it('keeps a recent good snapshot without extending its age and rejects expired or corrupt data', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const prevDir = directory();
+    const dir = directory();
+    await fixture(prevDir);
+    const original = '2026-12-01T00:00:00.000Z';
+    const source = { usage: 'reference', license: 'test', records: 2, retrievedAt: original };
+    const writeMeta = (folder: string, record: unknown) => fs.writeFileSync(
+      path.join(folder, 'manifest.json'), JSON.stringify({ version: 3, sources: { [key]: record } }),
+    );
+    writeMeta(prevDir, source);
+    const build = async () => { throw new Error('test outage'); };
+    const reused = await refreshReference({
+      prevDir, dir, file, keys: [key], build, now: Date.parse('2026-12-07T23:59:59Z'),
+    });
+    expect(reused[key]).toEqual({ ...source, reused: true });
+    expect(fs.readFileSync(path.join(dir, file))).toEqual(fs.readFileSync(path.join(prevDir, file)));
+    writeMeta(dir, reused[key]);
+    const next = directory();
+    const expired = await refreshReference({
+      prevDir: dir, dir: next, file, keys: [key], build, now: Date.parse('2026-12-08T00:00:01Z'),
+    });
+    expect(expired).toEqual({});
+    expect(fs.existsSync(path.join(next, file))).toBe(false);
+    fs.writeFileSync(path.join(dir, file), 'bad file');
+    const corrupt = await refreshReference({
+      prevDir: dir, dir: next, file, keys: [key], build, now: Date.parse('2026-12-07T23:59:59Z'),
+    });
+    expect(corrupt).toEqual({});
+    expect(fs.existsSync(path.join(next, file))).toBe(false);
+  });
+
+  it('accepts explicitly unavailable references on reload without keeping stale results', async () => {
+    const dir = directory();
+    await withIPLocate(dir);
+    const store = new DatasetStore(dir);
+    expect(store.lookup(ip).geoReferences).toHaveLength(2);
+    const unavailableReferences = [key, 'iplocate-country', 'iplocate-asn'];
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({
+      version: 3, builtAt: '2026-12-27-core-only', unavailableReferences, sources: {},
+    }));
+    store.forceReload();
+    expect(store.getMetadata()).toMatchObject({ loaded: true, builtAt: '2026-12-27-core-only', unavailableReferences });
+    const result = store.lookup(ip);
+    expect(result.asn.asn).toBe(8075);
+    expect(result.geoReferences).toBeUndefined();
+    expect(result.ipLocateDomain).toBeUndefined();
   });
 });

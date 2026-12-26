@@ -26,7 +26,7 @@ echo "=== IPQC VPS Bootstrap (EL9 / x86_64) ==="
 NEED_NODE=1
 if command -v node >/dev/null 2>&1; then
   NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' || echo 0)"
-  if [ "${NODE_MAJOR}" -ge 22 ]; then
+  if [ "${NODE_MAJOR}" -ge 22 ] && node -e 'require("node:sqlite")' >/dev/null 2>&1; then
     echo "[1/6] 已检测到 Node.js $(node -v)，跳过安装"
     NEED_NODE=0
   fi
@@ -38,6 +38,11 @@ if [ "${NEED_NODE}" -eq 1 ]; then
   curl -fsSL https://rpm.nodesource.com/setup_22.x | bash -
   dnf install -y nodejs
   echo "  ✓ 已安装 Node.js $(node -v)"
+fi
+
+if ! node -e 'require("node:sqlite")' >/dev/null 2>&1; then
+  echo "[ERROR] 离线定位对照要求含 node:sqlite 的 Node.js 22.13 或更高版本" >&2
+  exit 1
 fi
 
 # 2. 创建低权限系统用户 ipqc

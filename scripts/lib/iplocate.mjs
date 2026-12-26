@@ -9,27 +9,44 @@ const repo = 'iplocate/ip-address-databases';
 const file = 'iplocate-reference.sqlite';
 const maxZipBytes = 64 * 1024 * 1024;
 
-async function download(url) {
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(90000),
-    headers: { 'User-Agent': 'ipqc-dataset-builder (+https://ipqc.cc)' },
-  });
-  if (!response.ok) throw new Error(`IPLocate download failed: HTTP ${response.status}`);
-  return response;
+async function download(url, format, maxBytes = 1024 * 1024) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(format === 'arrayBuffer' ? 90000 : 15000),
+        headers: { 'User-Agent': 'ipqc-dataset-builder (+https://ipqc.cc)' },
+      });
+      if (!response.ok || Number(response.headers.get('content-length')) > maxBytes) {
+        await response.body?.cancel();
+        throw new Error(`IPLocate ${new URL(url).host}: HTTP ${response.status}, invalid response`);
+      }
+      return await response[format]();
+    } catch (err) {
+      if (attempt === 3) throw err;
+      await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+    }
+  }
 }
 
 // Both archives must come from the same revision. GitHub raw paths return LFS
 // pointers; get the actual data from media and check the declared length and SHA.
 async function archive(dir, sha, kind) {
-  const remote = `${repo}/${sha}/ip-to-${kind}/ip-to-${kind}.csv.zip`;
-  const pointer = await (await download(`https://raw.githubusercontent.com/${remote}`)).text();
+  const name = `ip-to-${kind}/ip-to-${kind}.csv.zip`;
+  const remote = `${repo}/${sha}/${name}`;
+  let pointer;
+  try {
+    const info = await download(`https://api.github.com/repos/${repo}/contents/${name}?ref=${sha}`, 'json');
+    if (info.encoding !== 'base64' || !info.content) throw new Error('Missing LFS metadata');
+    pointer = Buffer.from(info.content, 'base64').toString('utf8');
+  } catch {
+    pointer = await download(`https://raw.githubusercontent.com/${remote}`, 'text');
+  }
   const digest = /^oid sha256:([a-f0-9]{64})$/m.exec(pointer)?.[1];
   const size = Number(/^size (\d+)$/m.exec(pointer)?.[1]);
   if (!digest || !Number.isSafeInteger(size) || size <= 0 || size > maxZipBytes) {
     throw new Error('Invalid IPLocate LFS pointer');
   }
-  const res = await download(`https://media.githubusercontent.com/media/${remote}`);
-  const bytes = Buffer.from(await res.arrayBuffer());
+  const bytes = Buffer.from(await download(`https://media.githubusercontent.com/media/${remote}`, 'arrayBuffer', size));
   if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== digest) {
     throw new Error(`IPLocate ${kind} integrity check failed`);
   }
@@ -116,7 +133,7 @@ export function safeDomain(raw) {
 }
 
 export async function buildIPLocate(dir, { cidrV4ToRange, cidrV6ToFullRange, parseCsvRow }) {
-  const commit = await (await download(`https://api.github.com/repos/${repo}/commits/main`)).json();
+  const commit = await download(`https://api.github.com/repos/${repo}/commits/main`, 'json');
   const { sha } = commit;
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('Missing IPLocate revision');
   const updatedAt = new Date(commit.commit.committer.date).toISOString().slice(0, 10);

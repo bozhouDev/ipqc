@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { DatasetSourceMeta, GeoReference } from '@/types/ipqc';
 import type { ParsedIp } from './ip-utils';
 
@@ -45,7 +45,11 @@ export class GeoReferenceIndex {
     if (keys.some((k) => sources[k]?.usage !== 'reference')) {
       throw new Error(`Missing reference metadata for ${provider}`);
     }
-    this.db = new DatabaseSync(path.join(dir, file), { readOnly: true });
+    // Old hosts can still serve the core v2 package during an application-first upgrade.
+    const sqlite = process.getBuiltinModule?.('node:sqlite') as typeof import('node:sqlite') | undefined;
+    if (!sqlite?.DatabaseSync) throw new Error('Reference queries require Node.js 22.13+ with SQLite');
+    // The data release is mounted separately. Never trace the dynamic directory into standalone.
+    this.db = new sqlite.DatabaseSync(path.join(/*turbopackIgnore: true*/ dir, file), { readOnly: true });
     try {
       this.db.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA cache_size = -1024');
       if (this.db.prepare('PRAGMA user_version').get()?.user_version !== 1) {
@@ -99,6 +103,7 @@ export function openReferences(
   const indexes: GeoReferenceIndex[] = [];
   for (const name of ['MaxMind GeoLite2', 'IPLocate'] as const) {
     const { keys } = providers[name];
+    if (keys.every((key) => unavailable.includes(key))) continue;
     if (name === 'IPLocate' && !keys.some((key) => sources[key])) continue;
     try {
       indexes.push(new GeoReferenceIndex(name, dir, sources));

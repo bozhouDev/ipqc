@@ -1308,6 +1308,8 @@ export interface FeedbackResponse {
 export interface DatasetSourceMeta {
   usage?: 'reference';
   revision?: string;
+  retrievedAt?: string;
+  reused?: boolean;
   records: number;
   updatedAt?: string;
   license: string;
