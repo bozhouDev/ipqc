@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GeoReferences } from '@/components/ui/GeoReferences';
+import { encodeRangeIndexV4 } from '@/lib/datasets/binary-format';
 import { parseIp } from '@/lib/datasets/ip-utils';
 import { DatasetStore } from '@/lib/datasets/store';
 import { evaluateIpReport } from '@/lib/scoring/engine';
@@ -68,6 +69,28 @@ describe('reference-only geography', () => {
     expect(store.lookup('2001:4860:4860::8889').geoReferences).toBeUndefined();
     expect(store.lookup('2001:4860:4860::8887').geoReferences).toBeUndefined();
     expect(store.lookup('127.0.0.1').geoReferences).toBeUndefined();
+  });
+
+  it('checks DB-IP content even when a replacement has exactly the same size', () => {
+    const dir = directory();
+    const bin = path.join(dir, 'geo-v4.bin');
+    fs.writeFileSync(path.join(dir, 'geo-strings.json'), JSON.stringify(['US||', 'NL||']));
+    const data = (id: number) => encodeRangeIndexV4(
+      Uint32Array.of(v4), Uint32Array.of(v4), Uint32Array.of(id),
+    );
+    fs.writeFileSync(bin, data(0));
+    manifest(dir, 2);
+    const store = new DatasetStore(dir);
+    expect(store.lookup(ip).geo.countryCode).toBe('US');
+    const read = vi.spyOn(fs, 'readFileSync');
+    manifest(dir, 2, '2026-12-27-extra');
+    store.forceReload();
+    expect(read.mock.calls.some(([file]) => file === fs.realpathSync(bin))).toBe(false);
+    expect(store.lookup(ip).builtAt).toBe('2026-12-27-extra');
+    fs.writeFileSync(bin, data(1));
+    manifest(dir, 2, '2026-12-28-replaced');
+    store.forceReload();
+    expect(store.lookup(ip).geo.countryCode).toBe('NL');
   });
 
   it('keeps the last valid release on reload, but can start core checks without a damaged reference', async () => {

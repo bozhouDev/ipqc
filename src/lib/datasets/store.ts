@@ -194,6 +194,8 @@ interface DatasetBundle {
   asnV4: RangeIndexV4 | null;
   asnV6: RangeIndexV6Hi | null;
   asnMeta: Record<string, CompactAsnMeta>;
+  // Same backing storage as geoV4's typed arrays, retained for monthly DB-IP reuse.
+  geoV4Bytes: Buffer | null;
   geoV4: RangeIndexV4 | null;
   geoStrings: string[];
   geoV6: RangeIndexV6Hi | null;
@@ -268,8 +270,25 @@ const FAILED_RELOAD_COOLDOWN_MS = 60_000;
  * - 文件不存在：返回 null；
  * - 文件存在但读取失败或为空：抛出异常，中断本次热重载并保留旧版内存索引。
  */
-function readBufferStrictIfExists(filePath: string): Buffer | null {
+function readBufferStrictIfExists(filePath: string, previous?: Buffer | null): Buffer | null {
   if (!fs.existsSync(filePath)) return null;
+  // A daily release usually contains the same ~39 MiB DB-IP City file. Comparing
+  // in chunks avoids holding two full copies at the point of peak reload memory.
+  if (previous && fs.statSync(filePath).size === previous.length) {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const chunk = Buffer.allocUnsafe(Math.min(previous.length, 256 * 1024));
+      let offset = 0;
+      while (offset < previous.length) {
+        const bytes = fs.readSync(fd, chunk, 0, Math.min(chunk.length, previous.length - offset), offset);
+        if (!bytes || !previous.subarray(offset, offset + bytes).equals(chunk.subarray(0, bytes))) break;
+        offset += bytes;
+      }
+      if (offset === previous.length) return previous;
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
   const buf = fs.readFileSync(filePath);
   if (buf.byteLength === 0) {
     throw new Error(`Empty binary dataset file: ${path.basename(filePath)}`);
@@ -359,7 +378,7 @@ export class DatasetStore {
 
       const asnV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'asn-v4.bin'));
       const asnV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'asn-v6.bin'));
-      const geoV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v4.bin'));
+      const geoV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v4.bin'), this.bundle?.geoV4Bytes);
       const geoV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v6.bin'));
       const geoLite2V4Buf = legacyGeo && readBufferStrictIfExists(
         path.join(resolvedDir, 'geo-geolite2-v4.bin')
@@ -503,6 +522,7 @@ export class DatasetStore {
         asnV4,
         asnV6,
         asnMeta,
+        geoV4Bytes: geoV4Buf,
         geoV4,
         geoStrings,
         geoV6,
