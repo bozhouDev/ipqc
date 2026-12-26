@@ -1,5 +1,6 @@
 'use client';
 
+import { GeoReferences } from '@/components/ui/GeoReferences';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ChevronDown, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
@@ -1432,6 +1433,8 @@ export function DetailsSection({
                     </span>
                   </div>
                 )}
+
+                <GeoReferences report={report} />
 
                 {/* Network type & visible rationale */}
                 <div

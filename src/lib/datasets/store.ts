@@ -4,6 +4,7 @@ import type {
   AsnScaleInfo,
   BgpAdjacencyInfo,
   DatasetSourceMeta,
+  GeoReference,
 } from '@/types/ipqc';
 import {
   type Avastel1dIndexV4,
@@ -46,6 +47,7 @@ import {
   type PublicOwnLibraryDerived,
 } from './own-library';
 import { isTier1Asn } from './tier1-asns';
+import { GeoReferences } from './geo-references';
 
 export { matchCuratedLeasingEntity };
 
@@ -122,7 +124,9 @@ export interface OfflineLookupResult {
     city: string | null;
     source: string | null;
   };
-  /** 主流基准离线地理源（MaxMind GeoLite2 CC BY-SA 4.0） */
+  /** 仅在报告详情中显示，不能进入定位投票、证据计数或评分。 */
+  geoReferences?: GeoReference[];
+  /** 兼容已使用旧版 v2 本地完整索引的部署。v3 对照库不写入这里。 */
   geoLite2?: {
     countryCode: string | null;
     region: string | null;
@@ -183,6 +187,8 @@ export interface OfflineLookupResult {
 
 interface DatasetBundle {
   manifest: DatasetManifest;
+  reference: GeoReferences | null;
+  unavailableReferences: string[];
   /** 目标 manifest.json 的 dev:ino:size:mtimeMs 指纹（可靠感知目录软链原子切换） */
   manifestFingerprint: string;
   asnV4: RangeIndexV4 | null;
@@ -348,15 +354,17 @@ export class DatasetStore {
       }
 
       const manifest = manifestRaw as DatasetManifest;
+      // An in-place rebuild may leave v2 files on disk. Never re-enable their votes in v3.
+      const legacyGeo = !(manifest.version >= 3);
 
       const asnV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'asn-v4.bin'));
       const asnV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'asn-v6.bin'));
       const geoV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v4.bin'));
       const geoV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v6.bin'));
-      const geoLite2V4Buf = readBufferStrictIfExists(
+      const geoLite2V4Buf = legacyGeo && readBufferStrictIfExists(
         path.join(resolvedDir, 'geo-geolite2-v4.bin')
       );
-      const geoLite2V6Buf = readBufferStrictIfExists(
+      const geoLite2V6Buf = legacyGeo && readBufferStrictIfExists(
         path.join(resolvedDir, 'geo-geolite2-v6.bin')
       );
       const geo2V4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo2-v4.bin'));
@@ -431,10 +439,10 @@ export class DatasetStore {
         path.join(resolvedDir, 'geo-strings.json'),
         []
       );
-      const geoLite2Strings = readJsonStrictIfExists<string[]>(
+      const geoLite2Strings = legacyGeo ? readJsonStrictIfExists<string[]>(
         path.join(resolvedDir, 'geo-geolite2-strings.json'),
         []
-      );
+      ) : [];
       const countryCodes = readJsonStrictIfExists<string[]>(
         path.join(resolvedDir, 'country-codes.json'),
         []
@@ -470,8 +478,27 @@ export class DatasetStore {
         throw new Error('Reload integrity check failed: geo-strings.json empty');
       }
 
+      const unavailableReferences: string[] = [];
+      let reference: GeoReferences | null = null;
+      const maxmind = manifest.sources['maxmind-geolite2'];
+      if (!legacyGeo) {
+        try {
+          if (maxmind?.usage !== 'reference') throw new Error('Missing GeoLite2 reference metadata');
+          reference = new GeoReferences(resolvedDir, maxmind);
+        } catch (err) {
+          if (prev) throw err;
+          // On a cold start a broken reference must not disable the core checks.
+          console.error('[ipqc/datasets] GeoLite2 reference unavailable');
+          unavailableReferences.push('maxmind-geolite2');
+        }
+      } else if (maxmind && (!geoLite2V4?.count || !geoLite2V6?.count || !geoLite2Strings.length)) {
+        // The historic public v2 package declared this source but omitted all three files.
+        unavailableReferences.push('maxmind-geolite2');
+      }
       const nextBundle: DatasetBundle = {
         manifest,
+        reference,
+        unavailableReferences,
         manifestFingerprint: fingerprint,
         asnV4,
         asnV6,
@@ -506,6 +533,7 @@ export class DatasetStore {
 
       // 全部校验通过，原子替换内存引用并清空失败冷却态
       this.bundle = nextBundle;
+      prev?.reference?.close();
       this.lastFailedFingerprint = null;
       this.failedCooldownUntil = 0;
     } catch (err) {
@@ -531,15 +559,19 @@ export class DatasetStore {
     loaded: boolean;
     builtAt: string | null;
     sources: Record<string, DatasetSourceMeta>;
+    unavailableReferences?: string[];
   } {
     const b = this.maybeLoad();
     if (!b) {
       return { loaded: false, builtAt: null, sources: {} };
     }
+    const sources = { ...b.manifest.sources };
+    for (const name of b.unavailableReferences) delete sources[name];
     return {
       loaded: true,
       builtAt: b.manifest.builtAt,
-      sources: b.manifest.sources,
+      sources,
+      ...(b.unavailableReferences.length ? { unavailableReferences: [...b.unavailableReferences] } : {}),
     };
   }
 
@@ -811,6 +843,18 @@ export class DatasetStore {
             lastObserved,
           };
         }
+      }
+    }
+
+    if (b.reference && !parsed.isPrivate && !parsed.isBogon) {
+      try {
+        const location = b.reference.lookup(parsed);
+        if (location) empty.geoReferences = [location];
+      } catch {
+        b.reference.close();
+        b.reference = null;
+        b.unavailableReferences.push('maxmind-geolite2');
+        console.error('[ipqc/datasets] GeoLite2 read failed, disabling reference for this snapshot');
       }
     }
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { GeoReferences } from '@/components/ui/GeoReferences';
 import {
   Activity,
   AlertTriangle,
@@ -1579,6 +1580,7 @@ export function EnPurityWorkbench({
                           {view.geoNote}
                         </p>
                       )}
+                      <GeoReferences report={liveReport} en />
                     </div>
                   </div>
                 </div>

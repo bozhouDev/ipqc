@@ -39,6 +39,8 @@ RUN mkdir -p .next data && chown -R nextjs:nodejs .next data
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/build-datasets.mjs ./scripts/build-datasets.mjs
+COPY --from=builder /app/scripts/lib/reference-db.mjs /app/scripts/lib/REFERENCE-LICENSES.txt ./scripts/lib/
+COPY --from=builder /app/scripts/own-library/avastel-1d-lib.mjs ./scripts/own-library/avastel-1d-lib.mjs
 
 USER nextjs
 

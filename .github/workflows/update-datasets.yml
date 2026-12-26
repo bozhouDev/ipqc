@@ -293,7 +293,7 @@ jobs:
         id: verify
         run: |
           set -euo pipefail
-          for f in manifest.json geo-v4.bin risk-v4.bin risk-v6.bin drop-v4.bin drop-v6.bin asn-v4.bin asn-v6.bin reg-v4.bin cloud-v4.bin cloud-v6.bin asn-meta.json geo-strings.json; do
+          for f in manifest.json geolite2-reference.sqlite REFERENCE-LICENSES.txt geo-v4.bin risk-v4.bin risk-v6.bin drop-v4.bin drop-v6.bin asn-v4.bin asn-v6.bin reg-v4.bin cloud-v4.bin cloud-v6.bin asn-meta.json geo-strings.json; do
             if [ ! -s "data/${f}" ]; then
               echo "::error::Missing or empty dataset file: data/${f}"
               exit 1
@@ -306,6 +306,7 @@ jobs:
             const m = JSON.parse(fs.readFileSync("data/manifest.json", "utf8"));
             // 严格发布质量门禁：任一核心数据源异常直接阻断发布，严禁拿残缺包覆盖线上 datasets-latest
             const gates = [
+              ["maxmind-geolite2", 1100000],
               ["dbip-lite", 1000000],
               ["origin-asn", 200000],
               ["ipverse-as-metadata", 80000],
@@ -634,6 +635,8 @@ jobs:
           # Plan B §3.1 发布裁剪：严禁整目录打包 `data/`，仅允许显式白名单内的公开二进制/派生文件与 manifest.json
           REQUIRED_PUBLIC_FILES=(
             manifest.json
+            geolite2-reference.sqlite
+            REFERENCE-LICENSES.txt
             asn-v4.bin
             asn-v6.bin
             asn-meta.json
@@ -683,7 +686,7 @@ jobs:
           node -e '
             const { execFileSync } = require("node:child_process");
             const allowed = new Set([
-              "manifest.json",
+              "manifest.json", "geolite2-reference.sqlite", "REFERENCE-LICENSES.txt",
               "asn-v4.bin", "asn-v6.bin", "asn-meta.json",
               "geo-v4.bin", "geo-v6.bin", "geo2-v4.bin", "geo2-v6.bin", "geo-strings.json", "country-codes.json",
               "reg-v4.bin", "reg-v6.bin",
@@ -706,6 +709,10 @@ jobs:
             }
             console.log(`Tarball whitelist audit passed (${entries.length} public files): ${entries.join(", ")}`);
           '
+          CHECK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$CHECK_DIR"' EXIT
+          tar -xzf dist/ipqc-data-latest.tar.gz -C "$CHECK_DIR"
+          pnpm exec tsx scripts/verify-reference-package.ts "$CHECK_DIR"
           ls -lh dist/
           cat dist/ipqc-data-latest.tar.gz.sha256
 

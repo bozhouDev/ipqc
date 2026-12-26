@@ -396,7 +396,16 @@ export interface GeoLocation {
 
 export type GeoDiscrepancyLevel = 'none' | 'city' | 'country';
 
+/** Read-only comparisons, excluded from geolocation votes and risk evidence. */
+export interface GeoReference {
+  source: 'MaxMind GeoLite2';
+  countryCode: string;
+  region?: string | null;
+  city?: string | null;
+}
+
 export interface GeoComparison {
+  references?: GeoReference[];
   primary: GeoLocation;
   sources: GeoLocation[];
   /** 有效地理源数量（用于区分单源与多源一致） */
@@ -1296,6 +1305,7 @@ export interface FeedbackResponse {
 // ============================================================================
 
 export interface DatasetSourceMeta {
+  usage?: 'reference';
   records: number;
   updatedAt?: string;
   license: string;
@@ -1322,6 +1332,7 @@ export interface VersionInfo {
     loaded: boolean;
     builtAt: string | null;
     sources: Record<string, DatasetSourceMeta>;
+    unavailableReferences?: string[];
   };
   /** /api/card 进程内零隐私纯聚合计数（不含任何 IP / Referer / 明细） */
   cardMetrics?: CardAggregateMetrics;

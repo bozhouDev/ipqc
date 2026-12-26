@@ -1,5 +1,6 @@
 'use client';
 
+import { GeoReferences } from '@/components/ui/GeoReferences';
 import { CheckInvite } from '@/components/ui/CheckInvite';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -1348,6 +1349,7 @@ export function Native({ report }: { report: IpReport }) {
         </div>
       </div>
 
+      <GeoReferences report={report} />
       <PrivateSummary tool="native" text={summary} />
     </>
   );

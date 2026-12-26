@@ -1,0 +1,12 @@
+IPQC offline reference data
+
+This product includes GeoLite Data created by MaxMind, available from https://www.maxmind.com/.
+Source data via https://github.com/sapics/ip-location-db (GeoLite2 City IPv4 and Country IPv6).
+Modification by IPQC: geographic fields and ranges indexed in geolite2-reference.sqlite.
+GeoLite EULA: https://www.maxmind.com/en/geolite/eula
+Attribution-ShareAlike 4.0: https://creativecommons.org/licenses/by-sa/4.0/
+Use and disclosure are subject to the GeoLite EULA, including its terms on downstream use,
+attribution, data protection and deletion. Keep this notice with any permitted copies.
+Use current data and remove superseded versions within 30 days of an update.
+Do not use these data to identify a household, person or street address, or for FCRA purposes.
+No provider endorses IPQC. Results are approximate and provided without warranty.

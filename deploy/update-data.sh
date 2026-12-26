@@ -143,6 +143,19 @@ if command -v node >/dev/null 2>&1; then
       }
       throw new Error(file + " bad IPv6 index magic");
     }
+    if (m.version >= 3) {
+      const { DatabaseSync } = require("node:sqlite");
+      if (!fs.statSync(path.join(dir, "REFERENCE-LICENSES.txt")).size) throw new Error("Missing reference notices");
+      const db = new DatabaseSync(path.join(dir, "geolite2-reference.sqlite"), {readOnly: true});
+      try {
+        const source = m.sources["maxmind-geolite2"];
+        const counts = db.prepare("SELECT v4, v6 FROM counts WHERE name = ?").get("locations");
+        if (source?.usage !== "reference" || !counts?.v4 || !counts.v6 ||
+            counts.v4 + counts.v6 !== source.records || db.prepare("PRAGMA quick_check").get().quick_check !== "ok") {
+          throw new Error("GeoLite2 reference integrity check failed");
+        }
+      } finally { db.close(); }
+    }
     checkRangeV4("asn-v4.bin");
     checkRangeV4("geo-v4.bin");
     checkRangeV4("reg-v4.bin");
@@ -307,7 +320,14 @@ if [ "${SERVICE_RUNNING}" -eq 1 ]; then
       const rep = JSON.parse(process.argv[2]);
       const backbone = JSON.parse(process.argv[3]);
       const expectedBuiltAt = process.argv[4];
+      const manifest = JSON.parse(require("node:fs").readFileSync(process.argv[5], "utf8"));
       if (!ver?.datasets?.loaded) throw new Error("datasets.loaded is false");
+      if (ver.datasets.unavailableReferences?.length && manifest.version >= 3) {
+        throw new Error("Reference lookup unavailable");
+      }
+      if (manifest.version >= 3 && !rep?.geo?.references?.some(r => r.source === "MaxMind GeoLite2" && r.countryCode)) {
+        throw new Error("GeoLite2 post-reload check failed");
+      }
       if (expectedBuiltAt && ver.datasets.builtAt !== expectedBuiltAt) {
         throw new Error(`builtAt mismatch: got ${ver.datasets.builtAt}, expected ${expectedBuiltAt}`);
       }
@@ -333,7 +353,7 @@ if [ "${SERVICE_RUNNING}" -eq 1 ]; then
       console.log(
         `  ✓ 线上热重载探活通过: builtAt=${ver.datasets.builtAt}, 73.158.20.5=AS${rep.asn.asn}/${rep.score.value}分(${rep.ipType}), 129.250.35.250=AS${backbone.asn.asn}/${backbone.score.value}分(${backbone.ipType})`
       );
-    ' "${VER_JSON}" "${IP_JSON}" "${BACKBONE_JSON}" "${EXPECTED_BUILT_AT}"; then
+    ' "${VER_JSON}" "${IP_JSON}" "${BACKBONE_JSON}" "${EXPECTED_BUILT_AT}" "${RELEASE_DIR}/manifest.json"; then
       rollback_data
     fi
   else

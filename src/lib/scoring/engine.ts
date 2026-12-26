@@ -3430,7 +3430,8 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ...(passthroughNeighborPtr ? { neighborPtr: passthroughNeighborPtr } : {}),
     asn: asnInfo,
     ...(passthroughAsnScale ? { asnScale: passthroughAsnScale } : {}),
-    geo,
+    // Attach reference-only observations after all verdicts, scores and signals are complete.
+    geo: offline.geoReferences?.length ? { ...geo, references: offline.geoReferences } : geo,
     nativeCheck,
     neighbor,
     flags,
