@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { sendConfirmedAnalyticsEvent, trackEvent } from '@/lib/analytics/client';
 import { getActiveExperimentSpec, subscribeActiveRuntimeConfig } from '@/lib/analytics/entry-trial';
@@ -121,16 +121,26 @@ export function HomeTasks({
   const saved = baselineInfo.entry;
   const busy = state.phase !== 'complete' && state.phase !== 'error';
   const failed = state.phase === 'error' || Boolean(state.error || state.reportFailure || report?.dataFreshness.degraded);
+  const panelRef = useRef<HTMLElement>(null);
+  const revealPanel = useRef(false);
+  useEffect(() => {
+    if (!revealPanel.current || busy) return;
+    revealPanel.current = false;
+    const panel = panelRef.current;
+    if (!panel || panel.getBoundingClientRect().bottom < 0) return;
+    panel.scrollIntoView?.({ block: 'nearest' });
+  }, [busy, saved?.id, state.completedAt]);
   const panel = !lookup && saved && onRetest && (
     <RetestPanel
       key={saved.id}
       before={saved}
+      panelRef={panelRef}
       current={snapshot(state)}
       busy={busy}
       cached={restoredFromCache}
       failed={failed}
       automatic={baselineInfo.kind === 'auto'}
-      onRetest={onRetest}
+      onRetest={() => { revealPanel.current = true; onRetest(); }}
       onRemove={baselineInfo.kind === 'manual' ? removeManual : undefined}
     />
   );
@@ -167,11 +177,11 @@ export function HomeTasks({
       showToast('无法保存，请检查浏览器的本地存储设置', 'warn');
       return;
     }
+    revealPanel.current = true;
     setBaselineInfo({ kind: 'manual', entry: value });
     setManageOpen(false);
     bumpHistory();
     action('pin');
-    showToast('已留在此浏览器。换网后点「复测并对比」。', 'success');
   }
   function removeManual() {
     const storage = getSafeLocalStorage();

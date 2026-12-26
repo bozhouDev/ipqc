@@ -1,7 +1,7 @@
 'use client';
 
 import { ArrowRight, Check, ChevronDown, Pin, RefreshCw, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import { compareSnapshots, isFreshPair, type Baseline } from '@/lib/tools/comparison';
 import styles from './retest.module.css';
 
@@ -13,6 +13,7 @@ interface Props {
   failed: boolean;
   automatic: boolean;
   onRetest: () => void;
+  panelRef?: RefObject<HTMLElement | null>;
   onRemove?: () => void;
 }
 
@@ -23,9 +24,18 @@ function dateLabel(iso: string) {
   return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function RetestPanel({ before, current, busy, cached, failed, automatic, onRetest, onRemove }: Props) {
+export function RetestPanel({ before, current, busy, cached, failed, automatic, onRetest, onRemove, panelRef }: Props) {
   const [confirm, setConfirm] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (expanded) panelRef?.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [expanded, panelRef]);
+  useEffect(() => {
+    if (busy) {
+      setExpanded(false);
+      setConfirm(false);
+    }
+  }, [busy]);
   const fresh = !busy && !failed && !cached && current && isFreshPair(before, current);
   const rows = fresh ? compareSnapshots(before, current) : [];
   const changed = rows.filter((r) => r.changed === true);
@@ -35,17 +45,17 @@ export function RetestPanel({ before, current, busy, cached, failed, automatic, 
   const waiting = !fresh && !busy && !failed;
   const title = busy ? '正在复测，完成后自动对比'
     : failed ? '这次没测完整，对照已保留'
-    : waiting ? '换好网络后，点这里复测'
+    : waiting ? '对照已保存在本机'
     : changed.length ? `${changed.length} 项发生变化`
     : unchanged ? `${unchanged} 项已核对，未见变化`
     : '本次没有可比项目';
   const note = busy ? '正在核对本轮结果，不使用上一轮的缓存。'
     : failed ? '请检查网络连接后重试。本次不判断变化。'
-    : waiting ? cached ? '当前显示的是上次结果，复测会重新检查本机。' : '切换 Wi-Fi、节点或调整设置后，再回来对比。'
+    : waiting ? cached ? '当前是上次结果，复测会重新检查本机。' : '换节点或 Wi-Fi 后，再测一次。'
     : [changed.length > 0 && `${unchanged} 项未变`, unknown > 0 && `${unknown} 项不可比`].filter(Boolean).join(' · ');
 
   return (
-    <section className={styles.panel} aria-label="换网复测" data-nosnippet data-replay-block="">
+    <section ref={panelRef} className={styles.panel} aria-label="换网复测" data-nosnippet data-replay-block="">
       <div className={styles.meta}>
         <span><Pin size={13} />{automatic ? '自动对照' : '本机对照'} · {dateLabel(before.timestamp)}</span>
         {onRemove && !confirm && !busy && (
