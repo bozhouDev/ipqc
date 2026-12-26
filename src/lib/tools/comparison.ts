@@ -27,6 +27,8 @@ export function snapshot(state: FullScanState, profile: 'home' | 'ai' = 'home'):
   const entry = createHistoryEntryFromScan(state);
   if (!entry) return null;
   const e = state.egress?.data;
+  const measuredV6 = e?.endpoints.some((ep) =>
+    (ep.id === 'ipv6' || ep.id === 'china_cf') && ep.reachable && ep.echoesIp !== false && ep.ip?.includes(':'));
   const rtc = state.webrtc?.data;
   const dns = state.dns?.data;
   const comparable = (e?.comparableIpv4Count ?? 0) > 1 || (e?.comparableIpv6Count ?? 0) > 1;
@@ -35,13 +37,14 @@ export function snapshot(state: FullScanState, profile: 'home' | 'ai' = 'home'):
     ...(state.localRecord?.status === 'saved' ? { id: state.localRecord.id } : {}),
     comparisonProfile: profile,
     homeSignals: {
-      ipv6: e && e.endpoints.some((ep) => ep.id === 'ipv6') ? !!e.hasIpv6 : undefined,
+      // 超时没有回显时，不把“未测到”当成已验证关闭 IPv6。
+      ipv6: measuredV6 ? true : undefined,
       dnsProviders: dns?.resolvers.length
         ? [
             ...new Set(
               dns.resolvers
                 .map(resolveDnsProviderName)
-                .filter((name) => !name.includes('解析服务器') && !/[.:]/.test(name)),
+                .filter((name) => !name.includes('解析服务器') && !/[.:@/]/.test(name) && name.length <= 80),
             ),
           ]
             .sort()

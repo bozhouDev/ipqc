@@ -69,6 +69,17 @@ describe('rolling local snapshots', () => {
     expect(compareSnapshots(legacy, current).slice(5).every((row) => row.changed === null)).toBe(true);
   });
 
+  it('does not turn an unresponsive IPv6 source into a confirmed loss of IPv6', () => {
+    const positive = snapshot(check(1))!;
+    expect(positive.homeSignals?.ipv6).toBe(true);
+    const unresponsive = check(2);
+    const data = unresponsive.egress!.data!;
+    data.hasIpv6 = false;
+    data.endpoints = [{ ...data.endpoints[0], id: 'ipv6', reachable: false, ip: null, status: 'unknown' }];
+    const row = compareSnapshots(positive, snapshot(unresponsive)!).find((r) => r.label === 'IPv6 回显');
+    expect(row?.changed).toBeNull();
+  });
+
   it('does not confirm a silent pin, delete or purge failure', () => {
     const storage = memory();
     recordCompletedScan(check(1), 'home', storage);
