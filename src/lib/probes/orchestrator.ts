@@ -1762,7 +1762,11 @@ export function createScanOrchestrator(
             if (runId !== activeRunId) return;
             recomputeDerivedAndEmit({ egress: bundle.probe });
 
-            // 若 whoami 为私网且极速公网竞速未命中，但完整 egress 拿到了合法公网 IP，立即兜底拉取真实报告
+            // 多站检测可能先结束。它只做最后兜底，不能抢先锁定另一个分流出口的报告和历史。
+            if (resolvedPublicIp) return;
+            await identityAndIpTask;
+            if (runId !== activeRunId || resolvedPublicIp) return;
+
             const fallbackPublicIp =
               (bundle.probe.data?.ipv4 && isPublicIp(bundle.probe.data.ipv4)
                 ? bundle.probe.data.ipv4
@@ -1774,7 +1778,7 @@ export function createScanOrchestrator(
                 ? bundle.probe.data.chinaIp
                 : null);
 
-            if (fallbackPublicIp && !resolvedPublicIp) {
+            if (fallbackPublicIp) {
               await triggerPublicIpReportLoad(fallbackPublicIp, false);
             }
           })

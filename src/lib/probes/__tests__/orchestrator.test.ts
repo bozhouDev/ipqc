@@ -140,6 +140,51 @@ const normalBrowserSignals: BrowserAuthenticitySignals = {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('orchestrator', () => {
+  it.each([
+    { site: '203.0.113.16', fast: '203.0.113.17', expected: '203.0.113.16' },
+    { site: null, fast: '203.0.113.17', expected: '203.0.113.17' },
+    { site: null, fast: null, expected: '203.0.113.18' },
+  ])('does not let an early multi-site probe override the primary IP ($expected)', async ({
+    site, fast, expected,
+  }) => {
+    const queries: string[] = [];
+    const storage = createMemoryStorage();
+    const orch = createScanOrchestrator({
+      storage,
+      collectEnvironmentSnapshot: async () => cnBrowserSnapshot,
+      collectBrowserSignals: async () => normalBrowserSignals,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/api/whoami')) {
+          await delay(10);
+          return Response.json({ ip: site ?? '127.0.0.1', version: 4, isPrivate: !site });
+        }
+        const ip = new URL(url, 'https://ipqc.cc').pathname.split('/').at(-1)!;
+        queries.push(ip);
+        return Response.json(makeIpReport({ ip }));
+      },
+      probeRunners: {
+        fastPublicIpv4: async () => {
+          await delay(20);
+          return fast ? { ip: fast, source: 'ipv4.icanhazip.com', latencyMs: 20 } : null;
+        },
+        egress: async () => ({
+          probe: evaluateEgressEndpoints([{
+            id: 'ipv4', label: '国际 IPv4 出口', category: 'ipv4', ip: '203.0.113.18',
+            reachable: true, status: 'ok', latencyMs: 1, source: 'api4.ipify.org',
+          }]),
+          traces: { claude: null, chatgpt: null, cloudflare: null },
+          domesticDirectIpv6: null,
+        }),
+      },
+    });
+    const result = await orch.startSelfScan({ skipAi: true, skipDns: true, skipWebRtc: true });
+    expect(queries).toEqual([expected, expected]);
+    expect(result.ipReport?.ip).toBe(expected);
+    expect(result.egress?.data?.ipv4).toBe('203.0.113.18');
+    expect(loadHistory(storage).map((h) => h.ip)).toEqual([expected]);
+  });
+
   it('carries the previous self scan interval through completion and ignores intervening IP lookups', async () => {
     const storage = createMemoryStorage();
     const selfIp = '203.0.113.16';
