@@ -20,6 +20,14 @@ import type {
   ProbeStatus,
 } from '@/types/ipqc';
 import {
+  createEgressRequests,
+  firstInOrder,
+  MOBILE_EGRESS_SLOTS,
+  runProbeGroup,
+  shouldUseMobileEgressQueue,
+  type EgressRequests,
+} from './egress-scheduling';
+import {
   countryCodeToZh,
   extractIpFromText,
   fetchWithTimeout,
@@ -229,7 +237,7 @@ export interface EgressProbeOptions {
   selfCountry?: string | null;
   /** 探测配置档位：'home' 为全品类多站分流（零 AI 域名），'ai' 为 AI 专页（默认兼容） */
   egressProfile?: 'home' | 'ai';
-  /** 并发池上限（默认 6） */
+  /** 显式指定时沿用原任务并发上限；手机端完整首页默认按实际请求复用名额。 */
   concurrency?: number;
   /** 单站完成时的局部快照回调（status 为 'running'） */
   onProgress?: (partial: ProbeResult<EgressReport>) => void;
@@ -480,9 +488,8 @@ export function resolveSecondaryStackFromEgress(
 }
 
 async function fetchIpv4Domain(
-  timeoutMs: number,
-  fetchImpl: typeof fetch,
-  signal?: AbortSignal,
+  requests: EgressRequests,
+  signal: AbortSignal,
 ): Promise<EgressEndpointResult> {
   const candidates = [
     {
@@ -517,33 +524,30 @@ async function fetchIpv4Domain(
   ];
 
   const startedAt = perfNow();
-  for (const candidate of candidates) {
-    try {
-      const { response, latencyMs } = await fetchWithTimeout(
-        candidate.url,
-        { method: 'GET', timeoutMs, signal },
-        fetchImpl,
-      );
-      if (!response.ok) continue;
-      const body = await response.text();
-      const ip = candidate.parse(body);
-      if (ip && isValidIpv4(ip)) {
-        return {
-          id: 'ipv4',
-          label: '国际 IPv4 出口',
-          category: 'ipv4',
-          ip,
-          reachable: true,
-          echoesIp: true,
-          status: 'ok',
-          latencyMs,
-          source: candidate.name,
-          note: '纯 A 记录域名回显',
-        };
-      }
-    } catch {
-      // 自动尝试下一个 IPv4 域名源
-    }
+  const winner = await firstInOrder(
+    candidates.map((candidate) => async () => {
+      const { response, latencyMs, text } = await requests.echo(candidate.url, signal);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const ip = candidate.parse(text);
+      if (!ip || !isValidIpv4(ip)) throw new Error('Invalid IPv4');
+      return { ip, latencyMs, source: candidate.name };
+    }),
+    signal,
+    requests.overlapAfterMs,
+  );
+  if (winner) {
+    return {
+      id: 'ipv4',
+      label: '国际 IPv4 出口',
+      category: 'ipv4',
+      ip: winner.ip,
+      reachable: true,
+      echoesIp: true,
+      status: 'ok',
+      latencyMs: winner.latencyMs,
+      source: winner.source,
+      note: '纯 A 记录域名回显',
+    };
   }
 
   return {
@@ -561,9 +565,8 @@ async function fetchIpv4Domain(
 }
 
 async function fetchIpv6Domain(
-  timeoutMs: number,
-  fetchImpl: typeof fetch,
-  signal?: AbortSignal,
+  requests: EgressRequests,
+  signal: AbortSignal,
 ): Promise<EgressEndpointResult> {
   const candidates = [
     {
@@ -587,14 +590,9 @@ async function fetchIpv6Domain(
 
   const startedAt = perfNow();
   const attempts = candidates.map(async (candidate) => {
-    const { response, latencyMs } = await fetchWithTimeout(
-      candidate.url,
-      { method: 'GET', timeoutMs, signal },
-      fetchImpl,
-    );
+    const { response, latencyMs, text } = await requests.echo(candidate.url, signal);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const body = await response.text();
-    const ip = candidate.parse(body);
+    const ip = candidate.parse(text);
     if (!ip || !isValidIpv6(ip)) throw new Error('No IPv6 address');
     return { ip, latencyMs, source: candidate.name };
   });
@@ -640,8 +638,7 @@ async function fetchCfTraceEndpoint(
     url: string;
     source: string;
   },
-  timeoutMs: number,
-  fetchImpl: typeof fetch,
+  requests: EgressRequests,
   signal?: AbortSignal,
 ): Promise<{
   endpoint: EgressEndpointResult;
@@ -649,11 +646,7 @@ async function fetchCfTraceEndpoint(
 }> {
   const startedAt = perfNow();
   try {
-    const { response, latencyMs } = await fetchWithTimeout(
-      config.url,
-      { method: 'GET', timeoutMs, signal },
-      fetchImpl,
-    );
+    const { response, latencyMs, text } = await requests.echo(config.url, signal);
     if (!response.ok) {
       return {
         endpoint: {
@@ -672,7 +665,6 @@ async function fetchCfTraceEndpoint(
         trace: null,
       };
     }
-    const text = await response.text();
     const parsed = parseCloudflareTrace(text);
     return {
       endpoint: {
@@ -1143,17 +1135,12 @@ const VERIFIED_JSON_IP_PROBES: VerifiedJsonIpProbeConfig[] = [
 
 async function fetchJsonIpEndpoint(
   config: VerifiedJsonIpProbeConfig,
-  timeoutMs: number,
-  fetchImpl: typeof fetch,
+  requests: EgressRequests,
   signal?: AbortSignal,
 ): Promise<EgressEndpointResult> {
   const startedAt = perfNow();
   try {
-    const { response, latencyMs } = await fetchWithTimeout(
-      config.url,
-      { method: 'GET', timeoutMs, signal },
-      fetchImpl,
-    );
+    const { response, latencyMs, text } = await requests.echo(config.url, signal);
     if (!response.ok) {
       return {
         id: config.id,
@@ -1169,7 +1156,6 @@ async function fetchJsonIpEndpoint(
       };
     }
 
-    const text = await response.text();
     let candidateIp: string | null = null;
     let parsedCountry: string | null = null;
     try {
@@ -1240,20 +1226,15 @@ async function fetchJsonIpEndpoint(
  * 国内出口并发兜底探测（全部经第零步 HTTPS + CORS 实测通过）
  */
 async function fetchChinaExit(
-  timeoutMs: number,
-  fetchImpl: typeof fetch,
-  signal?: AbortSignal,
+  requests: EgressRequests,
+  signal: AbortSignal,
 ): Promise<EgressEndpointResult> {
   const startedAt = perfNow();
 
   const tryIpip = async () => {
-    const { response, latencyMs } = await fetchWithTimeout(
-      'https://myip.ipip.net/json',
-      { method: 'GET', timeoutMs, signal },
-      fetchImpl,
-    );
+    const { response, latencyMs, text } = await requests.echo('https://myip.ipip.net/json', signal);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = (await response.json()) as {
+    const data = JSON.parse(text) as {
       ret?: string;
       data?: { ip?: string; location?: string[] };
     };
@@ -1265,10 +1246,9 @@ async function fetchChinaExit(
   };
 
   const tryNeteaseHead = async () => {
-    const { response, latencyMs } = await fetchWithTimeout(
+    const { response, latencyMs } = await requests.headers(
       'https://necaptcha.nosdn.127.net/ab7f4275c1744aa28e0a8f3a1c58c532.png',
-      { method: 'HEAD', timeoutMs, signal },
-      fetchImpl,
+      { method: 'HEAD', signal },
     );
     const rawIp = response.headers.get('cdn-user-ip');
     const ip = rawIp ? extractIpFromText(rawIp) : null;
@@ -1283,10 +1263,9 @@ async function fetchChinaExit(
   };
 
   const tryBytedanceHead = async () => {
-    const { response, latencyMs } = await fetchWithTimeout(
+    const { response, latencyMs } = await requests.headers(
       'https://perfops.byte-test.com/500b-bench.jpg',
-      { method: 'HEAD', timeoutMs, signal },
-      fetchImpl,
+      { method: 'HEAD', signal },
     );
     const rawIp =
       response.headers.get('x-request-ip') || response.headers.get('x-response-cinfo');
@@ -1302,13 +1281,9 @@ async function fetchChinaExit(
   };
 
   const tryQualcommTrace = async () => {
-    const { response, latencyMs } = await fetchWithTimeout(
-      'https://www.qualcomm.cn/cdn-cgi/trace',
-      { method: 'GET', timeoutMs, signal },
-      fetchImpl,
-    );
+    const { response, latencyMs, text } = await requests.echo('https://www.qualcomm.cn/cdn-cgi/trace', signal);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const parsed = parseCloudflareTrace(await response.text());
+    const parsed = parseCloudflareTrace(text);
     if (!parsed.ip) throw new Error('No qualcomm trace ip');
     return {
       ip: parsed.ip,
@@ -1320,13 +1295,8 @@ async function fetchChinaExit(
   };
 
   const tryIpCn = async () => {
-    const { response, latencyMs } = await fetchWithTimeout(
-      'https://my.ip.cn/',
-      { method: 'GET', timeoutMs, signal },
-      fetchImpl,
-    );
+    const { response, latencyMs, text } = await requests.echo('https://my.ip.cn/', signal);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const text = await response.text();
     const ip = extractIpFromText(text);
     if (!ip) throw new Error('No my.ip.cn ip');
     return {
@@ -1338,13 +1308,31 @@ async function fetchChinaExit(
     };
   };
 
-  try {
-    const winner = await Promise.any([
-      tryIpip(),
-      tryQualcommTrace(),
-      tryNeteaseHead(),
-      tryBytedanceHead(),
-    ]);
+  const tryIp138 = async () => {
+    const host = `${new Date().getFullYear()}.ip138.com`;
+    const { response, latencyMs, text } = await requests.echo(`https://${host}/`, signal);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const ip = extractIpFromText(text);
+    if (!ip) throw new Error('No ip138 ip');
+    return {
+      ip,
+      country: text.includes('中国') ? 'CN' : null,
+      note: 'ip138 动态年份兜底',
+      latencyMs,
+      source: host,
+    };
+  };
+
+  const winner = await firstInOrder(
+    [
+      () => Promise.any([tryIpip(), tryQualcommTrace(), tryNeteaseHead(), tryBytedanceHead()]),
+      tryIpCn,
+      tryIp138,
+    ],
+    signal,
+    requests.overlapAfterMs,
+  );
+  if (winner) {
     return {
       id: 'china',
       label: '国内站出口',
@@ -1358,54 +1346,6 @@ async function fetchChinaExit(
       source: winner.source,
       note: winner.note,
     };
-  } catch {
-    try {
-      const backup = await tryIpCn();
-      return {
-        id: 'china',
-        label: '国内站出口',
-        category: 'china',
-        ip: backup.ip,
-        country: backup.country,
-        reachable: true,
-        echoesIp: true,
-        status: 'ok',
-        latencyMs: backup.latencyMs,
-        source: backup.source,
-        note: backup.note,
-      };
-    } catch {
-      try {
-        const year = new Date().getFullYear();
-        const url = `https://${year}.ip138.com/`;
-        const { response, latencyMs } = await fetchWithTimeout(
-          url,
-          { method: 'GET', timeoutMs, signal },
-          fetchImpl,
-        );
-        if (response.ok) {
-          const body = await response.text();
-          const ip = extractIpFromText(body);
-          if (ip) {
-            return {
-              id: 'china',
-              label: '国内站出口',
-              category: 'china',
-              ip,
-              country: body.includes('中国') ? 'CN' : null,
-              reachable: true,
-              echoesIp: true,
-              status: 'ok',
-              latencyMs,
-              source: `${year}.ip138.com`,
-              note: 'ip138 动态年份兜底',
-            };
-          }
-        }
-      } catch {
-        // 全部国内出口均超时/不可达
-      }
-    }
   }
 
   return {
@@ -1426,23 +1366,20 @@ async function fetchChinaExit(
  * GitHub 连通性辅助探测（AI 专页兼容）
  */
 async function fetchGithubReachability(
-  timeoutMs: number,
-  fetchImpl: typeof fetch,
+  requests: EgressRequests,
   signal?: AbortSignal,
 ): Promise<EgressEndpointResult> {
   const startedAt = perfNow();
   try {
-    const { latencyMs } = await fetchWithTimeout(
+    const { latencyMs } = await requests.headers(
       'https://github.com/favicon.ico',
       {
         method: 'GET',
         mode: 'no-cors',
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
-        timeoutMs,
         signal,
       },
-      fetchImpl,
     );
     return {
       id: 'github',
@@ -1479,23 +1416,20 @@ async function fetchGithubReachability(
  */
 async function fetchMajorConnectivityEndpoint(
   config: MajorConnectivityProbeConfig,
-  timeoutMs: number,
-  fetchImpl: typeof fetch,
+  requests: EgressRequests,
   signal?: AbortSignal,
 ): Promise<EgressEndpointResult> {
   const startedAt = perfNow();
   try {
-    const { response, latencyMs } = await fetchWithTimeout(
+    const { response, latencyMs } = await requests.headers(
       config.url,
       {
         method: 'GET',
         mode: config.mode,
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
-        timeoutMs,
         signal,
       },
-      fetchImpl,
     );
 
     if (config.mode === 'cors') {
@@ -1738,7 +1672,13 @@ export async function runEgressProbe(
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const signal = options.signal;
   const profile = options.egressProfile ?? 'ai';
-  const concurrency = Math.max(1, options.concurrency ?? 6);
+  const mobile =
+    profile === 'home' &&
+    !options.stackOnly &&
+    options.concurrency == null &&
+    shouldUseMobileEgressQueue();
+  const concurrency = mobile ? MOBILE_EGRESS_SLOTS : Math.max(1, options.concurrency ?? 6);
+  const requests = createEgressRequests(fetchImpl, timeoutMs, mobile);
   const traceConfigs = profile === 'home' ? HOME_EGRESS_PROBES : AI_EGRESS_PROBES;
 
   let ipv4Res: EgressEndpointResult | null = null;
@@ -1824,13 +1764,13 @@ export async function runEgressProbe(
 
   const stackTasks: Array<() => Promise<void>> = [
     async () => {
-      ipv4Res = { ...(await fetchIpv4Domain(timeoutMs, fetchImpl, signal)), group: 'core' };
+      ipv4Res = await runProbeGroup(signal, (s) => fetchIpv4Domain(requests, s));
     },
     async () => {
-      ipv6Res = { ...(await fetchIpv6Domain(timeoutMs, fetchImpl, signal)), group: 'core' };
+      ipv6Res = await runProbeGroup(signal, (s) => fetchIpv6Domain(requests, s));
     },
     async () => {
-      chinaRes = { ...(await fetchChinaExit(timeoutMs, fetchImpl, signal)), group: 'china' };
+      chinaRes = await runProbeGroup(signal, (s) => fetchChinaExit(requests, s));
     },
     async () => {
       chinaCfV6Res = await fetchCfTraceEndpoint(
@@ -1842,8 +1782,7 @@ export async function runEgressProbe(
           url: 'https://www.cloudflare-cn.com/cdn-cgi/trace',
           source: 'www.cloudflare-cn.com/cdn-cgi/trace',
         },
-        timeoutMs,
-        fetchImpl,
+        requests,
         signal,
       );
     },
@@ -1851,23 +1790,22 @@ export async function runEgressProbe(
   const tasks = options.stackOnly ? stackTasks : [
     ...stackTasks,
     ...VERIFIED_JSON_IP_PROBES.map((cfg, idx) => async () => {
-      jsonIpResults[idx] = await fetchJsonIpEndpoint(cfg, timeoutMs, fetchImpl, signal);
+      jsonIpResults[idx] = await fetchJsonIpEndpoint(cfg, requests, signal);
     }),
     ...traceConfigs.map((cfg, idx) => async () => {
-      cfTraceResults[idx] = await fetchCfTraceEndpoint(cfg, timeoutMs, fetchImpl, signal);
+      cfTraceResults[idx] = await fetchCfTraceEndpoint(cfg, requests, signal);
     }),
     ...(profile === 'home'
       ? HOME_MAJOR_CONNECTIVITY_PROBES.map((cfg, idx) => async () => {
           connectivityResults[idx] = await fetchMajorConnectivityEndpoint(
             cfg,
-            timeoutMs,
-            fetchImpl,
+            requests,
             signal,
           );
         })
       : [
           async () => {
-            connectivityResults[0] = await fetchGithubReachability(timeoutMs, fetchImpl, signal);
+            connectivityResults[0] = await fetchGithubReachability(requests, signal);
           },
         ]),
   ];
