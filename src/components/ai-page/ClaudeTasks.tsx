@@ -3,6 +3,7 @@
 /**
  * Claude 主卡精简快捷操作（最多 3 个克制动作，仅第 1 个轻高亮；求助单已迁入下方「报错排查」Tab）
  */
+import { CheckInvite } from '@/components/ui/CheckInvite';
 import { ListChecks, Terminal, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ERROR_PRESETS, type ErrorPresetChip } from '@/lib/ai-page/checkup-model';
@@ -104,6 +105,16 @@ export function ClaudeTasks(props: Props) {
         </button>
       </div>
 
+      {!props.scanning && (
+        <CheckInvite
+          topic="claude"
+          observation={props.verdict?.endpoints?.length ? {
+            topic: 'claude',
+            reachable: props.verdict.endpoints.filter((ep) => ep.reachable).length,
+            total: props.verdict.endpoints.length,
+          } : undefined}
+        />
+      )}
       {props.explainTerminal && !props.terminalChecked && (
         <p className={s.terminalNote}>
           {props.terminalNote ?? '浏览器和 Claude Code 可能使用不同的出口 IP。'}

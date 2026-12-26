@@ -1,5 +1,6 @@
 'use client';
 
+import { CheckInvite } from '@/components/ui/CheckInvite';
 import {
   ArrowRight,
   Check,
@@ -120,7 +121,6 @@ export function HomeTasks({
 
   const saved = baselineInfo.entry;
   const busy = state.phase !== 'complete' && state.phase !== 'error';
-  const failed = state.phase === 'error' || Boolean(state.error || state.reportFailure || report?.dataFreshness.degraded);
   const panelRef = useRef<HTMLElement>(null);
   const revealPanel = useRef(false);
   useEffect(() => {
@@ -130,11 +130,12 @@ export function HomeTasks({
     if (!panel || panel.getBoundingClientRect().bottom < 0) return;
     panel.scrollIntoView?.({ block: 'nearest' });
   }, [busy, saved?.id, state.completedAt]);
+  const failed = state.phase === 'error' || Boolean(state.error || state.reportFailure || report?.dataFreshness.degraded);
   const panel = !lookup && saved && onRetest && (
     <RetestPanel
       key={saved.id}
-      before={saved}
       panelRef={panelRef}
+      before={saved}
       current={snapshot(state)}
       busy={busy}
       cached={restoredFromCache}
@@ -147,9 +148,8 @@ export function HomeTasks({
   if (!report || report.isPrivate) return panel || null;
   // 严格仅以真实公开黑名单命中数判定是否引导「查命中」，绝不把仅 PBL 邮件策略或纯外部滥用算作黑名单命中
   const listed = getDirectBlacklistHitCount(report) > 0;
-  const hasOutboundDiff = Boolean(
-    !lookup && state.egress?.data && groupExits(state.egress.data, false).different,
-  );
+  const exits = !lookup && state.egress?.data ? groupExits(state.egress.data, false) : null;
+  const hasOutboundDiff = exits?.different;
 
   function action(tool: string) {
     trackEvent('home_task_click', { tool, mode: state.mode });
@@ -310,6 +310,15 @@ export function HomeTasks({
         </Link>
       </nav>
       {panel}
+      {!lookup && !busy && !failed && (
+        <CheckInvite
+          topic="purity"
+          observation={restoredFromCache ? undefined : {
+            topic: 'purity',
+            different: exits?.comparable ? exits.different : null,
+          }}
+        />
+      )}
       {!lookup && baselineInfo.kind === 'auto' && (
         <div className={s.autoNote} data-nosnippet data-replay-block="" data-l1-auto-note="true">
           <span>

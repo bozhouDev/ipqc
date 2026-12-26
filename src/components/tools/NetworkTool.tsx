@@ -1,5 +1,6 @@
 'use client';
 
+import { CheckInvite } from '@/components/ui/CheckInvite';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
@@ -1332,6 +1333,11 @@ function Exits({
         {singleSummaryNote}
         {domesticNote}
       </Finding>
+      {!busy && (
+        <CheckInvite topic="outbound"
+          observation={{ topic: 'outbound', different: comparable ? different : null }}
+        />
+      )}
       {!busy && groupSummaries.length > 0 && (
         <div className={s.groupStrip} aria-label="同协议分组状态">
           {groupSummaries.map((g) => {

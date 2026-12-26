@@ -1,5 +1,6 @@
 'use client';
 
+import { CheckInvite } from '@/components/ui/CheckInvite';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { ArrowLeftRight, ChevronDown, RefreshCw, Search } from 'lucide-react';
@@ -544,6 +545,7 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
           )}
           {id.endsWith('residential-ip-check') ? (
             <Residential
+              localResult={!target && !busy && !error}
               key={report.ip}
               report={report}
               en={en}
@@ -888,11 +890,13 @@ const residentialReasons: Record<string, { zh: string; en: string; detail?: stri
 
 export function Residential({
   report,
+  localResult = false,
   en,
   onRdapStateChange,
 }: {
   report: IpReport;
   en: boolean;
+  localResult?: boolean;
   onRdapStateChange?: (registry: RegistryLookupResult | undefined, checking: boolean) => void;
 }) {
   const [registry, setRegistry] = useState<RegistryLookupResult>();
@@ -1097,6 +1101,15 @@ export function Residential({
           )
         }
       />
+
+      {!en && localResult && (
+        <CheckInvite
+          topic="residential"
+          observation={checking || report.dataFreshness.degraded ? undefined : {
+            topic: 'residential', conflicts: result.failedGates.length, unknown: result.unknownGates.length,
+          }}
+        />
+      )}
 
       {!allPass && (needsRdap || (conflict && !backboneOnly)) && (
         <ActionBox
