@@ -48,6 +48,10 @@ const nextConfig: NextConfig = {
       : {}),
   },
   ...(process.env.DOCKER_BUILD === 'true' && { output: 'standalone' }),
+  // These are independent runtime mounts, never part of an application release.
+  outputFileTracingExcludes: {
+    '/*': ['./data/**/*', './.cache/**/*'],
+  },
   devIndicators: false,
   poweredByHeader: false,
   htmlLimitedBots: /.*/,

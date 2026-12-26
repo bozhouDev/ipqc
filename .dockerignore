@@ -11,6 +11,7 @@ test-results
 *.sha256
 
 # Local secrets & runtime caches (never enter Docker build context)
+data
 .env
 .env.*
 !.env.example
