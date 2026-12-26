@@ -69,6 +69,18 @@ describe('rolling local snapshots', () => {
     expect(compareSnapshots(legacy, current).slice(5).every((row) => row.changed === null)).toBe(true);
   });
 
+  it('does not confirm a silent pin, delete or purge failure', () => {
+    const storage = memory();
+    recordCompletedScan(check(1), 'home', storage);
+    const current = loadHistory(storage)[0];
+    expect(setBaseline(current, { ...storage, setItem: () => {} })).toBe(false);
+    expect(setBaseline(current, storage)).toBe(true);
+    const silent = { ...storage, removeItem: () => {} };
+    expect(setBaseline(null, silent)).toBe(false);
+    expect(clearHistory(silent)).toBe(false);
+    expect(readBaseline(storage)).toEqual(current);
+  });
+
   it('does not change previous evidence on lookup, failure, incomplete, private or degraded results', () => {
     const storage = memory();
     recordCompletedScan(check(1), 'home', storage);

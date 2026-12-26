@@ -10,6 +10,7 @@
 
 import { clearLocalExitObservationState } from '@/lib/analytics/exit-observation-store';
 import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
+import { isPublicIp } from './utils';
 import type {
   FullScanState,
   HistoryDiff,
@@ -78,7 +79,14 @@ function isValidHistoryEntry(item: unknown): item is HistoryEntry {
   return (
     typeof candidate.id === 'string' &&
     typeof candidate.timestamp === 'string' &&
-    typeof candidate.ip === 'string' &&
+    typeof candidate.ip === 'string' && isPublicIp(candidate.ip) &&
+    (candidate.score == null || (typeof candidate.score === 'number' && Number.isFinite(candidate.score))) &&
+    (candidate.ipTypeLabel == null || typeof candidate.ipTypeLabel === 'string') &&
+    (candidate.countryName == null || typeof candidate.countryName === 'string') &&
+    (candidate.countryCode == null || typeof candidate.countryCode === 'string') &&
+    (candidate.asnOrg == null || typeof candidate.asnOrg === 'string') &&
+    (candidate.modelVersion == null || typeof candidate.modelVersion === 'string') &&
+    (candidate.comparisonProfile == null || candidate.comparisonProfile === 'home' || candidate.comparisonProfile === 'ai') &&
     typeof candidate.grade === 'string' &&
     typeof candidate.ipType === 'string'
   );
@@ -434,11 +442,14 @@ export function setBaseline(entry: HistoryEntry | null, storage: StorageLike | n
   if (!storage) return false;
   try {
     if (entry) {
+      if (!isValidHistoryEntry(entry) || !Number.isFinite(Date.parse(entry.timestamp))) return false;
       storage.setItem(BASELINE_STORAGE_KEY, JSON.stringify(entry));
+      if (readBaseline(storage)?.id !== entry.id) return false;
       // 转手动固定后同步清除旧自动快照，永不复活
       storage.removeItem(AUTO_BASELINE_STORAGE_KEY);
     } else {
       storage.removeItem(BASELINE_STORAGE_KEY);
+      if (readBaselineStatus(storage).status !== 'absent') return false;
     }
     return true;
   } catch { return false; }
@@ -453,7 +464,8 @@ export function clearHistory(storage: StorageLike | null = getDefaultStorage()):
       storage.removeItem(BASELINE_STORAGE_KEY);
       storage.removeItem(AUTO_BASELINE_STORAGE_KEY);
       // 刻意保留 AUTO_BASELINE_DISABLED_KEY（保留用户的停用选择，闭环 P1-3）
-      storageOk = true;
+      storageOk = [HISTORY_STORAGE_KEY, BASELINE_STORAGE_KEY, AUTO_BASELINE_STORAGE_KEY]
+        .every((key) => storage.getItem(key) === null);
     } catch {
       storageOk = false;
     }
