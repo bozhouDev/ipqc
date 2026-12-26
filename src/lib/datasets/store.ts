@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -196,8 +197,10 @@ interface DatasetBundle {
   asnV4: RangeIndexV4 | null;
   asnV6: RangeIndexV6Hi | null;
   asnMeta: Record<string, CompactAsnMeta>;
-  // Same backing storage as geoV4's typed arrays, retained for monthly DB-IP reuse.
-  geoV4Bytes: Buffer | null;
+  // These are the backing buffers of the typed indexes, not duplicate data.
+  binaryFiles: Map<string, Buffer>;
+  asnMetaDigest: string;
+  geoStringsDigest: string;
   geoV4: RangeIndexV4 | null;
   geoStrings: string[];
   geoV6: RangeIndexV6Hi | null;
@@ -274,8 +277,7 @@ const FAILED_RELOAD_COOLDOWN_MS = 60_000;
  */
 function readBufferStrictIfExists(filePath: string, previous?: Buffer | null): Buffer | null {
   if (!fs.existsSync(filePath)) return null;
-  // A daily release usually contains the same ~39 MiB DB-IP City file. Comparing
-  // in chunks avoids holding two full copies at the point of peak reload memory.
+  // Compare in chunks so an unchanged file never needs a second full allocation.
   if (previous && fs.statSync(filePath).size === previous.length) {
     const fd = fs.openSync(filePath, 'r');
     try {
@@ -307,6 +309,30 @@ function readJsonStrictIfExists<T>(filePath: string, fallback: T): T {
   if (!fs.existsSync(filePath)) return fallback;
   const text = fs.readFileSync(filePath, 'utf8');
   return JSON.parse(text) as T;
+}
+
+/** Avoid materializing another large string and object graph for an unchanged dictionary. */
+function loadDictionary<T>(file: string, fallback: T, previous?: T, previousDigest?: string) {
+  if (!fs.existsSync(file)) return { value: fallback, digest: '' };
+  const hash = createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const chunk = Buffer.allocUnsafe(256 * 1024);
+    // Positional reads leave the file cursor at zero. Parse from this same open
+    // file so that a concurrent rename cannot pair one digest with another value.
+    let offset = 0;
+    for (;;) {
+      const bytes = fs.readSync(fd, chunk, 0, chunk.length, offset);
+      if (!bytes) break;
+      hash.update(chunk.subarray(0, bytes));
+      offset += bytes;
+    }
+    const digest = hash.digest('hex');
+    if (previous !== undefined && previousDigest === digest) return { value: previous, digest };
+    return { value: JSON.parse(fs.readFileSync(fd, 'utf8')) as T, digest };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function statFingerprint(stat: fs.Stats): string {
@@ -378,28 +404,39 @@ export class DatasetStore {
       // An in-place rebuild may leave v2 files on disk. Never re-enable their votes in v3.
       const legacyGeo = !(manifest.version >= 3);
 
-      const asnV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'asn-v4.bin'));
-      const asnV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'asn-v6.bin'));
-      const geoV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v4.bin'), this.bundle?.geoV4Bytes);
-      const geoV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo-v6.bin'));
-      const geoLite2V4Buf = legacyGeo && readBufferStrictIfExists(
-        path.join(resolvedDir, 'geo-geolite2-v4.bin')
+      const prev = this.bundle;
+      const binaryFiles = new Map<string, Buffer>();
+      const readIndex = (name: string) => {
+        const buf = readBufferStrictIfExists(
+          path.join(/*turbopackIgnore: true*/ resolvedDir, name), prev?.binaryFiles.get(name),
+        );
+        if (buf) binaryFiles.set(name, buf);
+        return buf;
+      };
+      const { value: asnMeta, digest: asnMetaDigest } = loadDictionary<Record<string, CompactAsnMeta>>(
+        path.join(resolvedDir, 'asn-meta.json'), {}, prev?.asnMeta, prev?.asnMetaDigest,
       );
-      const geoLite2V6Buf = legacyGeo && readBufferStrictIfExists(
-        path.join(resolvedDir, 'geo-geolite2-v6.bin')
+      const { value: geoStrings, digest: geoStringsDigest } = loadDictionary<string[]>(
+        path.join(resolvedDir, 'geo-strings.json'), [], prev?.geoStrings, prev?.geoStringsDigest,
       );
-      const geo2V4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo2-v4.bin'));
-      const geo2V6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'geo2-v6.bin'));
-      const regV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'reg-v4.bin'));
-      const regV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'reg-v6.bin'));
-      const riskV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'risk-v4.bin'));
-      const riskV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'risk-v6.bin'));
-      const dropV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'drop-v4.bin'));
-      const dropV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'drop-v6.bin'));
-      const cloudV4Buf = readBufferStrictIfExists(path.join(resolvedDir, 'cloud-v4.bin'));
-      const cloudV6Buf = readBufferStrictIfExists(path.join(resolvedDir, 'cloud-v6.bin'));
-      const bgpAdjBuf = readBufferStrictIfExists(path.join(resolvedDir, 'bgp-adj.bin'));
-      const avastel1dBuf = readBufferStrictIfExists(path.join(resolvedDir, 'avastel-1d.bin'));
+      const asnV4Buf = readIndex('asn-v4.bin');
+      const asnV6Buf = readIndex('asn-v6.bin');
+      const geoV4Buf = readIndex('geo-v4.bin');
+      const geoV6Buf = readIndex('geo-v6.bin');
+      const geoLite2V4Buf = legacyGeo && readIndex('geo-geolite2-v4.bin');
+      const geoLite2V6Buf = legacyGeo && readIndex('geo-geolite2-v6.bin');
+      const geo2V4Buf = readIndex('geo2-v4.bin');
+      const geo2V6Buf = readIndex('geo2-v6.bin');
+      const regV4Buf = readIndex('reg-v4.bin');
+      const regV6Buf = readIndex('reg-v6.bin');
+      const riskV4Buf = readIndex('risk-v4.bin');
+      const riskV6Buf = readIndex('risk-v6.bin');
+      const dropV4Buf = readIndex('drop-v4.bin');
+      const dropV6Buf = readIndex('drop-v6.bin');
+      const cloudV4Buf = readIndex('cloud-v4.bin');
+      const cloudV6Buf = readIndex('cloud-v6.bin');
+      const bgpAdjBuf = readIndex('bgp-adj.bin');
+      const avastel1dBuf = readIndex('avastel-1d.bin');
 
       const asnV4 = asnV4Buf ? decodeRangeIndexV4(asnV4Buf) : null;
       const asnV6 = asnV6Buf ? decodeRangeIndexV6Hi(asnV6Buf) : null;
@@ -438,7 +475,6 @@ export class DatasetStore {
       }
 
       // 完整性硬校验：若 manifest 声明了核心数据源或旧版已加载核心表，则新版绝不能缺失或为空
-      const prev = this.bundle;
       if ((manifest.sources['origin-asn'] || prev?.asnV4) && (!asnV4 || asnV4.count === 0)) {
         throw new Error('Reload integrity check failed: missing or empty asn-v4.bin');
       }
@@ -452,14 +488,6 @@ export class DatasetStore {
         throw new Error('Reload integrity check failed: missing or empty risk-v4.bin');
       }
 
-      const asnMeta = readJsonStrictIfExists<Record<string, CompactAsnMeta>>(
-        path.join(resolvedDir, 'asn-meta.json'),
-        {}
-      );
-      const geoStrings = readJsonStrictIfExists<string[]>(
-        path.join(resolvedDir, 'geo-strings.json'),
-        []
-      );
       const geoLite2Strings = legacyGeo ? readJsonStrictIfExists<string[]>(
         path.join(resolvedDir, 'geo-geolite2-strings.json'),
         []
@@ -519,7 +547,9 @@ export class DatasetStore {
         asnV4,
         asnV6,
         asnMeta,
-        geoV4Bytes: geoV4Buf,
+        binaryFiles,
+        asnMetaDigest,
+        geoStringsDigest,
         geoV4,
         geoStrings,
         geoV6,

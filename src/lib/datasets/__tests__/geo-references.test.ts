@@ -120,6 +120,31 @@ describe('reference-only geography', () => {
     expect(store.lookup(ip).geo.countryCode).toBe('NL');
   });
 
+  it('reloads same-length ASN and city changes even if every binary index is identical', () => {
+    const dir = directory();
+    for (const [name, value] of [['geo', 0], ['asn', 8075]] as const) {
+      fs.writeFileSync(path.join(dir, `${name}-v4.bin`), encodeRangeIndexV4(
+        Uint32Array.of(v4), Uint32Array.of(v4), Uint32Array.of(value),
+      ));
+    }
+    const write = (org: string, country: string, date: string) => {
+      fs.writeFileSync(path.join(dir, 'asn-meta.json'), JSON.stringify({ 8075: { o: org } }));
+      fs.writeFileSync(path.join(dir, 'geo-strings.json'), JSON.stringify([country + '||']));
+      manifest(dir, 2, date);
+    };
+    const store = new DatasetStore(dir);
+    write('ISP A', 'US', '2026-12-26');
+    expect(store.lookup(ip).asn.org).toBe('ISP A');
+    write('ISP B', 'NL', '2026-12-27');
+    store.forceReload();
+    expect(store.lookup(ip)).toMatchObject({ asn: { org: 'ISP B' }, geo: { countryCode: 'NL' } });
+    write('ISP C', 'IT', '2026-12-28-corrupt');
+    fs.writeFileSync(path.join(dir, 'geo-strings.json'), 'broken');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    store.forceReload();
+    expect(store.lookup(ip)).toMatchObject({ asn: { org: 'ISP B' }, geo: { countryCode: 'NL' } });
+  });
+
   it('keeps the last valid release on reload, but can start core checks without a damaged reference', async () => {
     const dir = directory();
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
