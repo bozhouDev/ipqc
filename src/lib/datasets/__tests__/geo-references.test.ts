@@ -10,8 +10,11 @@ import { parseIp } from '@/lib/datasets/ip-utils';
 import { DatasetStore } from '@/lib/datasets/store';
 import { evaluateIpReport } from '@/lib/scoring/engine';
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
+import { prefixWriter, safeDomain } from '../../../../scripts/lib/iplocate.mjs';
 import { buildReferenceDb } from '../../../../scripts/lib/reference-db.mjs';
 
+type TableWriter = (table: string, fields: string, options?: { sorted: boolean }) =>
+  (...values: unknown[]) => void;
 const dirs: string[] = [];
 const file = 'geolite2-reference.sqlite';
 const key = 'maxmind-geolite2';
@@ -32,13 +35,37 @@ function manifest(dir: string, version = 3, builtAt = '2026-12-26', records = 2)
   }));
 }
 async function fixture(dir: string) {
-  await buildReferenceDb(dir, file, async (add: (table: string, fields: string) => (...values: unknown[]) => void) => {
+  await buildReferenceDb(dir, file, async (add: TableWriter) => {
     const insert = add('locations', 'country TEXT NOT NULL, region TEXT, city TEXT');
     insert(v4, v4 + 1, 'NL', 'North Holland', 'Amsterdam');
     insert(addr6, addr6, 'AU', null, null);
   });
   manifest(dir);
 }
+async function withIPLocate(dir: string) {
+  await fixture(dir);
+  fs.writeFileSync(path.join(dir, 'asn-v4.bin'), encodeRangeIndexV4(
+    Uint32Array.of(v4), Uint32Array.of(v4 + 3), Uint32Array.of(8075),
+  ));
+  const tables = await buildReferenceDb(dir, 'iplocate-reference.sqlite', async (add: TableWriter) => {
+    const country = add('locations', 'country TEXT NOT NULL', { sorted: false });
+    country(v4 + 1, v4 + 3, 'JP');
+    country(v4, v4, 'DE');
+    country(addr6, addr6, 'CA');
+    const network = add('networks', 'asn INTEGER NOT NULL, domain TEXT');
+    network(v4, v4, 8075, 'example.org');
+    network(v4 + 1, v4 + 1, 15169, 'wrong-operator.example');
+    network(v4 + 2, v4 + 2, 8075, null);
+    network(addr6, addr6, 15169, 'missing-asn.example');
+  });
+  const read = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  for (const [key, table] of [['iplocate-country', 'locations'], ['iplocate-asn', 'networks']]) {
+    const c = tables[table];
+    read.sources[key] = { usage: 'reference', records: c.v4 + c.v6 };
+  }
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(read));
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -143,5 +170,134 @@ describe('reference-only geography', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('IPLocate references', () => {
+  it('resolves nested IPv4 prefixes and does not inherit a parent domain through a gap', () => {
+    const ranges: unknown[][] = [];
+    const writer = prefixWriter((...args: unknown[]) => ranges.push(args), 1);
+    writer.add(0, 255, 100, 'parent.org');
+    writer.add(0, 63, 200, 'child.org');
+    writer.add(32, 47, 300, null);
+    writer.add(128, 255, 400, 'tail.org');
+    writer.add(300, 303, 400, 'tail.org');
+    writer.finish();
+    expect(ranges).toEqual([
+      [0, 31, 200, 'child.org'], [32, 47, 300, null], [48, 63, 200, 'child.org'],
+      [64, 127, 100, 'parent.org'], [128, 255, 400, 'tail.org'], [300, 303, 400, 'tail.org'],
+    ]);
+  });
+
+  it('resolves a single IPv6 child without changing its two neighbors', () => {
+    const ranges: unknown[][] = [];
+    const writer = prefixWriter((...args: unknown[]) => ranges.push(args), 1n);
+    writer.add(addr6, addr6 + 3n, 100, 'isp.org');
+    writer.add(addr6 + 1n, addr6 + 1n, 200, 'other.org');
+    writer.finish();
+    expect(ranges).toEqual([
+      [addr6, addr6, 100, 'isp.org'],
+      [addr6 + 1n, addr6 + 1n, 200, 'other.org'],
+      [addr6 + 2n, addr6 + 3n, 100, 'isp.org'],
+    ]);
+  });
+
+  it('rejects overlap, duplicate ranges, and anything other than a plain domain', async () => {
+    const dir = directory();
+    await expect(buildReferenceDb(dir, file, async (add: TableWriter) => {
+      const insert = add('locations', 'country TEXT', { sorted: false });
+      insert(v4, v4 + 2, 'NL');
+      insert(v4 + 1, v4 + 4, 'CA');
+      insert(addr6, addr6, 'US');
+    })).rejects.toThrow(/Overlapping/);
+    expect(fs.existsSync(path.join(dir, file))).toBe(false);
+    const writer = prefixWriter(() => undefined, 1);
+    writer.add(1, 1, 10, null);
+    expect(() => writer.add(1, 1, 10, null)).toThrow();
+    for (const bad of ['', 'https://x.org', 'bad@example.org', '1.2.3.4', 'x..org', '-x.com', 'x.org/tag']) {
+      expect(safeDomain(bad)).toBeNull();
+    }
+    expect(safeDomain('EXAMPLE.Org')).toBe('example.org');
+  });
+
+  it('supplements missing domains only on exact ASN matches, independently of the country', async () => {
+    const dir = directory();
+    await withIPLocate(dir);
+    const store = new DatasetStore(dir);
+    const current = store.lookup(ip);
+    expect(current.ipLocateDomain).toBe('example.org');
+    expect(current.asn.domain).toBeNull();
+    expect(current.geoReferences?.map((r) => r.countryCode)).toEqual(['NL', 'DE']);
+    const conflict = store.lookup('20.50.1.2');
+    expect(conflict.geoReferences?.at(-1)?.countryCode).toBe('JP');
+    expect(conflict.ipLocateDomain).toBeUndefined();
+    expect(conflict.asn.asn).toBe(8075);
+    expect(store.lookup('20.50.1.3').ipLocateDomain).toBeUndefined();
+    expect(store.lookup(v6).ipLocateDomain).toBeUndefined();
+    expect(store.lookup(v6).geoReferences?.at(-1)?.countryCode).toBe('CA');
+    expect(store.lookup('2001:4860:4860::8889').geoReferences).toBeUndefined();
+    const parsed = parseIp(ip)!;
+    const existing = evaluateIpReport({ parsed, offline: {
+      ...current, asn: { ...current.asn, domain: 'existing.org' },
+    } });
+    expect(existing.asn.domain).toBe('existing.org');
+    expect(existing.asn.domainSource).toBeUndefined();
+    const enriched = evaluateIpReport({ parsed, offline: current });
+    expect(enriched.asn).toMatchObject({ domain: 'example.org', domainSource: 'IPLocate', asn: 8075 });
+    const html = renderToStaticMarkup(createElement(GeoReferences, { report: enriched, en: true }));
+    expect(html).toContain('example.org');
+    expect(html).toContain('https://www.iplocate.io/');
+    expect(html).not.toContain('href="https://example.org');
+  });
+
+  it('keeps existing and online votes untouched even when both additional sources disagree', async () => {
+    const dir = directory();
+    await withIPLocate(dir);
+    const offline = new DatasetStore(dir).lookup(ip);
+    offline.geo = { countryCode: 'US', region: null, city: 'Seattle', source: 'DB-IP Lite' };
+    offline.secondaryGeoCountry = offline.registeredCountry = 'US';
+    const parsed = parseIp(ip)!;
+    const baseline = { ...offline, geoReferences: undefined, ipLocateDomain: undefined };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const online of [null, {
+        source: 'test', fetchedAt: '2026-12-26T04:00:00Z', isProxy: true,
+        geo: { source: 'test', countryCode: 'JP', countryName: 'Japan' },
+        dnsblChecked: 7, dnsblHits: ['spamcop'],
+      }]) {
+        const control = evaluateIpReport({ parsed, offline: baseline, online });
+        const result = evaluateIpReport({ parsed, offline, online });
+        const { references, ...geo } = result.geo;
+        const { domainSource, ...asn } = result.asn;
+        expect(references).toHaveLength(2);
+        expect(domainSource).toBe('IPLocate');
+        expect({ ...result, geo, asn: { ...asn, domain: null } }).toEqual(control);
+        for (const platform of ['claude', 'chatgpt', 'gemini'] as const) {
+          const assess = (ipReport: typeof result) => evaluateAiEnvironmentRisk({ platform, mode: 'lookup', ipReport });
+          expect(assess(result)).toEqual(assess(control));
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores stale undeclared IPLocate files and isolates a missing advertised index', async () => {
+    const dir = directory();
+    await withIPLocate(dir);
+    const file = path.join(dir, 'manifest.json');
+    const declared = fs.readFileSync(file);
+    manifest(dir);
+    const store = new DatasetStore(dir);
+    expect(store.lookup(ip).geoReferences).toHaveLength(1);
+    expect(store.lookup(ip).ipLocateDomain).toBeUndefined();
+    fs.writeFileSync(file, declared);
+    fs.unlinkSync(path.join(dir, 'iplocate-reference.sqlite'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const missing = new DatasetStore(dir);
+    expect(missing.lookup(ip).geoReferences).toHaveLength(1);
+    expect(missing.getMetadata().unavailableReferences).toEqual(['iplocate-country', 'iplocate-asn']);
+    expect(missing.getMetadata().sources['iplocate-asn']).toBeUndefined();
+    expect(missing.lookup(ip).asn.asn).toBe(8075);
   });
 });

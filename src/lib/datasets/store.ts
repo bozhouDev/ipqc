@@ -47,7 +47,7 @@ import {
   type PublicOwnLibraryDerived,
 } from './own-library';
 import { isTier1Asn } from './tier1-asns';
-import { GeoReferences } from './geo-references';
+import { type GeoReferenceIndex, openReferences } from './geo-references';
 
 export { matchCuratedLeasingEntity };
 
@@ -126,6 +126,7 @@ export interface OfflineLookupResult {
   };
   /** 仅在报告详情中显示，不能进入定位投票、证据计数或评分。 */
   geoReferences?: GeoReference[];
+  ipLocateDomain?: string;
   /** 兼容已使用旧版 v2 本地完整索引的部署。v3 对照库不写入这里。 */
   geoLite2?: {
     countryCode: string | null;
@@ -187,7 +188,7 @@ export interface OfflineLookupResult {
 
 interface DatasetBundle {
   manifest: DatasetManifest;
-  reference: GeoReferences | null;
+  references: GeoReferenceIndex[];
   unavailableReferences: string[];
   /** 目标 manifest.json 的 dev:ino:size:mtimeMs 指纹（可靠感知目录软链原子切换） */
   manifestFingerprint: string;
@@ -498,25 +499,17 @@ export class DatasetStore {
       }
 
       const unavailableReferences: string[] = [];
-      let reference: GeoReferences | null = null;
-      const maxmind = manifest.sources['maxmind-geolite2'];
-      if (!legacyGeo) {
-        try {
-          if (maxmind?.usage !== 'reference') throw new Error('Missing GeoLite2 reference metadata');
-          reference = new GeoReferences(resolvedDir, maxmind);
-        } catch (err) {
-          if (prev) throw err;
-          // On a cold start a broken reference must not disable the core checks.
-          console.error('[ipqc/datasets] GeoLite2 reference unavailable');
-          unavailableReferences.push('maxmind-geolite2');
-        }
-      } else if (maxmind && (!geoLite2V4?.count || !geoLite2V6?.count || !geoLite2Strings.length)) {
+      const references = legacyGeo
+        ? []
+        : openReferences(resolvedDir, manifest.sources, unavailableReferences, !!prev);
+      if (legacyGeo && manifest.sources['maxmind-geolite2'] &&
+          (!geoLite2V4?.count || !geoLite2V6?.count || !geoLite2Strings.length)) {
         // The historic public v2 package declared this source but omitted all three files.
         unavailableReferences.push('maxmind-geolite2');
       }
       const nextBundle: DatasetBundle = {
         manifest,
-        reference,
+        references,
         unavailableReferences,
         manifestFingerprint: fingerprint,
         asnV4,
@@ -553,7 +546,7 @@ export class DatasetStore {
 
       // 全部校验通过，原子替换内存引用并清空失败冷却态
       this.bundle = nextBundle;
-      prev?.reference?.close();
+      prev?.references.forEach((index) => index.close());
       this.lastFailedFingerprint = null;
       this.failedCooldownUntil = 0;
     } catch (err) {
@@ -866,15 +859,18 @@ export class DatasetStore {
       }
     }
 
-    if (b.reference && !parsed.isPrivate && !parsed.isBogon) {
-      try {
-        const location = b.reference.lookup(parsed);
-        if (location) empty.geoReferences = [location];
-      } catch {
-        b.reference.close();
-        b.reference = null;
-        b.unavailableReferences.push('maxmind-geolite2');
-        console.error('[ipqc/datasets] GeoLite2 read failed, disabling reference for this snapshot');
+    if (!parsed.isPrivate && !parsed.isBogon) {
+      for (const index of b.references) {
+        try {
+          const { location, domain } = index.lookup(parsed, empty.asn.domain ? null : empty.asn.asn);
+          if (location) (empty.geoReferences ??= []).push(location);
+          if (domain) empty.ipLocateDomain = domain;
+        } catch {
+          index.close();
+          b.references = b.references.filter((r) => r !== index);
+          b.unavailableReferences.push(...index.sourceKeys);
+          console.error('[ipqc/datasets] Disabling unreadable reference:', index.sourceKeys);
+        }
       }
     }
 

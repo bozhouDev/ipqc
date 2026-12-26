@@ -26,37 +26,91 @@ function addressKey(ip: ParsedIp): number | Buffer {
   return key;
 }
 
-export class GeoReferences {
+const providers = {
+  'MaxMind GeoLite2': { file: 'geolite2-reference.sqlite', keys: ['maxmind-geolite2'] },
+  IPLocate: { file: 'iplocate-reference.sqlite', keys: ['iplocate-country', 'iplocate-asn'] },
+} as const;
+
+export class GeoReferenceIndex {
   private readonly db: DatabaseSync;
   private readonly locations: StatementSync;
+  private readonly networks?: StatementSync;
 
-  constructor(dir: string, source: DatasetSourceMeta) {
-    this.db = new DatabaseSync(path.join(dir, 'geolite2-reference.sqlite'), { readOnly: true });
+  constructor(
+    private readonly provider: GeoReference['source'],
+    dir: string,
+    sources: Record<string, DatasetSourceMeta>,
+  ) {
+    const { file, keys } = providers[provider];
+    if (keys.some((k) => sources[k]?.usage !== 'reference')) {
+      throw new Error(`Missing reference metadata for ${provider}`);
+    }
+    this.db = new DatabaseSync(path.join(dir, file), { readOnly: true });
     try {
       this.db.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA cache_size = -1024');
       if (this.db.prepare('PRAGMA user_version').get()?.user_version !== 1) {
         throw new Error('Unsupported reference database version');
       }
-      this.locations = prepareRange(this.db, 'locations', 'country, region, city', source.records);
+      const fields = provider === 'IPLocate' ? 'country' : 'country, region, city';
+      this.locations = prepareRange(this.db, 'locations', fields, sources[keys[0]].records);
+      if (keys[1]) {
+        this.networks = prepareRange(this.db, 'networks', 'asn, domain', sources[keys[1]].records);
+      }
     } catch (err) {
       this.db.close();
       throw err;
     }
   }
 
-  lookup(ip: ParsedIp): GeoReference | null {
+  get sourceKeys() {
+    return providers[this.provider].keys;
+  }
+
+  lookup(ip: ParsedIp, asn: number | null) {
     const key = addressKey(ip);
     const row = this.locations.get(key, key);
-    if (typeof row?.country !== 'string' || !/^[A-Z]{2}$/.test(row.country)) return null;
-    return {
-      source: 'MaxMind GeoLite2',
-      countryCode: row.country,
-      region: typeof row.region === 'string' ? row.region : null,
-      city: typeof row.city === 'string' ? row.city : null,
-    };
+    const location: GeoReference | null =
+      typeof row?.country === 'string' && /^[A-Z]{2}$/.test(row.country) && row.country !== 'ZZ'
+        ? {
+            source: this.provider,
+            countryCode: row.country,
+            ...(typeof row.region === 'string' ? { region: row.region } : {}),
+            ...(typeof row.city === 'string' ? { city: row.city } : {}),
+          }
+        : null;
+    // Neither the holder's country nor an alternate ASN/org is a location or a risk signal.
+    const network = asn ? this.networks?.get(key, key) : null;
+    const domain = network && network.asn === asn && typeof network.domain === 'string'
+      ? network.domain : null;
+    return { location, domain };
   }
 
   close() {
     this.db.close();
   }
+}
+
+export function openReferences(
+  dir: string,
+  sources: Record<string, DatasetSourceMeta>,
+  unavailable: string[],
+  reloading: boolean,
+) {
+  const indexes: GeoReferenceIndex[] = [];
+  for (const name of ['MaxMind GeoLite2', 'IPLocate'] as const) {
+    const { keys } = providers[name];
+    if (name === 'IPLocate' && !keys.some((key) => sources[key])) continue;
+    try {
+      indexes.push(new GeoReferenceIndex(name, dir, sources));
+    } catch (err) {
+      if (reloading) {
+        indexes.forEach((index) => index.close());
+        throw err;
+      }
+      // A damaged reference cannot disable the core checks on a cold start.
+      unavailable.push(...keys);
+      console.error(`[ipqc/datasets] ${name} reference unavailable`);
+    }
+  }
+  return indexes;
 }

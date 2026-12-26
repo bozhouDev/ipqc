@@ -17,8 +17,11 @@ export async function buildReferenceDb(dir, filename, populate) {
       PRAGMA user_version = 1;
       CREATE TABLE counts (name TEXT PRIMARY KEY, v4 INTEGER, v6 INTEGER);
     `);
+    /** @type {Record<string, {v4: number, v6: number}>} */
     const tables = {};
-    const addTable = (name, fields) => {
+    const unordered = new Set();
+    const addTable = (name, fields, { sorted = true } = {}) => {
+      if (!sorted) unordered.add(name);
       db.exec(`CREATE TABLE ${name} (start INTEGER PRIMARY KEY, stop INTEGER NOT NULL, ${fields}) WITHOUT ROWID`);
       const params = Array(2 + fields.split(',').length).fill('?').join(',');
       const stmt = db.prepare(`INSERT INTO ${name} VALUES(${params})`);
@@ -29,7 +32,7 @@ export async function buildReferenceDb(dir, filename, populate) {
       return (start, stop, ...values) => {
         const v6 = typeof start === 'bigint';
         if (start == null || stop == null || typeof start !== typeof stop ||
-            start > stop || start <= (v6 ? last6 : last4) ||
+            start > stop || start < 0 || (sorted && start <= (v6 ? last6 : last4)) ||
             (!v6 && (!Number.isInteger(start) || !Number.isInteger(stop) || stop > 0xffffffff))) {
           throw new Error(`Unsorted, invalid or overlapping range in ${name}`);
         }
@@ -49,6 +52,10 @@ export async function buildReferenceDb(dir, filename, populate) {
     const save = db.prepare('INSERT INTO counts VALUES(?, ?, ?)');
     for (const [name, counts] of Object.entries(tables)) {
       if (!counts.v4 || !counts.v6) throw new Error(`Missing address family in ${name}`);
+      if (unordered.has(name) && db.prepare(`
+        SELECT 1 FROM (SELECT start, lag(stop) OVER (ORDER BY start) AS prev FROM ${name})
+        WHERE prev >= start LIMIT 1
+      `).get()) throw new Error(`Overlapping reference ranges in ${name}`);
       save.run(name, counts.v4, counts.v6);
     }
     db.exec('COMMIT');

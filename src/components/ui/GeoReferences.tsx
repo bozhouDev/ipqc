@@ -3,8 +3,9 @@ import { countryCodeToEnName } from '@/lib/en/formatters';
 import type { IpReport } from '@/types/ipqc';
 
 export function GeoReferences({ report, en = false }: { report: IpReport; en?: boolean }) {
-  const rows = report.geo.references;
-  if (!rows?.length) return null;
+  const rows = report.geo.references ?? [];
+  const domain = report.asn.domainSource === 'IPLocate' ? report.asn.domain : null;
+  if (!rows.length && !domain) return null;
   return (
     <section
       className="mt-2 border-t pt-2 text-xs leading-relaxed"
@@ -25,7 +26,7 @@ export function GeoReferences({ report, en = false }: { report: IpReport; en?: b
           return (
             <div key={row.source} className="flex flex-wrap items-baseline justify-between gap-x-3">
               <dt>
-                <a className="underline underline-offset-2" href="https://www.maxmind.com/"
+                <a className="underline underline-offset-2" href={row.source === 'IPLocate' ? 'https://www.iplocate.io/' : 'https://www.maxmind.com/'}
                   target="_blank" rel="noopener noreferrer">{row.source}</a>
               </dt>
               <dd className="min-w-0 text-right break-words">
@@ -34,6 +35,16 @@ export function GeoReferences({ report, en = false }: { report: IpReport; en?: b
             </div>
           );
         })}
+        {domain && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+            <dt>
+              {en ? 'ASN holder domain' : 'ASN 机构域名'} ·{' '}
+              <a href="https://www.iplocate.io/" className="underline underline-offset-2"
+                target="_blank" rel="noopener noreferrer">IPLocate</a>
+            </dt>
+            <dd className="min-w-0 break-all font-mono">{domain}</dd>
+          </div>
+        )}
       </dl>
     </section>
   );

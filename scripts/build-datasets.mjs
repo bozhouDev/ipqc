@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { buildGeoLite2 } from './lib/reference-db.mjs';
+import { buildIPLocate } from './lib/iplocate.mjs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { Readable } from 'node:stream';
@@ -914,6 +915,12 @@ async function buildAsnDatasets(manifestSources) {
 export async function buildReferences(dir, sources) {
   sources['maxmind-geolite2'] = await buildGeoLite2(dir, { streamLines, parseCsvRow, ipv6ToFull });
   console.log('  ✓ MaxMind GeoLite2 仅作对照:', sources['maxmind-geolite2'].records);
+  try {
+    Object.assign(sources, await buildIPLocate(dir, { cidrV4ToRange, cidrV6ToFullRange, parseCsvRow }));
+    console.log('  ✓ IPLocate 仅作对照:', sources['iplocate-country'].records, sources['iplocate-asn'].records);
+  } catch (err) {
+    console.warn('  [warn] IPLocate unavailable, keeping core checks independent:', err.message);
+  }
   fs.copyFileSync(new URL('./lib/REFERENCE-LICENSES.txt', import.meta.url), path.join(dir, 'REFERENCE-LICENSES.txt'));
 }
 
@@ -1771,14 +1778,14 @@ async function buildCloudAndVpnDatasets(manifestSources, asnLookup, asnFlaggedCo
   if (x4bnetVpnCount > 0) {
     manifestSources['x4bnet-vpn'] = {
       records: x4bnetVpnCount,
-      license: 'Unlicense (X4BNet)',
+      license: 'MIT (X4BNet); IP ranges via IPLocate.io (CC BY-SA 4.0)',
       url: 'https://github.com/X4BNet/lists_vpn',
     };
   }
   if (x4bnetDcCount > 0) {
     manifestSources['x4bnet-datacenter'] = {
       records: x4bnetDcCount,
-      license: 'Unlicense (X4BNet)',
+      license: 'MIT (X4BNet); IP ranges via IPLocate.io (CC BY-SA 4.0)',
       url: 'https://github.com/X4BNet/lists_vpn',
     };
   }

@@ -146,15 +146,28 @@ if command -v node >/dev/null 2>&1; then
     if (m.version >= 3) {
       const { DatabaseSync } = require("node:sqlite");
       if (!fs.statSync(path.join(dir, "REFERENCE-LICENSES.txt")).size) throw new Error("Missing reference notices");
-      const db = new DatabaseSync(path.join(dir, "geolite2-reference.sqlite"), {readOnly: true});
-      try {
-        const source = m.sources["maxmind-geolite2"];
-        const counts = db.prepare("SELECT v4, v6 FROM counts WHERE name = ?").get("locations");
-        if (source?.usage !== "reference" || !counts?.v4 || !counts.v6 ||
-            counts.v4 + counts.v6 !== source.records || db.prepare("PRAGMA quick_check").get().quick_check !== "ok") {
-          throw new Error("GeoLite2 reference integrity check failed");
-        }
-      } finally { db.close(); }
+      function checkReference(filename, tables) {
+        const db = new DatabaseSync(path.join(dir, filename), {readOnly: true});
+        try {
+          db.exec("PRAGMA trusted_schema = OFF; PRAGMA query_only = ON");
+          if (db.prepare("PRAGMA user_version").get().user_version !== 1 ||
+              db.prepare("PRAGMA quick_check").get().quick_check !== "ok") {
+            throw new Error("Invalid reference index: " + filename);
+          }
+          for (const [name, key] of tables) {
+            const source = m.sources[key];
+            const counts = db.prepare("SELECT v4, v6 FROM counts WHERE name = ?").get(name);
+            if (source?.usage !== "reference" || !counts?.v4 || !counts.v6 ||
+                counts.v4 + counts.v6 !== source.records) {
+              throw new Error("Reference record count mismatch: " + key);
+            }
+          }
+        } finally { db.close(); }
+      }
+      checkReference("geolite2-reference.sqlite", [["locations", "maxmind-geolite2"]]);
+      if (m.sources["iplocate-country"] || m.sources["iplocate-asn"]) {
+        checkReference("iplocate-reference.sqlite", [["locations", "iplocate-country"], ["networks", "iplocate-asn"]]);
+      }
     }
     checkRangeV4("asn-v4.bin");
     checkRangeV4("geo-v4.bin");
@@ -327,6 +340,9 @@ if [ "${SERVICE_RUNNING}" -eq 1 ]; then
       }
       if (manifest.version >= 3 && !rep?.geo?.references?.some(r => r.source === "MaxMind GeoLite2" && r.countryCode)) {
         throw new Error("GeoLite2 post-reload check failed");
+      }
+      if (manifest.sources["iplocate-country"] && !rep?.geo?.references?.some(r => r.source === "IPLocate" && r.countryCode)) {
+        throw new Error("IPLocate post-reload check failed");
       }
       if (expectedBuiltAt && ver.datasets.builtAt !== expectedBuiltAt) {
         throw new Error(`builtAt mismatch: got ${ver.datasets.builtAt}, expected ${expectedBuiltAt}`);

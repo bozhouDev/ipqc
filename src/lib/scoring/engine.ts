@@ -593,7 +593,7 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   };
 
   // -------------------------------------------------------------------------
-  // 2. 多库归属地融合与主流优先投票（MaxMind GeoLite2 + DB-IP Lite + sapics + 在线源）
+  // 2. 多库归属地融合与投票（DB-IP Lite、sapics、在线源，兼容 v2 中已启用的 GeoLite2）
   // -------------------------------------------------------------------------
   const geoSources: GeoLocation[] = [];
 
@@ -3428,9 +3428,11 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
     ipTypeEvidence,
     ptr: ptrInfo,
     ...(passthroughNeighborPtr ? { neighborPtr: passthroughNeighborPtr } : {}),
-    asn: asnInfo,
+    // Reference fields are added only after verdicts, scores and signals are complete.
+    asn: !asnInfo.domain && offline.ipLocateDomain
+      ? { ...asnInfo, domain: offline.ipLocateDomain, domainSource: 'IPLocate' }
+      : asnInfo,
     ...(passthroughAsnScale ? { asnScale: passthroughAsnScale } : {}),
-    // Attach reference-only observations after all verdicts, scores and signals are complete.
     geo: offline.geoReferences?.length ? { ...geo, references: offline.geoReferences } : geo,
     nativeCheck,
     neighbor,

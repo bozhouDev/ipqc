@@ -37,7 +37,7 @@
 
 ## Quick Start (Local Development)
 
-Prerequisites: **Node.js 22.13+** and **pnpm 10/11+**.
+Prerequisites: **Node.js 22.13+** and **pnpm 10/11+**. Building IPLocate data requires `unzip`.
 
 ```bash
 # 1. Install dependencies
@@ -101,6 +101,7 @@ IPQC does not build a user-query tracking database and masks IP addresses by def
 | Purpose | Source | License / Terms |
 |---|---|---|
 | Reference only, excluded from geolocation votes and scoring | [MaxMind GeoLite2](https://www.maxmind.com/) via sapics (IPv4 City and IPv6 Country) | [GeoLite EULA](https://www.maxmind.com/en/geolite/eula) and CC BY-SA 4.0 |
+| Country comparison and ASN holder domain | IP address data powered by [IPLocate.io](https://www.iplocate.io/). [Free databases](https://github.com/iplocate/ip-address-databases) indexed by longest prefix. Only fill a missing domain on an exact ASN match. No votes or scoring | Separate adapted index under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | Primary Offline Geolocation (Country / City) | [DB-IP Lite](https://db-ip.com/) (via `sapics/ip-location-db`) | **CC BY 4.0** (requires footer link: `IP Geolocation by DB-IP`) |
 | BGP Adjacency & ASN Prefix Observations | [RouteViews](https://www.routeviews.org/) & [RIPE RIS](https://ris.ripe.net/) | **CC BY 4.0** (RouteViews) / RIPE NCC RIS Terms |
 | ASN Routing & Secondary Offline Geo | [`sapics/ip-location-db`](https://github.com/sapics/ip-location-db) (`origin-asn`, `user-country`) | **PDDL v1.0** |

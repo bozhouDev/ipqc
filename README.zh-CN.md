@@ -37,7 +37,7 @@
 
 ## 本地快速开始
 
-环境要求：**Node.js 22.13+**、**pnpm 10/11+**。
+环境要求：**Node.js 22.13+**、**pnpm 10/11+**，构建 IPLocate 数据需要 `unzip`。
 
 ```bash
 # 1. 安装依赖
@@ -101,6 +101,7 @@ IPQC 不构建用户查询追踪数据库，并在默认导出中对 IP 进行�
 | 用途 | 数据来源 | 许可 / 条款 |
 |---|---|---|
 | 仅供核对的离线定位，不进入主定位或评分 | [MaxMind GeoLite2](https://www.maxmind.com/)（经 sapics，IPv4 城市及 IPv6 国家） | [GeoLite EULA](https://www.maxmind.com/en/geolite/eula) 与 CC BY-SA 4.0 |
+| 国家对照与 ASN 机构域名 | [IPLocate.io](https://www.iplocate.io/) 提供[免费库](https://github.com/iplocate/ip-address-databases)，按最长前缀整理，仅在 ASN 一致时补空域名。独立对照不参与投票或评分 | 处理后的独立库沿用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | 主离线地理（国家 / 城市） | [DB-IP Lite](https://db-ip.com/)（经 `sapics/ip-location-db`） | **CC BY 4.0**（页脚署名：`IP Geolocation by DB-IP`） |
 | BGP 邻接与 ASN 前缀观测 | [RouteViews](https://www.routeviews.org/) & [RIPE RIS](https://ris.ripe.net/) | **CC BY 4.0**（RouteViews）/ RIPE NCC RIS 条款 |
 | ASN 路由 & 第二离线地理 | [`sapics/ip-location-db`](https://github.com/sapics/ip-location-db)（`origin-asn`、`user-country`） | **PDDL v1.0** |

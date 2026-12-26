@@ -374,6 +374,7 @@ export interface AsnInfo {
   org: string | null;
   handle?: string | null;
   domain?: string | null;
+  domainSource?: 'IPLocate';
   country?: string | null;
   /** 来自 ipverse/as-metadata 等（isp / hosting / business / education...） */
   category?: string | null;
@@ -398,7 +399,7 @@ export type GeoDiscrepancyLevel = 'none' | 'city' | 'country';
 
 /** Read-only comparisons, excluded from geolocation votes and risk evidence. */
 export interface GeoReference {
-  source: 'MaxMind GeoLite2';
+  source: 'MaxMind GeoLite2' | 'IPLocate';
   countryCode: string;
   region?: string | null;
   city?: string | null;
@@ -1306,6 +1307,7 @@ export interface FeedbackResponse {
 
 export interface DatasetSourceMeta {
   usage?: 'reference';
+  revision?: string;
   records: number;
   updatedAt?: string;
   license: string;

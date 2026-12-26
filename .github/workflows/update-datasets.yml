@@ -227,6 +227,9 @@ jobs:
             echo "::notice::No previous datasets-latest release found; starting fresh 7-day rolling window."
           fi
 
+      - name: Check ZIP reader for IPLocate
+        run: command -v unzip || (sudo apt-get update && sudo apt-get install -y unzip)
+
       - name: Build multi-source compact binary indexes
         env:
           IPQC_AVASTEL_PREV_DIR: .prev-data
@@ -323,7 +326,7 @@ jobs:
               }
             }
             // 可选扩展数据源仅作告警记录，不因单源网络波动阻塞主包发布
-            for (const optKey of ["spamhaus-dropv6", "blocklist-de", "x4bnet-vpn", "x4bnet-datacenter", "cloudflare-warp", "avastel-1d"]) {
+            for (const optKey of ["iplocate-country", "iplocate-asn", "spamhaus-dropv6", "blocklist-de", "x4bnet-vpn", "x4bnet-datacenter", "cloudflare-warp", "avastel-1d"]) {
               const rec = m.sources?.[optKey]?.records ?? 0;
               if (rec === 0) {
                 console.warn(`::warning::Optional source ${optKey} produced 0 records in this run`);
@@ -658,6 +661,7 @@ jobs:
             cloud-providers.json
           )
           OPTIONAL_PUBLIC_FILES=(
+            iplocate-reference.sqlite
             bgp-adj.bin
             bgp-meta.json
             avastel-1d.bin
@@ -686,7 +690,7 @@ jobs:
           node -e '
             const { execFileSync } = require("node:child_process");
             const allowed = new Set([
-              "manifest.json", "geolite2-reference.sqlite", "REFERENCE-LICENSES.txt",
+              "manifest.json", "geolite2-reference.sqlite", "iplocate-reference.sqlite", "REFERENCE-LICENSES.txt",
               "asn-v4.bin", "asn-v6.bin", "asn-meta.json",
               "geo-v4.bin", "geo-v6.bin", "geo2-v4.bin", "geo2-v6.bin", "geo-strings.json", "country-codes.json",
               "reg-v4.bin", "reg-v6.bin",
@@ -745,6 +749,7 @@ jobs:
           Daily compact binary offline IP datasets for IPQC (\`ipqc.cc\`).
 
           - Built at: \`${{ steps.verify.outputs.built_at }}\`
+          - Reference data terms and attribution: see \`REFERENCE-LICENSES.txt\` in the archive.
           - Sources:
           ${SUMMARY}
           EOF
