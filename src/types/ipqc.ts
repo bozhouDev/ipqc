@@ -1174,6 +1174,14 @@ export interface AiEnvironmentAssessment {
 
 export interface HistoryEntry {
   id: string;
+  /** 仅在本机保存可比的信号摘要，旧记录可能没有这些字段。 */
+  comparisonProfile?: 'home' | 'ai';
+  homeSignals?: {
+    ipv6?: boolean;
+    dnsProviders?: string;
+    rtcExtra?: string;
+    split?: boolean;
+  };
   timestamp: string;
   ip: string;
   score: number | null;
@@ -1359,6 +1367,8 @@ export interface ScanTimingSummary {
 }
 
 export interface FullScanState {
+  /** 真实自检完成时的本机留档回执。页面不能从“检测完成”推断写盘成功。 */
+  localRecord?: { status: 'saved'; id: string } | { status: 'paused' | 'unavailable' | 'incomplete' };
   mode: ScanMode;
   targetIp: string | null;
   phase: ScanPhase;

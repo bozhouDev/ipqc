@@ -1,19 +1,22 @@
-import { createHistoryEntryFromScan } from '@/lib/probes/history';
+import {
+  createHistoryEntryFromScan,
+  readHistoryState,
+  saveHistoryEntry,
+  type StorageLike,
+} from '@/lib/probes/history';
+import { isPublicIp } from '@/lib/probes/utils';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
 import { resolveDnsProviderName } from '@/lib/probes/dns';
 import type { FullScanState, HistoryEntry } from '@/types/ipqc';
 
-export interface Baseline extends HistoryEntry {
-  // Extended local snapshot. No raw resolver or STUN address.
-  homeSignals?: { ipv6?: boolean; dnsProviders?: string; rtcExtra?: string; split?: boolean };
-}
+export type Baseline = HistoryEntry;
 
 // 重新构造同轮快照可能得到新的随机 id，以完成时间为准，跨标签页也不倒置前后。
 export function isFreshPair(before: Baseline, current: Baseline) {
   return before.id !== current.id && Date.parse(current.timestamp) > Date.parse(before.timestamp);
 }
 
-export function snapshot(state: FullScanState): Baseline | null {
+export function snapshot(state: FullScanState, profile: 'home' | 'ai' = 'home'): Baseline | null {
   if (
     state.mode !== 'self' ||
     state.phase !== 'complete' ||
@@ -29,6 +32,8 @@ export function snapshot(state: FullScanState): Baseline | null {
   const comparable = (e?.comparableIpv4Count ?? 0) > 1 || (e?.comparableIpv6Count ?? 0) > 1;
   return {
     ...entry,
+    ...(state.localRecord?.status === 'saved' ? { id: state.localRecord.id } : {}),
+    comparisonProfile: profile,
     homeSignals: {
       ipv6: e && e.endpoints.some((ep) => ep.id === 'ipv6') ? !!e.hasIpv6 : undefined,
       dnsProviders: dns?.resolvers.length
@@ -60,6 +65,30 @@ export function snapshot(state: FullScanState): Baseline | null {
       split: e && comparable ? e.splitRoutingDetected : undefined,
     },
   };
+}
+
+/** 编排器仅在实时自检首次完成时调用，缓存恢复和指定查询不会进入写盘路径。 */
+export function recordCompletedScan(
+  state: FullScanState,
+  profile: 'home' | 'ai',
+  storage?: StorageLike | null,
+): NonNullable<FullScanState['localRecord']> {
+  if (!state.completedAt || state.error || state.reportFailure || !state.ipReport ||
+      state.ipReport.dataFreshness?.degraded || !isPublicIp(state.ipReport.ip)) {
+    return { status: 'incomplete' };
+  }
+  const value = snapshot(state, profile);
+  if (!value) return { status: 'incomplete' };
+  const { status } = readHistoryState(storage);
+  if (status !== 'enabled') return { status };
+  const stored = saveHistoryEntry(value, storage).find((h) =>
+    h.timestamp === value.timestamp && h.ip === value.ip && h.comparisonProfile === profile);
+  return stored ? { status: 'saved', id: stored.id } : { status: 'unavailable' };
+}
+
+export function earlierChecks(history: HistoryEntry[], current: Baseline): Baseline[] {
+  return history.filter((h) => isFreshPair(h, current) &&
+    (!h.comparisonProfile || h.comparisonProfile === current.comparisonProfile));
 }
 
 export function compareSnapshots(before: Baseline, now: Baseline, reveal = false) {

@@ -39,6 +39,7 @@ import type {
 } from '@/types/ipqc';
 import { PLATFORM_STATUS_LABELS } from '@/types/ipqc';
 import { parseIp } from '@/lib/datasets/ip-utils';
+import { recordCompletedScan } from '@/lib/tools/comparison';
 import { evaluateAiEnvironmentRisk } from '@/lib/scoring/ai-risk';
 import {
   classifyNetworkAndEnvRiskReasons,
@@ -71,10 +72,8 @@ import {
 import {
   computeHistoryDiff,
   createHistoryEntry,
-  findComparisonBaseline,
   getRevisitDays,
   loadHistory,
-  saveHistoryEntry,
   type StorageLike,
 } from './history';
 import {
@@ -866,6 +865,7 @@ export function createScanOrchestrator(
     lastEnvSnapshot = null;
     cliLinkageByPlatform = {};
     let completionPersisted = false;
+    let localRecord: FullScanState['localRecord'];
 
     const doneUnits = new Set<string>();
     const UNIT_WEIGHTS: Record<string, number> = {
@@ -1413,7 +1413,8 @@ export function createScanOrchestrator(
             : undefined,
           timestamp: next.startedAt ?? nowIso(),
         });
-        const baseline = findComparisonBaseline(priorHistory, next.ipReport.ip);
+        const baseline = priorHistory.find((h) => (!h.comparisonProfile || h.comparisonProfile === egressProfile) &&
+          Date.parse(h.timestamp) < scanStartMs);
         historyDiff = computeHistoryDiff(previewEntry, baseline);
       }
 
@@ -1466,18 +1467,9 @@ export function createScanOrchestrator(
             }
           }
 
-          const finalEntry = createHistoryEntry(next.ipReport, {
-            envStatus: next.environment?.status,
-            claudeStatus: skipAi ? undefined : next.platforms.claude?.status,
-            webrtcHasExtraIp: next.webrtc?.data
-              ? next.webrtc.data.leakedIps.length > 0
-              : undefined,
-            hasSplitEgress: next.egress?.data
-              ? next.egress.data.splitRoutingDetected
-              : undefined,
-            timestamp: completedAt ?? nowIso(),
-          });
-          saveHistoryEntry(finalEntry, options.storage);
+          localRecord = fullReportArrived
+            ? recordCompletedScan({ ...next, phase, completedAt }, egressProfile, options.storage)
+            : { status: 'incomplete' };
         }
 
         if (!skipAi) {
@@ -1540,6 +1532,7 @@ export function createScanOrchestrator(
       next = {
         ...next,
         phase,
+        localRecord,
         progress: computeProgress(finalize),
         suggestions,
         headline,

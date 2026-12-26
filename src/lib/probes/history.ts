@@ -87,15 +87,20 @@ function isValidHistoryEntry(item: unknown): item is HistoryEntry {
 /**
  * 读取本地历史记录（按时间倒序，最新在前）
  */
-export function loadHistory(storage: StorageLike | null = getDefaultStorage()): HistoryEntry[] {
-  if (!storage) return [];
+export function readHistoryState(storage: StorageLike | null = getDefaultStorage()): {
+  status: 'enabled' | 'paused' | 'unavailable';
+  entries: HistoryEntry[];
+} {
+  if (!storage) return { status: 'unavailable', entries: [] };
   try {
+    const status = storage.getItem(AUTO_BASELINE_DISABLED_KEY) === '1' ? 'paused' : 'enabled';
     const raw = storage.getItem(HISTORY_STORAGE_KEY);
-    if (!raw) return [];
+    if (raw === null) return { status, entries: [] };
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
+    if (!Array.isArray(parsed)) return { status: 'unavailable', entries: [] };
+    const entries = parsed
       .filter(isValidHistoryEntry)
+      .filter((entry) => Number.isFinite(Date.parse(entry.timestamp)))
       .map((entry) =>
         (entry.ipTypeLabel as unknown) === '骨干网 · 非家宽'
           ? { ...entry, ipTypeLabel: '骨干网' as const }
@@ -103,9 +108,14 @@ export function loadHistory(storage: StorageLike | null = getDefaultStorage()): 
       )
       .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
       .slice(0, MAX_HISTORY_ENTRIES);
+    return { status, entries };
   } catch {
-    return [];
+    return { status: 'unavailable', entries: [] };
   }
+}
+
+export function loadHistory(storage: StorageLike | null = getDefaultStorage()): HistoryEntry[] {
+  return readHistoryState(storage).entries;
 }
 
 /**
@@ -171,13 +181,19 @@ export function createHistoryEntryFromScan(state: FullScanState): HistoryEntry |
 
 /**
  * 保存新记录到本地历史。
- * 若 2 分钟内重复检测同一个 IP 且分数完全一致，则合并更新最新条目（保留更完整的维度摘要）。
+ * 同一轮重复回调只保存一次。完整自检即便 IP 和分数相同，DNS、分流也可能改变。
+ * 仅无档位标记的旧摘要保留原两分钟合并规则。
  */
 export function saveHistoryEntry(
   entry: HistoryEntry,
   storage: StorageLike | null = getDefaultStorage(),
 ): HistoryEntry[] {
-  const existing = loadHistory(storage);
+  const { entries: existing, status } = readHistoryState(storage);
+  if (!storage || status !== 'enabled' || !Number.isFinite(Date.parse(entry.timestamp))) return existing;
+  if (existing.some((row) => row.id === entry.id ||
+    (row.timestamp === entry.timestamp && row.ip === entry.ip && row.comparisonProfile === entry.comparisonProfile))) {
+    return existing;
+  }
   const latest = existing[0];
   let next: HistoryEntry[];
 
@@ -185,6 +201,7 @@ export function saveHistoryEntry(
   const currentTs = Date.parse(entry.timestamp);
   const isDuplicateBurst =
     latest &&
+    !entry.comparisonProfile && !latest.comparisonProfile &&
     latest.ip === entry.ip &&
     latest.score === entry.score &&
     !Number.isNaN(latestTs) &&
@@ -194,17 +211,17 @@ export function saveHistoryEntry(
   if (isDuplicateBurst) {
     next = [{ ...latest, ...entry, id: latest.id }, ...existing.slice(1)];
   } else {
-    next = [entry, ...existing].slice(0, MAX_HISTORY_ENTRIES);
+    next = [entry, ...existing]
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+      .slice(0, MAX_HISTORY_ENTRIES);
   }
 
-  if (storage) {
-    try {
-      storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // 隐私模式或配额溢出时静默降级
-    }
+  try {
+    storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
+    return loadHistory(storage);
+  } catch {
+    return existing;
   }
-  return next;
 }
 
 /**
@@ -458,7 +475,7 @@ export function clearHistory(storage: StorageLike | null = getDefaultStorage()):
  * 统一解析当前对照参考来源（闭环 P1-3：首页灰条、/compare 与 HistoryDrawer 共用同一优先级）：
  * 1. 用户手动固定（manual）
  * 2. 当前活跃实验自动留作对照（auto）
- * 3. 若无固定/自动对照：回退到最近一条不同出口历史，否则最近一条非本轮历史（history）
+ * 3. 新版自检使用同档上一次记录；无档位的旧调用保留原不同出口回退逻辑。
  */
 export function resolveComparisonReference(params: {
   current: HistoryEntry | null;
@@ -480,12 +497,14 @@ export function resolveComparisonReference(params: {
   const prior = historyList.filter(
     (h) =>
       !current ||
-      (h.id !== current.id &&
+      ((!current.comparisonProfile || !h.comparisonProfile || h.comparisonProfile === current.comparisonProfile) &&
+        h.id !== current.id &&
         h.timestamp !== current.timestamp &&
         Date.parse(h.timestamp) < Date.parse(current.timestamp)),
   );
   if (prior.length === 0) return { kind: 'none', entry: null };
-  const ref = current ? findComparisonBaseline(prior, current.ip) ?? prior[0] : prior[0];
+  const ref = current && !current.comparisonProfile
+    ? findComparisonBaseline(prior, current.ip) ?? prior[0] : prior[0];
   return { kind: 'history', entry: ref };
 }
 
