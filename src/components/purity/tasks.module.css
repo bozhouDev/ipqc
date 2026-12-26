@@ -9,6 +9,7 @@
 }
 .actions a,
 .actions button,
+.actions .saved,
 .handoff button {
   display: inline-flex;
   align-items: center;
@@ -28,6 +29,12 @@
 .actions button:disabled {
   opacity: 0.56;
   cursor: wait;
+}
+.actions .saved {
+  color: var(--tone-ok);
+  background: var(--highlight-good);
+  border-color: transparent;
+  cursor: default;
 }
 .actions svg {
   width: 15px;
@@ -106,6 +113,7 @@
     grid-column: 1 / -1;
   }
   .actions button,
+  .actions .saved,
   .actions a {
     min-width: 0;
     white-space: normal;
@@ -116,6 +124,7 @@
 }
 @media (max-width: 350px) {
   .actions a,
+  .actions .saved,
   .actions button {
     font-size: 12px;
     gap: 4px;

@@ -4,8 +4,13 @@ import { resolveDnsProviderName } from '@/lib/probes/dns';
 import type { FullScanState, HistoryEntry } from '@/types/ipqc';
 
 export interface Baseline extends HistoryEntry {
-  // Only saved by an explicit pin on the home scan. No raw resolver or STUN address.
+  // Extended local snapshot. No raw resolver or STUN address.
   homeSignals?: { ipv6?: boolean; dnsProviders?: string; rtcExtra?: string; split?: boolean };
+}
+
+// 重新构造同轮快照可能得到新的随机 id，以完成时间为准，跨标签页也不倒置前后。
+export function isFreshPair(before: Baseline, current: Baseline) {
+  return before.id !== current.id && Date.parse(current.timestamp) > Date.parse(before.timestamp);
 }
 
 export function snapshot(state: FullScanState): Baseline | null {

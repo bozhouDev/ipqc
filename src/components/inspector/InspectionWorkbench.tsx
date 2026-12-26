@@ -487,7 +487,7 @@ export function InspectionWorkbench({
               : '');
           const baselineLabelOverride =
             ref.kind === 'manual'
-              ? `对比手动固定正常状态（${dayLabel}）`
+              ? `对比手动保存的结果（${dayLabel}）`
               : ref.kind === 'auto'
                 ? `对比本机自动对照（${dayLabel}，非手动确认正常）`
                 : curEntry.ip !== base.ip
@@ -1640,8 +1640,14 @@ export function InspectionWorkbench({
             onOpenSearch={openSearch}
             historyCompareSlot={historyCompareTrigger}
             taskSlot={
-              mounted && report ? (
-                <HomeTasks state={state} showClaude={showClaude} claudeCta={claudeCta} />
+              mounted && (report || !isLookup) ? (
+                <HomeTasks
+                  state={state}
+                  showClaude={showClaude}
+                  claudeCta={claudeCta}
+                  restoredFromCache={restoredFromCache}
+                  onRetest={handleRetest}
+                />
               ) : null
             }
             searchSlot={searchArea}

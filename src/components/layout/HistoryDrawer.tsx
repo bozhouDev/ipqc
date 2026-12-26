@@ -229,10 +229,10 @@ function HistoryDrawerModal() {
             <Link href="/compare" onClick={closeHistory}
               className="text-sm font-semibold text-[var(--tone-tier4)] hover:underline">
               {effectiveBaseline.kind === 'manual' && effectiveBaseline.entry
-                ? `当前对照：手动固定正常状态（${new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}）→ 去对比`
+                ? `当前对照：手动保存（${new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}）→ 去对比`
                 : effectiveBaseline.kind === 'auto' && effectiveBaseline.entry
                   ? `当前对照：本机自动留作对照（${effectiveBaseline.savedDay ?? new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}，非手动确认正常）→ 去管理`
-                  : '固定正常状态，逐项对比'}
+                  : '留作对照，逐项对比'}
             </Link>
             <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
               仅保存在当前浏览器本地，不上传服务器 · 换节点或调整设置后可随时比对前后变化
@@ -464,7 +464,7 @@ function HistoryDrawerModal() {
               <span className="min-w-0 flex-1 text-[11.5px] leading-snug">
                 确定清空 {entries.length} 条检测记录？
                 {effectiveBaseline.kind === 'manual'
-                  ? '已手动固定的正常状态也会一并删除，删除后无法恢复。'
+                  ? '已手动保存的对照也会一并删除，删除后无法恢复。'
                   : effectiveBaseline.kind === 'auto'
                     ? '本机自动留作对照也会一并删除，删除后无法恢复。'
                     : '删除后无法恢复。'}

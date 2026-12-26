@@ -2,7 +2,7 @@
 
 import {
   ArrowRight,
-  ArrowRightLeft,
+  Check,
   Globe2,
   House,
   LayoutGrid,
@@ -32,6 +32,7 @@ import { subscribeRuntimeExperimentsState } from '@/lib/analytics/runtime-experi
 import {
   AUTO_BASELINE_STORAGE_KEY,
   BASELINE_STORAGE_KEY,
+  readBaselineStatus,
   readEffectiveBaseline,
   setAutoBaseline,
   setBaseline,
@@ -41,6 +42,7 @@ import { getDirectBlacklistHitCount } from '@/lib/purity/blacklist-fact';
 import { snapshot } from '@/lib/tools/comparison';
 import { groupExits } from '@/lib/tools/network';
 import type { FullScanState } from '@/types/ipqc';
+import { RetestPanel } from './RetestPanel';
 import s from './tasks.module.css';
 
 function formatShortDay(day?: string): string {
@@ -52,10 +54,14 @@ export function HomeTasks({
   state,
   showClaude,
   claudeCta,
+  onRetest,
+  restoredFromCache = false,
 }: {
   state: FullScanState;
   showClaude?: boolean;
   claudeCta?: string;
+  onRetest?: () => void;
+  restoredFromCache?: boolean;
 }) {
   const router = useRouter();
   const { showToast, historyVersion, bumpHistory, maskIp, maskIpReady, requestInPageLookup } = useUi();
@@ -112,13 +118,28 @@ export function HomeTasks({
     if (report && !report.isPrivate) trackEvent('home_tasks_view', { mode: state.mode });
   }, [report?.ip, state.mode]);
 
-  if (!report || report.isPrivate) return null;
+  const saved = baselineInfo.entry;
+  const busy = state.phase !== 'complete' && state.phase !== 'error';
+  const failed = state.phase === 'error' || Boolean(state.error || state.reportFailure || report?.dataFreshness.degraded);
+  const panel = !lookup && saved && onRetest && (
+    <RetestPanel
+      key={saved.id}
+      before={saved}
+      current={snapshot(state)}
+      busy={busy}
+      cached={restoredFromCache}
+      failed={failed}
+      automatic={baselineInfo.kind === 'auto'}
+      onRetest={onRetest}
+      onRemove={baselineInfo.kind === 'manual' ? removeManual : undefined}
+    />
+  );
+  if (!report || report.isPrivate) return panel || null;
   // 严格仅以真实公开黑名单命中数判定是否引导「查命中」，绝不把仅 PBL 邮件策略或纯外部滥用算作黑名单命中
   const listed = getDirectBlacklistHitCount(report) > 0;
   const hasOutboundDiff = Boolean(
     !lookup && state.egress?.data && groupExits(state.egress.data, false).different,
   );
-  const saved = baselineInfo.kind === 'manual' || baselineInfo.kind === 'auto';
 
   function action(tool: string) {
     trackEvent('home_task_click', { tool, mode: state.mode });
@@ -135,10 +156,14 @@ export function HomeTasks({
     router.push('/' + tool + query);
   }
   function pin() {
+    if (busy || failed || restoredFromCache || lookup || saved) return;
     const storage = getSafeLocalStorage();
     const value = snapshot(state);
     if (!value) return;
-    if (!handleConvertAutoToManualBaseline(value, storage)) {
+    if (readBaselineStatus(storage).status !== 'absent' ||
+        !handleConvertAutoToManualBaseline(value, storage) ||
+        readBaselineStatus(storage).value?.id !== value.id) {
+      bumpHistory();
       showToast('无法保存，请检查浏览器的本地存储设置', 'warn');
       return;
     }
@@ -146,7 +171,19 @@ export function HomeTasks({
     setManageOpen(false);
     bumpHistory();
     action('pin');
-    showToast('已固定在本机浏览器。换网后点「对比变化」复测。', 'success');
+    showToast('已留在此浏览器。换网后点「复测并对比」。', 'success');
+  }
+  function removeManual() {
+    const storage = getSafeLocalStorage();
+    if (!saved || readBaselineStatus(storage).value?.id !== saved.id ||
+        !setBaseline(null, storage) || readBaselineStatus(storage).status !== 'absent') {
+      bumpHistory();
+      showToast('对照已变更或无法移除，请检查本机记录。', 'warn');
+      return;
+    }
+    setBaselineInfo({ kind: 'none', entry: null });
+    bumpHistory();
+    showToast('已移除对照，检测历史已保留。', 'success');
   }
   function convertAutoToManual() {
     const storage = getSafeLocalStorage();
@@ -245,18 +282,15 @@ export function HomeTasks({
             {!saved ? (
               <button
                 type="button"
-                onClick={pin}
-                disabled={state.phase !== 'complete'}
-                title="将结果固定在本机，供换网后比较"
+                onClick={restoredFromCache || failed ? onRetest : pin}
+                disabled={busy}
+                title="只在此浏览器记录一次，供换网后比较"
               >
                 <Pin />
-                固定正常状态
+                {restoredFromCache || failed ? '先重新检测' : '留作对照'}
               </button>
             ) : (
-              <Link href="/compare" onClick={() => action('compare')}>
-                <ArrowRightLeft />
-                对比变化
-              </Link>
+              <span className={s.saved}><Check />已留对照</span>
             )}
           </>
         )}
@@ -265,6 +299,7 @@ export function HomeTasks({
           全部工具
         </Link>
       </nav>
+      {panel}
       {!lookup && baselineInfo.kind === 'auto' && (
         <div className={s.autoNote} data-nosnippet data-replay-block="" data-l1-auto-note="true">
           <span>

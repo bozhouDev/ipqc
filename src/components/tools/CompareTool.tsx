@@ -38,7 +38,7 @@ import {
   type EffectiveBaselineResult,
 } from '@/lib/probes/history';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
-import { compareSnapshots, snapshot, type Baseline } from '@/lib/tools/comparison';
+import { compareSnapshots, isFreshPair, snapshot, type Baseline } from '@/lib/tools/comparison';
 import { Finding, PrivateSummary, Retry } from './Controls';
 import s from './tools.module.css';
 
@@ -70,7 +70,7 @@ export function CompareTool() {
     };
   }, []);
 
-  const { state, rescan } = useIpqcScan({
+  const { state, rescan, restoredFromCache } = useIpqcScan({
     scanOptions: { skipAi: true, egressProfile: 'home' },
     onLiveScanEvent(event, liveState) {
       if (event !== 'completed' || liveState.mode !== 'self' || !liveState.ipReport || !liveState.startedAt) {
@@ -275,7 +275,7 @@ export function CompareTool() {
     setChoice('');
     setOnlyChanges(false);
     bumpHistory();
-    showToast(value ? '已将当前结果固定为正常状态' : '已取消固定', 'success');
+    showToast(value ? '已将本次结果留作对照' : '已取消固定', 'success');
     trackEvent('tool_action', { tool: 'compare', action: value ? 'pin' : 'unpin' });
   }
 
@@ -310,30 +310,30 @@ export function CompareTool() {
     [current, effectiveBaseline, list],
   );
   const before = list.find((h) => h.id === choice) ?? (fallbackRef.entry as Baseline | null);
-  const same = Boolean(
-    current && before && (current.timestamp === before.timestamp || current.id === before.id),
-  );
-  // 闭环 P1-3：永不与本轮自身比较生成 rows
-  const rows = before && current && !same ? compareSnapshots(before, current, reveal) : [];
+  const incomplete = Boolean(state.error || state.reportFailure || state.ipReport?.dataFreshness.degraded);
+  const same = current && before && !isFreshPair(before, current);
+  const waiting = same || restoredFromCache || incomplete;
+  const rows = before && current && !waiting ? compareSnapshots(before, current, reveal) : [];
   const changed = rows.filter((r) => r.changed);
   const unknown = rows.filter((r) => r.changed === null).length;
-  const title = same
-    ? isAutoPinned
-      ? '已自动留作本机对照，等待下一次复测'
-      : '正常状态已固定，等待下一次复测'
-    : !before
-      ? '从一次正常的连接开始'
-      : changed.length
-        ? `发现 ${changed.length} 项变化`
-        : '可比较的项目没有变化';
-  const advice =
-    !before || same
-      ? isAutoPinned
-        ? '对照记录仅存于当前浏览器本地（非手动确认正常）。换网或遇到问题后，再点重新检测。'
-        : '网络正常时固定本次结果。换网或遇到问题后，再点重新检测。'
-      : changed.length
-        ? '先核对变化项是否符合预期。数据库更新和解析器轮换也可能影响结果。'
-        : '如果问题依旧，继续核对目标服务的状态和具体报错。';
+  const title = incomplete
+    ? '这次没有拿到完整结果'
+    : waiting
+      ? same ? '已留作对照，等待下一次复测' : '这是上次检测的结果'
+      : !before
+        ? '先留下这次结果'
+        : changed.length
+          ? `发现 ${changed.length} 项变化`
+          : `已核对 ${rows.length - unknown} 项，未发现变化`;
+  const advice = incomplete
+    ? '已有的对照会保留，检查网络后请重新检测。'
+    : waiting
+      ? '切换网络或调整设置后，点「重新检测」获取新的本机结果。'
+      : !before
+        ? '把当前网络留作对照，换网后再回来复测。仅保存在这个浏览器。'
+        : changed.length
+          ? '先核对变化项是否符合预期。数据库更新和解析器轮换也可能影响结果。'
+          : '如果问题依旧，继续核对目标服务的状态和具体报错。';
   return (
     <div className={s.panel} data-nosnippet data-replay-block="">
       <div className={s.toolbar}>
@@ -365,14 +365,14 @@ export function CompareTool() {
       )}
       {current && (
         <>
-          <Finding title={title} tone={changed.length ? 'warn' : 'muted'}>
+          <Finding title={title} tone="muted">
             {advice}
           </Finding>
           <div className={s.toolbar}>
-            {!same && (
+            {!waiting && (
               <button className={s.primary} type="button" onClick={() => pin(current)}>
                 <Pin size={16} />
-                {isManualPinned ? '改用本次作为正常状态' : '固定本次为正常状态'}
+                {isManualPinned ? '改用本次作对照' : '留作对照'}
               </button>
             )}
             {isManualPinned && (
@@ -388,7 +388,7 @@ export function CompareTool() {
               </button>
             )}
           </div>
-          {before && (
+          {before && !waiting && (
             <>
               <div className={s.toolbar}>
                 <select
@@ -423,49 +423,49 @@ export function CompareTool() {
                   {reveal ? '打码' : '显示地址'}
                 </button>
               </div>
-              <table className={s.table}>
-                <thead>
-                  <tr>
-                    <th>检查项</th>
-                    <th>对比记录</th>
-                    <th>本次</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows
-                    .filter((r) => !onlyChanges || r.changed)
-                    .map((r) => (
-                      <tr key={r.label} data-changed={r.changed === true}>
-                        <th>
-                          {r.label}
-                          {r.changed && <small>有变化</small>}
-                          {r.changed === null && <small>不可比</small>}
-                        </th>
-                        <td>{r.left}</td>
-                        <td>{r.right}</td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
+              {(!onlyChanges || changed.length > 0) && (
+                <table className={s.table}>
+                  <thead>
+                    <tr>
+                      <th>检查项</th>
+                      <th>对比记录</th>
+                      <th>本次</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows
+                      .filter((r) => !onlyChanges || r.changed)
+                      .map((r) => (
+                        <tr key={r.label} data-changed={r.changed === true}>
+                          <th>
+                            {r.label}
+                            {r.changed && <small>有变化</small>}
+                            {r.changed === null && <small>不可比</small>}
+                          </th>
+                          <td>{r.left}</td>
+                          <td>{r.right}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              )}
               {onlyChanges && !changed.length && <p className={s.advice}>没有发现已确认的变化。</p>}
               <p className={s.time}>
                 {unknown ? `${unknown} 项缺少同口径数据。旧记录可能没有保存这些项目。` : ''}
                 评分规则口径不同时自动标记分数不可比。地址默认打码，变化按完整地址判断。
               </p>
-              {!same && (
-                <PrivateSummary
-                  tool="compare"
-                  text={[
-                    'IPQC · 复测对比',
-                    title,
-                    changed.map((r) => r.label).join('、'),
-                    `${unknown} 项不可比较`,
-                    'https://ipqc.cc/compare',
-                  ]
-                    .filter(Boolean)
-                    .join('\n')}
-                />
-              )}
+              <PrivateSummary
+                tool="compare"
+                text={[
+                  'IPQC · 复测对比',
+                  title,
+                  changed.map((r) => r.label).join('、'),
+                  `${unknown} 项不可比较`,
+                  'https://ipqc.cc/compare',
+                ]
+                  .filter(Boolean)
+                  .join('\n')}
+              />
             </>
           )}
         </>
