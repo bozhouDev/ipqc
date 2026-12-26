@@ -1,530 +1,168 @@
 'use client';
 
-import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowUpRight, Check, Clock, Copy, Trash2, X } from 'lucide-react';
-import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { History, LockKeyhole, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { useUi } from '@/components/layout/ToastProvider';
-import {
-  countryCodeToFlag,
-  countryCodeToZhName,
-  formatDisplayIp,
-  getTierMeta,
-} from '@/components/ui/theme-tokens';
+import { usePathname } from 'next/navigation';
 import { useModalA11y } from '@/components/ui/use-modal-a11y';
 import { bucketHistoryCount, trackEvent } from '@/lib/analytics/client';
-import { getActiveExperimentSpec, subscribeActiveRuntimeConfig } from '@/lib/analytics/entry-trial';
+import { getSafeLocalStorage, handleConvertAutoToManualBaseline } from '@/lib/analytics/retention-cohort';
 import {
-  getAllowedAutoBaselineExpKeys,
-  getSafeLocalStorage,
-  subscribeRetentionCohortChange,
-} from '@/lib/analytics/retention-cohort';
-import { subscribeRuntimeExperimentsState } from '@/lib/analytics/runtime-experiments';
-import {
-  clearHistory,
-  getHistoryEntryEnvBadges,
-  readHistoryState,
-  readEffectiveBaseline,
-  type EffectiveBaselineResult,
+  clearHistory, MAX_HISTORY_ENTRIES, readBaselineStatus, readHistoryState, setAutoBaselineDisabled, setBaseline,
 } from '@/lib/probes/history';
-import { SCORING_MODEL_VERSION } from '@/lib/scoring/rules-metadata';
+import { historyReview, type HistoryRound, type LocalHistory } from '@/lib/tools/history-review';
 import type { HistoryEntry } from '@/types/ipqc';
+import { HistoryComparison, shortTime } from './HistoryComparison';
+import { HistoryRecords } from './HistoryRecords';
+import { readLocalHistory, useHistoryReview } from './HistoryReviewProvider';
+import { useUi } from './ToastProvider';
+import s from './history.module.css';
 
-function formatRelativeTime(iso: string): string {
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return iso;
-  const diffMin = Math.floor((Date.now() - ts) / 60000);
-  if (diffMin < 1) return '刚刚';
-  if (diffMin < 60) return `${diffMin} 分钟前`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 30) return `${diffDay} 天前`;
-  const d = new Date(ts);
-  return `${d.getMonth() + 1}/${d.getDate()}`;
-}
+type Action = { kind: 'clear' } | { kind: 'unpin' } | { kind: 'toggle' } | { kind: 'pin'; entry: HistoryEntry };
 
 export function HistoryDrawer() {
   const { historyOpen } = useUi();
-
-  return (
-    <AnimatePresence>
-      {historyOpen ? <HistoryDrawerModal key="ipqc-history-modal" /> : null}
-    </AnimatePresence>
-  );
+  const shared = useHistoryReview();
+  if (!historyOpen || !shared?.data) return null;
+  return <HistoryDrawerModal data={shared.data} round={shared.round} />;
 }
 
-function HistoryDrawerModal() {
-  const {
-    historyOpen,
-    closeHistory,
-    historyVersion,
-    bumpHistory,
-    showToast,
-    maskIp,
-    maskIpReady,
-    requestInPageLookup,
-  } = useUi();
-  const pathname = usePathname() || '/';
-  const router = useRouter();
-  const effectiveMaskIp = maskIpReady ? maskIp : true;
+function HistoryDrawerModal({ data, round }: { data: LocalHistory; round: HistoryRound | null }) {
+  const { closeHistory, bumpHistory } = useUi();
+  const pathname = usePathname();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [records, setRecords] = useState(round === 'lookup' || (round === null && data.entries.length < 2));
+  const [choice, setChoice] = useState<{ id: string; round: string } | null>(null);
+  const [confirm, setConfirm] = useState<{ action: Action; fixedId?: string } | null>(null);
+  const [error, setError] = useState('');
+  const initialSize = useRef(data.entries.length);
+  const defaultReview = historyReview(data, round);
+  const review = choice && choice.round === defaultReview.current?.id
+    ? historyReview(data, round, choice.id) : defaultReview;
+  const { fixed, paused } = review;
+  const hasData = data.entries.length > 0 || Boolean(data.baseline.entry) || !review.readable;
 
-  const [paused, setPaused] = useState(false);
-  const [entries, setEntries] = useState<HistoryEntry[]>([]);
-  const [effectiveBaseline, setEffectiveBaseline] = useState<EffectiveBaselineResult>({
-    kind: 'none',
-    entry: null,
-  });
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  function closeOrCancel() {
+    if (confirm) setConfirm(null);
+    else closeHistory();
+  }
 
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const clearTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const cancelClearRef = useRef<HTMLButtonElement | null>(null);
-  const copyTimerRef = useRef<number | null>(null);
-
+  useModalA11y({ open: true, containerRef: dialogRef, initialFocusRef: closeRef, onEscape: closeOrCancel });
   useEffect(() => {
-    const syncState = () => {
-      const storage = getSafeLocalStorage();
-      const { entries: loaded, status } = readHistoryState(storage);
-      setPaused(status === 'paused');
-      setEntries(loaded);
-      const hbSpec = getActiveExperimentSpec('home_baseline');
-      const allowed = getAllowedAutoBaselineExpKeys(hbSpec, storage);
-      setEffectiveBaseline(readEffectiveBaseline({ storage, allowedAutoExpKeys: allowed }));
-      return loaded;
-    };
-    const loaded = syncState();
-    if (historyOpen) {
-      trackEvent('history_open', {
-        entry_count_bucket: bucketHistoryCount(loaded.length),
-      });
-    }
-    const u1 = subscribeActiveRuntimeConfig(syncState);
-    const u2 = subscribeRuntimeExperimentsState(syncState);
-    const u3 = subscribeRetentionCohortChange(syncState);
-    return () => {
-      u1();
-      u2();
-      u3();
-    };
-  }, [historyOpen, historyVersion]);
-
-  useEffect(() => {
-    if (!historyOpen) {
-      setConfirmClear(false);
-      setCopiedId(null);
-    }
-  }, [historyOpen]);
-
-  useEffect(() => {
-    if (!historyOpen || !confirmClear) return;
-    const raf = window.requestAnimationFrame(() => {
-      cancelClearRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [historyOpen, confirmClear]);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
-    };
+    const dialog = dialogRef.current!;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    trackEvent('history_open', { entry_count_bucket: bucketHistoryCount(initialSize.current) });
+    return () => dialog.close?.();
   }, []);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    if (confirm) cancelRef.current?.focus();
+    else if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) closeRef.current?.focus();
+  }, [records, confirm]);
 
-  useModalA11y({
-    open: historyOpen,
-    containerRef: dialogRef,
-    initialFocusRef: closeBtnRef,
-    onEscape: () => {
-      if (confirmClear) {
-        setConfirmClear(false);
-        window.requestAnimationFrame(() => clearTriggerRef.current?.focus());
+  function change(action: Action) {
+    const storage = getSafeLocalStorage();
+    const latest = readLocalHistory();
+    const existing = readBaselineStatus(storage);
+    const expected = confirm ? confirm.fixedId : fixed?.id;
+    let ok = false;
+    if (action.kind === 'toggle') {
+      ok = latest.status === data.status && setAutoBaselineDisabled(!paused, storage) &&
+        readHistoryState(storage).status === (paused ? 'enabled' : 'paused');
+    } else if (action.kind === 'clear') {
+      ok = clearHistory(storage);
+      if (ok) trackEvent('history_clear');
+    } else if (existing.status !== 'corrupt_or_unreadable' && existing.value?.id === expected) {
+      if (action.kind === 'unpin') {
+        ok = Boolean(existing.value) && setBaseline(null, storage) && readBaselineStatus(storage).status === 'absent';
       } else {
-        closeHistory();
+        // 暂停期间允许主动固定实时自检，不补写历史。其余记录必须仍在本机，防止跨标签页误覆盖。
+        const manual = typeof round === 'object' && round?.kind === 'paused' &&
+          latest.status === 'paused' && round.entry.id === action.entry.id;
+        const target = manual ? action.entry : latest.entries.find((entry) =>
+          entry.id === action.entry.id && entry.timestamp === action.entry.timestamp);
+        ok = !!target && handleConvertAutoToManualBaseline(target, storage) &&
+          readBaselineStatus(storage).value?.id === target.id;
+        if (ok && pathname === '/' && round !== 'lookup') {
+          trackEvent('home_task_click', { tool: 'pin', mode: 'self' });
+        }
       }
-    },
-  });
-
-  const handleConfirmClear = () => {
-    const ok = clearHistory();
-    if (!ok) {
-      showToast('清空失败，请检查浏览器存储权限', 'warn');
-      return;
     }
-    setEntries([]);
-    setEffectiveBaseline({ kind: 'none', entry: null });
-    setConfirmClear(false);
+    setError(ok ? '' : '记录已变更或无法写入，请检查浏览器存储设置后重试。');
+    setConfirm(null);
+    setChoice(null);
     bumpHistory();
-    trackEvent('history_clear');
-    showToast('已清空本机浏览器检测历史', 'info');
-  };
+  }
 
-  const handleCopyEntryIp = async (entry: HistoryEntry) => {
-    try {
-      await navigator.clipboard.writeText(entry.ip);
-      setCopiedId(entry.id);
-      showToast(effectiveMaskIp ? '已复制完整 IP' : '已复制 IP');
-      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedId((prev) => (prev === entry.id ? null : prev));
-      }, 1400);
-    } catch {
-      showToast('复制失败，请检查浏览器权限或使用 HTTPS', 'warn');
-    }
-  };
+  function pin(entry: HistoryEntry | null) {
+    const action: Action = entry ? { kind: 'pin', entry } : { kind: 'unpin' };
+    if (fixed) setConfirm({ action, fixedId: fixed.id });
+    else change(action);
+  }
 
-  const latest = entries[0] ?? null;
-  const latestScore = latest?.score ?? null;
-  const latestModelVersion = latest?.modelVersion?.trim() || SCORING_MODEL_VERSION;
+  function select(id: string) {
+    setChoice(id && review.current ? { id, round: review.current.id } : null);
+    setRecords(false);
+  }
 
+  const pending = confirm?.action;
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-80 flex items-center justify-center p-4"
-      style={{
-        background: 'rgba(8, 9, 11, 0.5)',
-        backdropFilter: 'blur(4px)',
-      }}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="ipqc-history-title"
-      data-replay-block=""
-      onClick={(e) => {
-        if (e.target === e.currentTarget) closeHistory();
-      }}
-    >
-      <motion.div
-        ref={dialogRef}
-        tabIndex={-1}
-        initial={{ opacity: 0, y: 14, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, y: 10, scale: 0.98 }}
-        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-        className="w-full max-w-[580px] overflow-hidden outline-none"
-        style={{
-          background: 'var(--bg-paper)',
-          border: '1px solid var(--border-default)',
-          borderRadius: 'var(--r-cert)',
-          boxShadow: 'var(--shadow-float)',
-        }}
-      >
-        <div
-          className="flex items-center justify-between px-4.5 py-3.5"
-          style={{
-            borderBottom: '1px solid var(--border-default)',
-            background: 'var(--bg-elevated)',
-          }}
-        >
-          <div>
-            <h3
-              id="ipqc-history-title"
-              className="font-serif-qc m-0 text-[16px] font-bold"
-              style={{ color: 'var(--ink-primary)' }}
-            >
-              本地质检历史对比
-            </h3>
-            <Link href="/compare" onClick={closeHistory}
-              className="text-sm font-semibold text-[var(--tone-tier4)] hover:underline">
-              {effectiveBaseline.kind === 'manual' && effectiveBaseline.entry
-                ? `当前对照：手动保存（${new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}）→ 去对比`
-                : effectiveBaseline.kind === 'auto' && effectiveBaseline.entry
-                  ? `当前对照：本机自动留作对照（${effectiveBaseline.savedDay ?? new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}，非手动确认正常）→ 去管理`
-                  : paused ? '自动留档已关闭' : '与上次检测对比'}
-            </Link>
-            <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-              仅保存在当前浏览器本地，不上传服务器 · 换节点或调整设置后可随时比对前后变化
-            </p>
-          </div>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            onClick={closeHistory}
-            aria-label="关闭历史记录"
-            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-subtle)]"
-            style={{ color: 'var(--ink-muted)' }}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="max-h-[65vh] overflow-y-auto p-4.5">
-          {entries.length === 0 ? (
-            <div
-              className="flex flex-col items-center justify-center rounded-lg border border-dashed py-10 text-center"
-              style={{ borderColor: 'var(--border-dashed)', color: 'var(--ink-muted)' }}
-            >
-              <Clock className="mb-2 h-6 w-6 opacity-60" />
-              <p className="m-0 text-[13px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                尚无本地检测记录
-              </p>
-              <p className="m-0 mt-1 text-[12px]">
-                {paused ? '自动留档已关闭，可在首页「管理」里开启。' : '有效本机自检会自动留档。换网后重新检测，即可查看变化。'}
-              </p>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {entries.map((entry, idx) => {
-                const tier = getTierMeta(entry.grade);
-                const delta =
-                  idx > 0 && latestScore !== null && entry.score !== null &&
-                  latest?.modelVersion && entry.modelVersion === latest.modelVersion
-                    ? latestScore - entry.score
-                    : null;
-                const envBadges = getHistoryEntryEnvBadges(
-                  entry,
-                  idx > 0,
-                  latestModelVersion,
-                );
-
-                return (
-                  <div
-                    key={entry.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 transition-colors hover:border-[var(--border-strong)]"
-                    style={{
-                      borderColor: 'var(--border-default)',
-                      background: 'var(--bg-elevated)',
-                    }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className="font-mono-qc text-[13.5px] font-bold"
-                          style={{ color: 'var(--ink-primary)' }}
-                        >
-                          {formatDisplayIp(entry.ip, effectiveMaskIp)}
-                        </span>
-                        {idx === 0 ? (
-                          <span
-                            className="rounded px-1.5 py-0.5 text-[10.5px] font-semibold"
-                            style={{
-                              background: 'var(--tone-ok-bg)',
-                              color: 'var(--tone-ok)',
-                            }}
-                          >
-                            最新
-                          </span>
-                        ) : delta !== null ? (
-                          <span
-                            className="font-mono-qc rounded px-1.5 py-0.5 text-[10.5px] font-semibold"
-                            style={{
-                              background:
-                                delta > 0
-                                  ? 'var(--tone-ok-bg)'
-                                  : delta < 0
-                                    ? 'var(--tone-warn-bg)'
-                                    : 'var(--tone-neutral-bg)',
-                              color:
-                                delta > 0
-                                  ? 'var(--tone-ok)'
-                                  : delta < 0
-                                    ? 'var(--tone-warn)'
-                                    : 'var(--tone-neutral)',
-                            }}
-                          >
-                            最新较此 {delta > 0 ? `+${delta}` : delta}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div
-                        className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px]"
-                        style={{ color: 'var(--ink-muted)' }}
-                      >
-                        <span>{formatRelativeTime(entry.timestamp)}</span>
-                        <span>·</span>
-                        <span>
-                          {countryCodeToFlag(entry.countryCode)}{' '}
-                          {entry.countryName || countryCodeToZhName(entry.countryCode)}
-                        </span>
-                        <span>·</span>
-                        <span>{entry.ipTypeLabel}</span>
-                        {entry.asnOrg ? (
-                          <>
-                            <span>·</span>
-                            <span className="max-w-[180px] truncate">{entry.asnOrg}</span>
-                          </>
-                        ) : null}
-                      </div>
-                      {envBadges.length > 0 ? (
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          {envBadges.map((b) => (
-                            <span
-                              key={b}
-                              className="rounded px-1.5 py-[1px] text-[10.5px]"
-                              style={{
-                                background: 'var(--tone-warn-bg)',
-                                color: 'var(--tone-warn)',
-                              }}
-                            >
-                              {b}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
-                      <div className="text-right">
-                        <div
-                          className="font-serif-qc tabular-nums-qc text-[20px] leading-none font-bold"
-                          style={{ color: tier.toneVar }}
-                        >
-                          {entry.score !== null ? entry.score : '—'}
-                        </div>
-                        <div
-                          className="mt-0.5 text-[10.5px] font-medium"
-                          style={{ color: tier.toneVar }}
-                        >
-                          {tier.gradeLabel}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyEntryIp(entry)}
-                          title={effectiveMaskIp ? '复制完整 IP' : '复制 IP 地址'}
-                          aria-label={effectiveMaskIp ? '复制完整 IP' : '复制 IP 地址'}
-                          className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-paper)]"
-                          style={
-                            copiedId === entry.id
-                              ? {
-                                  borderColor: 'var(--tone-ok)',
-                                  background: 'var(--tone-ok-bg)',
-                                  color: 'var(--tone-ok)',
-                                }
-                              : {
-                                  borderColor: 'var(--border-default)',
-                                  color: 'var(--ink-secondary)',
-                                }
-                          }
-                        >
-                          {copiedId === entry.id ? (
-                            <Check className="h-3.5 w-3.5" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        {effectiveMaskIp ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              requestInPageLookup(entry.ip);
-                              closeHistory();
-                              if (pathname !== '/') {
-                                router.push('/');
-                              }
-                            }}
-                            title="重新检测此 IP"
-                            aria-label="重新检测此 IP"
-                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-paper)]"
-                            style={{
-                              borderColor: 'var(--border-default)',
-                              color: 'var(--ink-secondary)',
-                            }}
-                          >
-                            <ArrowUpRight className="h-3.5 w-3.5" />
-                          </button>
-                        ) : (
-                          <Link
-                            href={`/?ip=${encodeURIComponent(entry.ip)}`}
-                            onClick={closeHistory}
-                            title="重新检测此 IP"
-                            aria-label="重新检测此 IP"
-                            className="flex h-9 w-9 items-center justify-center rounded-md border transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-paper)]"
-                            style={{
-                              borderColor: 'var(--border-default)',
-                              color: 'var(--ink-secondary)',
-                            }}
-                          >
-                            <ArrowUpRight className="h-3.5 w-3.5" />
-                          </Link>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+    <dialog className={s.veil} ref={dialogRef} aria-modal="true" aria-labelledby="ipqc-history-title"
+      data-replay-block="" data-nosnippet onCancel={(event) => { event.preventDefault(); closeOrCancel(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) closeOrCancel(); }}>
+      <div className={s.sheet}>
+        <header className={s.head}>
+          <h2 id="ipqc-history-title"><History aria-hidden />历史对比</h2>
+          {!pending && (
+            <button className={s.toggle} type="button" role="switch" aria-label="自动留档"
+              aria-checked={data.status === 'enabled'} disabled={data.status === 'unavailable'}
+              onClick={() => change({ kind: 'toggle' })}>自动留档<span /></button>
           )}
-        </div>
-
-        {entries.length > 0 ? (
-          confirmClear ? (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2.5 px-4.5 py-2.5 text-[12px]"
-              style={{
-                borderTop: '1px solid var(--border-default)',
-                background: 'var(--tone-warn-bg)',
-                color: 'var(--ink-primary)',
-              }}
-              role="group"
-              aria-label="确认清空检测记录"
-            >
-              <span className="min-w-0 flex-1 text-[11.5px] leading-snug">
-                确定清空 {entries.length} 条检测记录？
-                {effectiveBaseline.kind === 'manual'
-                  ? '已手动保存的对照也会一并删除，删除后无法恢复。'
-                  : effectiveBaseline.kind === 'auto'
-                    ? '本机自动留作对照也会一并删除，删除后无法恢复。'
-                    : '删除后无法恢复。'}
-              </span>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  ref={cancelClearRef}
-                  type="button"
-                  onClick={() => {
-                    setConfirmClear(false);
-                    window.requestAnimationFrame(() => clearTriggerRef.current?.focus());
-                  }}
-                  className="inline-flex h-9 cursor-pointer items-center rounded-md border px-3 text-[12px] font-medium transition-colors hover:bg-[var(--bg-subtle)]"
-                  style={{
-                    borderColor: 'var(--border-default)',
-                    background: 'var(--bg-paper)',
-                    color: 'var(--ink-primary)',
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmClear}
-                  className="inline-flex h-9 cursor-pointer items-center rounded-md px-3 text-[12px] font-semibold transition-opacity hover:opacity-90"
-                  style={{
-                    background: 'var(--tone-bad)',
-                    color: '#fff',
-                  }}
-                >
-                  确认清空
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 px-4.5 py-2.5 text-[11.5px]"
-              style={{
-                borderTop: '1px solid var(--border-default)',
-                background: 'var(--bg-elevated)',
-                color: 'var(--ink-muted)',
-              }}
-            >
-              <span>共保存 {entries.length} 条记录（最多保留 30 条）</span>
-              <button
-                ref={clearTriggerRef}
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="inline-flex h-9 cursor-pointer items-center gap-1 rounded px-2.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--tone-bad-bg)] hover:text-[var(--tone-bad)]"
-              >
-                <Trash2 className="h-3 w-3" />
-                <span>清空记录</span>
+          <button type="button" ref={closeRef} className={s.close}
+            aria-label={pending ? '取消操作' : '关闭历史对比'} onClick={closeOrCancel}><X /></button>
+        </header>
+        {pending ? (
+          <section className={s.confirm} aria-live="polite">
+            <h3>{pending.kind === 'clear' ? '清空本机记录？' : pending.kind === 'unpin' ? '取消固定对照？' : '替换固定对照？'}</h3>
+            <p>{pending.kind === 'clear' ? '全部检测历史和固定对照将被删除，无法恢复。自动留档开关保持不变。'
+              : pending.kind === 'pin' ? `以后将优先与 ${shortTime(pending.entry.timestamp)} 的结果对比。`
+                : '保留已有历史记录，之后不再优先使用这份对照。'}</p>
+            <div className={s.confirmButtons}>
+              <button type="button" ref={cancelRef} onClick={() => setConfirm(null)}>取消</button>
+              <button type="button" data-danger={pending.kind === 'clear'} onClick={() => change(pending)}>
+                {pending.kind === 'clear' ? '确认清空' : pending.kind === 'unpin' ? '确认取消固定' : '确认替换'}
               </button>
             </div>
-          )
-        ) : null}
-      </motion.div>
-    </motion.div>
+          </section>
+        ) : (
+          <>
+            <div className={s.tabs} role="group" aria-label="选择历史视图">
+              <button type="button" aria-pressed={!records} onClick={() => setRecords(false)}>
+                {round === null ? '最近对比' : '本次对比'}
+              </button>
+              <button type="button" aria-pressed={records} onClick={() => setRecords(true)}>
+                历史记录<span>{data.entries.length}</span>
+              </button>
+            </div>
+            {error && <div className={s.error} role="alert">{error}</div>}
+            {!review.readable && <div className={s.error} role="alert">无法完整读取本机记录，请检查浏览器存储设置。</div>}
+            <div className={s.body} data-full={Boolean(review.before || data.entries.length > 2)} ref={scrollRef}>
+              {records ? <HistoryRecords entries={data.entries} review={review} onSelect={select} onPin={pin} />
+                : <HistoryComparison review={review} round={round} onSelect={select} onPin={pin} />}
+            </div>
+            <footer className={s.footer}>
+              <span role="status"><LockKeyhole />{paused ? '已停止留档，已有记录保留' :
+                `仅存本机，最多 ${MAX_HISTORY_ENTRIES} 次`}</span>
+              {hasData && <button type="button" onClick={() => setConfirm({ action: { kind: 'clear' } })}>
+                <Trash2 />清空记录
+              </button>}
+            </footer>
+          </>
+        )}
+      </div>
+    </dialog>
   );
 }

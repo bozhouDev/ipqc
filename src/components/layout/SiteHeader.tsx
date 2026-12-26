@@ -20,7 +20,6 @@ import {
 } from '@/lib/analytics/entry-trial';
 import { preloadRuntimeExperiments } from '@/lib/analytics/runtime-experiments';
 import { useExperiment } from '@/lib/analytics/use-entry-trial';
-import { loadHistory } from '@/lib/probes/history';
 import styles from './navigation.module.css';
 
 const PRIMARY = [
@@ -74,9 +73,8 @@ function isToolNavActive(pathname: string): boolean {
 
 export function SiteHeader() {
   const pathname = usePathname() || '/';
-  const { openHistory, openBookmark, isBookmarked, historyVersion, showToast } = useUi();
+  const { openHistory, openBookmark, isBookmarked, showToast } = useUi();
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [historyCount, setHistoryCount] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [clientReady, setClientReady] = useState(false);
   const [, setConfigTick] = useState(0);
@@ -141,10 +139,6 @@ export function SiteHeader() {
       document.documentElement.classList.contains('dark');
     setTheme(isDark ? 'dark' : 'light');
   }, []);
-
-  useEffect(() => {
-    setHistoryCount(loadHistory().length);
-  }, [historyVersion]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -236,7 +230,7 @@ export function SiteHeader() {
         WebkitBackdropFilter: 'saturate(180%) blur(14px)',
       }}
     >
-      <div className="ipqc-container flex h-[50px] items-center gap-1 max-[380px]:px-2.5 sm:gap-2 md:h-[56px] md:gap-2 lg:gap-5">
+      <div className={`${styles.bar} ipqc-container flex h-[50px] items-center gap-1 sm:gap-2 md:h-[56px] md:gap-2 lg:gap-5`}>
         {/* Brand */}
         <Link
           href="/"
@@ -337,7 +331,7 @@ export function SiteHeader() {
         </nav>
 
         {/* Right Utility Controls */}
-        <div className="ml-auto flex shrink-0 items-center gap-0 sm:gap-1.5">
+        <div className={`${styles.utilities} ml-auto flex shrink-0 items-center gap-0 sm:gap-1.5`}>
           <button
             type="button"
             onClick={openBookmark}
@@ -357,21 +351,11 @@ export function SiteHeader() {
           <button
             type="button"
             onClick={openHistory}
-            title={historyCount >= 2 ? '和上次检测对比' : '本地检测历史'}
-            aria-label="本地检测历史"
-            className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full px-2 text-[12.5px] font-medium transition-all duration-150 hover:bg-[var(--bg-subtle)] active:scale-[0.97] sm:gap-1.5 sm:px-2.5"
-            style={{ color: 'var(--ink-secondary)' }}
+            className={styles.history}
+            aria-haspopup="dialog"
           >
-            <History className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden lg:inline">{historyCount >= 2 ? '和上次比' : '历史'}</span>
-            {historyCount > 0 ? (
-              <span
-                className="font-mono-qc max-[435px]:hidden min-w-[16px] rounded-full px-1 text-center text-[10px] leading-[16px] font-semibold sm:min-w-[18px] sm:px-1.5 sm:text-[10.5px] sm:leading-[18px]"
-                style={{ background: 'var(--bg-inverse)', color: 'var(--ink-inverse)' }}
-              >
-                {historyCount}
-              </span>
-            ) : null}
+            <History size={14} aria-hidden />
+            <span>历史对比</span>
           </button>
 
           <Link

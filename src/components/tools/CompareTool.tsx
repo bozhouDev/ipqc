@@ -2,6 +2,7 @@
 
 import { Pin, PinOff } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useHistoryRound } from '@/components/layout/HistoryReviewProvider';
 import { useUi } from '@/components/layout/ToastProvider';
 import {
   ensureRetentionPendingSchedulerStarted,
@@ -158,6 +159,7 @@ export function CompareTool() {
       }
     },
   });
+  useHistoryRound(state, restoredFromCache);
   const current = useMemo(() => snapshot(state), [state]);
   useEffect(() => {
     if (state.completedAt) bumpHistory();

@@ -16,7 +16,6 @@ import { useRouter } from 'next/navigation';
 import { useEffect } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { trackEvent } from '@/lib/analytics/client';
-import { LocalComparison } from './LocalComparison';
 import { getDirectBlacklistHitCount } from '@/lib/purity/blacklist-fact';
 import { groupExits } from '@/lib/tools/network';
 import type { FullScanState } from '@/types/ipqc';
@@ -48,8 +47,7 @@ export function HomeTasks({
   const busy = state.phase !== 'complete' && state.phase !== 'error';
   const failed = state.phase === 'error' || Boolean(state.error || state.reportFailure ||
     report?.dataFreshness.degraded || state.localRecord?.status === 'incomplete');
-  const panel = !lookup && <LocalComparison state={state} cached={restoredFromCache} />;
-  if (!report || report.isPrivate) return panel || null;
+  if (!report || report.isPrivate) return null;
   // 严格仅以真实公开黑名单命中数判定是否引导「查命中」，绝不把仅 PBL 邮件策略或纯外部滥用算作黑名单命中
   const listed = getDirectBlacklistHitCount(report) > 0;
   const exits = !lookup && state.egress?.data ? groupExits(state.egress.data, false) : null;
@@ -72,7 +70,6 @@ export function HomeTasks({
 
   return (
     <div className={s.wrap}>
-      {panel}
       <nav className={s.actions} aria-label="根据检测结果继续">
         {listed ? (
           <button type="button" onClick={() => open('ip-blacklist-check')}>

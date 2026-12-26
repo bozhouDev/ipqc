@@ -10,6 +10,7 @@ import {
   useState,
   type CSSProperties,
 } from 'react';
+import { useHistoryRound } from '@/components/layout/HistoryReviewProvider';
 import { useUi } from '@/components/layout/ToastProvider';
 import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { trackEvent } from '@/lib/analytics/client';
@@ -880,6 +881,7 @@ export function FingerprintWorkbench() {
     scanOptions: { skipAi: true, egressProfile: 'home' },
   });
 
+  useHistoryRound(scan.state, scan.restoredFromCache);
   const [local, setLocal] = useState<LocalFingerprintSnapshot | null>(null);
   const [live, setLive] = useState<LiveTelemetrySnapshot>(SSR_LIVE_TELEMETRY_SNAPSHOT);
   const [docTheme, setDocTheme] = useState<'light' | 'dark'>('light');

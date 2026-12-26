@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { InspectionWorkbench } from '@/components/inspector/InspectionWorkbench';
+import { SiteHeader } from '@/components/layout/SiteHeader';
 import { UiProvider } from '@/components/layout/ToastProvider';
 import { computeHistoryDiff } from '../history';
 import { createInitialScanState } from '../orchestrator';
@@ -21,7 +22,13 @@ const previous = {
 } as const;
 
 describe('completed scan history comparison', () => {
-  it.each(['129.250.35.250', previous.ip])('renders a compact history trigger outside the title row for %s', (ip) => {
+  it('keeps a single visible history entry in the navigation on the initial render', () => {
+    const html = renderToStaticMarkup(createElement(UiProvider, null, createElement(SiteHeader)));
+    expect(html.match(/历史对比/g)).toHaveLength(1);
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).not.toContain('和上次比');
+  });
+  it.each(['129.250.35.250', previous.ip])('does not reuse a stale summary without current evidence for %s', (ip) => {
     const historyDiff = computeHistoryDiff({
       ...previous, ip, score: 94, grade: 'extremely_clean', ipType: 'business',
       ipTypeLabel: '骨干网', modelVersion: 'v1.8', webrtcHasExtraIp: true,
@@ -35,13 +42,10 @@ describe('completed scan history comparison', () => {
     ));
     const endOfTitle = html.indexOf('</section>', html.indexOf('<h1'));
     expect(endOfTitle).toBeGreaterThan(0);
-    const triggerIdx = html.indexOf('class="qc-history-link"');
-    expect(triggerIdx).toBeGreaterThan(endOfTitle);
-    // 顶部不再铺整行长文案卡，按钮正文只保留轻量「历史对比」，完整摘要挂在 title / aria-label 中
-    expect(html).toContain('<span>历史对比</span>');
-    expect(html).not.toContain('对比 →');
-    for (const text of ['纯净度 72 → 94 分 (+22)', '类型：数据中心/机房 → 骨干网', '新增 WebRTC 额外公网地址', '评分规则已更新']) {
-      expect(html).toContain(text);
-    }
+    expect(html).not.toContain('qc-history-link');
+    expect(html).not.toContain('本机自动对照');
+    expect(html).not.toContain('和上次比');
+    expect(html).not.toContain('纯净度 72 → 94');
+    expect(html).not.toContain('新增 WebRTC 额外公网地址');
   });
 });

@@ -98,9 +98,10 @@ html.qc-theme-reveal body {
   border: 0;
   background: none;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 550;
   line-height: 1.25;
-  color: var(--ink-muted);
+  color: var(--tone-tier4);
   transition: color 0.18s ease;
 }
 .qc-history-link:hover {

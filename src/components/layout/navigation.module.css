@@ -249,6 +249,14 @@
     padding: 6px 7px;
   }
 }
+@media (max-width: 460px) {
+  header .bar { padding-inline: 10px; }
+}
+@media (max-width: 390px) {
+  .primary > a, .trigger, .primary > a.boostLink, .primary > a.mobileResidentialLink {
+    padding-inline: 4px;
+  }
+}
 @media (max-width: 374px) {
   .primary > a,
   .trigger,
@@ -281,4 +289,36 @@
   .primary > a.mobileResidentialLink:active {
     transform: none;
   }
+}
+
+.history {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 20px;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.history:hover {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+@media (max-width: 1023px) {
+  .history { padding-inline: 6px; font-size: 12px; }
+}
+@media (max-width: 479px) {
+  .history { padding-inline: 4px; }
+  .history svg { display: none; }
+}
+
+@media (max-width: 362px) {
+  header .bar { padding-inline: 8px; gap: 2px; }
+  .utilities > :not(.history) { width: 30px; min-width: 30px; padding-inline: 2px; transition-property: background-color, color, transform; }
+  .utilities .history { padding-inline: 2px; }
 }

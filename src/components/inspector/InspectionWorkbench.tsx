@@ -11,7 +11,6 @@ import {
   Eye,
   EyeOff,
   Globe,
-  History,
   Loader2,
   RefreshCw,
   Search,
@@ -51,29 +50,21 @@ import {
   sendRetentionDiagEvent,
   trackEvent,
 } from '@/lib/analytics/client';
-import { getActiveExperimentSpec, subscribeActiveRuntimeConfig } from '@/lib/analytics/entry-trial';
+import { getActiveExperimentSpec } from '@/lib/analytics/entry-trial';
 import { isClientOptedOut } from '@/lib/analytics/opt-out';
 import {
   checkAndReportL1Revisit,
   enrollL1Cohort,
-  getAllowedAutoBaselineExpKeys,
   getSafeLocalStorage,
   recordFirstPostEnrollSelfOutcome,
   registerFirstPostEnrollSelfStart,
-  subscribeRetentionCohortChange,
 } from '@/lib/analytics/retention-cohort';
 import {
   getRuntimeExperimentsSnapshot,
   subscribeRuntimeExperimentsState,
 } from '@/lib/analytics/runtime-experiments';
-import {
-  computeHistoryDiff,
-  createHistoryEntry,
-  readHistoryState,
-  readEffectiveBaseline,
-  resolveComparisonReference,
-  type EffectiveBaselineResult,
-} from '@/lib/probes/history';
+import { HistoryChangeLink } from '@/components/layout/HistoryChangeLink';
+import { useHistoryRound } from '@/components/layout/HistoryReviewProvider';
 import { snapshot as buildComparisonSnapshot } from '@/lib/tools/comparison';
 import {
   countryCodeToFlag,
@@ -124,7 +115,7 @@ export interface DedicatedRenderContext {
   onClearPlatformStability?: (platform?: AiPlatformKey) => void;
   /** 工具条状态文字（"检测完成" / "正在识别公网出口…"），身份页布局的专页自己画工具条时用 */
   statusLine?: { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' };
-  /** 极轻「历史对比」入口（收进状态行尾，不占独立高度） */
+  /** 有可确认的变化时，在检测状态旁打开历史对比 */
   historyCompareSlot?: ReactNode;
   /** 推广位严格准入（仅实时自检全部正常结束后为 true，排除缓存恢复/降级/出错/空分/指定查询） */
   promoEligible?: boolean;
@@ -189,8 +180,6 @@ export function InspectionWorkbench({
   const router = useRouter();
   const pathname = usePathname() || '/';
   const {
-    openHistory,
-    historyVersion,
     bumpHistory,
     showToast,
     maskIp,
@@ -393,6 +382,8 @@ export function InspectionWorkbench({
     },
   });
 
+  useHistoryRound(state, restoredFromCache, scanOptions.egressProfile);
+
   const errorTrackedRef = useRef<string | null>(null);
   const urlLookupTrackedRef = useRef<string | null>(null);
   const unmountedRef = useRef(false);
@@ -430,83 +421,6 @@ export function InspectionWorkbench({
       storage: getSafeLocalStorage(),
     });
   }, [analyticsPage, state.mode, state.startedAt]);
-
-  // 闭环 P1-3：首页灰条统一读取与 /compare、HistoryDrawer 一致的对照基准并标明来源与日期
-  const [effectiveBaseline, setEffectiveBaseline] = useState<EffectiveBaselineResult>({
-    kind: 'none',
-    entry: null,
-  });
-  useEffect(() => {
-    const syncBaseline = () => {
-      const storage = getSafeLocalStorage();
-      const hbSpec = getActiveExperimentSpec('home_baseline');
-      const allowed = getAllowedAutoBaselineExpKeys(hbSpec, storage);
-      setEffectiveBaseline(readEffectiveBaseline({ storage, allowedAutoExpKeys: allowed }));
-    };
-    syncBaseline();
-    const u1 = subscribeActiveRuntimeConfig(syncBaseline);
-    const u2 = subscribeRuntimeExperimentsState(syncBaseline);
-    const u3 = subscribeRetentionCohortChange(syncBaseline);
-    return () => {
-      u1();
-      u2();
-      u3();
-    };
-  }, [historyVersion, state.completedAt]);
-
-  const unifiedHistoryDiff = useMemo<{
-    summary: string;
-    source: 'manual' | 'auto' | 'history';
-  } | null>(() => {
-    if (state.mode !== 'self' || state.phase !== 'complete' || restoredFromCache ||
-        state.ipReport?.isPrivate || state.ipReport?.dataFreshness.degraded ||
-        state.localRecord?.status === 'incomplete') return null;
-    if (state.ipReport) {
-      const storage = getSafeLocalStorage();
-      const local = readHistoryState(storage);
-      if (local.status !== 'enabled' && effectiveBaseline.kind !== 'manual') return null;
-      const curEntry = createHistoryEntry(state.ipReport, {
-        envStatus: state.environment?.status,
-        claudeStatus: state.platforms.claude?.status,
-        webrtcHasExtraIp: state.webrtc?.data ? state.webrtc.data.leakedIps.length > 0 : undefined,
-        hasSplitEgress: state.egress?.data ? state.egress.data.splitRoutingDetected : undefined,
-        timestamp: state.completedAt ?? state.startedAt ?? new Date().toISOString(),
-      });
-      const ref = resolveComparisonReference({
-        current: { ...curEntry, comparisonProfile: scanOptions.egressProfile },
-        effectiveBaseline,
-        historyList: local.entries,
-      });
-      if (ref.kind !== 'none' && ref.entry) {
-        const base = ref.entry;
-        const isSameRound =
-          curEntry.id === base.id ||
-          curEntry.timestamp === base.timestamp ||
-          (state.completedAt != null && base.timestamp === state.completedAt);
-        if (!isSameRound) {
-          const dayLabel =
-            ref.savedDay ??
-            (Number.isFinite(Date.parse(base.timestamp))
-              ? new Date(base.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
-              : '');
-          const baselineLabelOverride =
-            ref.kind === 'manual'
-              ? `对比手动保存的结果（${dayLabel}）`
-              : ref.kind === 'auto'
-                ? `对比本机自动对照（${dayLabel}，非手动确认正常）`
-                : `对比上一次检测（${dayLabel}）`;
-          const diff = computeHistoryDiff(curEntry, base, { baselineLabelOverride });
-          if (diff) return {
-            summary: diff.modelVersionChanged ? '规则版本不同，分数不可比。查看本机历史' : diff.summary,
-            source: ref.kind,
-          };
-        }
-      }
-    }
-    // 没有完整报告、仅有旧版摘要时仍提供历史入口；已清空的本机记录不从内存复活。
-    return !state.ipReport && state.historyDiff?.summary
-      ? { summary: state.historyDiff.summary, source: 'history' } : null;
-  }, [effectiveBaseline, state, restoredFromCache, scanOptions.egressProfile, historyVersion]);
 
   // SSR 与首次整页水合时会话缓存必为空（state.phase === 'idle'），故 mounted 必为 false 不破坏水合；
   // 仅客户端站内切换命中已完成缓存时首帧即视为已挂载，避免 1 帧骨架闪烁。
@@ -695,13 +609,6 @@ export function InspectionWorkbench({
       setManualRetestRoundKey(null);
     }
   }, [state.startedAt, state.mode, restoredFromCache, manualRetestRoundKey]);
-
-  // Bump header history badge whenever scan completes + emit analytics funnel events
-  useEffect(() => {
-    if (state.phase === 'complete') {
-      bumpHistory();
-    }
-  }, [state.phase, state.completedAt, bumpHistory]);
 
   useEffect(() => {
     if (!initialLookupIp || urlLookupTrackedRef.current === initialLookupIp) return;
@@ -1496,23 +1403,8 @@ export function InspectionWorkbench({
     exitObservationState.changed;
   const hasRetestOrExitChange = hasManualRetest || hasExitChange;
 
-  // 历史对比是次要信息：不占顶部独立卡片位，收进状态行末尾用极轻小字触发本地对比抽屉
-  const historyCompareTrigger =
-    state.phase === 'complete' && unifiedHistoryDiff ? (
-      <button
-        type="button"
-        onClick={openHistory}
-        title={unifiedHistoryDiff.summary}
-        aria-label={`历史对比：${unifiedHistoryDiff.summary}`}
-        data-nosnippet
-        data-replay-block=""
-        data-l1-auto-diff={unifiedHistoryDiff.source === 'auto' ? 'true' : undefined}
-        className="qc-history-link"
-      >
-        <History aria-hidden="true" />
-        <span>历史对比</span>
-      </button>
-    ) : null;
+  const historyCompareTrigger = state.phase === 'complete' && state.mode === 'self' && !restoredFromCache
+    ? <HistoryChangeLink /> : null;
 
   // 专页主体的上下文：旧卡片和身份页两种布局共用
   const dedicatedCtx: DedicatedRenderContext = {
