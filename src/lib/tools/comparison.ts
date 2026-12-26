@@ -5,7 +5,7 @@ import {
   type StorageLike,
 } from '@/lib/probes/history';
 import { isPublicIp } from '@/lib/probes/utils';
-import { formatDisplayIp } from '@/components/ui/theme-tokens';
+import { countryCodeToZhName, formatDisplayIp } from '@/components/ui/theme-tokens';
 import { resolveDnsProviderName } from '@/lib/probes/dns';
 import type { FullScanState, HistoryEntry } from '@/types/ipqc';
 
@@ -117,7 +117,11 @@ export function compareSnapshots(before: Baseline, now: Baseline, reveal = false
   }
   return [
     row('公网出口', showIp(before.ip), showIp(now.ip), true, before.ip !== now.ip),
-    row('地区', before.countryCode, now.countryCode),
+    row(
+      '地区',
+      before.countryCode ? countryCodeToZhName(before.countryCode) : null,
+      now.countryCode ? countryCodeToZhName(now.countryCode) : null,
+    ),
     row('网络归属', before.asn ? 'AS' + before.asn : null, now.asn ? 'AS' + now.asn : null),
     row(
       '网络类型',

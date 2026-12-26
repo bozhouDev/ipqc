@@ -178,7 +178,7 @@ export default function PrivacyPage() {
               、Canvas 2D 与 OfflineAudioContext 两次渲染一致性比对、WebGPU 适配器基本非敏感信息以及本地历史对比记录，全部仅在你的浏览器本地内存中实时运算处理，绝不上传本站服务器；历史对比记录仅存储在浏览器本地{' '}
               <code className="font-mono-qc">localStorage</code> 中（同时在启用匿名统计的当前标签页内，浏览器可能将最近一次主站自检出口临时存放在标签页级{' '}
               <code className="font-mono-qc">sessionStorage</code> 中，仅用于本地识别出口切换与去重，绝不上传，关闭标签页、开启{' '}
-              <code className="font-mono-qc">?aoff=1</code> 或清空历史时即同步清除）。你主动固定的正常状态单独保留一份，含出口 IP 和检测摘要，可取消固定，清空历史也会一并删除。在参与本机对照功能试验时，浏览器也可能在本地 <code className="font-mono-qc">localStorage</code> 中为你自动保存一份对照记录（仅存于当前浏览器本地、含出口 IP 与网络信号摘要、访问前按 30 天惰性过期自动清理，可随时一键清除、转为手动固定或停用自动留档；清空历史也会同步删除）；该本地对照记录与用于产品统计的匿名聚合计数严格区分，绝不将你的历史记录或对照原文上传服务器。当你在搜索框粘贴代理分享链接（如{' '}
+              <code className="font-mono-qc">?aoff=1</code> 或清空历史时即同步清除）。完成有效本机自检后，浏览器默认保存最近 30 次本机记录，包括出口 IP、地区、网络归属与类型、评分和规则版本、IPv6 回显、多站分流、WebRTC 状态和 DNS 服务商摘要。指定 IP 查询、缓存恢复和失败检测不会新增这类记录。你可以在首页点「管理」关闭自动留档或清空记录。关闭后仅停止新增，已存记录会保留。你主动固定的对照单独保留一份，直到替换、取消固定或清空历史。在参与本机对照功能试验时，浏览器也可能在本地 <code className="font-mono-qc">localStorage</code> 中为你自动保存一份对照记录（仅存于当前浏览器本地、含出口 IP 与网络信号摘要、访问前按 30 天惰性过期自动清理，可随时一键清除、转为手动固定或停用自动留档；清空历史也会同步删除）；该本地对照记录与用于产品统计的匿名聚合计数严格区分，绝不将你的历史记录或对照原文上传服务器。当你在搜索框粘贴代理分享链接（如{' '}
               <code className="font-mono-qc">vless://</code>、<code className="font-mono-qc">trojan://</code>、
               <code className="font-mono-qc">vmess://</code>、<code className="font-mono-qc">ss://</code>、
               <code className="font-mono-qc">socks5://</code>、<code className="font-mono-qc">hysteria2://</code>）或带参数的网页 URL 时，浏览器会在本地内存中先剥离并彻底丢弃密码、UUID、查询参数与备注，仅提取纯 IP 或纯公网域名用于后续查询，绝不将节点凭据写入页面标题、历史记录或发往服务端。本站服务器不会收集、上传或关联你的设备指纹档案，也不会在{' '}
@@ -293,7 +293,7 @@ export default function PrivacyPage() {
               检测时，浏览器会查询 d.ipqc.cc 下的一次性随机名称。IPQC 的权威节点会看到发起查询的递归解析器公网地址，直接递归时可能与用户的出口相同。节点仅在内存中短暂保存，与随机会话关联，读取后删除，未读取的记录约 20 秒过期。本站用离线库补充这些地址的网络归属与地区，不把解析器明细写入查询历史、统计事件或数据库。
             </p>
             <p className="mt-2">
-              浏览器同时向 BrowserLeaks、Fastly 等公共回显服务查询，必要时使用 Surfshark 补充。第三方会看到访问其服务的网络请求。结果在浏览器内合并。固定正常状态时仅将 DNS 服务商摘要保存在本地，清空历史会同时移除。
+              浏览器同时向 BrowserLeaks、Fastly 等公共回显服务查询，必要时使用 Surfshark 补充。第三方会看到访问其服务的网络请求。结果在浏览器内合并。自检留档只保存 DNS 服务商摘要，不保存解析器原始地址，清空历史会同时移除。
             </p>
           </section>
           <section className="panel-surface p-5 sm:p-6">

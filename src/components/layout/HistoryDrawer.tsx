@@ -24,7 +24,7 @@ import { subscribeRuntimeExperimentsState } from '@/lib/analytics/runtime-experi
 import {
   clearHistory,
   getHistoryEntryEnvBadges,
-  loadHistory,
+  readHistoryState,
   readEffectiveBaseline,
   type EffectiveBaselineResult,
 } from '@/lib/probes/history';
@@ -70,6 +70,7 @@ function HistoryDrawerModal() {
   const router = useRouter();
   const effectiveMaskIp = maskIpReady ? maskIp : true;
 
+  const [paused, setPaused] = useState(false);
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [effectiveBaseline, setEffectiveBaseline] = useState<EffectiveBaselineResult>({
     kind: 'none',
@@ -87,7 +88,8 @@ function HistoryDrawerModal() {
   useEffect(() => {
     const syncState = () => {
       const storage = getSafeLocalStorage();
-      const loaded = loadHistory(storage);
+      const { entries: loaded, status } = readHistoryState(storage);
+      setPaused(status === 'paused');
       setEntries(loaded);
       const hbSpec = getActiveExperimentSpec('home_baseline');
       const allowed = getAllowedAutoBaselineExpKeys(hbSpec, storage);
@@ -232,7 +234,7 @@ function HistoryDrawerModal() {
                 ? `当前对照：手动保存（${new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}）→ 去对比`
                 : effectiveBaseline.kind === 'auto' && effectiveBaseline.entry
                   ? `当前对照：本机自动留作对照（${effectiveBaseline.savedDay ?? new Date(effectiveBaseline.entry.timestamp).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}，非手动确认正常）→ 去管理`
-                  : '留作对照，逐项对比'}
+                  : paused ? '自动留档已关闭' : '与上次检测对比'}
             </Link>
             <p className="m-0 mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
               仅保存在当前浏览器本地，不上传服务器 · 换节点或调整设置后可随时比对前后变化
@@ -261,7 +263,7 @@ function HistoryDrawerModal() {
                 尚无本地检测记录
               </p>
               <p className="m-0 mt-1 text-[12px]">
-                完成一次检测后会自动保存在本机，下次切换网络回来即可自动对比分差与环境变化。
+                {paused ? '自动留档已关闭，可在首页「管理」里开启。' : '有效本机自检会自动留档。换网后重新检测，即可查看变化。'}
               </p>
             </div>
           ) : (
@@ -269,7 +271,8 @@ function HistoryDrawerModal() {
               {entries.map((entry, idx) => {
                 const tier = getTierMeta(entry.grade);
                 const delta =
-                  idx > 0 && latestScore !== null && entry.score !== null
+                  idx > 0 && latestScore !== null && entry.score !== null &&
+                  latest?.modelVersion && entry.modelVersion === latest.modelVersion
                     ? latestScore - entry.score
                     : null;
                 const envBadges = getHistoryEntryEnvBadges(

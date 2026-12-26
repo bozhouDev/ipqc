@@ -22,8 +22,8 @@ const current: Baseline = {
 
 function render(overrides: Partial<React.ComponentProps<typeof RetestPanel>> = {}) {
   return renderToStaticMarkup(React.createElement(RetestPanel, {
-    before, current, busy: false, cached: false, failed: false, automatic: false,
-    onRetest: () => {}, ...overrides,
+    before, current, notice: '', source: 'previous', canPin: true,
+    onManage: () => {}, onPin: () => {}, ...overrides,
   }));
 }
 
@@ -32,6 +32,7 @@ describe('home retest comparison', () => {
     const html = render();
     expect(html).toContain('2 项发生变化');
     expect(html).toContain('6 项未变 · 1 项不可比');
+    expect(html).toContain('固定本次');
     expect(html).toContain('查看全部 9 项');
     expect(html).toContain('data-replay-block');
     expect(html).toContain('203.0.***.16');
@@ -47,22 +48,23 @@ describe('home retest comparison', () => {
     expect(isFreshPair(before, { ...before, id: 'rebuilt' })).toBe(false);
     expect(isFreshPair(current, before)).toBe(false);
     expect(isFreshPair(before, { ...current, timestamp: 'invalid' })).toBe(false);
-    for (const props of [{ current: before }, { cached: true }, { before: current, current: before }]) {
+    for (const props of [{ current: before }, { current: null }, { before: current, current: before }]) {
       const html = render(props);
-      expect(html).toContain('复测并对比');
+      expect(html).toContain('管理');
       expect(html).not.toContain('<table');
       expect(html).not.toContain('未见变化');
     }
   });
-  it('keeps the baseline when the next scan is running or fails', () => {
-    expect(render({ busy: true })).toContain('disabled');
-    expect(render({ busy: true })).not.toContain('<table');
-    expect(render({ failed: true })).toContain('对照已保留');
-    expect(render({ failed: true })).not.toContain('<table');
-    const errorWithRetry = render({ failed: true, current: null, retryAbove: true });
-    expect(errorWithRetry).toContain('恢复网络后点「重新识别」');
-    expect(errorWithRetry).not.toContain('重新检测');
-    expect(render({ current: { ...before, id: current.id, timestamp: current.timestamp } }))
-      .toContain('8 项已核对，未见变化');
+  it('does not offer a pin or claim a comparison before the next live scan', () => {
+    const html = render({ before: null, notice: '已存本机，换网复测时自动对比' });
+    expect(html).toContain('已存本机');
+    expect(html).not.toContain('固定本次');
+    expect(html).not.toContain('<table');
+  });
+  it('keeps the unchanged case to one disclosure with an explicit missing count', () => {
+    const html = render({ current: { ...before, id: current.id, timestamp: current.timestamp } });
+    expect(html).toContain('8 项未变 · 1 项不可比');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain('<table');
   });
 });

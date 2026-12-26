@@ -27,10 +27,11 @@ import {
   subscribeRuntimeExperimentsState,
 } from '@/lib/analytics/runtime-experiments';
 import {
+  AUTO_BASELINE_DISABLED_KEY,
   AUTO_BASELINE_STORAGE_KEY,
   BASELINE_STORAGE_KEY,
   HISTORY_STORAGE_KEY,
-  loadHistory,
+  readHistoryState,
   readAutoBaseline,
   readEffectiveBaseline,
   resolveComparisonReference,
@@ -38,7 +39,7 @@ import {
   type EffectiveBaselineResult,
 } from '@/lib/probes/history';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
-import { compareSnapshots, isFreshPair, snapshot, type Baseline } from '@/lib/tools/comparison';
+import { compareSnapshots, earlierChecks, isFreshPair, snapshot, type Baseline } from '@/lib/tools/comparison';
 import { Finding, PrivateSummary, Retry } from './Controls';
 import s from './tools.module.css';
 
@@ -229,13 +230,8 @@ export function CompareTool() {
       // 闭环 P1-2：若本地存在因退出/回滚而隐藏但仍保留的自动快照，提供可见清除路径兑现隐私页承诺
       const anyLocalAuto = readAutoBaseline({ storage, allowedExpKeys: null });
       setHasHiddenAutoBaseline(Boolean(anyLocalAuto) && eff.kind !== 'auto');
-      setList(
-        loadHistory(storage).filter(
-          (h) =>
-            !current ||
-            (h.id !== current.id && Date.parse(h.timestamp) < Date.parse(current.timestamp)),
-        ),
-      );
+      const history = readHistoryState(storage);
+      setList(current && history.status === 'enabled' ? earlierChecks(history.entries, current) : []);
     }
     read();
     const unsubRuntime = subscribeActiveRuntimeConfig(read);
@@ -247,6 +243,7 @@ export function CompareTool() {
         e.key === BASELINE_STORAGE_KEY ||
         e.key === AUTO_BASELINE_STORAGE_KEY ||
         e.key === HISTORY_STORAGE_KEY ||
+        e.key === AUTO_BASELINE_DISABLED_KEY ||
         e.key === RETENTION_COHORT_STORAGE_KEY ||
         e.key === OPT_OUT_STORAGE_KEY
       ) {
@@ -310,7 +307,7 @@ export function CompareTool() {
     [current, effectiveBaseline, list],
   );
   const before = list.find((h) => h.id === choice) ?? (fallbackRef.entry as Baseline | null);
-  const incomplete = Boolean(state.error || state.reportFailure || state.ipReport?.dataFreshness.degraded);
+  const incomplete = Boolean(state.error || state.reportFailure || state.ipReport?.dataFreshness.degraded || state.localRecord?.status === 'incomplete');
   const same = current && before && !isFreshPair(before, current);
   const waiting = same || restoredFromCache || incomplete;
   const rows = before && current && !waiting ? compareSnapshots(before, current, reveal) : [];
@@ -321,7 +318,7 @@ export function CompareTool() {
     : waiting
       ? same ? '已留作对照，等待下一次复测' : '这是上次检测的结果'
       : !before
-        ? '先留下这次结果'
+        ? '还没有可比记录'
         : changed.length
           ? `发现 ${changed.length} 项变化`
           : `已核对 ${rows.length - unknown} 项，未发现变化`;
@@ -330,7 +327,7 @@ export function CompareTool() {
     : waiting
       ? '切换网络或调整设置后，点「重新检测」获取新的本机结果。'
       : !before
-        ? '把当前网络留作对照，换网后再回来复测。仅保存在这个浏览器。'
+        ? '换网后重新检测，便能与上一次留档的结果对比。也可以手动固定你想长期参考的那一次。'
         : changed.length
           ? '先核对变化项是否符合预期。数据库更新和解析器轮换也可能影响结果。'
           : '如果问题依旧，继续核对目标服务的状态和具体报错。';
@@ -372,7 +369,7 @@ export function CompareTool() {
             {!waiting && (
               <button className={s.primary} type="button" onClick={() => pin(current)}>
                 <Pin size={16} />
-                {isManualPinned ? '改用本次作对照' : '留作对照'}
+                {isManualPinned ? '改用本次作固定对照' : '固定本次'}
               </button>
             )}
             {isManualPinned && (

@@ -69,7 +69,7 @@ import {
 import {
   computeHistoryDiff,
   createHistoryEntry,
-  loadHistory,
+  readHistoryState,
   readEffectiveBaseline,
   resolveComparisonReference,
   type EffectiveBaselineResult,
@@ -458,20 +458,24 @@ export function InspectionWorkbench({
     summary: string;
     source: 'manual' | 'auto' | 'history';
   } | null>(() => {
-    if (state.phase !== 'complete' || state.ipReport?.isPrivate) return null;
+    if (state.mode !== 'self' || state.phase !== 'complete' || restoredFromCache ||
+        state.ipReport?.isPrivate || state.ipReport?.dataFreshness.degraded ||
+        state.localRecord?.status === 'incomplete') return null;
     if (state.ipReport) {
       const storage = getSafeLocalStorage();
+      const local = readHistoryState(storage);
+      if (local.status !== 'enabled' && effectiveBaseline.kind !== 'manual') return null;
       const curEntry = createHistoryEntry(state.ipReport, {
         envStatus: state.environment?.status,
         claudeStatus: state.platforms.claude?.status,
         webrtcHasExtraIp: state.webrtc?.data ? state.webrtc.data.leakedIps.length > 0 : undefined,
         hasSplitEgress: state.egress?.data ? state.egress.data.splitRoutingDetected : undefined,
-        timestamp: state.startedAt ?? state.completedAt ?? new Date().toISOString(),
+        timestamp: state.completedAt ?? state.startedAt ?? new Date().toISOString(),
       });
       const ref = resolveComparisonReference({
-        current: curEntry,
+        current: { ...curEntry, comparisonProfile: scanOptions.egressProfile },
         effectiveBaseline,
-        historyList: loadHistory(storage),
+        historyList: local.entries,
       });
       if (ref.kind !== 'none' && ref.entry) {
         const base = ref.entry;
@@ -490,16 +494,19 @@ export function InspectionWorkbench({
               ? `对比手动保存的结果（${dayLabel}）`
               : ref.kind === 'auto'
                 ? `对比本机自动对照（${dayLabel}，非手动确认正常）`
-                : curEntry.ip !== base.ip
-                  ? `对比上一个不同出口（${dayLabel}）`
-                  : `对比上一次检测（${dayLabel}）`;
+                : `对比上一次检测（${dayLabel}）`;
           const diff = computeHistoryDiff(curEntry, base, { baselineLabelOverride });
-          if (diff) return { summary: diff.summary, source: ref.kind };
+          if (diff) return {
+            summary: diff.modelVersionChanged ? '规则版本不同，分数不可比。查看本机历史' : diff.summary,
+            source: ref.kind,
+          };
         }
       }
     }
-    return state.historyDiff?.summary ? { summary: state.historyDiff.summary, source: 'history' } : null;
-  }, [effectiveBaseline, state]);
+    // 没有完整报告、仅有旧版摘要时仍提供历史入口；已清空的本机记录不从内存复活。
+    return !state.ipReport && state.historyDiff?.summary
+      ? { summary: state.historyDiff.summary, source: 'history' } : null;
+  }, [effectiveBaseline, state, restoredFromCache, scanOptions.egressProfile, historyVersion]);
 
   // SSR 与首次整页水合时会话缓存必为空（state.phase === 'idle'），故 mounted 必为 false 不破坏水合；
   // 仅客户端站内切换命中已完成缓存时首帧即视为已挂载，避免 1 帧骨架闪烁。
