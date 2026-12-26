@@ -355,11 +355,10 @@ export default function IpPurityScoreLevelsPage() {
         }}
       >
         <strong style={{ color: 'var(--ink-primary)' }}>边界：</strong>
-        分数是网络层参考，不代表任何平台（包括 Anthropic、OpenAI、Google）的风控判定，不保证账号不被封。完整规则见{' '}
-        <Link href="/methodology" className="underline underline-offset-3">/methodology</Link>，
-        查自己的出口见{' '}
-        <Link href="/" className="underline underline-offset-3">首页</Link>，Claude 环境排查见{' '}
-        <Link href="/claude" className="underline underline-offset-3">/claude</Link>。
+        分数是网络层参考，不代表任何平台（包括 Anthropic、OpenAI、Google）的风控判定，不保证账号不被封。你可以查看
+        <Link href="/methodology" className="underline underline-offset-3">完整评分规则</Link>，回到
+        <Link href="/" className="underline underline-offset-3">首页</Link>检测自己的出口，或用{' '}
+        <Link href="/claude" className="underline underline-offset-3">Claude IP 检测</Link> 排查连接问题。
       </section>
     </GuideArticleShell>
   );

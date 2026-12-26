@@ -355,7 +355,7 @@ export default function ClaudeStabilityLayersGuidePage() {
         <p className="m-0">
           遇到访问异常先分层、再动手。<strong>网络出口层</strong>可以在{' '}
           <Link href="/claude" className="font-semibold underline underline-offset-3">
-            /claude
+            Claude IP 检测页
           </Link>{' '}
           实测；<strong>设备与浏览器层</strong>能部分实测；<strong>账号、支付、使用行为</strong>
           三层网页测不到，需要到官方帮助中心或账号设置里核对。429 用量上限与登录回调失败，多数情况下不是出口 IP 的问题。
@@ -428,11 +428,11 @@ export default function ClaudeStabilityLayersGuidePage() {
             二、六类高频现象排查顺序
           </h2>
           <p className="m-0 mb-3.5 text-[14px] leading-[1.78]" style={{ color: 'var(--ink-secondary)' }}>
-            按“先排除官方故障 → 再看本站可实测信号 → 最后核对网络以外因素”的固定顺序逐项排除。每个现象均带稳定锚点，可直接从{' '}
+            按“先排除官方故障 → 再看本站可实测信号 → 最后核对网络以外因素”的固定顺序逐项排除。也可以在{' '}
             <Link href="/claude" className="font-semibold underline underline-offset-3">
-              /claude
+              Claude 检测页
             </Link>{' '}
-            症状分诊条跳转对照；若怀疑网页与接口分流或双栈走线不一致，可先核对{' '}
+            选择对应的症状，直接跳到排查步骤。若怀疑网页与接口分流或双栈走线不一致，可先核对{' '}
             <Link href="/ip-outbound-test" className="font-semibold underline underline-offset-3">
               多站出口对比
             </Link>{' '}
