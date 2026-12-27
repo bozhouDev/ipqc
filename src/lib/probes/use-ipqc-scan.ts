@@ -18,7 +18,7 @@ import type {
   FullScanState,
   HistoryEntry,
 } from '@/types/ipqc';
-import { trackFeature } from '@/lib/analytics/client';
+import { observeHistorySave } from '@/lib/analytics/history-observation';
 import { clearHistory, loadHistory } from './history';
 import {
   createInitialScanState,
@@ -165,13 +165,7 @@ function createCachedEntry(
       if (!previousState.ipReport) emitLiveEvent('first_report');
       if (previousState.phase !== 'complete' && nextState.phase === 'complete') {
         // 每个实时检测条目只走一次；监听器数量、缓存恢复、报告补充均不会重复计数。
-        const receipt = nextState.localRecord;
-        if (entry.listeners.size && nextState.mode === 'self' && receipt) {
-          trackFeature('history_save_result', {
-            state: receipt.status,
-            first: receipt.status === 'saved' ? (receipt.first ? 'yes' : 'no') : 'unknown',
-          });
-        }
+        if (entry.listeners.size) observeHistorySave(nextState);
         emitLiveEvent('completed');
       }
     },

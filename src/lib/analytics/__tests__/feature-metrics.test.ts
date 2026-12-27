@@ -1,12 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { trackFeature } from '../client';
-import { RETEST_ORIGINS } from '../feature-data';
+import { featureFields, RETEST_ORIGINS } from '../feature-data';
+import { isFirstHomeReceipt, observeHistorySave } from '../history-observation';
 import { observeFeatureView } from '../feature-visibility';
 import { cleanUmamiBody } from '../payload';
 import { handleUmamiProxyRequest } from '../proxy-handler';
 import { createScanObservation } from '../use-scan-observation';
 import { makeReport, makeSplitState } from '@/lib/purity/__tests__/fixtures';
-import { sanitizeCachedPropValue } from '../../../../scripts/lib/ab/cache.mjs';
+import type { FullScanState } from '@/types/ipqc';
+import { sanitizeCachedPropValue, sanitizeEventForCache } from '../../../../scripts/lib/ab/cache.mjs';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -132,4 +134,41 @@ it.each(RETEST_ORIGINS)('ties %s to just the next live self scan and preserves t
   expect(sanitizeCachedPropValue(from, 'retest_from')).toBe(from);
   expect(sanitizeCachedPropValue('arbitrary', 'retest_from')).toBe('[redacted]');
   expect(cleanUmamiBody({ name: 'scan_result', data: { retest_from: 'arbitrary' } }, 'site')?.payload.data).toBeUndefined();
+});
+
+it('freezes the first-home baseline at live completion, excluding invite landings and background tabs', () => {
+  const sample = (): FullScanState => ({
+    ...makeSplitState(makeReport()),
+    localRecord: { status: 'saved', id: 'only-local', first: true } as const,
+  });
+  const location = { pathname: '/', hash: '', search: '' };
+  const doc = { visibilityState: 'visible' };
+  vi.stubGlobal('window', { location });
+  vi.stubGlobal('document', doc);
+  const first = sample();
+  observeHistorySave(first);
+  expect(isFirstHomeReceipt(first.localRecord)).toBe(true);
+  for (const item of ['invite', 'hidden', 'compare', 'no_score', 'existing']) {
+    const next = sample();
+    location.pathname = item === 'compare' ? '/compare' : '/';
+    location.hash = item === 'invite' ? '#self-check' : '';
+    doc.visibilityState = item === 'hidden' ? 'hidden' : 'visible';
+    if (item === 'no_score') next.ipReport!.score.insufficientEvidence = true;
+    if (item === 'existing') next.localRecord = { status: 'saved', id: 'only-local' };
+    observeHistorySave(next);
+    expect(isFirstHomeReceipt(next.localRecord)).toBe(false);
+  }
+});
+
+it('every short feature enum survives the real report cache, arbitrary values do not', () => {
+  for (const [name, fields] of Object.entries(featureFields)) {
+    for (const [key, values] of Object.entries(fields)) {
+      for (const value of values) {
+        const cached = sanitizeEventForCache({ eventName: name, props: { [key]: value, raw_report: 'private' },
+          urlPath: '/', sessionKey: 'local-test' }, 'test-only', 'site', 'test');
+        expect(cached.props).toEqual({ [key]: value });
+      }
+      expect(sanitizeCachedPropValue('arbitrary', key)).toBe('[redacted]');
+    }
+  }
 });

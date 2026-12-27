@@ -8,6 +8,7 @@
  * 首屏只回答三件事：IP 本身怎么样（身份页）、各网站分别看到哪个地址（出口一览）、
  * 本机有没有跨界泄露（本机环境）。逐项证据默认折叠在最下面。
  */
+import { isFirstHomeReceipt } from '@/lib/analytics/history-observation';
 import { useFeatureView } from '@/lib/analytics/feature-visibility';
 import { useMemo, type CSSProperties, type ReactNode } from 'react';
 import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
@@ -131,7 +132,7 @@ export function PurityHome(props: PurityHomeProps) {
 
   const statusView = useFeatureView(
     mounted && !isLookup && !props.restoredFromCache && state.phase === 'complete' &&
-    state.localRecord?.status === 'saved' && state.localRecord.first ? state.completedAt : null,
+    isFirstHomeReceipt(state.localRecord) ? state.completedAt : null,
     'history_status_view', { scope: 'first_saved' },
   );
   const showSelfPanels = !isLookup && phase !== 'error';

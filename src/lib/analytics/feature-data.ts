@@ -1,7 +1,7 @@
 /** 功能观测的全部业务字段。只收短枚举，禁止把报告、记录 ID、地址或剪贴板传给统计。 */
 export const RETEST_ORIGINS = ['toolbar', 'home_task', 'guide', 'compare', 'retry'] as const;
 
-const featureFields = {
+export const featureFields = {
   guide_action: { action: ['open', 'retest'] },
   residential_evidence_view: { mode: ['self'] },
   geo_reference_view: { lang: ['zh', 'en'] },
@@ -12,6 +12,7 @@ const featureFields = {
   history_save_result: {
     state: ['saved', 'paused', 'unavailable', 'incomplete'],
     first: ['yes', 'no', 'unknown'],
+    first_home: ['yes', 'no'],
   },
   history_status_view: { scope: ['first_saved'] },
   history_setting_change: { source: ['drawer', 'compare'], action: ['pause', 'resume'] },

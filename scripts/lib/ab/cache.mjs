@@ -31,6 +31,13 @@ const ALLOWED_EVENT_PROP_KEYS = new Set([
   'source',
   'result',
   'retest_from',
+  'first',
+  'first_home',
+  'scope',
+  'context',
+  'surface',
+  'topic',
+  'entry_count_bucket',
   'first_report',
   'total_bucket',
   'last_unit',
@@ -101,6 +108,13 @@ const BUCKET_PROP_KEYS = new Set(['total_bucket', 'first_paint_bucket', 'revisit
 
 /** P0-R2-12：逐键闭集白名单，杜绝任意标识符/数字穿透进入缓存 */
 const CLOSED_ENUM_BY_KEY = {
+  first: new Set(['yes', 'no', 'unknown']),
+  first_home: new Set(['yes', 'no']),
+  scope: new Set(['first_saved']),
+  context: new Set(['live', 'archived']),
+  surface: new Set(['notice', 'drawer', 'compare']),
+  topic: new Set(['purity', 'residential', 'outbound', 'claude']),
+  entry_count_bucket: new Set(['0', '1-3', '4-10', '10+']),
   retest_from: new Set(['toolbar', 'home_task', 'guide', 'compare', 'retry']),
   arm: new Set(['control', 'variant', 'excluded']),
   page: new Set([
@@ -164,6 +178,7 @@ const CLOSED_ENUM_BY_KEY = {
   mode: new Set(['self', 'lookup', 'back_to_self']),
   origin: new Set(['live', 'preset']),
   source: new Set([
+    'notice', 'drawer', 'compare',
     'live',
     'cache',
     'home_result',
@@ -181,12 +196,16 @@ const CLOSED_ENUM_BY_KEY = {
     'unknown',
   ]),
   result: new Set(['complete', 'display', 'failed', 'retest', 'navigation', 'pagehide', 'replaced']),
-  state: new Set(['ready', 'partial', 'error', 'finished']),
+  state: new Set([
+    'ready', 'partial', 'error', 'finished', 'saved', 'paused', 'unavailable', 'incomplete',
+    'changed', 'unchanged', 'unknown', 'no_previous',
+  ]),
   tab: new Set(['check', 'paths', 'err', 'watch', 'checklist', 'sync', 'errors']),
   kind: new Set(['simple', 'deep']),
   lang: new Set(['zh', 'en']),
   input_kind: new Set(['manual', 'preset']),
   action: new Set([
+    'copy_invite', 'copy_link', 'copy_reply', 'copy_fallback', 'landing', 'complete', 'pause', 'resume',
     'open',
     'close',
     'auto_open',

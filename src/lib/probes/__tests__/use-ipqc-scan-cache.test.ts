@@ -285,11 +285,11 @@ describe('useIpqcScan browser session cache across tab switches', () => {
     opts.onUpdate!(complete);
     opts.onUpdate!({ ...complete });
     __scanSessionCacheForTest.acquire('self:home', 'self', null);
-    expect(feature.mock.calls).toEqual([['history_save_result', { state: 'saved', first: 'yes' }]]);
+    expect(feature.mock.calls).toEqual([['history_save_result', { state: 'saved', first: 'yes', first_home: 'no' }]]);
     for (const status of ['paused', 'unavailable', 'incomplete'] as const) {
       opts.onUpdate!({ ...state, phase: 'probing' });
       opts.onUpdate!({ ...state, localRecord: { status } });
-      expect(feature).toHaveBeenLastCalledWith('history_save_result', { state: status, first: 'unknown' });
+      expect(feature).toHaveBeenLastCalledWith('history_save_result', { state: status, first: 'unknown', first_home: 'no' });
     }
     opts.onUpdate!({ ...state, phase: 'probing' });
     opts.onUpdate!({ ...complete, mode: 'lookup' });
