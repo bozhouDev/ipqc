@@ -21,6 +21,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useUi } from '@/components/layout/ToastProvider';
 import { useModalA11y } from '@/components/ui/use-modal-a11y';
 import { resolveAnalyticsPage, trackEvent } from '@/lib/analytics/client';
+import { triggerReportDownload } from './report-download';
 import {
   countryCodeToFlag,
   countryCodeToZhName,
@@ -385,17 +386,6 @@ export function ExportActions({
     return rows;
   }, [report, focusedAssessment, primaryIp, revealTargetIp]);
 
-  const triggerDownload = (blob: Blob, filename: string) => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-  };
-
   const handleExportImage = async (forceDownload = false) => {
     const node = shareCardRef.current;
     if (!node || exportingImg) return;
@@ -453,13 +443,12 @@ export function ExportActions({
         });
         showToast('已复制 2× 高清质检图，可直接 Ctrl/Cmd+V 粘贴');
       } else {
-        trackEvent('share_export', {
+        triggerReportDownload(blob, filename, {
           page: analyticsPage,
           format: 'png_download',
           mask_ip: !revealTargetIp,
           mode: shareMode,
         });
-        triggerDownload(blob, filename);
         showToast(`已下载高清质检图 ${filename}`);
       }
 
@@ -1144,7 +1133,12 @@ export function ExportActions({
                         const blob = new Blob([publicMarkdown], {
                           type: 'text/markdown;charset=utf-8',
                         });
-                        triggerDownload(blob, mdFilename);
+                        triggerReportDownload(blob, mdFilename, {
+                          page: analyticsPage,
+                          format: 'markdown_download',
+                          mask_ip: !revealTargetIp,
+                          mode: shareMode,
+                        });
                         showToast(`已下载 ${mdFilename}`);
                       }}
                       className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-[12px] font-semibold transition-colors hover:bg-[var(--bg-subtle)]"
