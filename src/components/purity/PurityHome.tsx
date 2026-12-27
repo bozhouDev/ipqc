@@ -39,8 +39,7 @@ export interface PurityHomeProps {
   status: { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' };
   onCopyIp: () => void;
   onToggleMask: () => void;
-  onRetest: () => void;
-  onGuideRetest?: () => void;
+  onRetest: (origin?: 'guide') => void;
   onBackToSelf: () => void;
   onLookupIp: (ip: string) => void;
   onOpenSearch: () => void;
@@ -124,7 +123,7 @@ export function PurityHome(props: PurityHomeProps) {
     mounted && isLookup && report && state.phase === 'complete' && state.error ? (
       <div className="qc-inline-warn" role="status">
         <span>{state.error}</span>
-        <button type="button" className="qc-btn" onClick={props.onRetest}>
+        <button type="button" className="qc-btn" onClick={() => props.onRetest()}>
           重试在线核验
         </button>
       </div>
@@ -312,7 +311,7 @@ export function PurityHome(props: PurityHomeProps) {
                         tone={t.severity === 'medium' ? 'warn' : 'bad'}
                         observed={t.observed ? maskIpsInText(t.observed, maskIp) : null}
                         whenToCare={t.whenToCare ? maskIpsInText(t.whenToCare, maskIp) : null}
-                        onRetest={props.onGuideRetest ?? props.onRetest}
+                        onRetest={props.onRetest}
                         lookupMode={isLookup && t.category === 'ip'}
                         retestLabel={isLookup ? '复查当前 IP' : undefined}
                         secondaryAction={

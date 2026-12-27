@@ -1074,7 +1074,7 @@ export function InspectionWorkbench({
     showToast('已重新发起检测', 'info');
   };
 
-  const handleRetest = () => retestFrom('retry');
+  const handleRetest = (origin?: 'guide') => retestFrom(origin === 'guide' ? 'guide' : 'retry');
 
   const handleToggleMaskIp = useCallback(
     (source: 'top_switch' | 'inline_eye' = 'top_switch') => {
@@ -1545,7 +1545,6 @@ export function InspectionWorkbench({
             onCopyIp={handleCopyIp}
             onToggleMask={() => handleToggleMaskIp('inline_eye')}
             onRetest={handleRetest}
-            onGuideRetest={() => retestFrom('guide')}
             onBackToSelf={handleBackToSelf}
             onLookupIp={handleLookupExitIp}
             onOpenSearch={openSearch}
@@ -1904,7 +1903,7 @@ export function InspectionWorkbench({
                     <span>{state.error}</span>
                     <button
                       type="button"
-                      onClick={handleRetest}
+                      onClick={() => handleRetest()}
                       className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold transition-colors hover:opacity-90"
                       style={{
                         borderColor: 'var(--border-default)',

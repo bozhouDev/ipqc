@@ -865,7 +865,10 @@ export function NetworkTool({
 }) {
   const en = id.startsWith('en/');
   const multiSection = id === 'en/ip-leak-test';
-  const [round, setRound] = useState(0);
+  const [{ round, retestFrom }, setScan] = useState<{
+    round: number;
+    retestFrom?: 'guide' | 'toolbar';
+  }>({ round: 0 });
   const [hidden, setHidden] = useState(true);
   const [split, setSplit] = useState(initialSplit);
   const [data, setData] = useState<NetworkResult | undefined>(initialData);
@@ -881,7 +884,7 @@ export function NetworkTool({
         if (controller.signal.aborted) return;
         setData(value);
         setBusy(false);
-        trackEvent('tool_result', { tool: id, state: 'finished' });
+        trackEvent('tool_result', { tool: id, state: 'finished', retest_from: retestFrom });
         if (id === 'ip-outbound-test' && value.egress && groupExits(value.egress, false).comparable) {
           inviteObservation.complete('outbound', window.location);
         }
@@ -890,18 +893,20 @@ export function NetworkTool({
         if (controller.signal.aborted) return;
         setBusy(false);
         setError(true);
+        if (retestFrom) trackEvent('tool_result', { tool: id, state: 'error', retest_from: retestFrom });
       });
     return () => controller.abort();
-  }, [round, id, initialData]);
+  }, [round, id, initialData, retestFrom]);
 
-  const handleRetest = () => {
+  const handleRetest = (origin: 'guide' | 'toolbar') => {
     setData(undefined);
     setBusy(true);
     setError(false);
     setHidden(true);
-    setRound((r) => r + 1);
-    trackEvent('tool_action', { tool: id, action: 'retest' });
+    setScan((prev) => ({ round: prev.round + 1, retestFrom: origin }));
+    trackEvent('tool_action', { tool: id, action: 'retest', retest_from: origin });
   };
+  const retestFromGuide = () => handleRetest('guide');
 
   const show = (addr?: string | null) =>
     addr ? formatDisplayIp(addr, hidden) : en ? 'Not observed' : '未测得';
@@ -909,11 +914,11 @@ export function NetworkTool({
   const v6 = getObservedIpv6Detail(egress, country);
   const dnsCount = dns?.resolvers.length ?? 0;
 
-  const dnsVerdict = dns ? buildDnsVerdict(dns, country, en, handleRetest) : null;
-  const rtcVerdict = rtc ? buildWebRtcVerdict(rtc, en, hidden, handleRetest) : null;
+  const dnsVerdict = dns ? buildDnsVerdict(dns, country, en, retestFromGuide) : null;
+  const rtcVerdict = rtc ? buildWebRtcVerdict(rtc, en, hidden, retestFromGuide) : null;
   const ipv6Verdict =
     !busy && !error && (id === 'ipv6-test' || en)
-      ? buildIpv6Verdict(v6, Boolean(egress?.ipv4), en, handleRetest)
+      ? buildIpv6Verdict(v6, Boolean(egress?.ipv4), en, retestFromGuide)
       : null;
 
   const ownCount = dns?.resolvers.filter((r) => r.source.includes('IPQC DNS')).length ?? 0;
@@ -970,7 +975,7 @@ export function NetworkTool({
           <button type="button" className={s.link} onClick={() => setHidden(!hidden)}>
             {en ? (hidden ? 'Reveal IPs' : 'Hide IPs') : hidden ? '显示地址' : '打码'}
           </button>
-          <Retry busy={busy} en={en} onClick={handleRetest} />
+          <Retry busy={busy} en={en} onClick={() => handleRetest('toolbar')} />
         </div>
       </div>
       {id === 'ip-outbound-test' && (
@@ -1001,7 +1006,7 @@ export function NetworkTool({
           busy={busy || error}
           show={show}
           split={split}
-          onRetest={handleRetest}
+          onRetest={retestFromGuide}
         />
       )}
       {ipv6Verdict && (

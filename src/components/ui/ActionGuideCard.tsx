@@ -1,5 +1,6 @@
 'use client';
 
+import { trackFeature } from '@/lib/analytics/client';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ActionGuide, ActionGuideBranch } from '@/types/ipqc';
@@ -374,7 +375,7 @@ export interface ActionGuideTriggerProps {
   observed?: string | null;
   whenToCare?: string | null;
   locale?: 'zh' | 'en';
-  onRetest?: () => void;
+  onRetest?: (origin: 'guide') => void;
   /** 自定义弹窗底部复测按钮文案（如指定查询模式下显示「复查当前 IP」） */
   retestLabel?: string;
   /** 指定查询模式：把换出口指引中「回来点『重新检测』」改写为「点下方『查新 IP』输入更换后的地址」 */
@@ -504,6 +505,12 @@ export function ActionGuideTrigger({
   const resolvedRetestLabel =
     retestLabel ?? (isEn ? 'Done, Re-test' : '改好了，重新检测');
   const promoteSecondary = Boolean(secondaryAction?.primary);
+  const retestFromGuide = () => {
+    if (!onRetest) return;
+    setOpen(false);
+    trackFeature('guide_action', { action: 'retest' });
+    onRetest('guide');
+  };
 
   const modalNode =
     open && typeof document !== 'undefined'
@@ -577,10 +584,7 @@ export function ActionGuideTrigger({
                       <button
                         type="button"
                         className="qc-gmodal-btn"
-                        onClick={() => {
-                          setOpen(false);
-                          onRetest();
-                        }}
+                        onClick={retestFromGuide}
                       >
                         {resolvedRetestLabel}
                       </button>
@@ -616,10 +620,7 @@ export function ActionGuideTrigger({
                       <button
                         type="button"
                         className="qc-gmodal-btn is-primary"
-                        onClick={() => {
-                          setOpen(false);
-                          onRetest();
-                        }}
+                        onClick={retestFromGuide}
                       >
                         {resolvedRetestLabel}
                       </button>
@@ -643,6 +644,7 @@ export function ActionGuideTrigger({
           onClick={(e) => {
             e.stopPropagation();
             setOpen(true);
+            trackFeature('guide_action', { action: 'open' });
           }}
         >
           <span>{label}</span>

@@ -2,6 +2,7 @@
 export const RETEST_ORIGINS = ['toolbar', 'home_task', 'guide', 'compare', 'retry'] as const;
 
 const featureFields = {
+  guide_action: { action: ['open', 'retest'] },
   check_invite_action: {
     topic: ['purity', 'residential', 'outbound', 'claude'],
     action: ['open', 'copy_invite', 'copy_link', 'copy_reply', 'copy_fallback', 'landing', 'complete'],
