@@ -1099,6 +1099,11 @@ export interface EnrollL1Result {
   autoSaved: boolean;
 }
 
+function isRecruitDay(spec: HomeBaselineSpec, day: string): boolean {
+  return (!spec.recruitStartDay || day >= spec.recruitStartDay) &&
+    (!spec.recruitEndDay || day <= spec.recruitEndDay);
+}
+
 /**
  * L1 一次性入组占位、分母确认与 B 组受控自动留档（彻底闭环 B04 / B06 / P1-1）：
  * - 强制 trafficPercent > 0 且处于 recruiting 与招募自然日内；
@@ -1132,14 +1137,8 @@ export async function enrollL1Cohort(params: {
   if (!isL1EnrollmentEligible(eligibility)) {
     return { status: 'ineligible', arm: null, expKey, autoSaved: false };
   }
-  if (spec.recruitStartDay || spec.recruitEndDay) {
-    const today = toShanghaiDay(startNowMs);
-    if (spec.recruitStartDay && today < spec.recruitStartDay) {
-      return { status: 'not_recruiting', arm: null, expKey, autoSaved: false };
-    }
-    if (spec.recruitEndDay && today > spec.recruitEndDay) {
-      return { status: 'not_recruiting', arm: null, expKey, autoSaved: false };
-    }
+  if (!isRecruitDay(spec, toShanghaiDay(startNowMs))) {
+    return { status: 'not_recruiting', arm: null, expKey, autoSaved: false };
   }
 
   const genAtStart = lifecycleGeneration;
@@ -1200,9 +1199,11 @@ export async function enrollL1Cohort(params: {
     if (readBaselineStatus(storage).status !== 'absent') {
       return { action: 'ineligible' as const };
     }
+    // 等待跨标签锁可能跨过上海午夜。仅在创建新队列前重查，已有待确认记录沿用原入组日。
+    const cohortDay = toShanghaiDay(lockNowMs);
+    if (!isRecruitDay(liveSpec, cohortDay)) return { action: 'not_recruiting' as const };
     const rand = (params.randomFn ?? Math.random)();
     const arm: 'control' | 'variant' = rand < 1 - liveSpec.variantRatio ? 'control' : 'variant';
-    const cohortDay = toShanghaiDay(lockNowMs);
     const cohortHour = toShanghaiHour(lockNowMs);
     const record: RetentionCohortRecord = {
       expKey,
@@ -1245,6 +1246,9 @@ export async function enrollL1Cohort(params: {
   }
 
   const decision = lockStep.value;
+  if (decision.action === 'not_recruiting') {
+    return { status: 'not_recruiting', arm: null, expKey, autoSaved: false };
+  }
   if (decision.action === 'abort' || decision.action === 'ineligible') {
     return { status: 'ineligible', arm: null, expKey, autoSaved: false };
   }

@@ -4502,3 +4502,29 @@ globalThis.fetch = async () => Response.json({ page: 1, count: 0, data: [], isCa
     });
   });
 });
+
+it('跨过招募末日才拿到锁的首次入组不能写入次日队列', async () => {
+  const spec = makeValidActiveL1V2('aa').experiments.home_baseline;
+  const cutoff = Date.parse('2026-12-29T00:00:00+08:00');
+  const storage = new MemoryStorage();
+  const sender = vi.fn(async () => ({ confirmed: true }));
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(cutoff - 1);
+  try {
+    const lockRunner: StrictLockRunner = async (_name, run) => {
+      clock.mockReturnValue(cutoff + 3);
+      return { acquired: true, value: await run() };
+    };
+    const result = await enrollL1Cohort({
+      spec, lockRunner, sender, nowMs: cutoff - 1, snapshotEntry: null,
+      eligibility: {
+        page: 'home', mode: 'self', restoredFromCache: false, phase: 'complete',
+        error: null, reportFailure: null, report: makeValidReport(), optedOut: false, storage,
+      },
+    });
+    expect(result.status).toBe('not_recruiting');
+    expect(sender).not.toHaveBeenCalled();
+    expect(readRetentionCohort(storage)).toBeNull();
+  } finally {
+    clock.mockRestore();
+  }
+});
