@@ -1,5 +1,6 @@
 'use client';
 
+import { useFeatureView } from '@/lib/analytics/feature-visibility';
 import { inviteObservation } from '@/lib/analytics/invite-observation';
 import { GeoReferences } from '@/components/ui/GeoReferences';
 import { CheckInvite } from '@/components/ui/CheckInvite';
@@ -551,6 +552,7 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
           )}
           {id.endsWith('residential-ip-check') ? (
             <Residential
+              roundKey={addressScanRoundKey}
               localResult={!target && !busy && !error}
               key={report.ip}
               report={report}
@@ -896,6 +898,7 @@ const residentialReasons: Record<string, { zh: string; en: string; detail?: stri
 
 export function Residential({
   report,
+  roundKey = report.queriedAt,
   localResult = false,
   en,
   onRdapStateChange,
@@ -903,6 +906,7 @@ export function Residential({
   report: IpReport;
   en: boolean;
   localResult?: boolean;
+  roundKey?: string;
   onRdapStateChange?: (registry: RegistryLookupResult | undefined, checking: boolean) => void;
 }) {
   const [registry, setRegistry] = useState<RegistryLookupResult>();
@@ -938,6 +942,10 @@ export function Residential({
       }
     }
   }
+  const evidenceRef = useFeatureView(
+    localResult && !checking && !report.isPrivate && !report.dataFreshness.degraded ? roundKey : null,
+    'residential_evidence_view', { mode: 'self' },
+  );
   const result = checkResidential(report, registry);
   const gates = Object.values(result.gates);
   const conflict = result.failedGates.length > 0;
@@ -1161,7 +1169,7 @@ export function Residential({
         </span>
       </div>
 
-      <div className={a.cardGrid}>
+      <div ref={evidenceRef} className={a.cardGrid}>
         {rows.map((g) => {
           const gateTone: VerdictTone =
             g.status === 'pass'

@@ -3,6 +3,8 @@ export const RETEST_ORIGINS = ['toolbar', 'home_task', 'guide', 'compare', 'retr
 
 const featureFields = {
   guide_action: { action: ['open', 'retest'] },
+  residential_evidence_view: { mode: ['self'] },
+  geo_reference_view: { lang: ['zh', 'en'] },
   check_invite_action: {
     topic: ['purity', 'residential', 'outbound', 'claude'],
     action: ['open', 'copy_invite', 'copy_link', 'copy_reply', 'copy_fallback', 'landing', 'complete'],

@@ -1,3 +1,6 @@
+'use client';
+
+import { useFeatureView } from '@/lib/analytics/feature-visibility';
 import { countryCodeToZh } from '@/lib/datasets/ip-utils';
 import { countryCodeToEnName } from '@/lib/en/formatters';
 import type { IpReport } from '@/types/ipqc';
@@ -5,9 +8,12 @@ import type { IpReport } from '@/types/ipqc';
 export function GeoReferences({ report, en = false }: { report: IpReport; en?: boolean }) {
   const rows = report.geo.references ?? [];
   const domain = report.asn.domainSource === 'IPLocate' ? report.asn.domain : null;
+  const viewRef = useFeatureView(rows.length || domain ? report.queriedAt : null,
+    'geo_reference_view', { lang: en ? 'en' : 'zh' });
   if (!rows.length && !domain) return null;
   return (
     <section
+      ref={viewRef}
       className="mt-2 border-t pt-2 text-xs leading-relaxed"
       style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
       data-nosnippet
