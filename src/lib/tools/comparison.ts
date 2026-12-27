@@ -1,5 +1,6 @@
 import {
   createHistoryEntryFromScan,
+  hasEmptyHistory,
   readHistoryState,
   saveHistoryEntry,
   type StorageLike,
@@ -82,11 +83,15 @@ export function recordCompletedScan(
   }
   const value = snapshot(state, profile);
   if (!value) return { status: 'incomplete' };
-  const { status } = readHistoryState(storage);
+  const { entries, status } = readHistoryState(storage);
   if (status !== 'enabled') return { status };
-  const stored = saveHistoryEntry(value, storage).find((h) =>
+  const wasEmpty = !entries.length && state.selfRevisitDays == null && hasEmptyHistory(storage);
+  const confirmed = saveHistoryEntry(value, storage);
+  const stored = confirmed.find((h) =>
     h.timestamp === value.timestamp && h.ip === value.ip && h.comparisonProfile === profile);
-  return stored ? { status: 'saved', id: stored.id } : { status: 'unavailable' };
+  if (!stored) return { status: 'unavailable' };
+  const first = wasEmpty && confirmed.length === 1 && stored.id === value.id;
+  return first ? { status: 'saved', id: stored.id, first } : { status: 'saved', id: stored.id };
 }
 
 export function earlierChecks(history: HistoryEntry[], current: Baseline): Baseline[] {

@@ -5,6 +5,8 @@ import type { FullScanState, IpReport } from '@/types/ipqc';
 import type { ScanOrchestrator, ScanOrchestratorOptions, ScanRunOptions } from '../orchestrator';
 
 const mockCreateScanOrchestrator = vi.fn();
+const feature = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/analytics/client', () => ({ trackFeature: feature }));
 
 vi.mock('../orchestrator', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../orchestrator')>();
@@ -270,6 +272,28 @@ describe('useIpqcScan browser session cache across tab switches', () => {
     expect(homeAgain).toBe(homeEntry);
     expect(__scanSessionCacheForTest.isReusableComplete(homeAgain)).toBe(true);
     expect(homeAgain.state.ipReport?.ip).toBe('203.0.113.10');
+  });
+
+  it('counts the verified local receipt once across consumers and strips the record ID', async () => {
+    const { __scanSessionCacheForTest } = await import('../use-ipqc-scan');
+    const entry = __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    entry.listeners.add({ onUpdate: vi.fn(), onLiveEvent: () => true });
+    entry.listeners.add({ onUpdate: vi.fn(), onLiveEvent: () => true });
+    const opts = mockCreateScanOrchestrator.mock.calls.at(-1)![0] as ScanOrchestratorOptions;
+    const state = makeCompleteState('203.0.113.10');
+    const complete = { ...state, localRecord: { status: 'saved' as const, id: 'private', first: true as const } };
+    opts.onUpdate!(complete);
+    opts.onUpdate!({ ...complete });
+    __scanSessionCacheForTest.acquire('self:home', 'self', null);
+    expect(feature.mock.calls).toEqual([['history_save_result', { state: 'saved', first: 'yes' }]]);
+    for (const status of ['paused', 'unavailable', 'incomplete'] as const) {
+      opts.onUpdate!({ ...state, phase: 'probing' });
+      opts.onUpdate!({ ...state, localRecord: { status } });
+      expect(feature).toHaveBeenLastCalledWith('history_save_result', { state: status, first: 'unknown' });
+    }
+    opts.onUpdate!({ ...state, phase: 'probing' });
+    opts.onUpdate!({ ...complete, mode: 'lookup' });
+    expect(feature).toHaveBeenCalledTimes(4);
   });
 
   it('emits each live scan event once and never replays it when returning to completed cache', async () => {

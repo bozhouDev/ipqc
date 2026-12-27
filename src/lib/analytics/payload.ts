@@ -7,6 +7,8 @@
  * - 拒绝包含 IPv4 或 IPv6 字面量的字符串值，防止意外把用户出口 IP 送入统计库。
  */
 
+import { isFeatureName, RETEST_ORIGINS, validFeatureData } from './feature-data';
+
 export const MAX_BODY_BYTES = 4096;
 
 const STRING_FIELDS = [
@@ -186,6 +188,7 @@ export function cleanData(value: unknown): Record<string, UmamiScalar> | null {
     const key = rawKey.trim().slice(0, 50);
     if (!key || BLOCKED_DATA_KEYS.has(key.toLowerCase())) continue;
 
+    if (key === 'retest_from' && !RETEST_ORIGINS.some((origin) => origin === v)) continue;
     if (typeof v === 'string') {
       const trimmed = v.slice(0, 200);
       if (containsIpLiteral(trimmed)) continue;
@@ -226,6 +229,8 @@ export function cleanUmamiBody(
     payload[key] = sliced;
   }
 
+  // 新功能事件在清洗、截断前核验完整字段，拒收多余键和自由文本。
+  if (isFeatureName(payload.name) && !validFeatureData(payload.name, raw.data)) return null;
   const data = cleanData(raw.data);
   if (data) payload.data = data;
 

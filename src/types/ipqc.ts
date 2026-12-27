@@ -1383,7 +1383,7 @@ export interface ScanTimingSummary {
 
 export interface FullScanState {
   /** 真实自检完成时的本机留档回执。页面不能从“检测完成”推断写盘成功。 */
-  localRecord?: { status: 'saved'; id: string } | { status: 'paused' | 'unavailable' | 'incomplete' };
+  localRecord?: { status: 'saved'; id: string; first?: true } | { status: 'paused' | 'unavailable' | 'incomplete' };
   mode: ScanMode;
   targetIp: string | null;
   phase: ScanPhase;

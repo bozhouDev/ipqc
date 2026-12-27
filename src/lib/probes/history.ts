@@ -122,6 +122,19 @@ export function readHistoryState(storage: StorageLike | null = getDefaultStorage
   }
 }
 
+// 空数组与不可读、被过滤的历史不同。只在判断首份留档时读取，绝不为统计重写记录。
+export function hasEmptyHistory(storage: StorageLike | null = getDefaultStorage()): boolean {
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(HISTORY_STORAGE_KEY);
+    return (raw === null || /^\s*\[\s*\]\s*$/.test(raw)) &&
+      storage.getItem(BASELINE_STORAGE_KEY) === null &&
+      storage.getItem(AUTO_BASELINE_STORAGE_KEY) === null;
+  } catch {
+    return false;
+  }
+}
+
 export function loadHistory(storage: StorageLike | null = getDefaultStorage()): HistoryEntry[] {
   return readHistoryState(storage).entries;
 }

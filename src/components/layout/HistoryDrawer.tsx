@@ -4,7 +4,7 @@ import { History, LockKeyhole, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useModalA11y } from '@/components/ui/use-modal-a11y';
-import { bucketHistoryCount, trackEvent } from '@/lib/analytics/client';
+import { bucketHistoryCount, trackEvent, trackFeature } from '@/lib/analytics/client';
 import { getSafeLocalStorage, handleConvertAutoToManualBaseline } from '@/lib/analytics/retention-cohort';
 import {
   clearHistory, MAX_HISTORY_ENTRIES, readBaselineStatus, readHistoryState, setAutoBaselineDisabled, setBaseline,
@@ -27,7 +27,7 @@ export function HistoryDrawer() {
 }
 
 function HistoryDrawerModal({ data, round }: { data: LocalHistory; round: HistoryRound | null }) {
-  const { closeHistory, bumpHistory } = useUi();
+  const { closeHistory, bumpHistory, historySource } = useUi();
   const pathname = usePathname();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -54,7 +54,7 @@ function HistoryDrawerModal({ data, round }: { data: LocalHistory; round: Histor
     const dialog = dialogRef.current!;
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.setAttribute('open', '');
-    trackEvent('history_open', { entry_count_bucket: bucketHistoryCount(initialSize.current) });
+    trackEvent('history_open', { entry_count_bucket: bucketHistoryCount(initialSize.current), source: historySource });
     return () => dialog.close?.();
   }, []);
   useEffect(() => {
@@ -72,9 +72,10 @@ function HistoryDrawerModal({ data, round }: { data: LocalHistory; round: Histor
     if (action.kind === 'toggle') {
       ok = latest.status === data.status && setAutoBaselineDisabled(!paused, storage) &&
         readHistoryState(storage).status === (paused ? 'enabled' : 'paused');
+      if (ok) trackFeature('history_setting_change', { source: 'drawer', action: paused ? 'resume' : 'pause' });
     } else if (action.kind === 'clear') {
       ok = clearHistory(storage);
-      if (ok) trackEvent('history_clear');
+      if (ok) trackEvent('history_clear', { source: 'drawer' });
     } else if (existing.status !== 'corrupt_or_unreadable' && existing.value?.id === expected) {
       if (action.kind === 'unpin') {
         ok = Boolean(existing.value) && setBaseline(null, storage) && readBaselineStatus(storage).status === 'absent';

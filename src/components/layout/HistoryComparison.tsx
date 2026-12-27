@@ -1,5 +1,6 @@
 'use client';
 
+import { useComparisonView } from '@/lib/analytics/feature-visibility';
 import { ArrowRight, ChevronDown, Clock3, Pin, PinOff } from 'lucide-react';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
 import type { HistoryReview, HistoryRound } from '@/lib/tools/history-review';
@@ -36,6 +37,8 @@ function emptyMessage(review: HistoryReview, round: HistoryRound | null) {
 
 export function HistoryComparison({ review, round, onSelect, onPin }: Props) {
   const { current, before, fixed, source, rows, choices, changed, unchanged, unknown } = review;
+  const view = useComparisonView('drawer', review.readable && (before || !review.paused) ? current : null,
+    before, rows, round === null);
   const currentLabel = round ? '本次' : '最近一次';
   const pinnedNow = current && current.id === fixed?.id;
   const pin = current && review.canPinCurrent && (
@@ -46,7 +49,7 @@ export function HistoryComparison({ review, round, onSelect, onPin }: Props) {
 
   if (!current || !before) {
     return (
-      <div className={s.empty}>
+      <div ref={view} className={s.empty}>
         <Clock3 aria-hidden />
         <h3>{!review.readable ? '本机记录不可用'
           : round === 'cached' ? '这是上次检测结果'
@@ -69,7 +72,7 @@ export function HistoryComparison({ review, round, onSelect, onPin }: Props) {
     before.score !== null && current.score !== null ? current.score - before.score : null;
   return (
     <section className={s.comparison} aria-label="检测差异" data-nosnippet data-replay-block="">
-      <div className={s.summary}>
+      <div ref={view} className={s.summary}>
         <div role="status">
           <h3>{changed ? <><strong>{changed}</strong> 项发生变化</>
             : unchanged ? `${unchanged} 项未变` : '暂无可比项'}</h3>

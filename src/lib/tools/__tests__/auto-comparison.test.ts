@@ -132,3 +132,19 @@ describe('rolling local snapshots', () => {
     expect(loadHistory(storage)).toHaveLength(1);
   });
 });
+
+it('only flags an empty browser after a successful, verified first save', () => {
+  const storage = memory();
+  const first = recordCompletedScan(check(1), 'home', storage);
+  expect(first).toMatchObject({ status: 'saved', first: true });
+  expect(recordCompletedScan(check(1), 'home', storage)).not.toHaveProperty('first');
+  expect(recordCompletedScan(check(2), 'home', storage)).not.toHaveProperty('first');
+  expect(storage.getItem(HISTORY_STORAGE_KEY)).not.toContain('"first"');
+  for (const [key, value] of [[BASELINE_STORAGE_KEY, '{}'], [HISTORY_STORAGE_KEY, '[{}]'], [HISTORY_STORAGE_KEY, '{']]) {
+    const legacy = memory();
+    legacy.setItem(key, value);
+    expect(recordCompletedScan(check(3), 'home', legacy)).not.toHaveProperty('first');
+  }
+  expect(recordCompletedScan({ ...check(4), selfRevisitDays: 2 }, 'home', memory())).not.toHaveProperty('first');
+  expect(recordCompletedScan(check(5), 'home', { ...memory(), setItem() {} })).toEqual({ status: 'unavailable' });
+});

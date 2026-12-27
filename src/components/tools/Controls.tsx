@@ -1,7 +1,7 @@
 'use client';
 
 import { Check, ChevronDown, Copy, RefreshCw } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactNode, type Ref } from 'react';
 import { trackEvent } from '@/lib/analytics/client';
 import styles from './tools.module.css';
 
@@ -30,6 +30,7 @@ export function Fact({
 }
 
 export function Finding({
+  viewRef,
   title,
   children,
   tone = 'muted',
@@ -41,9 +42,10 @@ export function Finding({
   tone?: Tone;
   badge?: string;
   action?: ReactNode;
+  viewRef?: Ref<HTMLDivElement>;
 }) {
   return (
-    <div role="status" className={styles.finding} data-tone={tone}>
+    <div ref={viewRef} role="status" className={styles.finding} data-tone={tone}>
       {badge ? (
         <div className={styles.findingHead}>
           <span className={styles.findingBadge} data-tone={tone}>

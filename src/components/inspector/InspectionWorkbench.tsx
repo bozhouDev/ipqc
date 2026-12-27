@@ -77,7 +77,7 @@ import {
 } from '@/components/ui/theme-tokens';
 import { formatCompletedAgeZh } from '@/lib/probes/cache-freshness';
 import type { ExtendedFullScanState } from '@/lib/probes/orchestrator';
-import { useScanObservation } from '@/lib/analytics/use-scan-observation';
+import { useScanObservation, type RetestFrom } from '@/lib/analytics/use-scan-observation';
 import { useExperiment } from '@/lib/analytics/use-entry-trial';
 import { isScanEligibleForPromo } from '@/lib/experiments/promo-gate';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
@@ -1052,18 +1052,20 @@ export function InspectionWorkbench({
     void startSelfScan(scanOptions);
   };
 
-  const handleRetest = () => {
+  const retestFrom = (from: RetestFrom) => {
     if (state.mode === 'self') {
       manualRetestPendingRef.current = true;
     } else {
       manualRetestPendingRef.current = false;
       setManualRetestRoundKey(null);
     }
-    markRetest();
-    trackEvent('retest_click', { page: analyticsPage, mode: state.mode });
+    markRetest(from);
+    trackEvent('retest_click', { page: analyticsPage, mode: state.mode, retest_from: from });
     void rescan({ ...scanOptions, refresh: true });
     showToast('已重新发起检测', 'info');
   };
+
+  const handleRetest = () => retestFrom('retry');
 
   const handleToggleMaskIp = useCallback(
     (source: 'top_switch' | 'inline_eye' = 'top_switch') => {
@@ -1490,7 +1492,7 @@ export function InspectionWorkbench({
 
             <button
               type="button"
-              onClick={handleRetest}
+              onClick={() => retestFrom('toolbar')}
               disabled={!mounted || isScanning}
               aria-label={mounted && isScanning ? '检测中' : '重新检测'}
               title={
@@ -1534,6 +1536,7 @@ export function InspectionWorkbench({
             onCopyIp={handleCopyIp}
             onToggleMask={() => handleToggleMaskIp('inline_eye')}
             onRetest={handleRetest}
+            onGuideRetest={() => retestFrom('guide')}
             onBackToSelf={handleBackToSelf}
             onLookupIp={handleLookupExitIp}
             onOpenSearch={openSearch}
@@ -1545,7 +1548,7 @@ export function InspectionWorkbench({
                   showClaude={showClaude}
                   claudeCta={claudeCta}
                   restoredFromCache={restoredFromCache}
-                  onRetest={handleRetest}
+                  onRetest={() => retestFrom('home_task')}
                 />
               ) : null
             }

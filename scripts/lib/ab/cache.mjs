@@ -30,6 +30,7 @@ const ALLOWED_EVENT_PROP_KEYS = new Set([
   'origin',
   'source',
   'result',
+  'retest_from',
   'first_report',
   'total_bucket',
   'last_unit',
@@ -100,6 +101,7 @@ const BUCKET_PROP_KEYS = new Set(['total_bucket', 'first_paint_bucket', 'revisit
 
 /** P0-R2-12：逐键闭集白名单，杜绝任意标识符/数字穿透进入缓存 */
 const CLOSED_ENUM_BY_KEY = {
+  retest_from: new Set(['toolbar', 'home_task', 'guide', 'compare', 'retry']),
   arm: new Set(['control', 'variant', 'excluded']),
   page: new Set([
     'home',

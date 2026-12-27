@@ -1,5 +1,7 @@
 'use client';
 
+import { useScanObservation } from '@/lib/analytics/use-scan-observation';
+import { useComparisonView } from '@/lib/analytics/feature-visibility';
 import { Pin, PinOff } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHistoryRound } from '@/components/layout/HistoryReviewProvider';
@@ -9,6 +11,7 @@ import {
   sendConfirmedAnalyticsEvent,
   sendRetentionDiagEvent,
   trackEvent,
+  trackFeature,
 } from '@/lib/analytics/client';
 import { getActiveExperimentSpec, subscribeActiveRuntimeConfig } from '@/lib/analytics/entry-trial';
 import { isClientOptedOut, OPT_OUT_STORAGE_KEY } from '@/lib/analytics/opt-out';
@@ -160,6 +163,7 @@ export function CompareTool() {
     },
   });
   useHistoryRound(state, restoredFromCache);
+  const markRetest = useScanObservation('compare', state, restoredFromCache);
   const current = useMemo(() => snapshot(state), [state]);
   useEffect(() => {
     if (state.completedAt) bumpHistory();
@@ -292,6 +296,9 @@ export function CompareTool() {
       showToast('清除失败，请检查浏览器的本地存储设置', 'warn');
       return;
     }
+    if (readHistoryState(storage).status === 'paused') {
+      trackFeature('history_setting_change', { source: 'compare', action: 'pause' });
+    }
     setEffectiveBaseline((prev) => (prev.kind === 'auto' ? { kind: 'none', entry: null } : prev));
     setHasHiddenAutoBaseline(false);
     setChoice('');
@@ -313,6 +320,8 @@ export function CompareTool() {
   const same = current && before && !isFreshPair(before, current);
   const waiting = same || restoredFromCache || incomplete;
   const rows = before && current && !waiting ? compareSnapshots(before, current, reveal) : [];
+  const view = useComparisonView('compare',
+    !waiting && !busy && (before || state.localRecord?.status === 'saved') ? current : null, before, rows);
   const changed = rows.filter((r) => r.changed);
   const unknown = rows.filter((r) => r.changed === null).length;
   const title = incomplete
@@ -340,6 +349,7 @@ export function CompareTool() {
         <Retry
           busy={busy}
           onClick={() => {
+            markRetest('compare');
             trackEvent('tool_action', { tool: 'compare', action: 'retest' });
             void rescan();
           }}
@@ -364,7 +374,7 @@ export function CompareTool() {
       )}
       {current && (
         <>
-          <Finding title={title} tone="muted">
+          <Finding viewRef={view} title={title} tone="muted">
             {advice}
           </Finding>
           <div className={s.toolbar}>

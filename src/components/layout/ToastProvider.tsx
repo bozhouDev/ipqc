@@ -40,7 +40,8 @@ let pendingLookupMemory: PendingLookupRequest | null = null;
 interface UiContextValue {
   showToast: (message: string, tone?: ToastTone) => void;
   historyOpen: boolean;
-  openHistory: () => void;
+  historySource: 'header' | 'notice';
+  openHistory: (source: 'header' | 'notice') => void;
   closeHistory: () => void;
   historyVersion: number;
   bumpHistory: () => void;
@@ -106,6 +107,7 @@ function detectClientOs(): ClientOsKind {
 
 export function UiProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [historySource, setHistorySource] = useState<'header' | 'notice'>('header');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
 
@@ -161,7 +163,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
     }, 2400);
   }, []);
 
-  const openHistory = useCallback(() => {
+  const openHistory = useCallback((source: 'header' | 'notice') => {
+    setHistorySource(source);
     setBookmarkOpen(false);
     setHistoryOpen(true);
   }, []);
@@ -297,6 +300,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
       value={{
         showToast,
         historyOpen,
+        historySource,
         openHistory,
         closeHistory,
         historyVersion,

@@ -3,6 +3,7 @@
  * 所有事件经同源 `/api/e` 转发至自托管 Umami，不加载第三方 script.js、不种追踪 Cookie、不回传 IP/PTR/指纹。
  */
 
+import { isFeatureName, validFeatureData, type FeatureData, type FeatureName } from './feature-data';
 import {
   createClientErrorTracker,
   getClientWebsiteId,
@@ -1156,6 +1157,16 @@ export async function sendConfirmedAnalyticsEvent(
     return { confirmed: false };
   } finally {
     globalThis.clearTimeout(timer);
+  }
+}
+
+// 站内功能基线独立于预注册实验统计。复用同一隐私开关和中继，不附带查询参数、来源或分组。
+export function trackFeature<N extends FeatureName>(name: N, data: FeatureData<N>): void {
+  try {
+    if (!isAnalyticsEnabledOnClient() || !isFeatureName(name) || !validFeatureData(name, data)) return;
+    void postToRelayDetailed({ name, data, url: cleanPath(window.location.pathname) });
+  } catch {
+    // 统计失败不应打断本机检测或剪贴板操作。
   }
 }
 

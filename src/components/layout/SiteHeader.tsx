@@ -350,7 +350,7 @@ export function SiteHeader() {
 
           <button
             type="button"
-            onClick={openHistory}
+            onClick={() => openHistory('header')}
             className={styles.history}
             aria-haspopup="dialog"
           >

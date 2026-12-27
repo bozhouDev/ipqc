@@ -8,6 +8,7 @@
  * 首屏只回答三件事：IP 本身怎么样（身份页）、各网站分别看到哪个地址（出口一览）、
  * 本机有没有跨界泄露（本机环境）。逐项证据默认折叠在最下面。
  */
+import { useFeatureView } from '@/lib/analytics/feature-visibility';
 import { useMemo, type CSSProperties, type ReactNode } from 'react';
 import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
@@ -39,6 +40,7 @@ export interface PurityHomeProps {
   onCopyIp: () => void;
   onToggleMask: () => void;
   onRetest: () => void;
+  onGuideRetest?: () => void;
   onBackToSelf: () => void;
   onLookupIp: (ip: string) => void;
   onOpenSearch: () => void;
@@ -128,6 +130,11 @@ export function PurityHome(props: PurityHomeProps) {
       </div>
     ) : null;
 
+  const statusView = useFeatureView(
+    mounted && !isLookup && !props.restoredFromCache && state.phase === 'complete' &&
+    state.localRecord?.status === 'saved' && state.localRecord.first ? state.completedAt : null,
+    'history_status_view', { scope: 'first_saved' },
+  );
   const showSelfPanels = !isLookup && phase !== 'error';
   const promoScore = report?.score.value ?? null;
   const homePromoReady = Boolean(props.promoEligible) && typeof promoScore === 'number' && Number.isFinite(promoScore);
@@ -162,7 +169,7 @@ export function PurityHome(props: PurityHomeProps) {
               </button>
             </span>
           ) : (
-            <span className="qc-status" data-nosnippet data-replay-block="">
+            <span ref={statusView} className="qc-status" data-nosnippet data-replay-block="">
               <span
                 className={`qc-status-dot ${mounted && !isScanning ? TONE_CLASS[status.tone] : ''}${
                   mounted && isScanning ? ' is-live' : ''
@@ -305,7 +312,7 @@ export function PurityHome(props: PurityHomeProps) {
                         tone={t.severity === 'medium' ? 'warn' : 'bad'}
                         observed={t.observed ? maskIpsInText(t.observed, maskIp) : null}
                         whenToCare={t.whenToCare ? maskIpsInText(t.whenToCare, maskIp) : null}
-                        onRetest={props.onRetest}
+                        onRetest={props.onGuideRetest ?? props.onRetest}
                         lookupMode={isLookup && t.category === 'ip'}
                         retestLabel={isLookup ? '复查当前 IP' : undefined}
                         secondaryAction={
