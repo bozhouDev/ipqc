@@ -1,5 +1,6 @@
 'use client';
 
+import { inviteObservation } from '@/lib/analytics/invite-observation';
 import { GeoReferences } from '@/components/ui/GeoReferences';
 import { CheckInvite } from '@/components/ui/CheckInvite';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -364,6 +365,10 @@ export function AddressTool({ id, initial }: { id: ToolId; initial: string | nul
           mode,
           state: data.report.dataFreshness.degraded ? 'partial' : 'ready',
         });
+        if (id === 'residential-ip-check' && mode === 'self' &&
+            !data.report.isPrivate && !data.report.dataFreshness.degraded) {
+          inviteObservation.complete('residential', window.location);
+        }
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;

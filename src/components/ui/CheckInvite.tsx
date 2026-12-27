@@ -1,5 +1,6 @@
 'use client';
 
+import { trackFeature } from '@/lib/analytics/client';
 import { Check, Copy, Link2, LockKeyhole, Send, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -10,7 +11,7 @@ import {
 import { useModalA11y } from './use-modal-a11y';
 import s from './check-invite.module.css';
 
-function CopyActions({ message, url }: { message: string; url?: string }) {
+function CopyActions({ topic, message, url }: { topic: CheckTopic; message: string; url?: string }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<'message' | 'url' | null>(null);
   const [fallback, setFallback] = useState('');
@@ -25,8 +26,12 @@ function CopyActions({ message, url }: { message: string; url?: string }) {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(kind);
+      trackFeature('check_invite_action', {
+        topic, action: kind === 'url' ? 'copy_link' : url ? 'copy_invite' : 'copy_reply',
+      });
     } catch {
       setFallback(text);
+      trackFeature('check_invite_action', { topic, action: 'copy_fallback' });
     } finally {
       setBusy(false);
     }
@@ -101,7 +106,7 @@ function InviteDialog({ initial, onClose }: { initial: CheckTopic; onClose: () =
           <code>{entry.url}</code>
         </div>
         <p className={s.privacy}><LockKeyhole />不含你的 IP、分数或检测记录。</p>
-        <CopyActions key={topic} url={entry.url} message={entry.message} />
+        <CopyActions key={topic} topic={topic} url={entry.url} message={entry.message} />
       </div>
     </dialog>, document.body,
   );
@@ -113,11 +118,11 @@ export function CheckReply({ observation }: { observation: CheckObservation | nu
     <aside className={s.reply} aria-label="受邀自检" data-nosnippet data-replay-block="">
       <strong><LockKeyhole />你正在检测自己的网络</strong>
       <span>对方不会自动收到检测结果。</span>
-      {reply ? (
+      {reply && observation ? (
         <details>
           <summary>预览简短回复</summary>
           <p>{reply}</p>
-          <CopyActions key={reply} message={reply} />
+          <CopyActions key={reply} topic={observation.topic} message={reply} />
         </details>
       ) : <span>完整自检后，可自行决定是否回复。</span>}
     </aside>
@@ -136,7 +141,10 @@ export function CheckInvite({ topic, observation }: { topic: CheckTopic; observa
   return (
     <div className={s.invite} data-nosnippet data-replay-block="">
       {received && <CheckReply observation={observation?.topic === topic ? observation : null} />}
-      <button className={s.trigger} type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <button className={s.trigger} type="button" aria-haspopup="dialog" onClick={() => {
+        setOpen(true);
+        trackFeature('check_invite_action', { topic, action: 'open' });
+      }}>
         <Send />让对方也测一下
       </button>
       {open && <InviteDialog initial={topic} onClose={() => setOpen(false)} />}

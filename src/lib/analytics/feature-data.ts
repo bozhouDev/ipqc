@@ -2,6 +2,10 @@
 export const RETEST_ORIGINS = ['toolbar', 'home_task', 'guide', 'compare', 'retry'] as const;
 
 const featureFields = {
+  check_invite_action: {
+    topic: ['purity', 'residential', 'outbound', 'claude'],
+    action: ['open', 'copy_invite', 'copy_link', 'copy_reply', 'copy_fallback', 'landing', 'complete'],
+  },
   history_save_result: {
     state: ['saved', 'paused', 'unavailable', 'incomplete'],
     first: ['yes', 'no', 'unknown'],

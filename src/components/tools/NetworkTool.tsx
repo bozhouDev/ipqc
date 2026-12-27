@@ -1,5 +1,6 @@
 'use client';
 
+import { inviteObservation } from '@/lib/analytics/invite-observation';
 import { CheckInvite } from '@/components/ui/CheckInvite';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
@@ -881,6 +882,9 @@ export function NetworkTool({
         setData(value);
         setBusy(false);
         trackEvent('tool_result', { tool: id, state: 'finished' });
+        if (id === 'ip-outbound-test' && value.egress && groupExits(value.egress, false).comparable) {
+          inviteObservation.complete('outbound', window.location);
+        }
       })
       .catch(() => {
         if (controller.signal.aborted) return;

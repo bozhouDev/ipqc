@@ -1,5 +1,6 @@
 'use client';
 
+import { inviteObservation } from '@/lib/analytics/invite-observation';
 import { usePathname } from 'next/navigation';
 import { useEffect } from 'react';
 import {
@@ -66,9 +67,17 @@ export function UmamiAnalytics() {
       checkAndLatchReplayLocation(pathname || '/', window.location.search);
     }
     sendPageview(pathname || '/');
+    const syncInvite = () => inviteObservation.visit(window.location);
+    syncInvite();
+    window.addEventListener('hashchange', syncInvite);
+    window.addEventListener('popstate', syncInvite);
     if (UMAMI_REPLAY_INGEST_ENABLED) {
       maybeLoadUmamiRecorder();
     }
+    return () => {
+      window.removeEventListener('hashchange', syncInvite);
+      window.removeEventListener('popstate', syncInvite);
+    };
   }, [pathname]);
 
   return null;

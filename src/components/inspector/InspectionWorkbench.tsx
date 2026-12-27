@@ -1,5 +1,6 @@
 'use client';
 
+import { inviteObservation } from '@/lib/analytics/invite-observation';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -266,6 +267,14 @@ export function InspectionWorkbench({
         },
         { includeFirstTouch: true },
       );
+
+      if (liveState.mode === 'self' && !liveState.error && !liveState.reportFailure &&
+          !liveReport.isPrivate && !liveReport.dataFreshness.degraded) {
+        if (analyticsPage === 'home') inviteObservation.complete('purity', window.location);
+        if (analyticsPage === 'claude' && liveState.platforms.claude?.endpoints?.length) {
+          inviteObservation.complete('claude', window.location);
+        }
+      }
 
       // L1（home_baseline）一次性跨日留存计数与受控自动留档（仅中文首页全新实时 self 完检，10m 缓存不触发）
       if (analyticsPage === 'home' && liveState.mode === 'self' && typeof window !== 'undefined') {
