@@ -18,16 +18,21 @@ import {
   type CSSProperties,
 } from 'react';
 import type { DerivedClaudeStatusView } from '@/components/inspector/ClaudeStatusCard';
-import { countryCodeToFlag } from '@/components/ui/theme-tokens';
+import { countryCodeToFlag, maskIpsInText } from '@/components/ui/theme-tokens';
 import { usePanelVisibility } from '@/lib/analytics/panel-visibility';
 import { trackEvent } from '@/lib/analytics/client';
 import { buildEndpointRows, type AiEndpointRow } from '@/lib/ai-page/view-model';
-import { evaluateClaudeVerdict, probeClaudeRaw } from '@/lib/probes/ai-platforms';
-import type { PlatformId } from '@/types/ipqc';
+import {
+  evaluateChatGptVerdict,
+  evaluateClaudeVerdict,
+  probeChatGptRaw,
+  probeClaudeRaw,
+} from '@/lib/probes/ai-platforms';
+import type { PlatformId, PlatformVerdict } from '@/types/ipqc';
 
 export interface ClaudeAvailabilityPanelProps {
   platform: PlatformId;
-  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | 'Codex';
   mounted: boolean;
   isScanning: boolean;
   endpoints: AiEndpointRow[];
@@ -36,6 +41,9 @@ export interface ClaudeAvailabilityPanelProps {
   statusView?: DerivedClaudeStatusView | null;
   statusLoading?: boolean;
   onRefreshStatus?: () => void;
+  /** 可选：用于 Codex 折叠抽屉展示 Cloudflare/Azure 分流说明与网络层判定依据 */
+  verdict?: PlatformVerdict | null;
+  maskIp?: boolean;
 }
 
 const CLAUDE_SKELETON_HOSTS = [
@@ -43,6 +51,12 @@ const CLAUDE_SKELETON_HOSTS = [
   { id: 'claude-api', role: 'API 接口', host: 'api.anthropic.com' },
   { id: 'claude-platform', role: '开发者控制台', host: 'platform.claude.com' },
   { id: 'claude-console', role: 'Console 控制台', host: 'console.anthropic.com' },
+];
+
+const OPENAI_SKELETON_HOSTS = [
+  { id: 'chatgpt-web', role: '网页端', host: 'chatgpt.com' },
+  { id: 'chatgpt-api', role: 'API 接口', host: 'api.openai.com' },
+  { id: 'chatgpt-platform', role: '开发者控制台', host: 'platform.openai.com' },
 ];
 
 // Poll timestamps and response ordering must not undo an explicit choice.
@@ -66,9 +80,14 @@ export function ClaudeAvailabilityPanel({
   statusView,
   statusLoading = false,
   onRefreshStatus,
+  verdict = null,
+  maskIp = false,
 }: ClaudeAvailabilityPanelProps) {
+  const isCodex = platformName === 'Codex';
+  const skeletonHosts = isCodex ? OPENAI_SKELETON_HOSTS : CLAUDE_SKELETON_HOSTS;
   const header = usePanelVisibility('availability', mounted);
   const [liveRows, setLiveRows] = useState<AiEndpointRow[] | null>(null);
+  const [liveVerdict, setLiveVerdict] = useState<PlatformVerdict | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [choice, setChoice] = useState<{ key: string; open: boolean } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -76,6 +95,7 @@ export function ClaudeAvailabilityPanel({
   // 主扫描重跑时自动复位局部刷新覆盖
   useEffect(() => {
     setLiveRows(null);
+    setLiveVerdict(null);
   }, [runKey]);
 
   useEffect(() => {
@@ -85,33 +105,48 @@ export function ClaudeAvailabilityPanel({
   }, []);
 
   const rows = liveRows ?? endpoints;
+  const effectiveVerdict = liveVerdict ?? verdict;
 
   const handleRefresh = useCallback(async () => {
-    if (platform !== 'claude') return;
+    if (platform !== 'claude' && !isCodex) return;
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setRefreshing(true);
-    onRefreshStatus?.();
-    trackEvent('claude_availability_refresh', { page: 'claude' });
+    if (platform === 'claude') {
+      onRefreshStatus?.();
+      trackEvent('claude_availability_refresh', { page: 'claude' });
+    }
     try {
-      const raw = await probeClaudeRaw({ timeoutMs: 4500, signal: ctrl.signal });
-      if (ctrl.signal.aborted) return;
-      const verdict = evaluateClaudeVerdict(raw);
-      if (verdict.endpoints && verdict.endpoints.length > 0) {
-        setLiveRows(buildEndpointRows(verdict.endpoints));
-        trackEvent('availability_result', { state: 'measured' });
+      if (isCodex) {
+        const raw = await probeChatGptRaw({ timeoutMs: 4500, signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
+        const nextVerdict = evaluateChatGptVerdict(raw);
+        setLiveVerdict(nextVerdict);
+        if (nextVerdict.endpoints && nextVerdict.endpoints.length > 0) {
+          setLiveRows(buildEndpointRows(nextVerdict.endpoints));
+        }
       } else {
-        trackEvent('availability_result', { state: 'empty' });
+        const raw = await probeClaudeRaw({ timeoutMs: 4500, signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
+        const nextVerdict = evaluateClaudeVerdict(raw);
+        if (nextVerdict.endpoints && nextVerdict.endpoints.length > 0) {
+          setLiveRows(buildEndpointRows(nextVerdict.endpoints));
+          trackEvent('availability_result', { state: 'measured' });
+        } else {
+          trackEvent('availability_result', { state: 'empty' });
+        }
       }
     } catch {
-      if (!ctrl.signal.aborted) trackEvent('availability_result', { state: 'error' });
+      if (!ctrl.signal.aborted && platform === 'claude') {
+        trackEvent('availability_result', { state: 'error' });
+      }
     } finally {
       if (abortRef.current === ctrl) {
         setRefreshing(false);
       }
     }
-  }, [platform, onRefreshStatus]);
+  }, [platform, isCodex, onRefreshStatus]);
 
   const summary = useMemo(() => {
     if (rows.length === 0) return null;
@@ -176,21 +211,28 @@ export function ClaudeAvailabilityPanel({
       page: platform, source, action: isExpanded ? 'close' : 'open',
     });
   }
-  const showOfficialInHeader = mounted && platform === 'claude' && Boolean(statusView || statusLoading);
+  const showOfficialInHeader =
+    mounted && platform === 'claude' && !isCodex && Boolean(statusView || statusLoading);
+  const canRefresh = mounted && (platform === 'claude' || isCodex);
+  const panelTitle = isCodex ? 'OpenAI / Codex 服务可用性' : `${platformName} 服务可用性`;
+  const countLabel =
+    rows.length > 0
+      ? `${rows.length} 个域名实测`
+      : isCodex
+        ? '3 个核心域名实测'
+        : '4 个核心域名实测';
 
   return (
     <section
       id={`qc-eps-${platform}`}
       className="qc-panel qc-rise qc-jump qc-avail"
       style={{ '--dl': '210ms' } as CSSProperties}
-      aria-label={`${platformName} 可用性与域名实测`}
+      aria-label={`${isCodex ? 'OpenAI / Codex' : platformName} 可用性与域名实测`}
     >
       <div ref={header} className="qc-panel-h qc-avail-h">
         <div className="qc-avail-hl">
-          <h2>{platformName} 服务可用性</h2>
-          <span className="qc-avail-cnt">
-            {rows.length > 0 ? `${rows.length} 个域名实测` : '4 个核心域名实测'}
-          </span>
+          <h2>{panelTitle}</h2>
+          <span className="qc-avail-cnt">{countLabel}</span>
           {mounted && summary ? (
             <span className="qc-avail-sum qc-mono" data-nosnippet>
               <i
@@ -226,13 +268,13 @@ export function ClaudeAvailabilityPanel({
             </button>
           ) : null}
 
-          {mounted && platform === 'claude' ? (
+          {canRefresh ? (
             <button
               type="button"
               className="qc-mini qc-conn-act"
               onClick={() => void handleRefresh()}
               disabled={refreshing || isScanning}
-              aria-label="刷新 Claude 域名连通性与官方状态"
+              aria-label={isCodex ? '刷新 OpenAI 3 域名连通性' : '刷新 Claude 域名连通性与官方状态'}
               data-nosnippet
             >
               <RefreshCw
@@ -245,9 +287,9 @@ export function ClaudeAvailabilityPanel({
         </div>
       </div>
 
-      {/* 2×2 细分割线仪器行（保留 .qc-eps + data-replay-block 隐私回放遮罩边界） */}
+      {/* 细分割线仪器行（保留 .qc-eps + data-replay-block 隐私回放遮罩边界） */}
       <div className="qc-eps" data-nosnippet data-replay-block="">
-        <div className="qc-avail-rows">
+        <div className={`qc-avail-rows${isCodex ? ' is-three' : ''}`}>
           {rows.length > 0
             ? rows.map((ep) => {
                 const statusText =
@@ -277,7 +319,7 @@ export function ClaudeAvailabilityPanel({
                   </div>
                 );
               })
-            : CLAUDE_SKELETON_HOSTS.map((ph) => (
+            : skeletonHosts.map((ph) => (
                 <div key={ph.id} className="qc-avail-row is-neutral">
                   <div className="qc-avail-id">
                     <span className="qc-avail-host qc-mono">{ph.host}</span>
@@ -291,8 +333,8 @@ export function ClaudeAvailabilityPanel({
         </div>
       </div>
 
-      {/* 底部轻量抽屉入口：边缘节点、HTTP 回显与官方组件明细 */}
-      {mounted && (hasNodeDetails || statusHasComponents || platform === 'claude') ? (
+      {/* 底部轻量抽屉入口：边缘节点、分流说明 / 官方组件明细 */}
+      {mounted && (hasNodeDetails || statusHasComponents || platform === 'claude' || isCodex) ? (
         <div className="qc-avail-foot" data-nosnippet data-replay-block="">
           {autoExpand && !isExpanded && statusView && (
             <span className="qc-avail-summary">{statusView.headline}</span>
@@ -304,9 +346,15 @@ export function ClaudeAvailabilityPanel({
             onClick={() => toggleDetails('footer')}
           >
             <span>
-              {isExpanded
-                ? '收起连接详情与官方组件'
-                : autoExpand ? '展开连接详情与官方组件' : '查看边缘节点与官方组件明细'}
+              {isCodex
+                ? isExpanded
+                  ? '收起分流说明与边缘节点'
+                  : '查看 Cloudflare / Azure 分流说明、边缘节点与判定依据'
+                : isExpanded
+                  ? '收起连接详情与官方组件'
+                  : autoExpand
+                    ? '展开连接详情与官方组件'
+                    : '查看边缘节点与官方组件明细'}
             </span>
             <ChevronDown
               className={`h-3.5 w-3.5 transition-transform duration-150${
@@ -316,7 +364,7 @@ export function ClaudeAvailabilityPanel({
             />
           </button>
 
-          {platform === 'claude' ? (
+          {platform === 'claude' && !isCodex ? (
             <a
               href={statusView?.sourceUrl || 'https://status.claude.com'}
               target="_blank"
@@ -336,10 +384,11 @@ export function ClaudeAvailabilityPanel({
             <div className="qc-avail-meta-list">
               {rows.map((ep) => {
                 const flag = ep.countryCode ? countryCodeToFlag(ep.countryCode) : '';
-                const cleanDetail =
+                const rawCleanDetail =
                   ep.detail && ep.colo
                     ? ep.detail.replace(new RegExp(`\\s*·\\s*CF\\s+${ep.colo}$`), '').trim()
                     : ep.detail;
+                const cleanDetail = rawCleanDetail ? maskIpsInText(rawCleanDetail, maskIp) : null;
                 return (
                   <div key={ep.id} className="qc-avail-meta-row">
                     <span className="qc-avail-meta-h qc-mono">{ep.host}</span>
@@ -358,7 +407,30 @@ export function ClaudeAvailabilityPanel({
             </div>
           ) : null}
 
-          {platform === 'claude' && statusView && statusView.displayComponents.length > 0 ? (
+          {isCodex ? (
+            <>
+              <div className="qc-avail-note">
+                <b>Web（Cloudflare）与 API / Codex（Azure）分流及 Turnstile 说明</b>
+                <p>
+                  <code>chatgpt.com</code> 位于 Cloudflare 边缘（对机房 ASN、商业 VPN 与同{' '}
+                  <code>/24</code> 邻居污染较敏感，易触发 Turnstile 人机验证），而{' '}
+                  <code>api.openai.com</code> 与 Codex CLI 流量常走 Azure 基础设施；跨域名出口不一致或终端环境变量未对齐时，容易出现网页与 CLI 表现背离。
+                </p>
+              </div>
+              {effectiveVerdict && effectiveVerdict.reasons.length > 0 ? (
+                <div className="qc-avail-note">
+                  <b>网络层判定依据</b>
+                  <ul>
+                    {effectiveVerdict.reasons.slice(0, 3).map((reason) => (
+                      <li key={reason}>{maskIpsInText(reason, maskIp)}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+
+          {platform === 'claude' && !isCodex && statusView && statusView.displayComponents.length > 0 ? (
             <div className="qc-avail-comp-wrap">
               <div className="qc-avail-comp-h">
                 <span>Claude 官方组件状态</span>

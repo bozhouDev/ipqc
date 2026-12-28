@@ -94,21 +94,6 @@ export function buildClaudeCodeDiagnosePrompt(commandText: string): string {
   ].join('\n');
 }
 
-/** 仅用于 /codex：整合只读终端回传、api.openai.com 合规探测与脱敏环境变量名自查 */
-export function buildCodexAgentPrompt(commandText: string): string {
-  return [
-    '请帮我做一次只读的 Codex 网络出口核对，2 分钟内完成。全程不要修改任何文件、环境变量、配置或系统设置，也不要安装任何软件。',
-    '1. 运行下面这条命令，将本终端访问 ipqc.cc 的出口回传给我正在看的网页，用于和浏览器出口做只读对比：',
-    commandText,
-    '2. 运行下面这条命令，核对本终端访问 api.openai.com 时的合规地区响应：',
-    'curl -sS https://api.openai.com/compliance/cookie_requirements',
-    '3. 运行下面这条命令。它只列出已设置的变量名，不显示变量值（值里可能含凭据），请不要输出变量值：',
-    "printenv | cut -d= -f1 | grep -iE '^(https?|all|no)_proxy$'",
-    '最后用三行总结：终端访问 ipqc.cc 的出口国家；api.openai.com 合规探测的响应摘要；第 3 步列出了哪些变量名（没有就写"无"）。只陈述结果，不要给修改建议，我会回网页对照。',
-    '注意：请在我这台电脑的本地终端里运行。如果你运行在云端沙箱环境，测到的是云端机器的出口，不是我的电脑。',
-  ].join('\n');
-}
-
 export function CliLinkageWidget({
   platform,
   browserIp,

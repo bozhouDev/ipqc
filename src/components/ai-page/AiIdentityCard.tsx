@@ -40,7 +40,7 @@ export interface AiCoverageMeta {
 
 interface AiIdentityCardProps {
   phase: AiIdentityPhase;
-  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | 'Codex';
   view: AiPageView;
   /** 一次检测的标识（平台 + 开始时间 + IP），变了就重播入场 */
   runKey: string | null;

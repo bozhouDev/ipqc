@@ -195,8 +195,8 @@ export const CODEX_SYMPTOMS: readonly CodexSymptomDef[] = [
       {
         title: '只读核查当前 Shell 代理变量与大小写成对情况',
         detail:
-          '仅输出变量名以避免泄露敏感凭据，确认 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 及对应小写变量是否按预期存在。',
-        command: 'env | grep -i proxy',
+          '仅输出变量名以避免泄露敏感凭据，确认 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 及对应小写变量是否按预期存在，以及是否遗漏 NO_PROXY。',
+        command: "printenv | cut -d= -f1 | grep -iE '^(https?|all|no)_proxy$'",
       },
       {
         title: '分别验证终端 IPv4 与 IPv6 出口归属',
@@ -444,4 +444,88 @@ export function buildCodexLiveSignals(
   }
 
   return signals;
+}
+
+/* ============================================================================
+ * Codex 终端只读核对命令与安全脱敏构造（统一口径，零凭据泄露）
+ * ========================================================================== */
+
+export const CODEX_COMPACT_SYMPTOM_LABELS: Readonly<Record<CodexSymptomId, string>> = {
+  oauth_1455: 'OAuth 1455',
+  region_403: '403 地区',
+  web_ok_cli_fail: '网页正常/CLI 报错',
+  rate_limit_429: '429 限流',
+  turnstile_reset: 'Turnstile',
+};
+
+export interface CodexSupplementalCommand {
+  id: 'ipqc-text' | 'openai-compliance' | 'shell-proxy-env-names';
+  label: string;
+  command: string;
+  note: string;
+}
+
+export const CODEX_SUPPLEMENTAL_COMMANDS: readonly CodexSupplementalCommand[] = [
+  {
+    id: 'ipqc-text',
+    label: '终端出口纯净度报告',
+    command: 'curl -s https://ipqc.cc',
+    note: '查看终端公网 IP、ASN 类型、归属与黑名单；双栈核对可分别运行 curl -4 -s https://ipqc.cc 与 curl -6 -s https://ipqc.cc。',
+  },
+  {
+    id: 'openai-compliance',
+    label: '直测 api.openai.com 合规响应',
+    command: 'curl -sS https://api.openai.com/compliance/cookie_requirements',
+    note: '核对 Codex CLI 实际访问 api.openai.com 时的地区放行响应，区分地区限制与账号或密钥异常。',
+  },
+  {
+    id: 'shell-proxy-env-names',
+    label: '只列代理与 NO_PROXY 变量名（不打印凭据原值）',
+    command: "printenv | cut -d= -f1 | grep -iE '^(https?|all|no)_proxy$'",
+    note: '仅列出已设置的变量名，不输出代理凭据原值，用于核对大小写变量是否成对及是否遗漏 NO_PROXY。',
+  },
+];
+
+export interface CodexTerminalCommands {
+  simpleCurl: string;
+  simpleCurlPreview: string;
+  codexPrompt: string;
+  codexPromptPreview: string;
+}
+
+/** 开启打码时，把命令预览里的临时令牌 ?t=xxxx 脱敏显示为 ?t=****（复制仍使用真实命令） */
+export function maskCliSessionToken(text: string, maskIp: boolean): string {
+  if (!maskIp) return text;
+  return text.replace(/([?&]t=)[a-zA-Z0-9_-]+/g, '$1****');
+}
+
+/**
+ * 构造 Codex 终端核对的两种模式命令：
+ * 1) simpleCurl：用户在本地终端运行的单条只读对比 curl；
+ * 2) codexPrompt：复制给 Codex 执行的静默指令，强制附带 -o /dev/null，绝不把明文 IP 回显进对话上下文。
+ */
+export function buildCodexTerminalCommands(
+  origin: string,
+  token: string,
+  maskIp: boolean,
+): CodexTerminalCommands {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const endpointUrl = `${cleanOrigin}/cli?t=${token}`;
+  const simpleCurl = `curl -s "${endpointUrl}"`;
+  const quietCurl = `curl -fsS -o /dev/null "${endpointUrl}" && echo "IPQC 终端出口已回传，请回网页查看结果。"`;
+
+  const codexPrompt = [
+    '请原样在我的本机终端里执行下面这条只读核对命令，2 分钟内完成。全程不要修改任何文件、环境变量或系统设置，不要读取或打印任何环境变量原值，也不要去掉 -o /dev/null（避免把服务端返回的明文 IP 与会话信息打印到对话上下文）：',
+    '',
+    quietCurl,
+    '',
+    '执行完后只需告诉我是否执行成功即可，不要打印响应原文，也不要自动修改配置，我会回到网页查看脱敏对照结果。注意：如果你运行在云端沙箱环境，测到的是云端机器的出口，不是我的电脑。',
+  ].join('\n');
+
+  return {
+    simpleCurl,
+    simpleCurlPreview: maskCliSessionToken(simpleCurl, maskIp),
+    codexPrompt,
+    codexPromptPreview: maskCliSessionToken(codexPrompt, maskIp),
+  };
 }

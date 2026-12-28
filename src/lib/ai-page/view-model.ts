@@ -236,7 +236,7 @@ export interface AiPageView {
 }
 
 export interface AiPageInput {
-  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | 'Codex';
   assessment: AiEnvironmentAssessment | null;
   verdict: PlatformVerdict | null;
   /** 平台出口对应的 IP 报告（分流时是平台出口那条） */
@@ -520,11 +520,12 @@ export function buildExitDrift(
 export function buildTerminalExitRow(
   cliLinkage: CliLinkageFeedback | null | undefined,
   maskIp: boolean,
+  label = '终端出口',
 ): AiExitRow {
   if (!cliLinkage) {
     return {
       key: 'terminal',
-      label: '终端出口',
+      label,
       ip: null,
       display: null,
       note: '',
@@ -545,7 +546,7 @@ export function buildTerminalExitRow(
   if (rel === 'exact' && cliIp) {
     return {
       key: 'terminal',
-      label: '终端出口',
+      label,
       ip: cliIp,
       display: showIp(cliIp, maskIp),
       note: '与本站出口一致',
@@ -556,7 +557,7 @@ export function buildTerminalExitRow(
   if (rel === 'dual_stack_same_asn' && cliIp) {
     return {
       key: 'terminal',
-      label: '终端出口',
+      label,
       ip: cliIp,
       display: showIp(cliIp, maskIp),
       note: '同网络 · v4/v6 不同',
@@ -567,7 +568,7 @@ export function buildTerminalExitRow(
   if (rel === 'different' && cliIp) {
     return {
       key: 'terminal',
-      label: '终端出口',
+      label,
       ip: cliIp,
       display: showIp(cliIp, maskIp),
       note: '与本站出口不同',
@@ -577,7 +578,7 @@ export function buildTerminalExitRow(
   }
   return {
     key: 'terminal',
-    label: '终端出口',
+    label,
     ip: cliIp,
     display: cliIp ? showIp(cliIp, maskIp) : '已回传',
     note: '信息不全，未判定',
@@ -649,7 +650,12 @@ export function buildEndpointRows(eps: readonly PlatformEndpointProbe[]): AiEndp
         return {
           ...base,
           text: ms !== null ? `${ms}ms` : '已连通',
-          statusLabel: ep.host === 'api.anthropic.com' && ep.httpStatus === 401 ? '认证放行' : '可达',
+          statusLabel:
+            ep.host === 'api.anthropic.com' && ep.httpStatus === 401
+              ? '认证放行'
+              : ep.host === 'api.openai.com' && ep.httpStatus === 200
+                ? '合规放行'
+                : '可达',
           tone: 'ok',
           width,
         };
@@ -851,8 +857,8 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
       label: '网络类型',
       value: network?.value ?? '未识别',
       tone: network?.tone ?? 'neutral',
-      // 只有给出了"双 ISP 已核实 / 伪双 ISP"结论时，才链到页面下方的名词解释
-      ...(dualIsp !== 'none' ? { href: `#${DUAL_ISP_FAQ_ID}` } : {}),
+      // 只有给出了"双 ISP 已核实 / 伪双 ISP"结论且页面存在对应 FAQ 锚点（/claude）时，才链到常见问题
+      ...(dualIsp !== 'none' && platformName === 'Claude' ? { href: `#${DUAL_ISP_FAQ_ID}` } : {}),
     });
     const pv = report.score.value;
     facts.push({
@@ -1002,15 +1008,21 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
   const primaryColo =
     verdict?.endpoints?.find((e) => e.colo)?.colo ?? null;
   const platformCc = verdict?.seenCountry ?? report?.geo.primary.countryCode ?? null;
+  const isCodexPlatform = platformName === 'Codex';
+  const codexWebMeta = (() => {
+    const baseMeta = reportMeta(report, primaryColo);
+    const sourceTag = primaryColo ? 'chatgpt.com 边缘' : 'chatgpt.com · Cloudflare 边缘';
+    return baseMeta ? `${sourceTag} · ${baseMeta}` : sourceTag;
+  })();
   exits.push({
     key: 'platform',
-    label: `${platformName} 出口`,
+    label: isCodexPlatform ? 'OpenAI 网页出口' : `${platformName} 出口`,
     ip: platformIp,
     display: showIp(platformIp, maskIp),
     note: countryName(verdict?.seenCountry ?? null),
     tone: platformIp ? 'normal' : 'pending',
     flag: platformCc ? countryCodeToFlag(platformCc) : null,
-    meta: reportMeta(report, primaryColo),
+    meta: isCodexPlatform ? codexWebMeta : reportMeta(report, primaryColo),
   });
   // 跨界行：只在评估里有对应扣分时出现，地址取探测原始数据
   if (leakFactors.some((f) => f.id === 'webrtc_global_leak')) {
@@ -1024,7 +1036,7 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
     exits.push({ key: 'ipv6', label: '国外 IPv6', ip: v6, display: showIp(v6, maskIp), note: '跨界', tone: 'bad' });
   }
   if (input.includeTerminal || input.cliLinkage) {
-    exits.push(buildTerminalExitRow(input.cliLinkage, maskIp));
+    exits.push(buildTerminalExitRow(input.cliLinkage, maskIp, isCodexPlatform ? 'Codex 终端' : '终端出口'));
   }
 
   const route: AiPageView['route'] = !verdict

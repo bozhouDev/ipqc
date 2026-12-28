@@ -28,8 +28,6 @@ import { AiPageHome, type TerminalEntrySource } from '@/components/ai-page/AiPag
 import { AiEnvironmentMatrix } from '@/components/inspector/AiEnvironmentMatrix';
 import { AiRiskHeroCard } from '@/components/inspector/AiRiskHeroCard';
 import { ChineseEnvSignalsCard } from '@/components/inspector/ChineseEnvSignalsCard';
-import { CodexCliWorkspace } from '@/components/inspector/CodexCliWorkspace';
-import { CodexErrorMatcher } from '@/components/inspector/CodexErrorMatcher';
 import {
   ClaudeStatusCard,
   deriveClaudeStatusView,
@@ -2070,27 +2068,13 @@ function AiPlatformDedicatedBody({
   );
 
   // 分享 / 复制 Markdown / 网页 vs 终端（旧卡片布局用）
-  const isCodexVariant = variant === 'codex' && !isLookup;
-  const handleScrollToCodexCli = useCallback(() => {
-    if (typeof window === 'undefined') return;
-    document
-      .getElementById('codex-cli-linkage')
-      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, []);
-
   const exportSection = mounted ? (
       <ExportActions
         scanState={enrichedExportState}
         isLookupMode={isLookup}
         disabled={!hasRealIpReport || isScanning}
         focusPlatform={platform}
-        onOpenCliModal={
-          !isLookup
-            ? isCodexVariant
-              ? handleScrollToCodexCli
-              : () => onOpenCliModal('footer')
-            : undefined
-        }
+        onOpenCliModal={!isLookup ? () => onOpenCliModal('footer') : undefined}
       />
     ) : (
       <div
@@ -2157,10 +2141,27 @@ function AiPlatformDedicatedBody({
 
   // 身份页布局：自查时用设计规范 v2 的首屏；查指定 IP 仍走下面的旧卡片
   if (layout === 'identity' && !isLookup) {
+    const stabilitySlot =
+      variant === 'codex' ? (
+        <PlatformStabilityCard
+          platform={platform}
+          platformName={platformName}
+          stability={effectiveStability}
+          browserSignals={effectiveBrowserSignals}
+          isDatacenter={isDatacenter}
+          isLookup={isLookup}
+          maskIp={maskIp}
+          onHistoryCleared={handleHistoryCleared}
+        />
+      ) : null;
+
     return (
       <AiPageHome
         platform={platform}
-        platformName={platformName === 'Codex' ? 'ChatGPT' : platformName}
+        platformName={platformName}
+        variant={variant}
+        disablePromo={disablePromo}
+        stabilitySlot={stabilitySlot}
         state={state}
         mounted={mounted}
         isScanning={isScanning}
@@ -2171,7 +2172,7 @@ function AiPlatformDedicatedBody({
         maskIp={maskIp}
         statusLine={ctx.statusLine}
         historyCompareSlot={ctx.historyCompareSlot}
-        promoEligible={aiPromoEligible}
+        promoEligible={disablePromo ? false : aiPromoEligible}
         restoredFromCache={ctx.restoredFromCache}
         scanRoundKey={ctx.scanRoundKey}
         onToggleMask={onToggleMaskIp}
@@ -2433,48 +2434,6 @@ function AiPlatformDedicatedBody({
         )}
       </div>
 
-      {/* 2.5 Codex 专页一等公民工作区：终端出口只读联动 + OpenAI 多域名矩阵 + 5 类高频报错本地归因 */}
-      {isCodexVariant ? (
-        <>
-          <CodexCliWorkspace
-            mounted={mounted}
-            browserIp={displayIpRaw}
-            browserGeo={geoSummary}
-            browserScore={report?.score.value ?? null}
-            browserGradeLabel={report?.score.label ?? null}
-            maskIp={maskIp}
-            onLinkageResult={handleLinkageResult}
-          />
-
-          <div id="codex-domain-matrix" className="mt-5">
-            <PlatformEndpointDiagnosticSection
-              platform={platform}
-              verdict={verdict}
-              report={platformReport}
-              referenceCountryCode={
-                verdict?.seenCountry ??
-                platformReport?.geo.primary.countryCode ??
-                state.ipReport?.geo.primary.countryCode ??
-                null
-              }
-              hasRealIpReport={hasRealIpReport}
-              isLookup={isLookup}
-              isErrorNoReport={isErrorNoReport}
-              maskIp={maskIp}
-              mounted={mounted}
-            />
-          </div>
-
-          <CodexErrorMatcher
-            assessment={effectiveAssessment}
-            verdict={verdict}
-            cliLinkage={effectiveCliLinkage}
-            maskIp={maskIp}
-            mounted={mounted}
-          />
-        </>
-      ) : null}
-
       {/* 3. 环境体检：清爽 3x3 卡片，点击任意一项展开详情与比对依据 */}
       {envSection}
 
@@ -2492,21 +2451,7 @@ function AiPlatformDedicatedBody({
         />
       ) : null}
 
-      {/* 4. 各网站访问速度与进阶工具（Codex 专页已把终端联动与多域名矩阵前置，下方直接展示 7 日稳定性与浏览器摘要） */}
-      {isCodexVariant ? (
-        <div id="qc-history-codex" className="mt-5">
-          <PlatformStabilityCard
-            platform={platform}
-            platformName={platformName}
-            stability={effectiveStability}
-            browserSignals={effectiveBrowserSignals}
-            isDatacenter={isDatacenter}
-            isLookup={isLookup}
-            maskIp={maskIp}
-            onHistoryCleared={handleHistoryCleared}
-          />
-        </div>
-      ) : (
+      {/* 4. 各网站访问速度与进阶工具 */}
       <div
         className="mt-5 rounded-2xl border"
         style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
@@ -2567,7 +2512,6 @@ function AiPlatformDedicatedBody({
           </div>
         ) : null}
       </div>
-      )}
 
       {/* 5. Export Actions */}
       <div className="mt-5">
@@ -2743,7 +2687,7 @@ export function GeminiWorkbench({
 }
 
 /* ============================================================================
- * 4. Codex Dedicated Workbench (OpenAI Codex CLI & App)
+ * 4. Codex Dedicated Workbench (OpenAI Codex CLI & App · Design Spec v2)
  * ============================================================================ */
 export function CodexWorkbench({
   rejectedLookupIp = null,
@@ -2758,6 +2702,7 @@ export function CodexWorkbench({
       platform="chatgpt"
       platformName="Codex"
       ctx={ctx}
+      layout="identity"
       variant="codex"
       disablePromo
     />
@@ -2774,6 +2719,7 @@ export function CodexWorkbench({
         showSearchBar={false}
         collapseDetailsByDefault
         dedicatedRendersExport
+        dedicatedLayout="identity"
         renderDedicatedBody={renderCodexBody}
       />
     </>

@@ -1049,13 +1049,21 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     const pageEl = await CodexPage({ searchParams: Promise.resolve({}) });
     const html = renderToStaticMarkup(React.createElement(UiProvider, null, pageEl));
 
-    // 单一可见 H1、首屏 CLI 联动与本地归因器、无骨架占位词、无推广注入
+    // 单一可见 H1、Design Spec v2 身份页容器、无独立面包屑、无重复隐藏 IP 开关、无旧大灰卡、无骨架占位词、无推广注入
     const h1Matches = [...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/g)].map((m) =>
       m[1].replace(/<[^>]+>/g, '').trim(),
     );
     expect(h1Matches).toEqual(['Codex IP 检测']);
-    expect(html).toContain('data-codex-cli-workspace="true"');
-    expect(html).toContain('data-codex-error-matcher="true"');
+    expect(html).toContain('qc-scope');
+    expect(html).toContain('qc-card');
+    expect(html).toContain('qc-panel');
+    expect(html).not.toContain('qc-wb');
+    expect(html).not.toContain('cert-card-surface');
+    expect(html).not.toContain('aria-label="面包屑"');
+    expect(html).not.toContain('隐藏 IP');
+    expect(html).toContain('OpenAI 网页出口');
+    expect(html).toContain('Codex 终端');
+    expect(html).toContain('OpenAI / Codex 服务可用性');
     expect(html).toContain('data-codex-signal-table="true"');
     expect(html).not.toContain('检测中…');
     expect(html).not.toContain('正在识别公网出口…');

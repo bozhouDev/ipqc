@@ -186,18 +186,6 @@ export default async function CodexPage({ searchParams }: CodexPageProps) {
     <PageShell>
       <JsonLd data={CODEX_JSON_LD} />
 
-      <nav
-        aria-label="面包屑"
-        className="flex items-center gap-1.5 pt-3 -mb-1 text-[12px] sm:pt-4 sm:-mb-3"
-        style={{ color: 'var(--ink-muted)' }}
-      >
-        <Link href="/" className="transition-colors hover:text-[var(--ink-primary)]">
-          首页
-        </Link>
-        <span aria-hidden="true">/</span>
-        <span style={{ color: 'var(--ink-secondary)' }}>Codex IP 检测</span>
-      </nav>
-
       <CodexWorkbench rejectedLookupIp={rejectedLookupIp} />
 
       {/* Differentiated SSR Diagnostic Guide for OpenAI Codex CLI & App */}

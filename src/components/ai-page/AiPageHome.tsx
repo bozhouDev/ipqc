@@ -76,6 +76,9 @@ import { useExperiment } from '@/lib/analytics/use-entry-trial';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { ClaudeTasks } from './ClaudeTasks';
 import { ClaudeToolWorkbench, type WorkbenchTabId } from './ClaudeToolWorkbench';
+import { CodexTasks } from './CodexTasks';
+import { CodexToolWorkbench } from './CodexToolWorkbench';
+import type { CodexSymptomId } from '@/lib/codex/error-matcher';
 
 export type TerminalEntrySource = 'exit_column' | 'triage_cli' | 'recheck' | 'quick_task';
 
@@ -84,7 +87,13 @@ const CHECK_TOTAL = 9;
 
 export interface AiPageHomeProps {
   platform: PlatformId;
-  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | 'Codex';
+  /** 专页变体：codex 走 4 列出口 + 3 域名 OpenAI 可用性 + CodexToolWorkbench */
+  variant?: 'default' | 'codex';
+  /** 严禁挂载推广位（/codex 隔离，不触发 ipsteady_promo 实验） */
+  disablePromo?: boolean;
+  /** 7 日出口稳定性与浏览器硬件指纹卡（/codex 收进 Tab 1 折叠抽屉） */
+  stabilitySlot?: ReactNode;
   state: FullScanState;
   mounted: boolean;
   isScanning: boolean;
@@ -153,8 +162,13 @@ export function AiPageHome(props: AiPageHomeProps) {
     report,
     maskIp,
   } = props;
+  const isCodex = props.variant === 'codex' || platformName === 'Codex';
+  const hasToolWorkbench = platform === 'claude' || isCodex;
   const ui = useOptionalUi();
-  const claudeTrial = useExperiment('claude_desktop', platform === 'claude' && state.mode === 'self');
+  const claudeTrial = useExperiment(
+    'claude_desktop',
+    platform === 'claude' && !isCodex && state.mode === 'self',
+  );
   const explainTerminal =
     claudeTrial.isVariant && claudeTrial.params.explainTerminal !== false;
   const terminalCtaText =
@@ -166,15 +180,16 @@ export function AiPageHome(props: AiPageHomeProps) {
       ? claudeTrial.params.note
       : undefined;
 
-  // 统一工作台状态（仅 /claude 挂载后使用；SSR 保持空初始值避免水合不一致）
+  // 统一工作台状态（/claude 与 /codex 挂载后使用；SSR 保持空初始值避免水合不一致）
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('check');
   const [manualChecks, setManualChecks] = useState<ManualCheckState>(() => ({
     ...EMPTY_MANUAL_CHECKS,
   }));
   const [errorText, setErrorText] = useState('');
+  const [selectedCodexSymptom, setSelectedCodexSymptom] = useState<CodexSymptomId>('oauth_1455');
   const [siteOrigin, setSiteOrigin] = useState('https://ipqc.cc');
 
-  // 三端联动会话（终端深度只读核对 + 手机扫码同步共用同一 2 分钟会话令牌）
+  // 三端联动会话（终端只读核对 + 手机扫码同步共用同一 2 分钟会话令牌）
   const [cliSession, setCliSession] = useState<CliSession | null>(null);
   const [cliLoading, setCliLoading] = useState(false);
   const [cliError, setCliError] = useState<string | null>(null);
@@ -184,17 +199,19 @@ export function AiPageHome(props: AiPageHomeProps) {
   manualChecksRef.current = manualChecks;
 
   useEffect(() => {
-    if (!mounted || platform !== 'claude') return;
-    setManualChecks(loadManualChecks());
+    if (!mounted || !hasToolWorkbench) return;
+    if (platform === 'claude' && !isCodex) {
+      setManualChecks(loadManualChecks());
+    }
     if (typeof window !== 'undefined' && window.location.origin) {
       setSiteOrigin(window.location.origin);
     }
-  }, [mounted, platform]);
+  }, [mounted, hasToolWorkbench, platform, isCodex]);
 
   const handleTabChange = useCallback(
     (nextTab: WorkbenchTabId, source: 'click' | 'jump' | 'hash' = 'click') => {
       setActiveTab(nextTab);
-      if (platform === 'claude') {
+      if (platform === 'claude' && !isCodex) {
         trackEvent('workbench_tab_switch', {
           page: 'claude',
           lang: 'zh',
@@ -203,7 +220,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         });
       }
     },
-    [platform],
+    [platform, isCodex],
   );
 
   const handleToggleManual = useCallback(
@@ -256,11 +273,11 @@ export function AiPageHome(props: AiPageHomeProps) {
         webrtc: mounted ? (state.webrtc?.data ?? null) : null,
         maskIp,
         completedAt: state.completedAt ?? state.startedAt ?? null,
-        includeTerminal: platform === 'claude',
+        includeTerminal: hasToolWorkbench,
         cliLinkage: mounted ? effectiveCliLinkage : null,
       }),
     [
-      platform,
+      hasToolWorkbench,
       platformName,
       mounted,
       assessment,
@@ -399,11 +416,11 @@ export function AiPageHome(props: AiPageHomeProps) {
 
   // 切到 Tab 2 时自动申请令牌
   useEffect(() => {
-    if (!mounted || platform !== 'claude') return;
+    if (!mounted || !hasToolWorkbench) return;
     if (activeTab === 'paths' && !cliSession && !cliLoading && !cliError) {
       void createSession();
     }
-  }, [mounted, platform, activeTab, cliSession, cliLoading, cliError, createSession]);
+  }, [mounted, hasToolWorkbench, activeTab, cliSession, cliLoading, cliError, createSession]);
 
   // 重新检测更换出口 IP 时自动作废旧会话，避免新出口复用旧基准令牌
   const lastBoundExitRef = useRef<string | null>(null);
@@ -421,7 +438,9 @@ export function AiPageHome(props: AiPageHomeProps) {
   // 令牌倒计时（只依赖 token 与 expiresAt，到期立即停表，避免后台空转）
   const sessionToken = cliSession?.token ?? null;
   const sessionExpiresAt = cliSession?.expiresAt ?? null;
-  const sessionAllDone = Boolean(cliSession?.cliDeep && cliSession?.mobileSync);
+  const sessionAllDone = isCodex
+    ? Boolean(cliSession?.cliIp)
+    : Boolean(cliSession?.cliDeep && cliSession?.mobileSync);
   const isSessionActive = secondsLeft > 0;
 
   useEffect(() => {
@@ -453,7 +472,7 @@ export function AiPageHome(props: AiPageHomeProps) {
   const pollSeqRef = useRef(0);
 
   useEffect(() => {
-    if (!mounted || platform !== 'claude' || !sessionToken) return;
+    if (!mounted || !hasToolWorkbench || !sessionToken) return;
     if (!isSessionActive || sessionAllDone) return;
 
     let stopped = false;
@@ -489,7 +508,7 @@ export function AiPageHome(props: AiPageHomeProps) {
           if (lastReportedCliKeyRef.current !== sig) {
             lastReportedCliKeyRef.current = sig;
             trackEvent('cli_linkage_result', {
-              page: 'claude',
+              page: isCodex ? 'codex' : 'claude',
               source: 'workbench',
               kind: data.cliDeep ? 'deep' : 'simple',
               ...(typeof data.isSameEgress === 'boolean' ? { same_egress: data.isSameEgress } : {}),
@@ -524,7 +543,7 @@ export function AiPageHome(props: AiPageHomeProps) {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [mounted, platform, sessionToken, sessionAllDone, isSessionActive]);
+  }, [mounted, hasToolWorkbench, isCodex, sessionToken, sessionAllDone, isSessionActive]);
 
   // 复制平台出口地址
   const [copied, setCopied] = useState(false);
@@ -552,11 +571,11 @@ export function AiPageHome(props: AiPageHomeProps) {
   // "为什么是 N 分" / "查看扣分"：切到 Tab 1 并滚到扣分表
   const whyId = `qc-why-${platform}`;
   const handleWhy = useCallback(() => {
-    if (platform === 'claude') {
+    if (hasToolWorkbench) {
       handleTabChange('check', 'jump');
     }
     jumpTo(whyId, { waitMs: 60, block: 'start', flash: false });
-  }, [handleTabChange, platform, whyId]);
+  }, [handleTabChange, hasToolWorkbench, whyId]);
 
   const handleGotoPath = useCallback(
     (target: 'term' | 'phone', source: TerminalEntrySource = 'exit_column') => {
@@ -571,6 +590,20 @@ export function AiPageHome(props: AiPageHomeProps) {
     },
     [handleTabChange, props.onTrackTerminalClick],
   );
+
+  const handleCodexQuickSymptom = useCallback(
+    (symptomId: CodexSymptomId) => {
+      setSelectedCodexSymptom(symptomId);
+      handleTabChange('err', 'jump');
+      jumpTo('qc-workbench', { waitMs: 80, block: 'start', flash: false });
+    },
+    [handleTabChange],
+  );
+
+  const handleCodexErrorTab = useCallback(() => {
+    handleTabChange('err', 'jump');
+    jumpTo('qc-workbench', { waitMs: 80, block: 'start', flash: false });
+  }, [handleTabChange]);
 
   const handleCoverageClick = useCallback(() => {
     handleTabChange('check', 'jump');
@@ -840,7 +873,8 @@ export function AiPageHome(props: AiPageHomeProps) {
     </div>
   );
 
-  const showUnifiedWorkbench = Boolean(mounted && platform === 'claude' && checkupModel);
+  const showUnifiedWorkbench = Boolean(mounted && platform === 'claude' && !isCodex && checkupModel);
+  const showCodexWorkbench = Boolean(mounted && isCodex);
 
   return (
     <div className="qc-home" data-seo-protect="ai-platform-workbench">
@@ -890,7 +924,7 @@ export function AiPageHome(props: AiPageHomeProps) {
         drift={props.drift}
         onDriftClick={props.onDriftClick}
         quickTasks={
-          platform === 'claude' && mounted && phase === 'ready' ? (
+          platform === 'claude' && !isCodex && mounted && phase === 'ready' ? (
             <ClaudeTasks
               explainTerminal={explainTerminal}
               terminalCta={terminalCtaText}
@@ -906,14 +940,22 @@ export function AiPageHome(props: AiPageHomeProps) {
               onWhy={handleWhy}
               onTerminal={() => handleGotoPath('term', 'quick_task')}
             />
+          ) : isCodex && mounted && phase === 'ready' ? (
+            <CodexTasks
+              issueCount={deductions.length}
+              terminalChecked={Boolean(effectiveCliLinkage?.cliIp)}
+              onWhy={handleWhy}
+              onTerminal={() => handleGotoPath('term', 'quick_task')}
+              onErrorMatcher={handleCodexErrorTab}
+            />
           ) : null
         }
-        coverage={coverageMeta}
-        onCoverageClick={handleCoverageClick}
+        coverage={isCodex ? null : coverageMeta}
+        onCoverageClick={isCodex ? undefined : handleCoverageClick}
         scanComplete={mounted && state.phase === 'complete'}
       />
 
-      {/* ---- ② 出口线路对照（独立微浮卡片组：国内 / 本站 / 平台出口 / 终端 / 其他设备） ---- */}
+      {/* ---- ② 出口线路对照（独立微浮卡片组） ---- */}
       {phase !== 'error' ? (
         <ExitRoute
           exits={view.exits}
@@ -921,18 +963,22 @@ export function AiPageHome(props: AiPageHomeProps) {
           loading={phase === 'loading'}
           maskIp={maskIp}
           platformName={platformName}
-          includeTerminal={platform === 'claude'}
+          isCodex={isCodex}
+          includeTerminal={hasToolWorkbench}
+          includeMobile={platform === 'claude' && !isCodex}
           mobilePath={checkupModel?.paths.mobile ?? null}
           onOpenTerminal={
-            platform === 'claude'
+            hasToolWorkbench
               ? (source) => handleGotoPath('term', source)
               : props.onOpenTerminal
           }
-          onOpenMobile={platform === 'claude' ? () => handleGotoPath('phone') : undefined}
+          onOpenMobile={
+            platform === 'claude' && !isCodex ? () => handleGotoPath('phone') : undefined
+          }
         />
       ) : null}
 
-      {/* ---- ③ Claude 服务可用性（2×2 细分割线实测 + 顶栏官方状态 + 节点抽屉） ---- */}
+      {/* ---- ③ 服务可用性（细分割线实测 + 抽屉） ---- */}
       {phase !== 'error' ? (
         <ClaudeAvailabilityPanel
           platform={platform}
@@ -941,25 +987,29 @@ export function AiPageHome(props: AiPageHomeProps) {
           isScanning={isScanning}
           endpoints={view.endpoints}
           runKey={runKey}
-          statusView={props.statusSlot ? null : props.statusView}
-          statusLoading={props.statusSlot ? false : Boolean(props.statusLoading)}
-          onRefreshStatus={props.onRefreshStatus}
+          statusView={props.statusSlot || isCodex ? null : props.statusView}
+          statusLoading={props.statusSlot || isCodex ? false : Boolean(props.statusLoading)}
+          onRefreshStatus={isCodex ? undefined : props.onRefreshStatus}
+          verdict={mounted ? verdict : null}
+          maskIp={maskIp}
         />
       ) : null}
 
-      <IpsteadyPromo
-        page={platform}
-        compact
-        ready={Boolean(props.promoEligible)}
-        restoredFromCache={Boolean(props.restoredFromCache)}
-        scanRoundKey={props.scanRoundKey}
-        score={report?.score.value ?? null}
-        report={report}
-        aiAssessment={assessment}
-        placement="after_availability"
-      />
+      {!props.disablePromo && !isCodex ? (
+        <IpsteadyPromo
+          page={platform}
+          compact
+          ready={Boolean(props.promoEligible)}
+          restoredFromCache={Boolean(props.restoredFromCache)}
+          scanRoundKey={props.scanRoundKey}
+          score={report?.score.value ?? null}
+          report={report}
+          aiAssessment={assessment}
+          placement="after_availability"
+        />
+      ) : null}
 
-      {/* ---- ④ 统一诊断与排查工作台（挂载后合并扣分、21项自检、深层证据、9维体检与进阶工具） ---- */}
+      {/* ---- ④ 统一诊断与排查工作台 ---- */}
       {showUnifiedWorkbench && checkupModel ? (
         <ClaudeToolWorkbench
           phase={phase}
@@ -992,27 +1042,78 @@ export function AiPageHome(props: AiPageHomeProps) {
           envSlot={props.envSlot}
           advancedFooter={advancedFooter}
         />
+      ) : showCodexWorkbench ? (
+        <CodexToolWorkbench
+          maskIp={maskIp}
+          activeTab={activeTab}
+          onTabChange={handleTabChange}
+          deductionsContent={deductionsBlock}
+          actionableDeductionCount={actionableDeductionCount}
+          envSlot={props.envSlot}
+          stabilitySlot={props.stabilitySlot ?? null}
+          exportSlot={props.exportSlot}
+          assessment={assessment}
+          verdict={verdict}
+          report={report}
+          stability={state.platformStability?.chatgpt ?? null}
+          cliLinkage={effectiveCliLinkage}
+          cliSession={cliSession}
+          cliLoading={cliLoading}
+          cliError={cliError}
+          secondsLeft={secondsLeft}
+          siteOrigin={siteOrigin}
+          onRefreshSession={() => void createSession()}
+          selectedSymptomId={selectedCodexSymptom}
+          onSelectSymptom={setSelectedCodexSymptom}
+          errorQuery={errorText}
+          onErrorQueryChange={setErrorText}
+          onQuickSymptomClick={handleCodexQuickSymptom}
+        />
       ) : (
-        /* SSR 阶段或非 Claude 专页的极简收口面板（绝不输出 qc-wb，保护 SSR/SEO 守卫） */
+        /* SSR 阶段或非工作台专页的极简收口面板（绝不输出 qc-wb，保护 SSR/SEO 守卫） */
         <section
           className="qc-panel qc-rise"
           style={{ '--dl': '260ms' } as CSSProperties}
           aria-label="诊断与环境明细"
         >
           {deductionsBlock}
-          <details className="qc-fold" data-replay-block="">
-            <summary className="qc-fold-s">
-              <span className="qc-fold-t">9 维环境体检与本机信号</span>
-              <span className="qc-fold-r">
-                时区 · 语言 · DNS · WebRTC · 指纹
-                <span className="qc-fold-chev" aria-hidden="true">
-                  ›
+          <div className="qc-folds">
+            <details className="qc-fold" data-replay-block="">
+              <summary className="qc-fold-s">
+                <span className="qc-fold-t">9 维环境体检与本机信号</span>
+                <span className="qc-fold-r">
+                  时区 · 语言 · DNS · WebRTC · 指纹
+                  <span className="qc-fold-chev" aria-hidden="true">
+                    ›
+                  </span>
                 </span>
-              </span>
-            </summary>
-            <div className="qc-fold-b qc-fold-env">{props.envSlot}</div>
-          </details>
-          {advancedFooter}
+              </summary>
+              <div className="qc-fold-b qc-fold-env">{props.envSlot}</div>
+            </details>
+            {isCodex && props.stabilitySlot ? (
+              <details className="qc-fold" data-replay-block="">
+                <summary className="qc-fold-s">
+                  <span className="qc-fold-t">7 日出口稳定性与浏览器硬件指纹</span>
+                  <span className="qc-fold-r">
+                    本机历史与硬件自洽度
+                    <span className="qc-fold-chev" aria-hidden="true">
+                      ›
+                    </span>
+                  </span>
+                </summary>
+                <div className="qc-fold-b qc-fold-env">{props.stabilitySlot}</div>
+              </details>
+            ) : null}
+          </div>
+          {isCodex ? (
+            phase !== 'error' && props.exportSlot ? (
+              <div className="qc-adv-foot">
+                <div className="qc-foot">{props.exportSlot}</div>
+              </div>
+            ) : null
+          ) : (
+            advancedFooter
+          )}
         </section>
       )}
     </div>
@@ -1020,16 +1121,28 @@ export function AiPageHome(props: AiPageHomeProps) {
 }
 
 /** 出口线路还没开始时的占位行 */
-function pendingExits(platformName: string, includeTerminal: boolean): AiExitRow[] {
+function pendingExits(
+  platformName: string,
+  includeTerminal: boolean,
+  isCodex = false,
+): AiExitRow[] {
   const rows: AiExitRow[] = [
     { key: 'domestic', label: '国内出口', ip: null, display: null, note: '', tone: 'pending' },
     { key: 'site', label: '本站出口', ip: null, display: null, note: '', tone: 'pending' },
-    { key: 'platform', label: `${platformName} 出口`, ip: null, display: null, note: '', tone: 'pending' },
+    {
+      key: 'platform',
+      label: isCodex ? 'OpenAI 网页出口' : `${platformName} 出口`,
+      ip: null,
+      display: null,
+      note: '',
+      tone: 'pending',
+      meta: isCodex ? 'chatgpt.com · Cloudflare 边缘' : null,
+    },
   ];
   if (includeTerminal) {
     rows.push({
       key: 'terminal',
-      label: '终端出口',
+      label: isCodex ? 'Codex 终端' : '终端出口',
       ip: null,
       display: null,
       note: '',
@@ -1047,7 +1160,9 @@ function ExitRoute({
   loading,
   maskIp,
   platformName,
+  isCodex = false,
   includeTerminal,
+  includeMobile = false,
   mobilePath,
   onOpenTerminal,
   onOpenMobile,
@@ -1057,7 +1172,9 @@ function ExitRoute({
   loading: boolean;
   maskIp: boolean;
   platformName: string;
+  isCodex?: boolean;
   includeTerminal: boolean;
+  includeMobile?: boolean;
   mobilePath?: ThreePathSummary['mobile'] | null;
   onOpenTerminal?: (source: TerminalEntrySource) => void;
   onOpenMobile?: () => void;
@@ -1088,8 +1205,9 @@ function ExitRoute({
     [maskIp, ui],
   );
 
-  const rows = exits.length > 0 && !loading ? exits : pendingExits(platformName, includeTerminal);
-  const totalCols = rows.length + (includeTerminal ? 1 : 0);
+  const rows =
+    exits.length > 0 && !loading ? exits : pendingExits(platformName, includeTerminal, isCodex);
+  const totalCols = rows.length + (includeMobile ? 1 : 0);
 
   const renderExitIcon = (key: AiExitRow['key']) => {
     switch (key) {
@@ -1168,13 +1286,23 @@ function ExitRoute({
                   </span>
                   <div className="qc-exit-v">
                     <b>未核对</b>
-                    <span className="qc-exit-meta">比对 Claude Code 出口</span>
+                    <span className="qc-exit-meta">
+                      {isCodex ? '比对 Codex CLI 出口' : '比对 Claude Code 出口'}
+                    </span>
                   </div>
                   <span className="n">
-                    <span className="qc-exit-go qc-exit-act is-desk">
-                      核对 <em aria-hidden="true">→</em>
-                    </span>
-                    <span className="qc-exit-act is-mob">电脑端可核对</span>
+                    {isCodex ? (
+                      <span className="qc-exit-go qc-exit-act is-always">
+                        去核对 <em aria-hidden="true">→</em>
+                      </span>
+                    ) : (
+                      <>
+                        <span className="qc-exit-go qc-exit-act is-desk">
+                          核对 <em aria-hidden="true">→</em>
+                        </span>
+                        <span className="qc-exit-act is-mob">电脑端可核对</span>
+                      </>
+                    )}
                   </span>
                 </button>
               );
@@ -1255,6 +1383,15 @@ function ExitRoute({
                     </div>
                     <span className="n">
                       {e.note ? <i className="qc-exit-st">{e.note}</i> : null}
+                      {isCodex && onOpenTerminal ? (
+                        <button
+                          type="button"
+                          className="qc-lookup qc-exit-act is-always"
+                          onClick={() => onOpenTerminal('recheck')}
+                        >
+                          查看 →
+                        </button>
+                      ) : null}
                     </span>
                   </>
                 )}
@@ -1322,7 +1459,7 @@ function ExitRoute({
         })}
 
         {/* 末列：其他设备（仅 /claude 展示，未核对时整卡可点直达扫码同步） */}
-        {includeTerminal ? (() => {
+        {includeMobile ? (() => {
           const isMobileCta = !loading && !mobilePath?.checked && Boolean(onOpenMobile);
           const mCls = [
             'qc-exit',
