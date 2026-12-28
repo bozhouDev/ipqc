@@ -947,7 +947,7 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
     });
   }
 
-  /* ---- 一句话结论（L1 克制只给高层定性，不复读下方明细，不把括号技术参数塞进大字结论） ---- */
+  /* ---- 一句话结论（L1 只说出口 IP 与地区/接口本身；本机环境异常与泄露由下方红/橙格和扣分明细承载，绝不上下复读） ---- */
   let verdictText: string | null = null;
   if (assessment && report) {
     if (regionBlocked) {
@@ -963,21 +963,20 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
       const negativeFactors = (assessment.factors ?? [])
         .filter((f) => f.impact < 0)
         .sort((a, b) => a.impact - b.impact);
-      const top = negativeFactors[0];
-      const topExitFactor = negativeFactors.find(
+      const exitFactors = negativeFactors.filter(
         (f) => !LOCAL_ENV_FACTORS.has(f.id) && !LEAK_FACTOR_NAMES[f.id],
       );
-      const tail = dnsOnly
-        ? `；${dnsLabel}，无法据此确认本机公网 IP 已暴露`
-        : leakNames.length > 0
-          ? '；存在本机跨区泄露，见下方明细'
-          : top && LOCAL_ENV_FACTORS.has(top.id)
-            ? '；另有本机环境异常，见下方明细'
-            : top && NETWORK_TYPE_FACTORS.has(top.id)
-              ? '；主要扣分来自网络类型'
-              : topExitFactor
-                ? conciseExitFactorTail(topExitFactor, maskIp)
-                : '；未见明显风控项';
+      const topExitFactor = exitFactors[0];
+      const hasAnyNegative = negativeFactors.length > 0;
+      const tail = !topExitFactor
+        ? hasAnyNegative
+          ? ''
+          : '，未见明显风险'
+        : topExitFactor.id === 'backbone_transit'
+          ? ''
+          : NETWORK_TYPE_FACTORS.has(topExitFactor.id)
+            ? '；主要扣分来自网络类型'
+            : conciseExitFactorTail(topExitFactor, maskIp);
       verdictText = `${exitCountry}${cleanNetworkPhrase}，${reachPart}${tail}。`;
     }
   }

@@ -74,7 +74,7 @@ describe('双 ISP 三态', () => {
   it('事实格和结论按三态写（L1 结论保持克制不重复括号细节）', () => {
     const verified = buildAiPageView(input({ report: makeReport({ ipType: 'residential', ipTypeLabel: '住宅家宽', subleaseInfo: native }), assessment: makeAssessment({ factors: [], hardCapApplied: null, score: 100, tier: 'minimal' }) }));
     expect(verified.facts.find((f) => f.key === 'network')).toMatchObject({ value: '家宽 · 双 ISP 已核实', tone: 'ok' });
-    expect(verified.verdict).toBe('美国家宽出口，地区与接口正常；未见明显风控项。');
+    expect(verified.verdict).toBe('美国家宽出口，地区与接口正常，未见明显风险。');
     const pseudo = buildAiPageView(input({ report: makeReport({ subleaseInfo: { ...native, status: 'subleased_hosting' } }) }));
     expect(pseudo.facts.find((f) => f.key === 'network')).toMatchObject({ value: '外租托管 · 伪双 ISP', tone: 'warn' });
   });
@@ -167,9 +167,10 @@ describe('身份页与出口线路', () => {
       ipTypeReasonCode: 'backbone_transit',
     });
     const v = buildAiPageView(input({ assessment: a, report }));
-    expect(v.verdict).toBe('美国骨干网出口，地区与接口正常；另有本机环境异常，见下方明细。');
+    expect(v.verdict).toBe('美国骨干网出口，地区与接口正常。');
     expect(v.verdict).not.toContain('navigator.webdriver');
     expect(v.verdict).not.toContain('HeadlessChrome');
+    expect(v.verdict).not.toContain('本机环境异常');
     expect(v.facts.find((f) => f.key === 'leak')).toMatchObject({
       label: '本机环境',
       value: '1 项环境异常',
@@ -223,7 +224,7 @@ describe('身份页与出口线路', () => {
     expect(allCnView.sum).toContain('100 − 30 = 70');
     expect(allCnView.facts.find((f) => f.key === 'leak')?.label).toBe('DNS 解析');
     expect(allCnView.facts.find((f) => f.key === 'leak')?.tone).toBe('bad');
-    expect(allCnView.verdict).toContain('无法据此确认本机公网 IP 已暴露');
+    expect(allCnView.verdict).toBe('美国骨干网出口，地区与接口正常。');
     const dnsDed = allCnView.deductions.find((d) => d.id === 'dns_leak_unsupported');
     expect(dnsDed?.observed).toContain('中国联通');
     expect(dnsDed?.guide?.branches).toHaveLength(2);
