@@ -71,10 +71,10 @@ describe('双 ISP 三态', () => {
     expect(view.verdict).toContain('骨干网出口');
     expect(view.dualIsp).toBe('none');
   });
-  it('事实格和结论按三态写', () => {
+  it('事实格和结论按三态写（L1 结论保持克制不重复括号细节）', () => {
     const verified = buildAiPageView(input({ report: makeReport({ ipType: 'residential', ipTypeLabel: '住宅家宽', subleaseInfo: native }), assessment: makeAssessment({ factors: [], hardCapApplied: null, score: 100, tier: 'minimal' }) }));
     expect(verified.facts.find((f) => f.key === 'network')).toMatchObject({ value: '家宽 · 双 ISP 已核实', tone: 'ok' });
-    expect(verified.verdict).toContain('双 ISP 已核实');
+    expect(verified.verdict).toBe('美国家宽出口，地区与接口正常；未见明显风控项。');
     const pseudo = buildAiPageView(input({ report: makeReport({ subleaseInfo: { ...native, status: 'subleased_hosting' } }) }));
     expect(pseudo.facts.find((f) => f.key === 'network')).toMatchObject({ value: '外租托管 · 伪双 ISP', tone: 'warn' });
   });
@@ -128,15 +128,54 @@ describe('扣分在哪', () => {
 });
 
 describe('身份页与出口线路', () => {
-  it('六条事实顺序固定，结论不出现"能用"', () => {
+  it('四条不重复事实顺序固定，结论克制不复读且不出现"能用"', () => {
     const v = buildAiPageView(input());
-    expect(v.facts.map((f) => f.label)).toEqual(['地区支持', '接口连通', '网络类型', 'IP 纯净度', '线路一致', '本机泄露']);
-    expect(v.facts.find((f) => f.key === 'reach')?.value).toBe('4 / 4 个域名可达');
+    expect(v.facts.map((f) => f.label)).toEqual(['地区支持', '网络类型', 'IP 纯净度', '本机环境']);
     expect(v.facts.find((f) => f.key === 'network')?.value).toBe('机房 · 公共 VPS 段');
     expect(v.facts.find((f) => f.key === 'purity')).toMatchObject({ value: '72 分 · 中性', href: '/' });
-    expect(v.verdict).toBe('美国机房出口（公共 VPS 段），地区支持，4 个域名都已连通；主要扣分来自网络类型。');
+    expect(v.verdict).toBe('美国机房出口，地区与接口正常；主要扣分来自网络类型。');
     expect(v.mrz).toBe('IPQC<<CLAUDE<<203.0.113.16<<US<<AS25820<<DC<VPS<<EP4/4<<078<<<<<<20261211');
     expect(allText(v)).not.toMatch(/能用/);
+  });
+
+  it('本机浏览器自动化等技术调试参数不写进主卡 L1 结论，只落在本机环境格与下方扣分明细', () => {
+    const a = makeAssessment({
+      score: 42,
+      tier: 'high',
+      factors: [
+        {
+          id: 'webdriver_or_headless',
+          category: 'environment',
+          label: '检测到浏览器自动化 / 无头环境特征（navigator.webdriver=true / HeadlessChrome）',
+          impact: -22,
+          severity: 'high',
+          detail: 'navigator.webdriver=true',
+        },
+        {
+          id: 'backbone_transit',
+          category: 'ip',
+          label: '骨干转接网络（NTT America Inc.）',
+          impact: -6,
+          severity: 'low',
+          detail: '',
+        },
+      ],
+    });
+    const report = makeReport({
+      ipType: 'business',
+      ipTypeLabel: '骨干网',
+      ipTypeReasonCode: 'backbone_transit',
+    });
+    const v = buildAiPageView(input({ assessment: a, report }));
+    expect(v.verdict).toBe('美国骨干网出口，地区与接口正常；另有本机环境异常，见下方明细。');
+    expect(v.verdict).not.toContain('navigator.webdriver');
+    expect(v.verdict).not.toContain('HeadlessChrome');
+    expect(v.facts.find((f) => f.key === 'leak')).toMatchObject({
+      label: '本机环境',
+      value: '1 项环境异常',
+      tone: 'bad',
+    });
+    expect(v.deductions[0]?.title).toContain('navigator.webdriver=true');
   });
 
   it('出口线路：国内 / 本站 / Claude，线路一致', () => {
@@ -256,8 +295,8 @@ describe('身份页与出口线路', () => {
     );
     expect(v.tierIndex).toBe(0);
     expect(v.facts.find((f) => f.key === 'region')).toMatchObject({ value: '中国香港 · 不支持', tone: 'bad' });
-    expect(v.facts.find((f) => f.key === 'reach')).toMatchObject({ value: 'claude.ai 返回地区不可用', tone: 'bad' });
-    expect(v.verdict).toBe('出口在中国香港，不在 Claude 支持地区名单内；claude.ai 实测返回地区不可用。');
+    expect(v.endpoints[0]).toMatchObject({ host: 'claude.ai', tone: 'bad' });
+    expect(v.verdict).toBe('出口在中国香港，不在 Claude 支持地区名单内。');
     expect(v.sum).toBe('100 − 88 = 12');
   });
 

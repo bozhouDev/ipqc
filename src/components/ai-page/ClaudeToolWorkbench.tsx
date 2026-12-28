@@ -1469,8 +1469,8 @@ export function ClaudeToolWorkbench({
         ) : null}
       </div>
 
-      {/* ---- 快捷排障条（非 Tab 3 时展示，保留 #triage-* 锚点） ---- */}
-      {activeTab !== 'err' ? (
+      {/* ---- 快捷排障条（仅在默认 Tab 1 展示，切到多端核对/出口值守时隐藏避免重复干扰） ---- */}
+      {activeTab === 'check' ? (
         <div className="qc-wb-quick">
           <span className="qc-tri-h">遇到问题了？</span>
           <div className="qc-tri-track">

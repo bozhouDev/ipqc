@@ -4,7 +4,7 @@
  * Claude 主卡精简快捷操作（最多 3 个克制动作，仅第 1 个轻高亮；求助单已迁入下方「报错排查」Tab）
  */
 import { CheckInvite } from '@/components/ui/CheckInvite';
-import { ListChecks, Terminal, Wrench } from 'lucide-react';
+import { Terminal, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ERROR_PRESETS, type ErrorPresetChip } from '@/lib/ai-page/checkup-model';
 import { trackEvent } from '@/lib/analytics/client';
@@ -26,7 +26,7 @@ interface Props {
   /** 当前扣分/需关注项数，用于展示首按钮清晰指向 */
   issueCount?: number;
   onError: (preset: ErrorPresetChip) => void;
-  onWhy: () => void;
+  onWhy?: () => void;
   onTerminal: () => void;
 }
 
@@ -76,15 +76,9 @@ export function ClaudeTasks(props: Props) {
     }
   }
 
-  const issueCount = props.issueCount ?? 0;
-
   return (
     <div ref={container} className={s.wrap}>
       <div className={s.actions} role="group" aria-label="Claude 快速排查">
-        <button type="button" onClick={props.onWhy}>
-          <ListChecks />
-          {issueCount > 0 ? `查看 ${issueCount} 项扣分` : '查看环境体检'}
-        </button>
         <button
           type="button"
           onClick={() => {

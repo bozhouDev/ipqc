@@ -131,7 +131,7 @@ export function classifyDualIsp(report: IpReport | null | undefined): DualIspSta
  * 输出结构
  * ========================================================================== */
 
-export type AiFactKey = 'region' | 'reach' | 'network' | 'purity' | 'routing' | 'leak';
+export type AiFactKey = 'region' | 'network' | 'purity' | 'leak';
 
 export interface AiFact {
   key: AiFactKey;
@@ -142,14 +142,12 @@ export interface AiFact {
   href?: string;
 }
 
-/** 六条固定事实的标签，顺序即展示顺序（骨架和服务端渲染也用它） */
+/** 四条固定事实（去重：接口连通与线路一致由下方服务可用性 & 出口线路面板直接呈现，主卡不再上下复读） */
 export const AI_FACT_LABELS: ReadonlyArray<{ key: AiFactKey; label: string }> = [
   { key: 'region', label: '地区支持' },
-  { key: 'reach', label: '接口连通' },
   { key: 'network', label: '网络类型' },
   { key: 'purity', label: 'IP 纯净度' },
-  { key: 'routing', label: '线路一致' },
-  { key: 'leak', label: '本机泄露' },
+  { key: 'leak', label: '本机环境' },
 ];
 
 export type TerminalState = 'unchecked' | 'exact' | 'dual_stack' | 'different' | 'unknown';
@@ -298,6 +296,18 @@ const ACTION_ALIASES: Record<string, string> = {
 /** 网络类型本身带来的扣分项（结论前半句已点明类型，不再重复全名） */
 const NETWORK_TYPE_FACTORS = new Set(['dirty_vps', 'datacenter_clean', 'backbone_transit', 'mobile_cgnat', 'apple_private_relay']);
 
+/** 本机与浏览器侧扣分项（按设计规范 v2 第 6 节：本机技术细节不写进身份页大字结论，留在下方扣分与体检区） */
+const LOCAL_ENV_FACTORS = new Set([
+  'webdriver_or_headless',
+  'platform_consistency_mismatch',
+  'clock_contradiction',
+  'geolocation_granted',
+  'timezone_mismatch',
+  'language_mismatch',
+  'cli_egress_mismatch',
+  'cli_egress_dual_stack',
+]);
+
 /** 跨界泄露类扣分项 → 短名 */
 const LEAK_FACTOR_NAMES: Record<string, string> = {
   webrtc_global_leak: 'WebRTC',
@@ -306,6 +316,44 @@ const LEAK_FACTOR_NAMES: Record<string, string> = {
   dns_leak_mixed: 'DNS',
   dns_leak_cross_region: 'DNS',
 };
+
+/** 将出口侧扣分项压缩为 L1 结论短语（绝不附带括号内的原始技术调试参数） */
+function conciseExitFactorTail(factor: AiRiskFactor, maskIp: boolean): string {
+  switch (factor.id) {
+    case 'tor_exit':
+      return '；命中 Tor 出口名单';
+    case 'spamhaus_drop':
+      return '；命中高危黑名单';
+    case 'blacklist_active':
+      return '；命中活跃黑名单';
+    case 'blacklist_low':
+      return '；存在轻度黑名单记录';
+    case 'vpn_or_bot_proxy':
+      return '；存在代理共享风险';
+    case 'neighbor_high':
+    case 'neighbor_moderate':
+    case 'asn_pollution_high':
+    case 'asn_pollution_moderate':
+      return '；同网段污染偏高';
+    case 'broadcast_ip':
+    case 'geo_disagreement':
+      return '；存在跨区定位分歧';
+    case 'split_routing_cross_country':
+    case 'split_routing_same_country':
+      return '；多域名存在出口分流';
+    case 'ip_hopping_high':
+    case 'ip_hopping_moderate':
+      return '；近期出口切换偏频繁';
+    case 'api_blocked_unknown':
+      return '；接口存在拦截响应';
+    default: {
+      const stripped = maskIpsInText(factor.label, maskIp)
+        .replace(/[（(][^）)]*[）)]/g, '')
+        .trim();
+      return stripped ? `；主要扣分来自${stripped}` : '；存在网络风控扣分';
+    }
+  }
+}
 
 /** 当 priorityActions 超过 4 条被截断时，按扣分项 id 兜底返回对应的保姆级指引 */
 function fallbackGuideForFactor(
@@ -837,8 +885,11 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
 
   const checks = new Map((assessment?.checks ?? []).map((c) => [c.key, c]));
 
-  /* ---- 六条事实 ---- */
+  /* ---- 四条核心事实（去重：接口连通与线路一致由下方服务可用性 / 出口线路直接承载） ---- */
   const facts: AiFact[] = [];
+  const browserEnvFactors = (assessment?.factors ?? []).filter(
+    (f) => f.impact < 0 && LOCAL_ENV_FACTORS.has(f.id),
+  );
   if (assessment && report) {
     const regionCheck = checks.get('region');
     facts.push({
@@ -851,7 +902,6 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
           : exitCountry || '未知',
       tone: regionBlocked ? 'bad' : regionCheck ? checkTone(regionCheck.status) : 'neutral',
     });
-    facts.push({ key: 'reach', label: '接口连通', value: reach?.value ?? '未能实测', tone: reach?.tone ?? 'neutral' });
     facts.push({
       key: 'network',
       label: '网络类型',
@@ -868,58 +918,67 @@ export function buildAiPageView(input: AiPageInput): AiPageView {
       tone: pv === null ? 'neutral' : pv >= 80 ? 'ok' : pv < 50 ? 'bad' : 'neutral',
       href: '/',
     });
-    const routing = checks.get('routing_parity');
-    facts.push({
-      key: 'routing',
-      label: '线路一致',
-      value: routing ? maskIpsInText(routing.currentValue, maskIp) : '未能比对',
-      tone: routing ? checkTone(routing.status) : 'neutral',
-    });
+    const hasHighBrowserIssue = browserEnvFactors.some(
+      (f) => f.severity === 'critical' || f.severity === 'high',
+    );
     facts.push({
       key: 'leak',
-      label: dnsOnly ? 'DNS 解析' : '本机泄露',
+      label: dnsOnly ? 'DNS 解析' : leakNames.length > 0 ? '本机泄露' : '本机环境',
       value: dnsOnly
         ? dnsLabel
         : leakNames.length > 0
           ? `${leakFactors.length} 处跨界 · ${leakNames.join('、')}`
           : assessment.mode === 'lookup'
             ? '指定 IP 不测本机'
-            : '未见跨界泄露',
-      tone: dnsMixedOnly ? 'warn' : leakNames.length > 0 ? 'bad' : assessment.mode === 'lookup' ? 'neutral' : 'ok',
+            : browserEnvFactors.length > 0
+              ? `${browserEnvFactors.length} 项环境异常`
+              : '未见明显异常',
+      tone: dnsMixedOnly
+        ? 'warn'
+        : leakNames.length > 0
+          ? 'bad'
+          : assessment.mode === 'lookup'
+            ? 'neutral'
+            : browserEnvFactors.length > 0
+              ? hasHighBrowserIssue
+                ? 'bad'
+                : 'warn'
+              : 'ok',
     });
   }
 
-  /* ---- 一句话结论（由事实拼出，不写"能用"） ---- */
+  /* ---- 一句话结论（L1 克制只给高层定性，不复读下方明细，不把括号技术参数塞进大字结论） ---- */
   let verdictText: string | null = null;
   if (assessment && report) {
     if (regionBlocked) {
-      const restricted = endpoints.find((e) => e.tone === 'bad');
-      verdictText = `出口在${exitCountry || '当前地区'}，不在 ${platformName} 支持地区名单内${
-        restricted ? `；${restricted.host} 实测返回${restricted.text.replace(/^\d+ · /, '')}` : ''
-      }。`;
+      verdictText = `出口在${exitCountry || '当前地区'}，不在 ${platformName} 支持地区名单内。`;
     } else {
+      const cleanNetworkPhrase = (network?.phrase ?? '出口').replace(/[（(][^）)]*[）)]/g, '').trim();
       const reachPart =
-        reach && reach.total > 1 && reach.okCount === reach.total
-          ? `地区支持，${reach.total} 个域名都已连通`
-          : reach?.tone === 'ok'
-            ? '地区支持，接口已连通'
-            : reach?.tone === 'bad'
-              ? `地区支持，但${reach.value}`
-              : reach && reach.total > 0
-                ? `地区支持，${reach.okCount} / ${reach.total} 个域名已连通`
-                : '地区支持';
-      const top = (assessment.factors ?? []).filter((f) => f.impact < 0).sort((a, b) => a.impact - b.impact)[0];
-      // 最大扣分项就是网络类型本身（机房、外租托管等）时，前半句已经说过类型，这里只点到为止
+        reach?.tone === 'bad'
+          ? '地区支持，但接口存在异常'
+          : reach && reach.total > 0 && reach.okCount > 0
+            ? '地区与接口正常'
+            : '出口地区支持';
+      const negativeFactors = (assessment.factors ?? [])
+        .filter((f) => f.impact < 0)
+        .sort((a, b) => a.impact - b.impact);
+      const top = negativeFactors[0];
+      const topExitFactor = negativeFactors.find(
+        (f) => !LOCAL_ENV_FACTORS.has(f.id) && !LEAK_FACTOR_NAMES[f.id],
+      );
       const tail = dnsOnly
         ? `；${dnsLabel}，无法据此确认本机公网 IP 已暴露`
         : leakNames.length > 0
-          ? `；有 ${leakFactors.length} 项跨区信号（${leakNames.join('、')}）`
-          : top && NETWORK_TYPE_FACTORS.has(top.id)
-            ? '；主要扣分来自网络类型'
-            : top
-              ? `；主要扣分来自「${maskIpsInText(top.label, maskIp)}」`
-              : '；未见明显扣分项';
-      verdictText = `${exitCountry}${network?.phrase ?? '出口'}，${reachPart}${tail}。`;
+          ? '；存在本机跨区泄露，见下方明细'
+          : top && LOCAL_ENV_FACTORS.has(top.id)
+            ? '；另有本机环境异常，见下方明细'
+            : top && NETWORK_TYPE_FACTORS.has(top.id)
+              ? '；主要扣分来自网络类型'
+              : topExitFactor
+                ? conciseExitFactorTail(topExitFactor, maskIp)
+                : '；未见明显风控项';
+      verdictText = `${exitCountry}${cleanNetworkPhrase}，${reachPart}${tail}。`;
     }
   }
 

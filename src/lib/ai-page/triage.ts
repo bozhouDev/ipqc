@@ -187,7 +187,15 @@ export function buildTriage(input: TriageBuildInput): TriageResult {
   if (scanState === 'complete') {
     if (symptom === '403') {
       const regionFact = facts.get('region');
-      const reachFact = facts.get('reach');
+      const totalEps = view.endpoints.length;
+      const okEps = view.endpoints.filter((e) => e.tone === 'ok' || e.tone === 'warn').length;
+      const badEp = view.endpoints.find((e) => e.tone === 'bad');
+      const reachValue = badEp
+        ? `${badEp.host} ${badEp.statusLabel ?? badEp.text}`
+        : totalEps > 0
+          ? `${okEps} / ${totalEps} 个域名可达`
+          : null;
+      const reachTone: AiTone = badEp ? 'bad' : totalEps > 0 && okEps === totalEps ? 'ok' : totalEps > 0 ? 'warn' : 'neutral';
       const ipRep = checks.get('ip_reputation');
       const routing = checks.get('routing_parity');
 
@@ -200,12 +208,12 @@ export function buildTriage(input: TriageBuildInput): TriageResult {
           targetId: 'qc-fact-region',
         });
       }
-      if (reachFact) {
+      if (reachValue) {
         signals.push({
           id: 'reach',
           name: '接口连通',
-          value: m(reachFact.value),
-          tone: reachFact.tone,
+          value: m(reachValue),
+          tone: reachTone,
           targetId: 'qc-eps-claude',
         });
       }

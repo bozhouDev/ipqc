@@ -46,7 +46,7 @@ function render(overrides: Partial<AiPageHomeProps> = {}): string {
 describe('Claude 专页身份页渲染', () => {
   it('服务端渲染（挂载前）只有骨架和固定标签，不出现地址和分数', () => {
     const html = render({ mounted: false, statusLine: undefined });
-    for (const label of ['地区支持', '接口连通', '网络类型', 'IP 纯净度', '线路一致', '本机泄露']) {
+    for (const label of ['地区支持', '网络类型', 'IP 纯净度', '本机环境']) {
       expect(html).toContain(label);
     }
     expect(html).toContain('data-seo-protect="ai-platform-workbench"');
@@ -67,8 +67,8 @@ describe('Claude 专页身份页渲染', () => {
 
   it('出结果：结论、事实、出口线路、扣分表、算式、域名实测、免责说明都在', () => {
     const html = render();
-    expect(html).toContain('美国机房出口（公共 VPS 段），地区支持，4 个域名都已连通；主要扣分来自网络类型。');
-    expect(html).toContain('4 / 4 个域名可达');
+    expect(html).toContain('美国机房出口，地区与接口正常；主要扣分来自网络类型。');
+    expect(html).toContain('4/4 可达');
     expect(html).toContain('href="/"');
     expect(html).toContain('出口线路');
     expect(html).toContain('198.51.100.240');

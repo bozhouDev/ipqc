@@ -813,9 +813,6 @@ export function InspectionWorkbench({
         completedAtMs !== null
           ? formatCompletedAgeZh(completedAtMs, nowMs, restoredFromCache)
           : '检测完成';
-      if (report?.dataFreshness.degraded) {
-        return { text: `${ageText} · 离线库模式`, tone: 'neutral' as Tone };
-      }
       if (report?.anonymousNetwork?.overallState === 'partial_unavailable') {
         return { text: `${ageText} · 部分来源未查询`, tone: 'neutral' as Tone };
       }

@@ -288,9 +288,14 @@ describe('Codex v2 error matcher, safe terminal commands, and instrument layout'
     );
 
     expect(html).toContain('qc-card');
+    expect(html).toContain('qc-facts is-quad');
     expect(html).toContain('qc-panel qc-wb');
     expect(html).toContain('Codex 环境检测 · 你的出口');
     expect(html).not.toContain('已核对');
+    expect(html).not.toContain('查看 4 项扣分');
+    expect(html).not.toContain('查看 3 项扣分');
+    expect(html).not.toContain('查看环境明细');
+    expect(html).toContain('为什么是 78 分 ↓');
     expect(html).toContain('核对 Codex 终端');
     expect(html).toContain('5 类报错排查');
     expect(html).toContain('OpenAI 网页出口');
@@ -371,6 +376,7 @@ describe('Codex v2 error matcher, safe terminal commands, and instrument layout'
     expect(tab2Html).toContain('printenv | cut -d= -f1');
     expect(tab2Html).not.toContain('env | grep -i proxy');
     expect(tab2Html).not.toContain('网页 vs 终端出口对比');
+    expect(tab2Html).not.toContain('遇到问题了？');
     expect(tab2Html).not.toMatch(FORBIDDEN_RE);
 
     // Tab 3: 报错归因

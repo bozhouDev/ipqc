@@ -215,9 +215,6 @@ export function AiIdentityCard({
             ) : checked && checked.total > 0 ? (
               <span>
                 已核验 <b><CountUp value={checked.done} /></b> / {checked.total} 项
-                {view.endpoints.length > 0 ? (
-                  <span className="qc-dk"> · {view.endpoints.length} 个域名实测</span>
-                ) : null}
               </span>
             ) : phase !== 'error' ? (
               <span>正在核验…</span>
@@ -304,8 +301,8 @@ export function AiIdentityCard({
           {quickTasks}
         </div>
 
-        {/* 六条固定事实：顺序永远不变，高度与首页完全一致 */}
-        <dl className="qc-facts" key={runKey ?? phase}>
+        {/* 四条核心事实（2×2，与下方出口线路 / 服务可用性不复读） */}
+        <dl className="qc-facts is-quad" key={runKey ?? phase}>
           {showFacts
             ? view.facts.map((f, i) => (
                 <div

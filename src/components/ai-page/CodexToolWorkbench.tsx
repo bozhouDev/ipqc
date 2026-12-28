@@ -596,7 +596,7 @@ export function CodexToolWorkbench({
 
             <div id="qc-term-box" className="qc-tm-box qc-jump">
               <div className="qc-tm-top">
-                <h4>网页 vs Codex CLI · 只读对比</h4>
+                <h4>网页 vs Codex CLI</h4>
                 <div className="qc-seg" role="group" aria-label="终端核对模式">
                   <button
                     type="button"
@@ -633,13 +633,12 @@ export function CodexToolWorkbench({
                     <b>③</b> 回页看结果
                   </span>
                 </div>
-                <span className={`qc-pill is-${cliTone}`}>{cliHeadline}</span>
               </div>
 
               <p className="qc-tm-disclosure">
                 {cmdMode === 'curl'
-                  ? '只向本站发一次只读 GET 请求以关联终端出口 IP，不上传本机文件或环境变量，也不改动任何配置。'
-                  : '复制给 Codex 的指令强制包含 -o /dev/null 静默参数，仅发一次只读 GET 请求回传至网页，绝不把明文 IP 回显进对话上下文，也不读取或上传本机环境变量。'}
+                  ? '仅向本站发一次只读 GET 请求关联终端出口，不上传文件或改动配置。'
+                  : '指令含 -o /dev/null 静默回传网页，不在对话输出明文 IP，也不读取本机环境变量。'}
               </p>
 
               <pre className="qc-cmd is-light">
@@ -680,8 +679,8 @@ export function CodexToolWorkbench({
                   {copiedKey === 'cmd-curl' || copiedKey === 'cmd-codex'
                     ? '已复制 ✓'
                     : cmdMode === 'curl'
-                      ? '复制只读命令'
-                      : '复制给 Codex 指令'}
+                      ? '复制命令'
+                      : '复制给 Codex'}
                 </button>
                 <button
                   type="button"
@@ -698,7 +697,7 @@ export function CodexToolWorkbench({
 
               <details className="qc-tm-safe">
                 <summary>
-                  <span>安全与隐私说明 · 只读 GET 不改配置，静默回传不泄露明文 IP</span>
+                  <span>安全与隐私说明</span>
                   <span className="qc-tm-safe-chev" aria-hidden="true">
                     ⌄
                   </span>
@@ -732,11 +731,11 @@ export function CodexToolWorkbench({
               </div>
             </div>
 
-            {/* 下方细线分隔轻量「补充只读命令」3 条（全部统一为脱敏安全口径） */}
-            <div className="qc-codex-cmds" aria-label="补充只读命令">
+            {/* 下方细线分隔轻量补充核对命令（全部为脱敏安全口径） */}
+            <div className="qc-codex-cmds" aria-label="补充核对命令">
               <div className="qc-codex-cmds-h">
-                <h4>补充只读命令（脱敏安全口径）</h4>
-                <span>均在本机终端执行，不修改配置、不输出代理凭据原值</span>
+                <h4>补充核对命令</h4>
+                <span>本机终端只读执行</span>
               </div>
               {CODEX_SUPPLEMENTAL_COMMANDS.map((item) => {
                 const isCopied = copiedKey === item.id;
@@ -1077,8 +1076,8 @@ export function CodexToolWorkbench({
         ) : null}
       </div>
 
-      {/* ---- 非 Tab 3 时的单行快捷排障条 ---- */}
-      {activeTab !== 'err' ? (
+      {/* ---- 默认 Tab 1 下的单行快捷排障条（切到终端核对 / 出口值守时隐藏，避免打断当前任务） ---- */}
+      {activeTab === 'check' ? (
         <div className="qc-wb-quick">
           <span className="qc-tri-h">遇到问题了？</span>
           <div className="qc-tri-track">
