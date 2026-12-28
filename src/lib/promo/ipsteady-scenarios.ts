@@ -794,9 +794,9 @@ function buildDefaultCopyForScenario(
         return {
           scenarioId,
           href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
-          headline: `当前检测到网络或稳定性扣分，主力 ${platform} 可配独享家宽`,
+          headline: `当前检测到网络或稳定性扣分，主力 ${platform} 可配独享静态住宅 IP`,
           body: `ipsteady 美区原生静态住宅 IP，${priceWithTerms}；租期内一人独享、按时续费保留原 IP，配套常见客户端使用说明，需自备境外网络。`,
-          compactBody: `检测到网络或稳定性扣分：ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+          compactBody: `检测到网络或稳定性扣分：ipsteady 美区静态住宅 IP ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
           cta: '查看 AI 独享方案',
           compactCta: '看 AI 独享',
         };
@@ -806,7 +806,7 @@ function buildDefaultCopyForScenario(
         href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
         headline: `想给常用 ${platform} 账号配一条固定独享出口？`,
         body: `ipsteady 美区原生静态住宅 IP，${priceWithTerms}；租期内一人独享、按时续费保留原 IP，配套常见客户端使用说明，需自备境外网络。`,
-        compactBody: `想给常用 ${platform} 配固定独享出口？ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+        compactBody: `想给常用 ${platform} 配固定独享出口？ipsteady 美区静态住宅 IP ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
         cta: '了解 AI 独享方案',
         compactCta: '了解 AI 独享',
       };
@@ -837,20 +837,20 @@ function buildDefaultCopyForScenario(
       return {
         scenarioId,
         href: 'https://ipsteady.com/static-residential?c=ipqc',
-        headline: `${subject}命中公开风险名单？可了解固定独享静态家宽`,
+        headline: `${subject}命中公开风险名单？可了解独享静态住宅 IP`,
         body: `如需固定出口，可了解 ipsteady 原生静态住宅 IP：租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
-        compactBody: `${subject}命中公开风险名单？ipsteady 静态家宽美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
-        cta: '了解独享静态家宽',
-        compactCta: '了解独享家宽',
+        compactBody: `${subject}命中公开风险名单？ipsteady 静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+        cta: '了解独享静态住宅 IP',
+        compactCta: '了解静态住宅 IP',
       };
 
     case 'broadcast_geo':
       return {
         scenarioId,
         href: 'https://ipsteady.com/pricing?c=ipqc',
-        headline: '希望按地区自选固定家宽？多国及地区 10 Mbps 不限流量',
+        headline: '希望按地区自选静态住宅 IP？多国及地区 10 Mbps 不限流量',
         body: `ipsteady 支持多国及地区按需选配原生静态住宅 IP，一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
-        compactBody: `按地区自选固定家宽：ipsteady 多国 10 Mbps 不限流量，美区 ${priceWithTerms}，需自备境外网络。`,
+        compactBody: `按地区自选静态住宅 IP：ipsteady 多国 10 Mbps 不限流量，美区 ${priceWithTerms}，需自备境外网络。`,
         cta: '查看价格与可选地区',
         compactCta: '按地区看报价',
       };
@@ -860,21 +860,21 @@ function buildDefaultCopyForScenario(
         return {
           scenarioId,
           href: 'https://ipsteady.com/static-residential?c=ipqc',
-          headline: '多站出口不一致？可为常用业务固定一条独享静态家宽',
+          headline: '多站出口不一致？可为常用业务配一条独享静态住宅 IP',
           body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，10 Mbps 不限流量，配套常见客户端使用说明；美区 ${priceWithTerms}，需自备境外网络。`,
-          compactBody: `多站出口不一致？ipsteady 独享静态家宽美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
-          cta: '了解固定独享家宽',
-          compactCta: '了解固定家宽',
+          compactBody: `多站出口不一致？ipsteady 独享静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+          cta: '了解独享静态住宅 IP',
+          compactCta: '了解静态住宅 IP',
         };
       }
       return {
         scenarioId,
         href: 'https://ipsteady.com/static-residential?c=ipqc',
-        headline: '需要经常换节点重测？可固定一条独享静态家宽',
+        headline: '需要经常换节点重测？可固定一条独享静态住宅 IP',
         body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，10 Mbps 不限流量，支付后通常约 2 分钟开通；美区 ${priceWithTerms}，需自备境外网络。`,
-        compactBody: `需要经常换节点重测？ipsteady 独享静态家宽美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
-        cta: '了解固定独享家宽',
-        compactCta: '了解固定家宽',
+        compactBody: `需要经常换节点重测？ipsteady 独享静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+        cta: '了解独享静态住宅 IP',
+        compactCta: '了解静态住宅 IP',
       };
 
     case 'vps_clean':
@@ -885,8 +885,8 @@ function buildDefaultCopyForScenario(
           headline: '已有境外 VPS？可通过 SOCKS5 链式接入静态住宅 IP',
           body: `保留现有境外 VPS 即可通过 SOCKS5 叠加 ipsteady 独享静态住宅 IP，按时续费保留原 IP，10 Mbps 不限流量；美区 ${priceWithTerms}。`,
           compactBody: `已有境外 VPS？可经 SOCKS5 接入 ipsteady 独享静态住宅 IP，按时续费保留原 IP，美区 ${priceWithTerms}。`,
-          cta: '了解链式家宽接入',
-          compactCta: '了解家宽接入',
+          cta: '了解链式住宅 IP 接入',
+          compactCta: '了解链式接入',
         };
       }
       return {
@@ -894,9 +894,9 @@ function buildDefaultCopyForScenario(
         href: 'https://ipsteady.com/static-residential?c=ipqc',
         headline: `${subject}识别为机房段，想配固定独享静态住宅出口？`,
         body: `ipsteady 提供美区原生静态住宅 IP，${priceWithTerms}；一人独享、按时续费保留原 IP，支持 SOCKS5 接入，需自备境外网络。`,
-        compactBody: `${subject}为机房段，想配固定独享出口？ipsteady 美区静态家宽 ${priceWithTerms}，需自备境外网络。`,
-        cta: '了解美区静态家宽',
-        compactCta: '了解静态家宽',
+        compactBody: `${subject}为机房段，想配固定独享出口？ipsteady 美区静态住宅 IP ${priceWithTerms}，需自备境外网络。`,
+        cta: '了解美区静态住宅 IP',
+        compactCta: '了解静态住宅 IP',
       };
 
     case 'general_risk':
@@ -904,11 +904,11 @@ function buildDefaultCopyForScenario(
         return {
           scenarioId,
           href: 'https://ipsteady.com/static-residential?c=ipqc',
-          headline: '排查完链路后需要稳定出口？了解独享原生静态家宽',
+          headline: '排查完链路后需要稳定出口？了解独享原生静态住宅 IP',
           body: `调好本机代理与 DNS 规则后，可配 ipsteady 独享静态住宅 IP：按时续费保留原 IP，配套常见客户端使用说明；美区 ${priceWithTerms}，需自备境外网络。`,
-          compactBody: `调好本机规则后需稳定出口？ipsteady 美区静态家宽 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
-          cta: '了解独享静态家宽',
-          compactCta: '了解静态家宽',
+          compactBody: `调好本机规则后需稳定出口？ipsteady 美区静态住宅 IP ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+          cta: '了解独享静态住宅 IP',
+          compactCta: '了解静态住宅 IP',
         };
       }
       return {
@@ -917,8 +917,8 @@ function buildDefaultCopyForScenario(
         headline: `${subject}纯净度偏低？可给重要账号备一条独享出口`,
         body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，交付核对订单、数量、凭据与租期；美区 ${priceWithTerms}，需自备境外网络。`,
         compactBody: `${subject}纯净度偏低？ipsteady 原生静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
-        cta: '了解独享静态家宽',
-        compactCta: '了解静态家宽',
+        cta: '了解独享静态住宅 IP',
+        compactCta: '了解静态住宅 IP',
       };
 
     case 'res_pass_price': {
@@ -927,19 +927,19 @@ function buildDefaultCopyForScenario(
         return {
           scenarioId,
           href: 'https://ipsteady.com/static-residential?c=ipqc',
-          headline: `${passPrefix}，新号或备线可固定一条独享家宽`,
+          headline: `${passPrefix}，新号或备线可固定一条独享静态住宅 IP`,
           body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，配套常见客户端及指纹浏览器配置说明；美区 ${priceWithTerms}，需自备境外网络。`,
-          compactBody: `${passPrefix}，备线可配 ipsteady 固定家宽：按时续费保留原 IP，美区 ${priceWithTerms}，需自备境外网络。`,
-          cta: '了解固定独享家宽',
-          compactCta: '了解独享家宽',
+          compactBody: `${passPrefix}，备线可配 ipsteady 静态住宅 IP：按时续费保留原 IP，美区 ${priceWithTerms}，需自备境外网络。`,
+          cta: '了解独享静态住宅 IP',
+          compactCta: '了解静态住宅 IP',
         };
       }
       return {
         scenarioId,
         href: 'https://ipsteady.com/pricing?c=ipqc',
-        headline: `${passPrefix}，美区原生静态家宽 ${rate}`,
+        headline: `${passPrefix}，美区原生静态住宅 IP ${rate}`,
         body: `ipsteady 多国可选、10 Mbps 不限流量，${discount}，单笔 3–5 条 98 折（实际优惠以结算为准，不叠加时择优），需自备境外网络。`,
-        compactBody: `${passPrefix}，美区独享家宽 ${rate}，${discount}；3–5 条 98 折（实际优惠以结算为准，不叠加时择优），需自备境外网络。`,
+        compactBody: `${passPrefix}，美区静态住宅 IP ${rate}，${discount}；3–5 条 98 折（实际优惠以结算为准，不叠加时择优），需自备境外网络。`,
         cta: '查看价格与可选地区',
         compactCta: `看 ${priceNum} 报价`,
       };
@@ -953,19 +953,19 @@ function buildDefaultCopyForScenario(
           return {
             scenarioId: 'clean_price',
             href: 'https://ipsteady.com/static-residential?c=ipqc',
-            headline: `${netPrefix}，主力账号可备一条固定独享家宽`,
+            headline: `${netPrefix}，主力账号可备一条独享静态住宅 IP`,
             body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，配套常见客户端及指纹浏览器配置说明；美区 ${priceWithTerms}，需自备境外网络。`,
-            compactBody: `${netPrefix}，备线可配 ipsteady 固定家宽：按时续费保留原 IP，美区 ${priceWithTerms}，需自备境外网络。`,
-            cta: '了解固定独享家宽',
-            compactCta: '了解独享家宽',
+            compactBody: `${netPrefix}，备线可配 ipsteady 静态住宅 IP：按时续费保留原 IP，美区 ${priceWithTerms}，需自备境外网络。`,
+            cta: '了解独享静态住宅 IP',
+            compactCta: '了解静态住宅 IP',
           };
         }
         return {
           scenarioId: 'clean_price',
           href: 'https://ipsteady.com/pricing?c=ipqc',
-          headline: `${netPrefix}，美区原生静态家宽 ${rate}`,
+          headline: `${netPrefix}，美区原生静态住宅 IP ${rate}`,
           body: `ipsteady 多国及地区可选、10 Mbps 不限流量，单账户独享、按时续费保留原 IP；${discount}（以结算为准），需自备境外网络。`,
-          compactBody: `${netPrefix}，美区独享家宽 ${priceWithTerms}，多国可选 10 Mbps 不限流量，需自备境外网络。`,
+          compactBody: `${netPrefix}，美区静态住宅 IP ${priceWithTerms}，多国可选 10 Mbps 不限流量，需自备境外网络。`,
           cta: '查看价格与可选地区',
           compactCta: `看 ${priceNum} 报价`,
         };
@@ -978,7 +978,7 @@ function buildDefaultCopyForScenario(
             href: 'https://ipsteady.com/use-cases/ai?c=ipqc',
             headline: `单次高分不等于长期独享，主力 ${platform} 可备固定出口`,
             body: `ipsteady 美区原生静态住宅 IP 单账户独享、按时续费保留原 IP，配套常见客户端使用说明，${priceWithTerms}，需自备境外网络。`,
-            compactBody: `单次高分不等于长期独享：主力 ${platform} 可备 ipsteady 固定家宽，${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+            compactBody: `单次高分不等于长期独享：主力 ${platform} 可备 ipsteady 静态住宅 IP，${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
             cta: '了解 AI 独享方案',
             compactCta: '了解 AI 独享',
           };
@@ -986,19 +986,19 @@ function buildDefaultCopyForScenario(
         return {
           scenarioId: 'clean_price',
           href: 'https://ipsteady.com/static-residential?c=ipqc',
-          headline: `${isLookup ? '所查 IP 得分达标，' : ''}单次高分不等于长期独享，主力号可备固定家宽`,
+          headline: `${isLookup ? '所查 IP 得分达标，' : ''}单次高分不等于长期独享，主力号可备静态住宅 IP`,
           body: `ipsteady 原生静态住宅 IP 单账户独享、按时续费保留原 IP，配套常见客户端及指纹浏览器配置说明；美区 ${priceWithTerms}，需自备境外网络。`,
-          compactBody: `${isLookup ? '所查 IP 得分达标，' : ''}单次高分不等于长期独享：备线可配 ipsteady 固定家宽，美区 ${priceWithTerms}，需自备境外网络。`,
-          cta: '了解固定独享家宽',
-          compactCta: '了解独享家宽',
+          compactBody: `${isLookup ? '所查 IP 得分达标，' : ''}单次高分不等于长期独享：备线可配 ipsteady 静态住宅 IP，美区 ${priceWithTerms}，需自备境外网络。`,
+          cta: '了解独享静态住宅 IP',
+          compactCta: '了解静态住宅 IP',
         };
       }
       return {
         scenarioId: 'clean_price',
         href: 'https://ipsteady.com/pricing?c=ipqc',
-        headline: `${cleanSubject}得分达标，美区原生静态家宽 ${rate}`,
+        headline: `${cleanSubject}得分达标，美区原生静态住宅 IP ${rate}`,
         body: `ipsteady 多国及地区可选、10 Mbps 不限流量，单账户独享、按时续费保留原 IP；${discount}（以结算为准），需自备境外网络。`,
-        compactBody: `${cleanSubject}得分达标，美区独享家宽 ${priceWithTerms}，多国可选 10 Mbps 不限流量，需自备境外网络。`,
+        compactBody: `${cleanSubject}得分达标，美区静态住宅 IP ${priceWithTerms}，多国可选 10 Mbps 不限流量，需自备境外网络。`,
         cta: '查看价格与可选地区',
         compactCta: `看 ${priceNum} 报价`,
       };

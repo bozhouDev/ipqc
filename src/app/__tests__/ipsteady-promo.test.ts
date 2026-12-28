@@ -188,7 +188,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       visible: true,
       style: 'card',
       onlyWhenScoreBelow: 80,
-      cta: '换独享静态家宽',
+      cta: '换独享静态住宅 IP',
     };
     setActiveRuntimeConfig(cfg);
     vi.spyOn(useEntryTrialMod, 'useExperiment').mockReturnValue({
@@ -253,7 +253,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     expect(lowScoreHtml).toContain('src="/ipsteady/mark.svg"');
     expect(lowScoreHtml).toContain('>ipsteady<');
     expect(lowScoreHtml).not.toContain('稳稳 IP');
-    expect(lowScoreHtml).toContain('换独享静态家宽');
+    expect(lowScoreHtml).toContain('换独享静态住宅 IP');
     expect(lowScoreHtml).not.toMatch(/站长自营|泊舟的另一个产品/);
 
     // 紧凑条样式（/claude）不含大图
@@ -972,7 +972,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       scenarioOverrides: {
         vps_clean: {
           href: 'https://ipsteady.com/pricing?c=ipqc',
-          cta: '了解链式家宽报价',
+          cta: '了解链式住宅 IP 报价',
         },
       },
     };
@@ -1012,7 +1012,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     expect(vpsHtml).toContain('SOCKS5');
     expect(vpsHtml).toContain('$4.50/月起');
     expect(vpsHtml).not.toContain('$3.90');
-    expect(vpsHtml).toContain('了解链式家宽报价');
+    expect(vpsHtml).toContain('了解链式住宅 IP 报价');
     expect(vpsHtml).not.toContain('独享静态住宅 IP，按月租用');
   });
 
@@ -1294,7 +1294,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       'vps_ip_check',
     ];
     const forbiddenRe =
-      /稳稳\s*IP|交付前自动检测|交付前自动核验|不达标自动换|换干净|26\s*国|同级|当前很稳|很干净|一键导出|一键成功|微信\/支付宝\s*2\s*分钟|所测\s*IP|反复切节点/;
+      /家宽|稳稳\s*IP|交付前自动检测|交付前自动核验|不达标自动换|换干净|26\s*国|同级|当前很稳|很干净|一键导出|一键成功|微信\/支付宝\s*2\s*分钟|所测\s*IP|反复切节点/;
 
     const sampleReports = [
       { label: 'clean', report: makeReport({ ipType: 'residential', score: { ...makeReport().score, value: 94 } }), res: { verdict: '真住宅' } as unknown as ResidentialEvaluationResult },
@@ -1708,7 +1708,23 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       expect(decision.compactBody.length).toBeLessThanOrEqual(120);
       expect(decision.body).toContain('需自备境外网络');
       expect(decision.compactBody).toContain('需自备境外网络');
-      expect(decision.headline + decision.body + decision.compactBody).not.toMatch(/[<>]/);
+      expect(decision.headline + decision.body + decision.compactBody + decision.cta + decision.compactCta).not.toMatch(/[<>]|家宽/);
+      const dedicatedDecision = resolveIpsteadyPromoDecision(
+        {
+          page: c.page,
+          report: null,
+          score: null,
+          networkSignal: { kind: c.kind },
+        },
+        { cleanAngle: 'dedicated' },
+      );
+      expect(
+        dedicatedDecision.headline +
+          dedicatedDecision.body +
+          dedicatedDecision.compactBody +
+          dedicatedDecision.cta +
+          dedicatedDecision.compactCta,
+      ).not.toMatch(/[<>]|家宽/);
       if (c.kind === 'leak_risk') {
         expect(decision.body).toContain('调好本机代理与 DNS 规则后');
       }
