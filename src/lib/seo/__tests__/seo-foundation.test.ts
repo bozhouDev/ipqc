@@ -9,11 +9,15 @@ import { describe, expect, it, vi } from 'vitest';
 let mockPathname = '/';
 vi.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 import CardOgImage from '@/app/card/opengraph-image';
 import CardTwitterImage from '@/app/card/twitter-image';
 import ChatGptOgImage from '@/app/chatgpt/opengraph-image';
 import ChatGptTwitterImage from '@/app/chatgpt/twitter-image';
+import CodexOgImage from '@/app/codex/opengraph-image';
+import CodexPage, { generateMetadata as generateCodexMetadata } from '@/app/codex/page';
+import CodexTwitterImage from '@/app/codex/twitter-image';
 import ClaudeOgImage from '@/app/claude/opengraph-image';
 import ClaudeTwitterImage from '@/app/claude/twitter-image';
 import CliOgImage from '@/app/cli/opengraph-image';
@@ -45,6 +49,7 @@ import { SiteHeader } from '@/components/layout/SiteHeader';
 import { UiProvider } from '@/components/layout/ToastProvider';
 import { ChatGptSignalTable } from '@/components/seo/ChatGptSignalTable';
 import { ClaudeCheckFlowDiagram } from '@/components/seo/ClaudeCheckFlowDiagram';
+import { CodexSignalTable } from '@/components/seo/CodexSignalTable';
 import { GeminiDualTrackTable } from '@/components/seo/GeminiDualTrackTable';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { ScoringPipelineDiagram } from '@/components/seo/ScoringPipelineDiagram';
@@ -77,7 +82,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(39);
+    expect(entries).toHaveLength(40);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -88,6 +93,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { url: 'https://ipqc.cc/browser-fingerprint-test', priority: 0.85, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/en/browser-fingerprint-test', priority: 0.85, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/chatgpt', priority: 0.8, changeFrequency: 'weekly' },
+      { url: 'https://ipqc.cc/codex', priority: 0.85, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/gemini', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/cli', priority: 0.8, changeFrequency: 'weekly' },
       { url: 'https://ipqc.cc/card', priority: 0.7, changeFrequency: 'weekly' },
@@ -131,6 +137,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     ];
 
     expect(entries.map((item) => item.url)).toEqual(expected.map((item) => item.url));
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/codex');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/network-boost');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/browser-fingerprint-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/browser-fingerprint-test');
@@ -164,19 +171,21 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const entry = entries[i];
       const pathname = new URL(entry.url).pathname;
       const expectedLastModified =
-        pathname === '/browser-fingerprint-test' || pathname === '/en/browser-fingerprint-test'
-          ? '2026-12-24'
-          : pathname === '/en/ip-fraud-score'
-            ? '2026-12-23'
-            : pathname === '/guides/claude-kyc-verification'
-              ? '2026-12-16'
-              : pathname === '/guides/google-unusual-traffic-check'
-                ? '2026-12-15'
-                : pathname === '/network-boost'
-                  ? '2026-12-14'
-                  : i >= 22 || refreshed.has(pathname)
-                    ? '2026-12-13'
-                    : '2026-12-11';
+        pathname === '/codex'
+          ? '2026-12-28'
+          : pathname === '/browser-fingerprint-test' || pathname === '/en/browser-fingerprint-test'
+            ? '2026-12-24'
+            : pathname === '/en/ip-fraud-score'
+              ? '2026-12-23'
+              : pathname === '/guides/claude-kyc-verification'
+                ? '2026-12-16'
+                : pathname === '/guides/google-unusual-traffic-check'
+                  ? '2026-12-15'
+                  : pathname === '/network-boost'
+                    ? '2026-12-14'
+                    : i >= 23 || refreshed.has(pathname)
+                      ? '2026-12-13'
+                      : '2026-12-11';
       expect(entry.lastModified).toBe(expectedLastModified);
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
@@ -309,7 +318,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(matcherRe.test('/robots.txt')).toBe(false);
     expect(matcherRe.test('/sitemap.xml')).toBe(false);
 
-    const routes = ['/', '/claude', '/en', '/en/claude', '/chatgpt', '/gemini', '/cli', '/corrections'];
+    const routes = ['/', '/claude', '/en', '/en/claude', '/chatgpt', '/codex', '/gemini', '/cli', '/corrections'];
     for (const route of routes) {
       const withIp = middleware(
         new NextRequest(`https://ipqc.cc${route}?ip=1.1.1.1`, {
@@ -354,6 +363,25 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(enClaudeInvalid.status).toBe(302);
     expect(enClaudeInvalid.headers.get('location')).toBe('https://ipqc.cc/en/claude?rejected=1');
     expect(enClaudeInvalid.headers.get('x-robots-tag')).toBe('noindex, follow');
+
+    const codexInvalid = middleware(
+      new NextRequest('https://ipqc.cc/codex?ip=vless%3A%2F%2Fuser%401.1.1.1%3A443', {
+        headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+      }),
+    );
+    expect(codexInvalid.status).toBe(302);
+    expect(codexInvalid.headers.get('location')).toBe('https://ipqc.cc/codex?rejected=1');
+    expect(codexInvalid.headers.get('x-robots-tag')).toBe('noindex, follow');
+    expect(codexInvalid.headers.get('cache-control')).toBe('private, no-store');
+
+    const codexNormal = middleware(
+      new NextRequest('https://ipqc.cc/codex', {
+        headers: { 'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0' },
+      }),
+    );
+    expect(codexNormal.status).toBe(200);
+    expect(codexNormal.headers.get('x-robots-tag')).toBeNull();
+    expect(codexNormal.headers.get('x-middleware-request-x-ipqc-locale')).toBe('zh-CN');
 
     // Go-http-client / python-requests on / should NOT get CLI private cache-control
     const goClient = middleware(
@@ -598,6 +626,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/en/claude');
     expect(llms).toContain('## English Pages (Global / GEO)');
     expect(llms).toContain('https://ipqc.cc/chatgpt');
+    expect(llms).toContain('https://ipqc.cc/codex');
     expect(llms).toContain('https://ipqc.cc/gemini');
     expect(llms).toContain('https://ipqc.cc/cli');
     expect(llms).toContain('https://ipqc.cc/card');
@@ -692,6 +721,17 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(chatgptTableHtml).toContain('降智检测');
     expect(chatgptTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.chatgpt.datacenterClean.delta}`);
     expect(chatgptTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.chatgpt.cliMismatch.delta}`);
+
+    const codexTableHtml = renderToStaticMarkup(React.createElement(CodexSignalTable));
+    expect(codexTableHtml).not.toMatch(/<h[12][\s>]/i);
+    expect(codexTableHtml).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(codexTableHtml).toContain('data-codex-signal-table="true"');
+    expect(codexTableHtml).toContain('localhost:1455');
+    expect(codexTableHtml).toContain('api.openai.com/compliance/cookie_requirements');
+    expect(codexTableHtml).toContain('降智检测');
+    expect(codexTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.chatgpt.datacenterClean.delta}`);
+    expect(codexTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.chatgpt.cliMismatch.delta}`);
+    expect(codexTableHtml).toContain(`${AI_RISK_PLATFORM_WEIGHTS.chatgpt.regionUnsupported.delta}`);
   });
 
   it('route opengraph-image and twitter-image handlers render valid 1200x630 PNG bytes', async () => {
@@ -702,6 +742,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { name: 'claude-twitter', fn: ClaudeTwitterImage },
       { name: 'chatgpt-og', fn: ChatGptOgImage },
       { name: 'chatgpt-twitter', fn: ChatGptTwitterImage },
+      { name: 'codex-og', fn: CodexOgImage },
+      { name: 'codex-twitter', fn: CodexTwitterImage },
       { name: 'gemini-og', fn: GeminiOgImage },
       { name: 'gemini-twitter', fn: GeminiTwitterImage },
       { name: 'cli-og', fn: CliOgImage },
@@ -970,5 +1012,99 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(types).toEqual(['BreadcrumbList', 'TechArticle', 'FAQPage']);
     const faqNode = jsonLd['@graph'].find((node) => node['@type'] === 'FAQPage');
     expect(faqNode?.mainEntity).toHaveLength(5);
+  });
+
+  it('dedicated /codex page enforces TDK weight bounds, canonical/noindex, JSON-LD 100% FAQ match, zero skeleton words, and strict compliance guardrails', async () => {
+    const displayWeight = (text: string) =>
+      [...text].reduce((acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 2 : 1), 0);
+
+    const defaultMeta = await generateCodexMetadata({ searchParams: Promise.resolve({}) });
+    const titleStr = typeof defaultMeta.title === 'string' ? defaultMeta.title : '';
+    const descStr = defaultMeta.description ?? '';
+
+    expect(titleStr).toBe('Codex IP 检测 - OpenAI Codex CLI 出口与网络环境排查');
+    expect(displayWeight(`${titleStr} | IPQC`)).toBeLessThanOrEqual(60);
+    expect(displayWeight(descStr)).toBeGreaterThanOrEqual(125);
+    expect(displayWeight(descStr)).toBeLessThanOrEqual(155);
+    expect(defaultMeta.alternates).toEqual({ canonical: '/codex' });
+    expect(defaultMeta.robots).toBeUndefined();
+    expect(defaultMeta.openGraph?.url).toBe('https://ipqc.cc/codex');
+    expect(defaultMeta.openGraph?.title).toBe(`${titleStr} | IPQC`);
+    expect(defaultMeta.twitter?.title).toBe(`${titleStr} | IPQC`);
+
+    const withIpMeta = await generateCodexMetadata({
+      searchParams: Promise.resolve({ ip: '198.51.100.77' }),
+    });
+    expect(withIpMeta.robots).toEqual({ index: false, follow: true });
+    expect(withIpMeta.alternates).toEqual({ canonical: '/codex' });
+    expect(JSON.stringify(withIpMeta)).not.toContain('198.51.100.77');
+
+    const rejectedMeta = await generateCodexMetadata({
+      searchParams: Promise.resolve({ rejected: '1' }),
+    });
+    expect(rejectedMeta.robots).toEqual({ index: false, follow: true });
+    expect(rejectedMeta.alternates).toEqual({ canonical: '/codex' });
+
+    mockPathname = '/codex';
+    const pageEl = await CodexPage({ searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(React.createElement(UiProvider, null, pageEl));
+
+    // 单一可见 H1、首屏 CLI 联动与本地归因器、无骨架占位词、无推广注入
+    const h1Matches = [...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/g)].map((m) =>
+      m[1].replace(/<[^>]+>/g, '').trim(),
+    );
+    expect(h1Matches).toEqual(['Codex IP 检测']);
+    expect(html).toContain('data-codex-cli-workspace="true"');
+    expect(html).toContain('data-codex-error-matcher="true"');
+    expect(html).toContain('data-codex-signal-table="true"');
+    expect(html).not.toContain('检测中…');
+    expect(html).not.toContain('正在识别公网出口…');
+    expect(html).not.toContain('ipsteady.com');
+    expect(html).not.toContain('稳稳 IP');
+
+    // 合规红线零容忍扫描
+    expect(html).not.toMatch(/v1\.\d|ai-v\d/i);
+    expect(html).not.toMatch(/能用|保证不封|保活|必过|一定过|绕过|无广告|ad-free/i);
+    expect(html).not.toMatch(
+      /\b(clash|sing-box|v2ray|xray|shadowrocket|surge|loon|quantumult|hysteria|tuic|mihomo)\b/i,
+    );
+
+    // 拒绝非法 ?ip= 时绝不把原始串写入 SSR HTML
+    const rejectedPageEl = await CodexPage({
+      searchParams: Promise.resolve({ ip: 'vless://secret-token@1.1.1.1:443' }),
+    });
+    const rejectedHtml = renderToStaticMarkup(React.createElement(UiProvider, null, rejectedPageEl));
+    expect(rejectedHtml).toContain('Codex IP 检测仅支持本机出口实测');
+    expect(rejectedHtml).not.toContain('vless://');
+    expect(rejectedHtml).not.toContain('secret-token');
+
+    // JSON-LD (@graph: BreadcrumbList + WebApplication + FAQPage) 与页面 8 条 FAQ 100% 一致
+    const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    expect(ldMatch?.[1]).toBeTruthy();
+    const jsonLd = JSON.parse(ldMatch![1].replace(/\\u003c/g, '<')) as {
+      '@graph': Array<{
+        '@type': string;
+        mainEntity?: Array<{ name: string; acceptedAnswer: { text: string } }>;
+      }>;
+    };
+    expect(jsonLd['@graph'].map((n) => n['@type'])).toEqual([
+      'BreadcrumbList',
+      'WebApplication',
+      'FAQPage',
+    ]);
+    const faqNode = jsonLd['@graph'].find((n) => n['@type'] === 'FAQPage');
+    expect(faqNode?.mainEntity).toHaveLength(8);
+    const faqHtmlSlice = html.slice(html.indexOf('data-seo-protect="ipqc-faq-accordion"'));
+    const renderedQuestions = [...faqHtmlSlice.matchAll(/<h3[^>]*><button[^>]*>([\s\S]*?)<\/button><\/h3>/g)].map(
+      (m) => m[1].replace(/<[^>]+>/g, '').trim(),
+    );
+    expect(renderedQuestions).toEqual(faqNode!.mainEntity!.map((item) => item.name));
+    const escapeHtmlText = (raw: string) =>
+      renderToStaticMarkup(React.createElement('span', null, raw)).slice(6, -7);
+    for (const item of faqNode!.mainEntity!) {
+      expect(faqHtmlSlice).toContain(escapeHtmlText(item.acceptedAnswer.text));
+    }
+
+    mockPathname = '/';
   });
 });

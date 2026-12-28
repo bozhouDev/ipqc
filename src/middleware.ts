@@ -144,6 +144,7 @@ export function middleware(request: NextRequest) {
       pathname === '/claude' ||
       pathname === '/en/claude' ||
       pathname === '/chatgpt' ||
+      pathname === '/codex' ||
       pathname === '/gemini';
 
     if (!parsed) {

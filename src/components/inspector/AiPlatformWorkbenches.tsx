@@ -28,6 +28,8 @@ import { AiPageHome, type TerminalEntrySource } from '@/components/ai-page/AiPag
 import { AiEnvironmentMatrix } from '@/components/inspector/AiEnvironmentMatrix';
 import { AiRiskHeroCard } from '@/components/inspector/AiRiskHeroCard';
 import { ChineseEnvSignalsCard } from '@/components/inspector/ChineseEnvSignalsCard';
+import { CodexCliWorkspace } from '@/components/inspector/CodexCliWorkspace';
+import { CodexErrorMatcher } from '@/components/inspector/CodexErrorMatcher';
 import {
   ClaudeStatusCard,
   deriveClaudeStatusView,
@@ -835,7 +837,7 @@ export function SiblingPlatformLinks({
   isLookup: _isLookup = false,
   targetIp: _targetIp = null,
 }: {
-  current: PlatformId;
+  current: PlatformId | 'codex';
   isLookup?: boolean;
   targetIp?: string | null;
 }) {
@@ -846,7 +848,15 @@ export function SiblingPlatformLinks({
     { id: 'chatgpt', label: 'ChatGPT IP 检测', href: '/chatgpt' },
     { id: 'gemini', label: 'Gemini IP 检测', href: '/gemini' },
   ];
-  const siblings = allPlatforms.filter((item) => item.id !== current);
+  const siblings: Array<{ id: string; label: string; href: string }> =
+    current === 'codex'
+      ? [
+          { id: 'chatgpt', label: 'ChatGPT IP 检测', href: '/chatgpt' },
+          { id: 'claude', label: 'Claude IP 检测', href: '/claude' },
+          { id: 'gemini', label: 'Gemini IP 检测', href: '/gemini' },
+          { id: 'cli', label: '网页 vs 终端出口对比', href: '/cli' },
+        ]
+      : allPlatforms.filter((item) => item.id !== current);
 
   return (
     <div
@@ -1395,12 +1405,18 @@ function AiPlatformDedicatedBody({
   platformName,
   ctx,
   layout = 'card',
+  variant = 'default',
+  disablePromo = false,
 }: {
   platform: PlatformId;
-  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | 'Codex';
   ctx: DedicatedRenderContext;
   /** 首屏布局：card = 旧卡片；identity = 设计规范 v2 身份页（需与 InspectionWorkbench 的 dedicatedLayout 一致） */
   layout?: 'card' | 'identity';
+  /** 专页变体：codex 时首屏直出终端联动、OpenAI 多域名矩阵与 5 类报错本地归因器 */
+  variant?: 'default' | 'codex';
+  /** 是否关闭页内推广位（隔离 /codex，不干扰现有 ipsteady-promo / entry-trial 实验） */
+  disablePromo?: boolean;
 }) {
   const {
     state,
@@ -2054,13 +2070,27 @@ function AiPlatformDedicatedBody({
   );
 
   // 分享 / 复制 Markdown / 网页 vs 终端（旧卡片布局用）
+  const isCodexVariant = variant === 'codex' && !isLookup;
+  const handleScrollToCodexCli = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    document
+      .getElementById('codex-cli-linkage')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
+
   const exportSection = mounted ? (
       <ExportActions
         scanState={enrichedExportState}
         isLookupMode={isLookup}
         disabled={!hasRealIpReport || isScanning}
         focusPlatform={platform}
-        onOpenCliModal={!isLookup ? () => onOpenCliModal('footer') : undefined}
+        onOpenCliModal={
+          !isLookup
+            ? isCodexVariant
+              ? handleScrollToCodexCli
+              : () => onOpenCliModal('footer')
+            : undefined
+        }
       />
     ) : (
       <div
@@ -2130,7 +2160,7 @@ function AiPlatformDedicatedBody({
     return (
       <AiPageHome
         platform={platform}
-        platformName={platformName}
+        platformName={platformName === 'Codex' ? 'ChatGPT' : platformName}
         state={state}
         mounted={mounted}
         isScanning={isScanning}
@@ -2403,22 +2433,80 @@ function AiPlatformDedicatedBody({
         )}
       </div>
 
+      {/* 2.5 Codex 专页一等公民工作区：终端出口只读联动 + OpenAI 多域名矩阵 + 5 类高频报错本地归因 */}
+      {isCodexVariant ? (
+        <>
+          <CodexCliWorkspace
+            mounted={mounted}
+            browserIp={displayIpRaw}
+            browserGeo={geoSummary}
+            browserScore={report?.score.value ?? null}
+            browserGradeLabel={report?.score.label ?? null}
+            maskIp={maskIp}
+            onLinkageResult={handleLinkageResult}
+          />
+
+          <div id="codex-domain-matrix" className="mt-5">
+            <PlatformEndpointDiagnosticSection
+              platform={platform}
+              verdict={verdict}
+              report={platformReport}
+              referenceCountryCode={
+                verdict?.seenCountry ??
+                platformReport?.geo.primary.countryCode ??
+                state.ipReport?.geo.primary.countryCode ??
+                null
+              }
+              hasRealIpReport={hasRealIpReport}
+              isLookup={isLookup}
+              isErrorNoReport={isErrorNoReport}
+              maskIp={maskIp}
+              mounted={mounted}
+            />
+          </div>
+
+          <CodexErrorMatcher
+            assessment={effectiveAssessment}
+            verdict={verdict}
+            cliLinkage={effectiveCliLinkage}
+            maskIp={maskIp}
+            mounted={mounted}
+          />
+        </>
+      ) : null}
+
       {/* 3. 环境体检：清爽 3x3 卡片，点击任意一项展开详情与比对依据 */}
       {envSection}
 
-      <IpsteadyPromo
-        page={platform}
-        compact
-        ready={aiPromoEligible}
-        restoredFromCache={Boolean(ctx.restoredFromCache)}
-        scanRoundKey={ctx.scanRoundKey}
-        score={platformReport?.score.value ?? null}
-        report={hasRealIpReport ? platformReport : null}
-        aiAssessment={effectiveAssessment}
-        placement="after_env"
-      />
+      {!disablePromo ? (
+        <IpsteadyPromo
+          page={platform}
+          compact
+          ready={aiPromoEligible}
+          restoredFromCache={Boolean(ctx.restoredFromCache)}
+          scanRoundKey={ctx.scanRoundKey}
+          score={platformReport?.score.value ?? null}
+          report={hasRealIpReport ? platformReport : null}
+          aiAssessment={effectiveAssessment}
+          placement="after_env"
+        />
+      ) : null}
 
-      {/* 4. 各网站访问速度与进阶工具（默认折叠，异常自动展开） */}
+      {/* 4. 各网站访问速度与进阶工具（Codex 专页已把终端联动与多域名矩阵前置，下方直接展示 7 日稳定性与浏览器摘要） */}
+      {isCodexVariant ? (
+        <div id="qc-history-codex" className="mt-5">
+          <PlatformStabilityCard
+            platform={platform}
+            platformName={platformName}
+            stability={effectiveStability}
+            browserSignals={effectiveBrowserSignals}
+            isDatacenter={isDatacenter}
+            isLookup={isLookup}
+            maskIp={maskIp}
+            onHistoryCleared={handleHistoryCleared}
+          />
+        </div>
+      ) : (
       <div
         className="mt-5 rounded-2xl border"
         style={{ borderColor: 'var(--border-default)', background: 'var(--bg-elevated)' }}
@@ -2479,6 +2567,7 @@ function AiPlatformDedicatedBody({
           </div>
         ) : null}
       </div>
+      )}
 
       {/* 5. Export Actions */}
       <div className="mt-5">
@@ -2495,7 +2584,7 @@ function AiLookupRejectedBanner({
   platformName,
   rejectedLookupIp,
 }: {
-  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | 'Codex';
   rejectedLookupIp?: string | null;
 }) {
   const [dismissed, setDismissed] = useState(false);
@@ -2648,6 +2737,44 @@ export function GeminiWorkbench({
         collapseDetailsByDefault
         dedicatedRendersExport
         renderDedicatedBody={renderGeminiBody}
+      />
+    </>
+  );
+}
+
+/* ============================================================================
+ * 4. Codex Dedicated Workbench (OpenAI Codex CLI & App)
+ * ============================================================================ */
+export function CodexWorkbench({
+  rejectedLookupIp = null,
+  initialLookupIp = null,
+}: {
+  rejectedLookupIp?: string | null;
+  initialLookupIp?: string | null;
+}) {
+  const rejectedIp = rejectedLookupIp ?? initialLookupIp ?? null;
+  const renderCodexBody = (ctx: DedicatedRenderContext) => (
+    <AiPlatformDedicatedBody
+      platform="chatgpt"
+      platformName="Codex"
+      ctx={ctx}
+      variant="codex"
+      disablePromo
+    />
+  );
+
+  return (
+    <>
+      <AiLookupRejectedBanner platformName="Codex" rejectedLookupIp={rejectedIp} />
+      <InspectionWorkbench
+        heading="Codex IP 检测"
+        subheading="实测 api.openai.com 与 chatgpt.com 分流、网页 vs Codex CLI 终端出口一致性与 5 类常见报错归因"
+        initialLookupIp={null}
+        focusPlatform="chatgpt"
+        showSearchBar={false}
+        collapseDetailsByDefault
+        dedicatedRendersExport
+        renderDedicatedBody={renderCodexBody}
       />
     </>
   );

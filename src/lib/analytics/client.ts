@@ -118,6 +118,7 @@ export type AnalyticsPageId =
   | 'en_benchmarks'
   | 'claude'
   | 'chatgpt'
+  | 'codex'
   | 'gemini'
   | 'cli'
   | 'card'
@@ -204,6 +205,8 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'claude';
     case '/chatgpt':
       return 'chatgpt';
+    case '/codex':
+      return 'codex';
     case '/gemini':
       return 'gemini';
     case '/cli':

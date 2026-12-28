@@ -292,6 +292,10 @@ export default async function CliPage({ searchParams }: CliPageProps = {}) {
                 、
                 <Link href="/chatgpt" className="font-semibold underline underline-offset-3">
                   ChatGPT IP 检测
+                </Link>
+                、
+                <Link href="/codex" className="font-semibold underline underline-offset-3">
+                  Codex IP 检测
                 </Link>{' '}
                 或{' '}
                 <Link href="/gemini" className="font-semibold underline underline-offset-3">

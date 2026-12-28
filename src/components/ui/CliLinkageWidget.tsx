@@ -31,6 +31,10 @@ interface CliLinkageWidgetProps {
   variant?: 'full' | 'compact' | 'modal';
   autoStart?: boolean;
   onLinkageResult?: (feedback: CliLinkageFeedback) => void;
+  agentPromptLabel?: string;
+  agentPromptToastLabel?: string;
+  buildAgentPrompt?: (commandText: string) => string;
+  hideDirectProbe?: boolean;
 }
 
 const PLATFORM_DIRECT_PROBE: Record<
@@ -90,6 +94,21 @@ export function buildClaudeCodeDiagnosePrompt(commandText: string): string {
   ].join('\n');
 }
 
+/** 仅用于 /codex：整合只读终端回传、api.openai.com 合规探测与脱敏环境变量名自查 */
+export function buildCodexAgentPrompt(commandText: string): string {
+  return [
+    '请帮我做一次只读的 Codex 网络出口核对，2 分钟内完成。全程不要修改任何文件、环境变量、配置或系统设置，也不要安装任何软件。',
+    '1. 运行下面这条命令，将本终端访问 ipqc.cc 的出口回传给我正在看的网页，用于和浏览器出口做只读对比：',
+    commandText,
+    '2. 运行下面这条命令，核对本终端访问 api.openai.com 时的合规地区响应：',
+    'curl -sS https://api.openai.com/compliance/cookie_requirements',
+    '3. 运行下面这条命令。它只列出已设置的变量名，不显示变量值（值里可能含凭据），请不要输出变量值：',
+    "printenv | cut -d= -f1 | grep -iE '^(https?|all|no)_proxy$'",
+    '最后用三行总结：终端访问 ipqc.cc 的出口国家；api.openai.com 合规探测的响应摘要；第 3 步列出了哪些变量名（没有就写"无"）。只陈述结果，不要给修改建议，我会回网页对照。',
+    '注意：请在我这台电脑的本地终端里运行。如果你运行在云端沙箱环境，测到的是云端机器的出口，不是我的电脑。',
+  ].join('\n');
+}
+
 export function CliLinkageWidget({
   platform,
   browserIp,
@@ -100,6 +119,10 @@ export function CliLinkageWidget({
   variant = 'full',
   autoStart = true,
   onLinkageResult,
+  agentPromptLabel = '复制给 Claude Code',
+  agentPromptToastLabel = '已复制给 Claude Code 的对比指令（2 分钟内有效）',
+  buildAgentPrompt,
+  hideDirectProbe = false,
 }: CliLinkageWidgetProps) {
   const { showToast } = useUi();
   const [session, setSession] = useState<CliSession | null>(null);
@@ -352,7 +375,7 @@ export function CliLinkageWidget({
       } else if (which === 'claude-code') {
         trackEvent('cli_cmd_copy', { page: analyticsPage, kind: 'claude_code' });
         setCopiedClaudeCode(true);
-        showToast('已复制给 Claude Code 的对比指令（2 分钟内有效）');
+        showToast(agentPromptToastLabel);
         setTimeout(() => setCopiedClaudeCode(false), 1800);
       } else if (directProbe) {
         trackEvent('cli_cmd_copy', { page: analyticsPage, kind: 'anthropic_direct' });
@@ -674,13 +697,13 @@ export function CliLinkageWidget({
           </div>
 
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5"
+            className="flex flex-col gap-2.5 rounded-xl px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2"
             style={{
               background: 'var(--bg-inverse)',
               color: 'var(--ink-inverse)',
             }}
           >
-            <code className="font-mono-qc min-w-0 flex-1 text-[12.5px] break-all">
+            <code className="font-mono-qc w-full text-[12.5px] break-all sm:w-auto sm:min-w-0 sm:flex-1">
               {loading ? '正在生成对比命令…' : commandText}
             </code>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -702,9 +725,11 @@ export function CliLinkageWidget({
                 disabled={loading || !session}
                 onClick={() =>
                   copyText(
-                    platform === 'claude'
-                      ? buildClaudeCodeDiagnosePrompt(commandText)
-                      : buildClaudeCodePrompt(commandText),
+                    buildAgentPrompt
+                      ? buildAgentPrompt(commandText)
+                      : platform === 'claude'
+                        ? buildClaudeCodeDiagnosePrompt(commandText)
+                        : buildClaudeCodePrompt(commandText),
                     'claude-code',
                   )
                 }
@@ -722,7 +747,7 @@ export function CliLinkageWidget({
                 ) : (
                   <ClipboardCopy className="h-3 w-3" />
                 )}
-                <span>{copiedClaudeCode ? '已复制指令' : '复制给 Claude Code'}</span>
+                <span>{copiedClaudeCode ? '已复制指令' : agentPromptLabel}</span>
               </button>
             </div>
           </div>
@@ -741,7 +766,7 @@ export function CliLinkageWidget({
       ) : null}
 
       {/* Command 2: Platform-Specific Read-Only Direct Response Check (shown on dedicated AI pages) */}
-      {directProbe && (variant !== 'compact' || isMatched) ? (
+      {!hideDirectProbe && directProbe && (variant !== 'compact' || isMatched) ? (
         <div
           className="rounded-xl border p-3"
           style={{
@@ -756,14 +781,14 @@ export function CliLinkageWidget({
             {directProbe.description}
           </div>
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
+            className="flex flex-col gap-2 rounded-lg border px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
             style={{
               background: 'var(--bg-paper)',
               borderColor: 'var(--border-default)',
             }}
           >
             <code
-              className="font-mono-qc min-w-0 flex-1 text-[11.5px] break-all"
+              className="font-mono-qc w-full text-[11.5px] break-all sm:w-auto sm:min-w-0 sm:flex-1"
               style={{ color: 'var(--ink-primary)' }}
             >
               {directProbeCmd}

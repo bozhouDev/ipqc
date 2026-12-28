@@ -725,6 +725,195 @@ export async function renderChatGptOgImage(): Promise<ImageResponse> {
   );
 }
 
+export async function renderCodexOgImage(): Promise<ImageResponse> {
+  const lowTier = AI_RISK_TIERS[1];
+  const sampleScore = 84;
+
+  const checks = [
+    { label: 'api.openai.com（Azure）合规探测', value: 'cookie_requirements 正常', tone: '#047857' },
+    { label: 'OAuth localhost:1455 回调 / NO_PROXY', value: '本地环回与端口只读核查', tone: '#0369A1' },
+    { label: '403 / 429 / Turnstile 5 类报错归因', value: '100% 本地只读 · 零上传', tone: '#047857' },
+  ] as const;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(14, 165, 233, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/codex',
+        badgeText: 'Codex CLI & App 排查',
+        badgeBg: '#F0F9FF',
+        badgeColor: '#0369A1',
+        badgeBorder: '#BAE6FD',
+        title: 'Codex IP 检测',
+        subtitle: 'api.openai.com 分流 · 网页 vs 终端出口联动 · 5 类报错归因',
+        pills: [
+          { dotColor: '#10B981', label: 'api.openai.com' },
+          { dotColor: '#0EA5E9', label: 'CLI 终端出口联动' },
+          { dotColor: '#F59E0B', label: 'localhost:1455' },
+          { dotColor: '#14B8A6', label: '403 / 429 排查' },
+        ],
+        footnote: '仅网络与环境层客观诊断 · 不做降智检测 · 不代表账号状态',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {/* Top Score */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+              <ScoreOrb score={sampleScore} sky />
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
+                  Codex 环境评分
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 8,
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    backgroundColor: '#F0F9FF',
+                    color: '#0369A1',
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 999,
+                      backgroundColor: '#0EA5E9',
+                    }}
+                  />
+                  <span>
+                    {lowTier.label} · {lowTier.banLikelihoodLabel}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                padding: '4px 10px',
+                borderRadius: 8,
+                backgroundColor: '#F3F4F6',
+                color: '#4B5563',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              9 维核查
+            </div>
+          </div>
+
+          {/* Web vs Codex CLI Cards */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              gap: 12,
+              marginTop: 18,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#F9FAFB',
+                border: '1px solid #EAEDF1',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#047857' }}>
+                CODEX CLI · AZURE
+              </div>
+              <div style={{ display: 'flex', fontSize: 16, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                api.openai.com
+              </div>
+              <div style={{ display: 'flex', fontSize: 12.5, fontWeight: 500, color: '#4B5361', marginTop: 6 }}>
+                出口 198.51.100.**
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#047857', marginTop: 4 }}>
+                ✓ 合规地区 · 终端联动
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#F9FAFB',
+                border: '1px solid #EAEDF1',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#0369A1' }}>
+                WEB / OAUTH · CLOUDFLARE
+              </div>
+              <div style={{ display: 'flex', fontSize: 16, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                chatgpt.com
+              </div>
+              <div style={{ display: 'flex', fontSize: 12.5, fontWeight: 500, color: '#4B5361', marginTop: 6 }}>
+                出口 198.51.100.**
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#047857', marginTop: 4 }}>
+                ✓ 网页与终端一致
+              </div>
+            </div>
+          </div>
+
+          {/* Codex Diagnostics Checklist */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              marginTop: 16,
+              padding: 16,
+              borderRadius: 14,
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #EAEDF1',
+            }}
+          >
+            <div style={{ display: 'flex', fontSize: 13, fontWeight: 700, color: '#0B0C0E', marginBottom: 10 }}>
+              Codex 终端出口与高频报错排查项
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {checks.map((item) => (
+                <div
+                  key={item.label}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <span style={{ color: '#4B5361', fontWeight: 500 }}>{item.label}</span>
+                  <span style={{ color: item.tone, fontWeight: 700 }}>{item.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      }
+    />,
+  );
+}
+
 export async function renderGeminiOgImage(): Promise<ImageResponse> {
   const topTier = AI_RISK_TIERS[0];
   const sampleScore = 88;

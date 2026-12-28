@@ -301,7 +301,10 @@ export default async function ChatGptPage({ searchParams }: ChatGptPageProps) {
               Codex IP 检测：为什么 OpenAI 网页与命令行出口必须分开核对？
             </h3>
             <p className="m-0 mb-2.5" style={{ color: 'var(--ink-secondary)' }}>
-              在桌面开发场景下，做 <strong style={{ color: 'var(--ink-primary)' }}>Codex IP 检测</strong>{' '}
+              在桌面开发场景下，做{' '}
+              <Link href="/codex" className="font-semibold underline underline-offset-3">
+                Codex IP 检测
+              </Link>{' '}
               与常规网页版 <strong style={{ color: 'var(--ink-primary)' }}>ChatGPT 网络环境检测</strong>{' '}
               的最大差异在于承载链路不同：<code className="font-mono-qc">chatgpt.com</code> 网页端部署在 Cloudflare 边缘节点之后，而 Codex CLI 与脚本请求的{' '}
               <code className="font-mono-qc">api.openai.com</code> 以及控制台{' '}

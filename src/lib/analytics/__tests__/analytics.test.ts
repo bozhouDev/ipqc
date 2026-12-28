@@ -297,5 +297,7 @@ describe('analytics privacy & Umami first-party relay', () => {
     expect(resolveAnalyticsPage('/en/benchmarks/')).toBe('en_benchmarks');
     expect(resolveAnalyticsPage('/guides/google-unusual-traffic-check')).toBe('guide');
     expect(resolveAnalyticsPage('/guides/claude-kyc-verification')).toBe('guide');
+    expect(resolveAnalyticsPage('/codex')).toBe('codex');
+    expect(resolveAnalyticsPage('/codex/')).toBe('codex');
   });
 });

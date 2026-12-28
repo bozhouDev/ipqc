@@ -150,6 +150,9 @@ describe('Phase 2 JS error closed-set whitelist sanitization, dedupe, rate limit
     expect(resolveControlledErrorPath('/guides/claude-kyc-verification?ip=203.0.113.42')).toBe(
       '/guides/[slug]',
     );
+    expect(resolveControlledErrorPath(`/codex?ip=${MOCK_IPV4}&rejected=1`)).toBe('/codex');
+    expect(resolveErrorPageFromControlledPath('/codex')).toBe('codex');
+    expect(sanitizeErrorTags({ page: 'codex' })).toEqual({ page: 'codex' });
     expect(resolveControlledErrorPath(`/api/ip/${MOCK_IPV4}?offline=1`)).toBe('/other');
     expect(resolveControlledErrorPath(`/unknown/${MOCK_CITY}/${MOCK_ISP}`)).toBe('/other');
     expect(sanitizeErrorUrl('/network-boost?review=1&ip=203.0.113.42#top')).toBe('/network-boost');

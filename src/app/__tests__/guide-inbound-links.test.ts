@@ -103,7 +103,7 @@ describe('guide inbound links', () => {
         extractMainHtml(claudeHtml),
         ['/webrtc-leak-test', '/ipv6-test', '/ip-outbound-test', '/guides/claude-kyc-verification'],
       ],
-      ['/chatgpt', extractMainHtml(chatgptHtml), ['/ip-blacklist-check', '/webrtc-leak-test']],
+      ['/chatgpt', extractMainHtml(chatgptHtml), ['/ip-blacklist-check', '/webrtc-leak-test', '/codex']],
       [
         '/gemini',
         extractMainHtml(geminiHtml),

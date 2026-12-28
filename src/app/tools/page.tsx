@@ -79,6 +79,7 @@ const groups = [
       ['compare', History, '和上次正常时相比，哪里变了？', '网络变化对比'],
       ['claude', Sparkles, '核对网页、终端和具体报错', 'Claude IP 检测'],
       ['chatgpt', CodeXml, '检查网页和 Codex 的网络路径', 'ChatGPT IP 检测'],
+      ['codex', Terminal, '实测 api.openai.com 分流、终端出口一致与 5 类报错归因', 'Codex IP 检测'],
       ['gemini', Globe2, '区分网页、API 和双栈差异', 'Gemini IP 检测'],
       ['cli', Terminal, '核对浏览器与终端出口', '终端对比'],
       ['', ScanSearch, '查看信誉、归属与逐项扣分', 'IP 纯净度检测'],

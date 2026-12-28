@@ -8,6 +8,7 @@ const GUIDE_UPDATE = '2026-12-15';
 const KYC_GUIDE_UPDATE = '2026-12-16';
 const FRAUD_SCORE_UPDATE = '2026-12-23';
 const FINGERPRINT_UPDATE = '2026-12-24';
+const CODEX_UPDATE = '2026-12-28';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const slugs = [...new Set([...toolPages, 'en/benchmarks'])];
@@ -102,6 +103,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       lastModified: TOOL_UPDATE,
       changeFrequency: 'weekly',
       priority: 0.8,
+    },
+    {
+      url: 'https://ipqc.cc/codex',
+      lastModified: CODEX_UPDATE,
+      changeFrequency: 'weekly',
+      priority: 0.85,
     },
     {
       url: 'https://ipqc.cc/gemini',

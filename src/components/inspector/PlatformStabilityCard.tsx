@@ -28,7 +28,7 @@ import type {
 
 interface PlatformStabilityCardProps {
   platform: AiPlatformKey;
-  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | 'Codex';
   stability: PlatformStabilitySummary | null;
   browserSignals: BrowserAuthenticitySignals | null;
   isDatacenter?: boolean;

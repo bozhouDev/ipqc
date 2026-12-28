@@ -158,7 +158,7 @@ function computeAiScaleMarkerPercent(score: number): number {
 export interface AiRiskHeroCardProps {
   runKey: string | null;
   platform: PlatformId;
-  platformName: 'Claude' | 'ChatGPT' | 'Gemini';
+  platformName: 'Claude' | 'ChatGPT' | 'Gemini' | 'Codex';
   assessment: AiEnvironmentAssessment | null;
   verdict: PlatformVerdict | null;
   report: IpReport | null;
