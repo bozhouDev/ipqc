@@ -8,9 +8,12 @@
  * 首屏只回答三件事：IP 本身怎么样（身份页）、各网站分别看到哪个地址（出口一览）、
  * 本机有没有跨界泄露（本机环境）。逐项证据默认折叠在最下面。
  */
+import { History } from 'lucide-react';
+import { useHistoryReview } from '@/components/layout/HistoryReviewProvider';
 import { isFirstHomeReceipt } from '@/lib/analytics/history-observation';
 import { useFeatureView } from '@/lib/analytics/feature-visibility';
-import { useMemo, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import type { HistoryRound, LocalHistory } from '@/lib/tools/history-review';
 import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { countryCodeToFlag, maskIpsInText } from '@/components/ui/theme-tokens';
@@ -78,6 +81,93 @@ const ENV_ICON: Record<Exclude<PurityEnvCell['tone'], 'pending'>, string> = {
   bad: '!',
   neutral: 'i',
 };
+
+export function isFirstSaveHintValid(params: {
+  mounted: boolean;
+  isLookup: boolean;
+  restoredFromCache: boolean;
+  state: FullScanState;
+  data: LocalHistory | null;
+  round: HistoryRound | null;
+}): boolean {
+  const { mounted, isLookup, restoredFromCache, state, data, round } = params;
+  if (
+    !mounted ||
+    isLookup ||
+    restoredFromCache ||
+    state.phase !== 'complete' ||
+    !isFirstHomeReceipt(state.localRecord)
+  ) {
+    return false;
+  }
+  if (!round || typeof round !== 'object' || round.kind !== 'saved') return false;
+  if (state.localRecord?.status !== 'saved' || round.id !== state.localRecord.id) return false;
+  return Boolean(
+    data &&
+      data.status === 'enabled' &&
+      !data.damagedPin &&
+      !data.baseline.entry &&
+      data.entries.length === 1 &&
+      data.entries[0].id === round.id &&
+      data.entries[0].timestamp === round.timestamp,
+  );
+}
+
+export function FirstSaveHint({
+  state,
+  mounted,
+  isLookup,
+  restoredFromCache,
+  historyOverride,
+}: {
+  state: FullScanState;
+  mounted: boolean;
+  isLookup: boolean;
+  restoredFromCache: boolean;
+  historyOverride?: { data: LocalHistory | null; round: HistoryRound | null };
+}) {
+  const ctx = useHistoryReview();
+  const history = historyOverride ?? ctx;
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
+  const data = history?.data ?? null;
+  const round = history?.round ?? null;
+  const savedRound =
+    round !== null && typeof round === 'object' && round.kind === 'saved' ? round : null;
+  const matchesCurrentReceipt = Boolean(
+    savedRound &&
+      state.localRecord?.status === 'saved' &&
+      savedRound.id === state.localRecord.id,
+  );
+  const valid = isFirstSaveHintValid({
+    mounted,
+    isLookup,
+    restoredFromCache,
+    state,
+    data,
+    round,
+  });
+
+  useEffect(() => {
+    if (matchesCurrentReceipt && savedRound && data && !valid) {
+      setDismissedId(savedRound.id);
+    }
+  }, [matchesCurrentReceipt, savedRound, data, valid]);
+
+  const show = valid && savedRound !== null && dismissedId !== savedRound.id;
+  const hintView = useFeatureView(
+    show ? state.completedAt : null,
+    'history_status_view',
+    { scope: 'first_hint' },
+  );
+
+  if (!show) return null;
+  return (
+    <span ref={hintView} className="qc-first-save-hint" data-nosnippet data-replay-block="">
+      <History size={14} strokeWidth={1.8} aria-hidden="true" />
+      <span>结果已存到此浏览器，换网再测可对比。</span>
+    </span>
+  );
+}
 
 export function PurityHome(props: PurityHomeProps) {
   const {
@@ -180,6 +270,12 @@ export function PurityHome(props: PurityHomeProps) {
             </span>
           )}
           {props.historyCompareSlot ?? null}
+          <FirstSaveHint
+            state={state}
+            mounted={mounted}
+            isLookup={isLookup}
+            restoredFromCache={Boolean(props.restoredFromCache)}
+          />
         </div>
         {props.searchSlot ? (
           <div className="qc-search" data-replay-block="">

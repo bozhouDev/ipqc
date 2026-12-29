@@ -3,8 +3,11 @@
  */
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { PurityHome, type PurityHomeProps } from '@/components/purity/PurityHome';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FirstSaveHint, isFirstSaveHintValid, PurityHome, type PurityHomeProps } from '@/components/purity/PurityHome';
+import { observeHistorySave } from '@/lib/analytics/history-observation';
+import { snapshot } from '@/lib/tools/comparison';
+import type { HistoryRound, LocalHistory } from '@/lib/tools/history-review';
 import type { FullScanState, IpReport, ProbeResult, WebRtcReport } from '@/types/ipqc';
 import { makeReport, makeSplitState, probe } from './fixtures';
 
@@ -108,5 +111,225 @@ describe('purity home rendering', () => {
     expect(html).toContain('证据不足');
     expect(html).toContain('独立信号源不足');
     expect(html).not.toContain('分是怎么来的');
+  });
+});
+
+describe('first save status bar hint', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function setupFirstHome(opts?: {
+    pathname?: string;
+    hash?: string;
+    search?: string;
+    visibilityState?: DocumentVisibilityState;
+    insufficientEvidence?: boolean;
+    receipt?: FullScanState['localRecord'];
+  }) {
+    vi.stubGlobal('window', {
+      location: {
+        pathname: opts?.pathname ?? '/',
+        hash: opts?.hash ?? '',
+        search: opts?.search ?? '',
+      },
+    });
+    vi.stubGlobal('document', {
+      visibilityState: opts?.visibilityState ?? 'visible',
+    });
+    const report = makeReport(
+      opts?.insufficientEvidence
+        ? {
+            score: {
+              ...makeReport().score,
+              value: null,
+              grade: 'insufficient',
+              label: '证据不足',
+              insufficientEvidence: true,
+            },
+          }
+        : undefined,
+    );
+    const completedAt = '2026-12-30T01:00:00.000Z';
+    const localRecord = opts?.receipt ?? ({ status: 'saved', id: 'entry-1', first: true } as const);
+    const state: FullScanState = {
+      ...makeSplitState(report),
+      completedAt,
+      localRecord,
+    };
+    observeHistorySave(state);
+    const entry = {
+      ...snapshot(state, 'home')!,
+      id: 'entry-1',
+      timestamp: completedAt,
+    };
+    const data: LocalHistory = {
+      status: 'enabled',
+      entries: [entry],
+      baseline: { kind: 'none', entry: null },
+      damagedPin: false,
+    };
+    const round: HistoryRound = { kind: 'saved', id: 'entry-1', timestamp: completedAt };
+    return { state, entry, data, round };
+  }
+
+  it('renders the static hint in the status bar when the first home scan is saved and matches readback', () => {
+    const { state, data, round } = setupFirstHome();
+    expect(
+      isFirstSaveHintValid({
+        mounted: true,
+        isLookup: false,
+        restoredFromCache: false,
+        state,
+        data,
+        round,
+      }),
+    ).toBe(true);
+    const html = renderToStaticMarkup(
+      React.createElement(FirstSaveHint, {
+        state,
+        mounted: true,
+        isLookup: false,
+        restoredFromCache: false,
+        historyOverride: { data, round },
+      }),
+    );
+    expect(html).toContain('class="qc-first-save-hint"');
+    expect(html).toContain('结果已存到此浏览器，换网再测可对比。');
+    expect(html).toContain('data-nosnippet="true"');
+    expect(html).toContain('data-replay-block=""');
+  });
+
+  it('stays hidden for non-first saves, baselines, paused/unavailable storage, cache, lookup, invite, hidden tabs, or insufficient evidence', () => {
+    const base = setupFirstHome();
+    const cases: Array<() => string> = [
+      // 第二次完检（entries.length === 2）
+      () =>
+        renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: base.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: false,
+            historyOverride: {
+              data: {
+                ...base.data,
+                entries: [base.entry, { ...base.entry, id: 'entry-0', timestamp: '2026-12-29T01:00:00.000Z' }],
+              },
+              round: base.round,
+            },
+          }),
+        ),
+      // 已有手动或自动固定基线
+      () =>
+        renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: base.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: false,
+            historyOverride: {
+              data: { ...base.data, baseline: { kind: 'manual', entry: base.entry } },
+              round: base.round,
+            },
+          }),
+        ),
+      () =>
+        renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: base.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: false,
+            historyOverride: {
+              data: { ...base.data, baseline: { kind: 'auto', entry: base.entry } },
+              round: base.round,
+            },
+          }),
+        ),
+      // 暂停自动留档 / 存储不可用
+      () =>
+        renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: base.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: false,
+            historyOverride: { data: { ...base.data, status: 'paused' }, round: base.round },
+          }),
+        ),
+      () =>
+        renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: base.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: false,
+            historyOverride: { data: { ...base.data, status: 'unavailable' }, round: base.round },
+          }),
+        ),
+      // 缓存恢复 / 指定 IP 查询
+      () =>
+        renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: base.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: true,
+            historyOverride: { data: base.data, round: base.round },
+          }),
+        ),
+      () =>
+        renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: base.state,
+            mounted: true,
+            isLookup: true,
+            restoredFromCache: false,
+            historyOverride: { data: base.data, round: base.round },
+          }),
+        ),
+      // 受邀自检 / 后台标签 / 证据不足
+      () => {
+        const invite = setupFirstHome({ hash: '#self-check' });
+        return renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: invite.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: false,
+            historyOverride: { data: invite.data, round: invite.round },
+          }),
+        );
+      },
+      () => {
+        const hidden = setupFirstHome({ visibilityState: 'hidden' });
+        return renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: hidden.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: false,
+            historyOverride: { data: hidden.data, round: hidden.round },
+          }),
+        );
+      },
+      () => {
+        const weak = setupFirstHome({ insufficientEvidence: true });
+        return renderToStaticMarkup(
+          React.createElement(FirstSaveHint, {
+            state: weak.state,
+            mounted: true,
+            isLookup: false,
+            restoredFromCache: false,
+            historyOverride: { data: weak.data, round: weak.round },
+          }),
+        );
+      },
+    ];
+
+    for (const runCase of cases) {
+      expect(runCase()).toBe('');
+    }
   });
 });

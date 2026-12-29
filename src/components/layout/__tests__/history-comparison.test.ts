@@ -46,18 +46,33 @@ describe('unified history comparison', () => {
     for (const value of [first.ip, last.ip]) expect(dialog + link).not.toContain(value);
   });
 
-  it('leaves the status row quiet on a match, including when evidence is missing', () => {
-    const { link, dialog } = render({ ...data, entries: [{ ...first, id: last.id, timestamp: last.timestamp }, first] });
-    expect(link).toBe('');
+  it('shows a calm unchanged count in the status row when comparable items match', () => {
+    const matched = [{ ...first, id: last.id, timestamp: last.timestamp }, first];
+    const { link, dialog } = render({ ...data, entries: matched });
+    expect(link).toContain('与上次相比，已核对 8 项未变');
+    expect(link).toContain('qc-history-link is-unchanged');
+    expect(link).toContain('aria-haspopup="dialog"');
+    expect(link).toContain('data-replay-block=""');
+    expect(link).not.toContain('网络稳定');
+    for (const value of [first.ip, last.ip]) expect(dialog + link).not.toContain(value);
     expect(dialog).toContain('8 项未变');
     expect(dialog).toContain('1 项不可比');
     expect(dialog).toContain('DNS 服务商');
+
+    const fixedMatch = render({
+      ...data,
+      entries: matched,
+      baseline: { kind: 'manual', entry: { ...first, id: 'old-pin', timestamp: '2026-12-25T00:00:00Z' } },
+    });
+    expect(fixedMatch.link).toContain('与固定对照相比，已核对 8 项未变');
+    expect(fixedMatch.link).toContain('qc-history-link is-unchanged');
   });
 
   it('ignores a version-only score change and still reports a masked IP change', () => {
     const next = { ...first, id: last.id, timestamp: last.timestamp, score: 88, modelVersion: 'future' };
     const same = render({ ...data, entries: [next, first] });
-    expect(same.link).toBe('');
+    expect(same.link).toContain('与上次相比，已核对 7 项未变');
+    expect(same.link).not.toContain('9 项未变');
     expect(same.dialog).toContain('7 项未变');
     expect(same.dialog).toContain('2 项不可比');
     expect(same.dialog).not.toContain('+16');

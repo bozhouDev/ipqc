@@ -110,7 +110,7 @@ const BUCKET_PROP_KEYS = new Set(['total_bucket', 'first_paint_bucket', 'revisit
 const CLOSED_ENUM_BY_KEY = {
   first: new Set(['yes', 'no', 'unknown']),
   first_home: new Set(['yes', 'no']),
-  scope: new Set(['first_saved']),
+  scope: new Set(['first_saved', 'first_hint']),
   context: new Set(['live', 'archived']),
   surface: new Set(['notice', 'drawer', 'compare']),
   topic: new Set(['purity', 'residential', 'outbound', 'claude']),

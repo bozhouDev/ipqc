@@ -14,7 +14,7 @@ export const featureFields = {
     first: ['yes', 'no', 'unknown'],
     first_home: ['yes', 'no'],
   },
-  history_status_view: { scope: ['first_saved'] },
+  history_status_view: { scope: ['first_saved', 'first_hint'] },
   history_setting_change: { source: ['drawer', 'compare'], action: ['pause', 'resume'] },
   comparison_view: {
     surface: ['notice', 'drawer', 'compare'],
