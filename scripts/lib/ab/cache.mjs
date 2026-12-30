@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { egressFields, probeBuckets } from '../../../src/lib/analytics/egress-fields.mjs';
 import { QUERY_VERSION, SCHEMA_VERSION } from './config.mjs';
 import { filterHalfOpen } from './stats.mjs';
 import { assertPrivateFilePermissions, UmamiClientError } from './umami-client.mjs';
@@ -23,6 +24,8 @@ const RECLAIM_RELEASE_FENCE_MS = 4_000;
 
 /** 仅保留归因所需的白名单字段，绝不落盘原始 sessionId */
 const ALLOWED_EVENT_PROP_KEYS = new Set([
+  ...Object.keys(egressFields),
+  'after_report_bucket',
   'experiment',
   'arm',
   'page',
@@ -110,6 +113,8 @@ const BUCKET_PROP_KEYS = new Set(['total_bucket', 'first_paint_bucket', 'revisit
 
 /** P0-R2-12：逐键闭集白名单，杜绝任意标识符/数字穿透进入缓存 */
 const CLOSED_ENUM_BY_KEY = {
+  ...Object.fromEntries(Object.entries(egressFields).map(([key, values]) => [key, new Set(values)])),
+  after_report_bucket: new Set(probeBuckets),
   first: new Set(['yes', 'no', 'unknown']),
   first_home: new Set(['yes', 'no']),
   scope: new Set(['first_saved', 'first_hint']),
@@ -317,7 +322,8 @@ const CLOSED_ENUM_BY_KEY = {
   scenario_group: new Set(['issue', 'clean']),
   region_group: new Set(['cn', 'non_cn', 'unknown']),
   term_state: new Set(['matched', 'mismatch', 'pending', 'unknown', 'unchecked']),
-  last_unit: new Set(['ip_report', 'report', 'dns', 'webrtc', 'ipv6', 'connectivity', 'geo', 'rdap', 'latency', 'blacklist', 'unknown']),
+  last_unit: new Set(['ip_report', 'report', 'dns', 'webrtc', 'ipv6', 'connectivity', 'geo', 'rdap', 'latency', 'blacklist', 'unknown',
+    'whoami', 'environment', 'browser_signals', 'egress', 'extra_egress', 'claude', 'chatgpt', 'gemini']),
 };
 
 /** 允许与 schema.ts SAFE_RUN_ID_RE 一致的实验键（支持 home_baseline 与 promo-ab-v3，回应 P0-R2-12 / L1 P1-3 / P0-4） */

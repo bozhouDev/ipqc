@@ -74,7 +74,7 @@ const PRIVACY_JSON_LD: Record<string, unknown> = {
       description: PAGE_DESCRIPTION,
       url: 'https://ipqc.cc/privacy',
       inLanguage: 'zh-CN',
-      dateModified: '2026-12-22',
+      dateModified: '2026-12-30',
       breadcrumb: {
         '@id': 'https://ipqc.cc/privacy#breadcrumb',
       },
@@ -148,7 +148,7 @@ export default function PrivacyPage() {
           隐私政策
         </h1>
         <p className="font-mono-qc m-0 mt-1.5 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-          生效与更新日期：2026-12-25 · 适用站点：ipqc.cc
+          生效与更新日期：2026-12-30 · 适用站点：ipqc.cc
         </p>
 
         <div
@@ -305,8 +305,11 @@ export default function PrivacyPage() {
               <code className="font-mono-qc">ipsteady</code>
               ），均独立于评分与检测体系，相关场景匹配仅在你的浏览器本地完成；<strong>推广链接本身不携带被测 IP 地址、纯净度分数或完整检测报告</strong>，仅附带通用渠道、版本样式与匿名实验分组参数（如{' '}
               <code className="font-mono-qc">utm_campaign</code> / <code className="font-mono-qc">utm_content</code>
-              ）用于同主体页面展示效果统计（当你主动点击跳转后，目标网站仍会按正常网页访问收到你的网络请求）。除第 2 节为完成公网 IP 核验而向列明第三方核验服务发送纯公网 IP / ASN 外，本站不会向第三方披露你的其他数据。本站自建无 Cookie 统计（Umami）仅用于了解页面访问趋势、功能使用率与推广展示效果；在自检与指定 IP 查验的推广展示/点击统计中仅记录低基数场景枚举与检测模式（自检入组额外记录粗粒度地区归属，如中国内地 / 境外 / 未知；指定 IP 查验的地区归属恒记未知，绝不上传被测 IP、城市、分数或完整报告），你可随时通过{' '}
+              ）用于同主体页面展示效果统计（当你主动点击跳转后，目标网站仍会按正常网页访问收到你的网络请求）。除第 2 节为完成公网 IP 核验而向列明第三方核验服务发送纯公网 IP / ASN 外，本站不会向第三方披露你的其他数据。本站自建无 Cookie 统计（Umami）仅用于了解页面访问趋势、功能使用率、检测耗时与推广展示效果；在自检与指定 IP 查验的推广展示/点击统计中仅记录低基数场景枚举与检测模式（自检入组额外记录粗粒度地区归属，如中国内地 / 境外 / 未知；指定 IP 查验的地区归属恒记未知，绝不上传被测 IP、城市、分数或完整报告），你可随时通过{' '}
               <code className="font-mono-qc">?aoff=1</code> 关闭站内匿名统计。
+            </p>
+            <p className="mt-2">
+              手机首页实时自检时，我们按时间区间统计首份报告返回后到检测结束或中断的等待时长。对于在前台完成的检测，浏览器会随机抽取一项网络检测，并记录最后结束的一项，用固定项目代号、排队和执行耗时区间、超时次数及是否取得结果来排查延迟。计时数据不包含被测 IP、具体请求地址、响应内容或完整检测明细。
             </p>
           </section>
 

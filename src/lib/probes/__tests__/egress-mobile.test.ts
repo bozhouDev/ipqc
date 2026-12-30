@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runEgressProbe, type EgressProbeOptions } from '../egress';
+import { homeProbeIds } from '../../analytics/egress-fields.mjs';
+import { HOME_MAJOR_CONNECTIVITY_PROBES, runEgressProbe, type EgressProbeOptions } from '../egress';
 
 const v4 = ['ipv4.icanhazip.com', 'api4.ipify.org', 'ipv4.seeip.org'];
 const domestic = ['myip.ipip.net', 'www.qualcomm.cn', 'necaptcha.nosdn.127.net', 'perfops.byte-test.com'];
@@ -67,6 +68,78 @@ describe('mobile full home egress scheduling', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('measures time to first dispatch separately from task time without changing the queue or evidence', async () => {
+    const tail = new URL(HOME_MAJOR_CONNECTIVITY_PROBES.at(-1)!.url).hostname;
+    const delays = { [tail]: 4300 };
+    const regular = network(delays, 1000);
+    const before = await measure(regular);
+    const timed = network(delays, 1000);
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const after = await measure(timed, { measureTasks: true });
+    expect(before.bundle.timing).toBeUndefined();
+    expect(after.elapsed).toBe(before.elapsed);
+    expect(timed.starts).toEqual(regular.starts);
+    expect(timed.peak()).toBe(regular.peak());
+    expect(after.bundle.probe).toEqual({ ...before.bundle.probe, updatedAt: after.bundle.probe.updatedAt });
+    expect(after.bundle.timing).toEqual({
+      pooled: true,
+      sample: { id: 'ipv4', queueMs: 0, elapsedMs: 1000, timeouts: 0, reachable: true },
+      last: { id: 'paypal', queueMs: 4000, elapsedMs: 4300, timeouts: 0, reachable: true },
+      gapMs: 3300,
+    });
+  });
+
+  it('keeps all 39 tasks eligible, including ones that produce no IP or finish last', async () => {
+    const random = vi.spyOn(Math, 'random');
+    const ids = [];
+    for (let i = 0; i < homeProbeIds.length; i++) {
+      random.mockReturnValue((i + 0.5) / homeProbeIds.length);
+      const { bundle } = await measure(network({}, 10), { measureTasks: true });
+      ids.push(bundle.timing?.sample.id);
+    }
+    expect(ids).toEqual(homeProbeIds);
+    expect(new Set(ids).size).toBe(39);
+  });
+
+  it('counts real deadlines even when a fallback recovered, but not cancelled losers or fast failures', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const recovered = await measure(network({ [v4[0]]: 10000 }), { measureTasks: true });
+    expect(recovered.bundle.timing?.sample).toEqual({
+      id: 'ipv4', queueMs: 0, elapsedMs: 4500, timeouts: 1, reachable: true,
+    });
+    const cancelled = await measure(network({ [v4[0]]: 1800, [v4[1]]: 20000 }), { measureTasks: true });
+    expect(cancelled.bundle.timing?.sample).toMatchObject({ elapsedMs: 1800, timeouts: 0, reachable: true });
+    const missing = await measure(network({}, 10, () => new Response('', { status: 503 })), { measureTasks: true });
+    expect(missing.bundle.timing?.sample).toMatchObject({ timeouts: 0, reachable: false });
+    const failed = await measure(network(Object.fromEntries(v4.map(key => [key, 10000]))), { measureTasks: true });
+    expect(failed.bundle.timing?.sample).toMatchObject({ timeouts: 3, reachable: false });
+  });
+
+  it('counts a stalled response body separately from having received its headers', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue((homeProbeIds.indexOf('gitlab') + 0.5) / homeProbeIds.length);
+    const net = network({}, 100, (url) => url.hostname === 'gitlab.com'
+      ? new Response(new ReadableStream({ start() {} })) : reply(url));
+    const { bundle } = await measure(net, { measureTasks: true });
+    expect(bundle.timing?.sample).toMatchObject({
+      id: 'gitlab', elapsedMs: 4600, timeouts: 1, reachable: false,
+    });
+    expect(bundle.timing?.last).toEqual(bundle.timing?.sample);
+  });
+
+  it('distinguishes the conservative policy, excluding partial runs, AI and explicit concurrency', async () => {
+    vi.stubGlobal('window', { innerWidth: 390, navigator: { connection: { saveData: true } } });
+    const conservative = await measure(network(), { measureTasks: true });
+    expect(conservative.bundle.timing?.pooled).toBe(false);
+    for (const options of [{ stackOnly: true }, { egressProfile: 'ai' as const }, { concurrency: 3 }]) {
+      expect((await measure(network(), { measureTasks: true, ...options })).bundle.timing).toBeUndefined();
+    }
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(), 110);
+    const stopped = await measure(network(), { signal: abort.signal, measureTasks: true });
+    expect(stopped.bundle.timing).toBeUndefined();
   });
 
   it('shortens the queue without dropping, reordering or changing evidence', async () => {

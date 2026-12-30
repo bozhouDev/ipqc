@@ -30,6 +30,7 @@ export async function fetchWithTimeout(
   url: string,
   options: RequestInit & { timeoutMs?: number } = {},
   fetchImpl: typeof fetch = globalThis.fetch,
+  onTimeout?: () => void,
 ): Promise<{ response: Response; latencyMs: number }> {
   const { timeoutMs = 4500, signal: externalSignal, ...rest } = options;
   const controller = new AbortController();
@@ -44,7 +45,11 @@ export async function fetchWithTimeout(
     }
   }
 
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    onTimeout?.();
+  }, timeoutMs);
   try {
     const response = await fetchImpl(url, {
       ...rest,

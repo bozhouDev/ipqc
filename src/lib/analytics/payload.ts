@@ -8,6 +8,7 @@
  */
 
 import { isFeatureName, RETEST_ORIGINS, validFeatureData } from './feature-data';
+import { probeBuckets } from './egress-fields.mjs';
 
 export const MAX_BODY_BYTES = 4096;
 
@@ -275,6 +276,7 @@ export function cleanData(value: unknown): Record<string, UmamiScalar> | null {
     if (!key || BLOCKED_DATA_KEYS.has(key.toLowerCase())) continue;
 
     if (key === 'retest_from' && !RETEST_ORIGINS.some((origin) => origin === v)) continue;
+    if (key === 'after_report_bucket' && !probeBuckets.some((bucket) => bucket === v)) continue;
     if (typeof v === 'string') {
       const trimmed = v.slice(0, 200);
       if (containsIpLiteral(trimmed)) continue;
@@ -316,6 +318,7 @@ export function cleanUmamiBody(
   }
 
   // 新功能事件在清洗、截断前核验完整字段，拒收多余键和自由文本。
+  if (payload.name === 'home_egress_timing' && raw.url !== '/') return null;
   if (isFeatureName(payload.name) && !validFeatureData(payload.name, raw.data)) return null;
   const data = cleanData(raw.data);
   if (data) payload.data = data;

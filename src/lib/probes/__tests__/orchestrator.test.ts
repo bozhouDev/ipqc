@@ -140,6 +140,47 @@ const normalBrowserSignals: BrowserAuthenticitySignals = {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('orchestrator', () => {
+  it('delivers task timing once after a live home result without persisting it or reviving a superseded run', async () => {
+    const storage = createMemoryStorage();
+    const item = { id: 'paypal', queueMs: 2000, elapsedMs: 3000, timeouts: 0, reachable: true };
+    const timing = { pooled: true, sample: item, last: item, gapMs: 10 };
+    const finish = vi.fn(() => { throw new Error('measurement callback unavailable'); });
+    const begin = vi.fn(() => finish);
+    const egress = vi.fn(async (options?: { measureTasks?: boolean }) => ({
+      probe: evaluateEgressEndpoints([]),
+      traces: { claude: null, chatgpt: null, cloudflare: null },
+      domesticDirectIpv6: null,
+      ...(options?.measureTasks ? { timing } : {}),
+    }));
+    const orch = createScanOrchestrator({
+      storage,
+      collectEnvironmentSnapshot: async () => cnBrowserSnapshot,
+      collectBrowserSignals: async () => normalBrowserSignals,
+      fetchImpl: async (input) => Response.json(String(input).endsWith('/api/whoami')
+        ? { ip: '203.0.113.16', version: 4, isPrivate: false }
+        : makeIpReport()),
+      probeRunners: { egress, fastPublicIpv4: async () => null },
+    });
+    const home = { skipAi: true, skipWebRtc: true, skipDns: true };
+    await orch.startSelfScan(home);
+    expect(egress.mock.calls[0][0]?.measureTasks).toBe(false);
+    const old = orch.startSelfScan({ ...home, beginEgressTiming: begin });
+    const current = await orch.startSelfScan({ ...home, beginEgressTiming: begin });
+    await old;
+    expect(current.phase).toBe('complete');
+    expect(finish).toHaveBeenCalledExactlyOnceWith(timing, current.scanTiming);
+    expect(JSON.stringify([current, loadHistory(storage)])).not.toContain('queueMs');
+    await orch.startSelfScan({ ...home, skipEgress: true, beginEgressTiming: begin });
+    await orch.startSelfScan({ ...home, egressProfile: 'ai', beginEgressTiming: begin });
+    expect(begin).toHaveBeenCalledTimes(2);
+    expect(finish).toHaveBeenCalledTimes(1);
+    const noTelemetry = await orch.startSelfScan({
+      ...home, beginEgressTiming: () => { throw new Error('observer unavailable'); },
+    });
+    expect(noTelemetry.phase).toBe('complete');
+    expect(egress.mock.calls.at(-1)?.[0]?.measureTasks).toBe(false);
+  });
+
   it.each([
     { site: '203.0.113.16', fast: '203.0.113.17', expected: '203.0.113.16' },
     { site: null, fast: '203.0.113.17', expected: '203.0.113.17' },

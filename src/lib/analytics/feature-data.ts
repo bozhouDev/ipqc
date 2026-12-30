@@ -1,7 +1,10 @@
+import { egressFields } from './egress-fields.mjs';
+
 /** 功能观测的全部业务字段。只收短枚举，禁止把报告、记录 ID、地址或剪贴板传给统计。 */
 export const RETEST_ORIGINS = ['toolbar', 'home_task', 'guide', 'compare', 'retry'] as const;
 
 export const featureFields = {
+  home_egress_timing: egressFields,
   guide_action: { action: ['open', 'retest'] },
   residential_evidence_view: { mode: ['self'] },
   geo_reference_view: { lang: ['zh', 'en'] },
@@ -34,7 +37,7 @@ export function isFeatureName(name: unknown): name is FeatureName {
   return typeof name === 'string' && Object.hasOwn(featureFields, name);
 }
 
-export function validFeatureData(name: FeatureName, data: unknown): boolean {
+export function validFeatureData<N extends FeatureName>(name: N, data: unknown): data is FeatureData<N> {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   const fields: Record<string, readonly string[]> = featureFields[name];
   const entries = Object.entries(data);

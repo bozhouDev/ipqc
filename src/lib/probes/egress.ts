@@ -20,12 +20,13 @@ import type {
   ProbeStatus,
 } from '@/types/ipqc';
 import {
-  createEgressRequests,
+  createEgressRequestPool,
   firstInOrder,
   MOBILE_EGRESS_SLOTS,
   runProbeGroup,
   shouldUseMobileEgressQueue,
   type EgressRequests,
+  type EgressTaskClock,
 } from './egress-scheduling';
 import {
   countryCodeToZh,
@@ -241,13 +242,31 @@ export interface EgressProbeOptions {
   concurrency?: number;
   /** 单站完成时的局部快照回调（status 为 'running'） */
   onProgress?: (partial: ProbeResult<EgressReport>) => void;
+  /** 由实时首页自检显式启用。仅在整组正常结束时返回计时摘要。 */
+  measureTasks?: boolean;
   /** 可注入 fetch 实现便于单元测试 */
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
 }
 
+export interface EgressTaskTiming {
+  id: string;
+  queueMs: number;
+  elapsedMs: number;
+  timeouts: number;
+  reachable: boolean;
+}
+
+export interface EgressTiming {
+  pooled: boolean;
+  sample: EgressTaskTiming;
+  last: EgressTaskTiming;
+  gapMs: number;
+}
+
 export interface EgressProbeBundle {
   probe: ProbeResult<EgressReport>;
+  timing?: EgressTiming;
   /** 透传给 ai-platforms.ts 复用，避免重复请求同一 trace 端点 */
   traces: {
     claude: (CloudflareTraceData & { latencyMs: number; reachable: boolean }) | null;
@@ -1678,7 +1697,8 @@ export async function runEgressProbe(
     options.concurrency == null &&
     shouldUseMobileEgressQueue();
   const concurrency = mobile ? MOBILE_EGRESS_SLOTS : Math.max(1, options.concurrency ?? 6);
-  const requests = createEgressRequests(fetchImpl, timeoutMs, mobile);
+  const requestsFor = createEgressRequestPool(fetchImpl, timeoutMs, mobile);
+  const sharedRequests = requestsFor();
   const traceConfigs = profile === 'home' ? HOME_EGRESS_PROBES : AI_EGRESS_PROBES;
 
   let ipv4Res: EgressEndpointResult | null = null;
@@ -1762,17 +1782,21 @@ export async function runEgressProbe(
     };
   };
 
-  const stackTasks: Array<() => Promise<void>> = [
-    async () => {
+  type Task = (requests: EgressRequests) => Promise<EgressEndpointResult>;
+  const stackTasks: Task[] = [
+    async (requests) => {
       ipv4Res = await runProbeGroup(signal, (s) => fetchIpv4Domain(requests, s));
+      return ipv4Res;
     },
-    async () => {
+    async (requests) => {
       ipv6Res = await runProbeGroup(signal, (s) => fetchIpv6Domain(requests, s));
+      return ipv6Res;
     },
-    async () => {
+    async (requests) => {
       chinaRes = await runProbeGroup(signal, (s) => fetchChinaExit(requests, s));
+      return chinaRes;
     },
-    async () => {
+    async (requests) => {
       chinaCfV6Res = await fetchCfTraceEndpoint(
         {
           id: 'china_cf',
@@ -1785,27 +1809,32 @@ export async function runEgressProbe(
         requests,
         signal,
       );
+      return chinaCfV6Res.endpoint;
     },
   ];
-  const tasks = options.stackOnly ? stackTasks : [
+  const tasks: Task[] = options.stackOnly ? stackTasks : [
     ...stackTasks,
-    ...VERIFIED_JSON_IP_PROBES.map((cfg, idx) => async () => {
-      jsonIpResults[idx] = await fetchJsonIpEndpoint(cfg, requests, signal);
+    ...VERIFIED_JSON_IP_PROBES.map((cfg, idx): Task => async (requests) => {
+      const result = await fetchJsonIpEndpoint(cfg, requests, signal);
+      jsonIpResults[idx] = result;
+      return result;
     }),
-    ...traceConfigs.map((cfg, idx) => async () => {
-      cfTraceResults[idx] = await fetchCfTraceEndpoint(cfg, requests, signal);
+    ...traceConfigs.map((cfg, idx): Task => async (requests) => {
+      const result = await fetchCfTraceEndpoint(cfg, requests, signal);
+      cfTraceResults[idx] = result;
+      return result.endpoint;
     }),
     ...(profile === 'home'
-      ? HOME_MAJOR_CONNECTIVITY_PROBES.map((cfg, idx) => async () => {
-          connectivityResults[idx] = await fetchMajorConnectivityEndpoint(
-            cfg,
-            requests,
-            signal,
-          );
+      ? HOME_MAJOR_CONNECTIVITY_PROBES.map((cfg, idx): Task => async (requests) => {
+          const result = await fetchMajorConnectivityEndpoint(cfg, requests, signal);
+          connectivityResults[idx] = result;
+          return result;
         })
       : [
-          async () => {
-            connectivityResults[0] = await fetchGithubReachability(requests, signal);
+          async (requests: EgressRequests) => {
+            const result = await fetchGithubReachability(requests, signal);
+            connectivityResults[0] = result;
+            return result;
           },
         ]),
   ];
@@ -1813,12 +1842,33 @@ export async function runEgressProbe(
   let nextIdx = 0;
   let completedCount = 0;
   const totalTasks = tasks.length;
+  // 预先等概率选择一个任务作基线。最后结束的任务另记，不以耗时筛选基线。
+  const measure = options.measureTasks && profile === 'home' && !options.stackOnly && options.concurrency == null;
+  const sampleIndex = measure ? Math.floor(Math.random() * totalTasks) : -1;
+  let sample: EgressTaskTiming | undefined;
+  let last: EgressTaskTiming | undefined;
+  let previousEnd = startedAt;
+  let gapMs = 0;
 
   const runWorker = async () => {
     while (nextIdx < totalTasks && !signal?.aborted) {
       const idx = nextIdx++;
       try {
-        await tasks[idx]();
+        const clock: EgressTaskClock | undefined = measure ? { timeouts: 0 } : undefined;
+        const endpoint = await tasks[idx](clock ? requestsFor(clock) : sharedRequests);
+        if (clock?.dispatchedAt !== undefined && !signal?.aborted) {
+          const end = perfNow();
+          last = {
+            id: endpoint.id,
+            queueMs: clock.dispatchedAt - startedAt,
+            elapsedMs: end - clock.dispatchedAt,
+            timeouts: clock.timeouts,
+            reachable: endpoint.reachable,
+          };
+          if (idx === sampleIndex) sample = last;
+          gapMs = end - previousEnd;
+          previousEnd = end;
+        }
       } finally {
         completedCount += 1;
         if (options.onProgress && !signal?.aborted && completedCount < totalTasks) {
@@ -1854,6 +1904,7 @@ export async function runEgressProbe(
 
   return {
     probe,
+    ...(!signal?.aborted && sample && last ? { timing: { sample, last, pooled: mobile, gapMs } } : {}),
     traces: {
       claude: traceById.get('claude')?.trace ?? null,
       chatgpt: traceById.get('chatgpt')?.trace ?? null,

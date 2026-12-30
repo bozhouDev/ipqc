@@ -60,6 +60,7 @@ import {
   resolveFastPublicIpv4,
   resolveSecondaryStackFromEgress,
   runEgressProbe,
+  type EgressTiming,
 } from './egress';
 import {
   buildOverallHeadline,
@@ -355,6 +356,9 @@ export interface ScanRunOptions {
   skipEgress?: boolean;
   skipAi?: boolean;
   egressProfile?: 'home' | 'ai';
+  /** 仅真实首页调用方传入。采集结果不进入报告、历史记录或共享缓存。 */
+  beginEgressTiming?: (signal: AbortSignal) =>
+    ((timing: EgressTiming | undefined, scan: ScanTimingSummary | null | undefined) => void) | undefined;
   /** 分流到独立 Claude 出口时，在轻量 offline 秒出后后台升级为完整情报（仅 /claude 开启） */
   enrichSplitPlatformExit?: boolean;
 }
@@ -1736,12 +1740,23 @@ export function createScanOrchestrator(
       }
     })();
 
+    let egressTiming: EgressTiming | undefined;
+    let finishTiming: ReturnType<NonNullable<ScanRunOptions['beginEgressTiming']>>;
+    if (!runOpts.skipEgress && skipAi && egressProfile === 'home') {
+      try {
+        finishTiming = runOpts.beginEgressTiming?.(controller.signal);
+      } catch {
+        // 统计不可用时照常检测。
+      }
+    }
+
     // B2: 双栈域名出口 + 多站分流测试（同时也作为极速公网竞速失败时的第二道兜底）
     const egressTask = runOpts.skipEgress
       ? Promise.resolve()
       : egressRunner({
           timeoutMs: probeTimeoutMs,
           egressProfile,
+          measureTasks: Boolean(finishTiming),
           onProgress: (partial) => {
             if (runId !== activeRunId) return;
             recomputeDerivedAndEmit({ egress: partial });
@@ -1753,6 +1768,7 @@ export function createScanOrchestrator(
             doneUnits.add('egress');
             markUnitDone('egress');
             if (runId !== activeRunId) return;
+            egressTiming = bundle.timing;
             recomputeDerivedAndEmit({ egress: bundle.probe });
 
             // 多站检测可能先结束。它只做最后兜底，不能抢先锁定另一个分流出口的报告和历史。
@@ -1935,6 +1951,13 @@ export function createScanOrchestrator(
 
     const completedAt = nowIso();
     recomputeDerivedAndEmit({ completedAt }, true);
+    if (runId === activeRunId) {
+      try {
+        finishTiming?.(egressTiming, state.scanTiming);
+      } catch {
+        // 观测回调不影响已经交付的结果。
+      }
+    }
 
     return state;
   };

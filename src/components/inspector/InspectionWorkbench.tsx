@@ -79,6 +79,7 @@ import {
 import { formatCompletedAgeZh } from '@/lib/probes/cache-freshness';
 import type { ExtendedFullScanState } from '@/lib/probes/orchestrator';
 import { useScanObservation, type RetestFrom } from '@/lib/analytics/use-scan-observation';
+import { beginHomeEgressTiming } from '@/lib/analytics/home-egress-timing';
 import { useExperiment } from '@/lib/analytics/use-entry-trial';
 import { isScanEligibleForPromo } from '@/lib/experiments/promo-gate';
 import { useIpqcScan } from '@/lib/probes/use-ipqc-scan';
@@ -196,6 +197,7 @@ export function InspectionWorkbench({
   const cliDialogRef = useRef<HTMLDivElement | null>(null);
   const cliCloseBtnRef = useRef<HTMLButtonElement | null>(null);
 
+  const analyticsPage = resolveAnalyticsPage(pathname);
   const scanOptions = useMemo(
     () =>
       focusPlatform
@@ -204,11 +206,14 @@ export function InspectionWorkbench({
             egressProfile: 'ai' as const,
             enrichSplitPlatformExit: focusPlatform === 'claude',
           }
-        : { skipAi: true, egressProfile: 'home' as const },
-    [focusPlatform],
+        : {
+            skipAi: true,
+            egressProfile: 'home' as const,
+            beginEgressTiming: analyticsPage === 'home' ? beginHomeEgressTiming : undefined,
+          },
+    [focusPlatform, analyticsPage],
   );
 
-  const analyticsPage = resolveAnalyticsPage(pathname);
   const {
     state,
     history,

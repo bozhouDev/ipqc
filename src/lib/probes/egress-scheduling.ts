@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from './utils';
+import { fetchWithTimeout, perfNow } from './utils';
 
 /**
  * 首页原本同时跑 6 个任务。其中 IPv6 和国内出口分别发 2、4 个请求，
@@ -41,7 +41,12 @@ function createEgressQueue(): ScheduleProbe {
 
 // 首包超时独立计算。正文只限制连续无数据的时间，有新数据则继续等。
 // 取消 reader 会把 read() 变成 done，必须先丢弃残缺正文，不能从中提取 IP。
-async function readEcho(response: Response, idleMs: number, signal?: AbortSignal): Promise<string> {
+async function readEcho(
+  response: Response,
+  idleMs: number,
+  signal?: AbortSignal,
+  onTimeout?: () => void,
+): Promise<string> {
   if (!response.body?.getReader || typeof TextDecoder === 'undefined') return response.text();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -56,7 +61,11 @@ async function readEcho(response: Response, idleMs: number, signal?: AbortSignal
   let text = '';
   try {
     while (!cancelled) {
-      const timer = setTimeout(cancel, idleMs);
+      const timer = setTimeout(() => {
+        if (cancelled) return;
+        cancel();
+        onTimeout?.();
+      }, idleMs);
       try {
         const { done, value } = await reader.read();
         if (cancelled) break;
@@ -73,27 +82,37 @@ async function readEcho(response: Response, idleMs: number, signal?: AbortSignal
   }
 }
 
-export function createEgressRequests(fetchImpl: typeof fetch, timeoutMs: number, mobile: boolean) {
+export interface EgressTaskClock {
+  dispatchedAt?: number;
+  timeouts: number;
+}
+
+/** 所有任务共用同一队列。计时从实际取得请求名额开始，备用来源不重置首发时间。 */
+export function createEgressRequestPool(fetchImpl: typeof fetch, timeoutMs: number, mobile: boolean) {
   const schedule: ScheduleProbe = mobile ? createEgressQueue() : (probe) => probe();
-  const request = (url: string, init: RequestInit) => {
-    if (init.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
-    return fetchWithTimeout(url, { ...init, timeoutMs }, fetchImpl);
-  };
-  return {
-    // 三个顺序层级错峰启动，默认 1.5 秒、3 秒预备后两级。每一级都保留完整的首包窗口。
-    overlapAfterMs: mobile ? timeoutMs / 3 : undefined,
-    headers: (url: string, init: RequestInit) => schedule(() => request(url, init)),
-    echo: (url: string, signal?: AbortSignal) => schedule(async () => {
-      const result = await request(url, { method: 'GET', signal });
-      const { response } = result;
-      if (!response.ok) return { ...result, text: '' };
-      const text = mobile ? await readEcho(response, timeoutMs, signal) : await response.text();
-      return { ...result, text };
-    }),
+  return (clock?: EgressTaskClock) => {
+    const onTimeout = clock ? () => { clock.timeouts++; } : undefined;
+    const request = (url: string, init: RequestInit) => {
+      if (init.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (clock) clock.dispatchedAt ??= perfNow();
+      return fetchWithTimeout(url, { ...init, timeoutMs }, fetchImpl, onTimeout);
+    };
+    return {
+      // 三个顺序层级错峰启动，默认 1.5 秒、3 秒预备后两级。每一级都保留完整的首包窗口。
+      overlapAfterMs: mobile ? timeoutMs / 3 : undefined,
+      headers: (url: string, init: RequestInit) => schedule(() => request(url, init)),
+      echo: (url: string, signal?: AbortSignal) => schedule(async () => {
+        const result = await request(url, { method: 'GET', signal });
+        const { response } = result;
+        if (!response.ok) return { ...result, text: '' };
+        const text = mobile ? await readEcho(response, timeoutMs, signal, onTimeout) : await response.text();
+        return { ...result, text };
+      }),
+    };
   };
 }
 
-export type EgressRequests = ReturnType<typeof createEgressRequests>;
+export type EgressRequests = ReturnType<ReturnType<typeof createEgressRequestPool>>;
 
 /** 一组来源得出结果或整轮被取消时，及时停止组内未采用的请求。 */
 export async function runProbeGroup<T>(
