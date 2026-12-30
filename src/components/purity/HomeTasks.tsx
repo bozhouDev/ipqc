@@ -51,7 +51,6 @@ export function HomeTasks({
   // 严格仅以真实公开黑名单命中数判定是否引导「查命中」，绝不把仅 PBL 邮件策略或纯外部滥用算作黑名单命中
   const listed = getDirectBlacklistHitCount(report) > 0;
   const exits = !lookup && state.egress?.data ? groupExits(state.egress.data, false) : null;
-  const hasOutboundDiff = exits?.different;
 
   function action(tool: string) {
     trackEvent('home_task_click', { tool, mode: state.mode });
@@ -99,7 +98,7 @@ export function HomeTasks({
           <>
             <Link href="/ip-outbound-test" onClick={() => action('outbound')}>
               <Waypoints />
-              {hasOutboundDiff ? '哪些站的出口不同？' : '查分流'}
+              查分流
             </Link>
             <button type="button" onClick={onRetest} disabled={busy || !onRetest}>
               <RefreshCw />

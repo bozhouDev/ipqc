@@ -147,6 +147,18 @@ function renderPurity(
 }
 
 describe('Core pages visual hierarchy & 1-click ActionGuide closure', () => {
+  it.each(['1.1.1.1', '8.8.8.8'])('首页出口为 1.1.1.1 和 %s 时均保留「查分流」入口', (secondIp) => {
+    const state = makeSplitState(makeReport());
+    const [first, second] = state.egress!.data!.endpoints;
+    first.ip = '1.1.1.1';
+    second.ip = secondIp;
+    const html = renderToStaticMarkup(
+      React.createElement(UiProvider, null, React.createElement(HomeTasks, { state })),
+    );
+    expect(html).toContain('href="/ip-outbound-test"');
+    expect(html).toContain('查分流</a>');
+  });
+
   it('1. ChecklistSection renders ActionGuideTrigger on the main row (outside accordion), uses 详情 toggle only with extra detail, and renders single compact strip when 0 findings', () => {
     const withDetail: FixSuggestion = {
       id: 'ai_dns_leak',
