@@ -64,6 +64,30 @@ export function resolveExperimentsGlobalLockPath(
   return path.join(cacheDir, '.experiments.global.lock');
 }
 
+/** 独立商业变现实验 v3 配置文件路径（与 v1/v2 物理分离） */
+export function resolvePromoAbV3ConfigPath(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const cacheDir = env.IPQC_CACHE_DIR?.trim() || path.join(process.cwd(), '.cache');
+  return path.join(cacheDir, 'experiments.promo-ab.v3.json');
+}
+
+/** 复用跨 v1/v2/v3 全局写锁执行原子操作（闭环 P0-8） */
+export function withGlobalExperimentsLock<T>(
+  fn: () => T,
+  options?: { env?: Record<string, string | undefined>; nowFn?: () => number },
+): T {
+  const env = options?.env ?? process.env;
+  const nowFn = options?.nowFn ?? (() => Date.now());
+  const globalLockPath = resolveExperimentsGlobalLockPath(env);
+  const lockHandle = acquireGlobalExperimentsLock(globalLockPath, nowFn);
+  try {
+    return fn();
+  } finally {
+    releaseGlobalExperimentsLock(globalLockPath, lockHandle, nowFn);
+  }
+}
+
 function acquireGlobalExperimentsLock(
   lockPath: string,
   nowFn: () => number,
@@ -1084,6 +1108,38 @@ export function rollbackV2ToV1Config(options: {
 
     if (fs.existsSync(v2Path)) {
       fs.unlinkSync(v2Path);
+    }
+    // 闭环 Codex P0-8：回滚旧盘时在同把全局锁内原子关闭 v3 文件，严禁陈旧 v3 配置在回滚后复活
+    const v3Path = resolvePromoAbV3ConfigPath(env);
+    if (fs.existsSync(v3Path)) {
+      try {
+        const rawV3 = JSON.parse(fs.readFileSync(v3Path, 'utf8')) as { version?: unknown } | null;
+        const curV3Ver =
+          rawV3 && typeof rawV3.version === 'number' && Number.isInteger(rawV3.version) && rawV3.version >= 1
+            ? rawV3.version
+            : 1;
+        const disabledV3 = {
+          schemaVersion: 'promo-ab-v3',
+          version: curV3Ver + 1,
+          updatedAt: new Date(nowMs).toISOString(),
+          enabled: false,
+          baseV2Version: null,
+          active: null,
+        };
+        const v3Tmp = `${v3Path}.rollback.${process.pid}.${nowMs}`;
+        fs.writeFileSync(v3Tmp, `${JSON.stringify(disabledV3, null, 2)}\n`, {
+          encoding: 'utf8',
+          mode: 0o600,
+        });
+        fs.renameSync(v3Tmp, v3Path);
+      } catch {
+        // 若原 v3 文件已损坏无法解析，直接移走备份确保 fail-closed 且不复活
+        try {
+          fs.renameSync(v3Path, `${v3Path}.disabled.${nowMs}.bak`);
+        } catch {
+          // ignore
+        }
+      }
     }
     resetExperimentsStoreCache();
 

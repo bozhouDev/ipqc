@@ -69,6 +69,92 @@ const RETENTION_GUARDRAIL_WINDOWS = new Set(['60m', '24h']);
 const RETENTION_DIAG_EVENT_TYPES = new Set(['enroll', 'revisit', 'guardrail']);
 const RETENTION_DIAG_OUTCOMES = new Set(['attempted', 'expired_unknown']);
 
+const PROMO_AB_EVENT_NAMES = new Set(['promo_ab_enroll', 'promo_ab_outcome']);
+const PROMO_AB_DIAG_EVENT_NAME = 'promo_ab_diag';
+const SAFE_PROMO_AB_EXP_RE = /^(?:promo_big_swing|promo_cta_ui|promo_home_slot|promo_offer_non_ai|promo_offer_ai)_(?:aa|ab)_r\d{3}$/;
+const PROMO_AB_OUTCOME_KINDS = new Set([
+  'first_view',
+  'first_any_click',
+  'first_after_view_click',
+  'next_scan_fail',
+  'adjacent_task',
+]);
+const PROMO_AB_OUTCOME_WINDOWS = new Set(['60m', '24h']);
+const PROMO_AB_VIEWPORTS = new Set(['mobile', 'desktop']);
+const PROMO_AB_DIAG_EVENT_TYPES = new Set(['enroll', 'outcome']);
+const PROMO_AB_DIAG_OUTCOMES = new Set(['attempted', 'expired_unknown']);
+
+function isValidPromoAbOutcomeKindWindowPair(kind: unknown, win: unknown): boolean {
+  if (typeof kind !== 'string' || typeof win !== 'string') return false;
+  if (!PROMO_AB_OUTCOME_KINDS.has(kind) || !PROMO_AB_OUTCOME_WINDOWS.has(win)) return false;
+  if (win === '24h') return kind === 'first_any_click';
+  return true;
+}
+
+export function isPromoAbEventName(
+  name: unknown,
+): name is 'promo_ab_enroll' | 'promo_ab_outcome' {
+  return typeof name === 'string' && PROMO_AB_EVENT_NAMES.has(name);
+}
+
+export function isPromoAbDiagEventName(name: unknown): name is 'promo_ab_diag' {
+  return name === PROMO_AB_DIAG_EVENT_NAME;
+}
+
+/** 商业变现实验 v3 闭集载荷校验（闭环 Codex P0-1 / P0-4 / P0-7） */
+export function validatePromoAbEventData(
+  name: 'promo_ab_enroll' | 'promo_ab_outcome',
+  data: Record<string, UmamiScalar> | null | undefined,
+): boolean {
+  if (!data) return false;
+  if (typeof data.experiment !== 'string' || !SAFE_PROMO_AB_EXP_RE.test(data.experiment)) return false;
+  if (typeof data.arm !== 'string' || !RETENTION_ARMS.has(data.arm)) return false;
+  if (!isValidStrictCalendarDay(data.cohort_day)) return false;
+  if (typeof data.cohort_hour !== 'string' || !RETENTION_COHORT_HOURS.has(data.cohort_hour)) {
+    return false;
+  }
+  if (typeof data.viewport !== 'string' || !PROMO_AB_VIEWPORTS.has(data.viewport)) return false;
+
+  if (name === 'promo_ab_enroll') {
+    if (typeof data.browser_group !== 'string' || !RETENTION_BROWSER_GROUPS.has(data.browser_group)) {
+      return false;
+    }
+    return Object.keys(data).length === 6;
+  }
+  if (name === 'promo_ab_outcome') {
+    if (!isValidPromoAbOutcomeKindWindowPair(data.outcome_kind, data.outcome_window)) {
+      return false;
+    }
+    return Object.keys(data).length === 7;
+  }
+  return false;
+}
+
+export function validatePromoAbDiagEventData(
+  data: Record<string, UmamiScalar> | null | undefined,
+): boolean {
+  if (!data) return false;
+  if (typeof data.experiment !== 'string' || !SAFE_PROMO_AB_EXP_RE.test(data.experiment)) return false;
+  if (typeof data.arm !== 'string' || !RETENTION_ARMS.has(data.arm)) return false;
+  if (!isValidStrictCalendarDay(data.cohort_day)) return false;
+  if (typeof data.cohort_hour !== 'string' || !RETENTION_COHORT_HOURS.has(data.cohort_hour)) {
+    return false;
+  }
+  if (typeof data.event_type !== 'string' || !PROMO_AB_DIAG_EVENT_TYPES.has(data.event_type)) {
+    return false;
+  }
+  if (typeof data.outcome !== 'string' || !PROMO_AB_DIAG_OUTCOMES.has(data.outcome)) {
+    return false;
+  }
+  if (data.event_type === 'outcome') {
+    if (!isValidPromoAbOutcomeKindWindowPair(data.outcome_kind, data.outcome_window)) {
+      return false;
+    }
+    return Object.keys(data).length === 8;
+  }
+  return Object.keys(data).length === 6;
+}
+
 /** 闭环 R7 P1-2：8 种护栏指标均支持 60m，仅 promo_click 支持 24h；业务与诊断端统一执行 */
 function isValidRetentionGuardrailKindWindowPair(kind: unknown, win: unknown): boolean {
   if (typeof kind !== 'string' || typeof win !== 'string') return false;

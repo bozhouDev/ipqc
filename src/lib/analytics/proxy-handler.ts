@@ -6,9 +6,13 @@ import { hasOptOutCookie } from './opt-out';
 import {
   cleanUmamiBody,
   extractDedupeKey,
+  isPromoAbDiagEventName,
+  isPromoAbEventName,
   isRetentionDiagEventName,
   isRetentionEventName,
   MAX_BODY_BYTES,
+  validatePromoAbDiagEventData,
+  validatePromoAbEventData,
   validateRetentionDiagEventData,
   validateRetentionEventData,
   type UmamiScalar,
@@ -137,6 +141,8 @@ export async function handleUmamiProxyRequest(
   const eventName = eventPayloadRecord?.name;
   const isRetentionEvent = !isErrorType && isRetentionEventName(eventName);
   const isRetentionDiagEvent = !isErrorType && isRetentionDiagEventName(eventName);
+  const isPromoAbEvent = !isErrorType && isPromoAbEventName(eventName);
+  const isPromoAbDiagEvent = !isErrorType && isPromoAbDiagEventName(eventName);
 
   // 闭环 B05：留存事件强制要求合法 dedupe_key 与闭集字段，缺键或错键直接 400 拒收，绝不落入普通事件路径
   if (isRetentionEvent) {
@@ -160,8 +166,29 @@ export async function handleUmamiProxyRequest(
     }
   }
 
+  // 商业变现实验 v3 事件（promo_ab_enroll / promo_ab_outcome）：强制顶层短期 dedupe_key 与严格闭集字段（闭环 Codex P0-3 / P0-4）
+  if (isPromoAbEvent) {
+    const cleanedData = eventPayloadRecord?.data as Record<string, UmamiScalar> | undefined;
+    if (!dedupeKey || !validatePromoAbEventData(eventName, cleanedData)) {
+      return NextResponse.json(
+        { ok: false, confirmed: false, error: 'invalid_promo_ab_event' },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
+  if (isPromoAbDiagEvent) {
+    const cleanedData = eventPayloadRecord?.data as Record<string, UmamiScalar> | undefined;
+    if (!dedupeKey || !validatePromoAbDiagEventData(cleanedData)) {
+      return NextResponse.json(
+        { ok: false, confirmed: false, error: 'invalid_promo_ab_diag_event' },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
   if (!config) {
-    if (dedupeKey || isRetentionEvent || isRetentionDiagEvent) {
+    if (dedupeKey || isRetentionEvent || isRetentionDiagEvent || isPromoAbEvent || isPromoAbDiagEvent) {
       return NextResponse.json(
         { ok: false, confirmed: false, error: 'analytics_unconfigured' },
         { status: 503, headers: { 'Cache-Control': 'no-store' } },

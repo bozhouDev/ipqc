@@ -43,6 +43,8 @@ import {
   UMAMI_REPLAY_INGEST_ENABLED,
 } from './ingest-flags';
 import { isClientOptedOut } from './opt-out';
+import { getPromoAbRuntimeSnapshot } from './promo-ab-runtime';
+import { recordPromoAbGuardrailFromAnalyticsEvent } from './promo-ab-cohort';
 import type { UmamiScalar } from './payload';
 import {
   checkAndLatchReplayLocation,
@@ -1105,7 +1107,13 @@ export function ensureRetentionPendingSchedulerStarted(): void {
 }
 
 export async function sendConfirmedAnalyticsEvent(
-  name: 'retention_enroll' | 'retention_revisit' | 'retention_guardrail',
+  name:
+    | 'retention_enroll'
+    | 'retention_revisit'
+    | 'retention_guardrail'
+    | 'promo_ab_enroll'
+    | 'promo_ab_outcome'
+    | 'promo_ab_diag',
   data: Record<string, UmamiScalar>,
   dedupeKey: string,
   options?: { timeoutMs?: number; fetcher?: typeof fetch },
@@ -1273,6 +1281,23 @@ export function trackEvent(
             sender: sendConfirmedAnalyticsEvent,
           });
         }
+      }
+    } catch {
+      // ignore storage access errors
+    }
+
+    // 商业变现实验 v3 护栏轻量桥接（无活跃队列时零锁开销直接短路返回）
+    try {
+      const promoAbSnap = getPromoAbRuntimeSnapshot();
+      if (promoAbSnap.status === 'ready' && promoAbSnap.config?.enabled) {
+        recordPromoAbGuardrailFromAnalyticsEvent({
+          eventName: name,
+          eventData: ownData,
+          config: promoAbSnap.config,
+          storage: getSafeLocalStorage(),
+          sender: sendConfirmedAnalyticsEvent,
+          optedOut: isClientOptedOut(),
+        });
       }
     } catch {
       // ignore storage access errors

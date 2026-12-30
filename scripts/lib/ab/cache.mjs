@@ -91,6 +91,8 @@ const ALLOWED_EVENT_PROP_KEYS = new Set([
   'browser_group',
   'guardrail_kind',
   'guardrail_window',
+  'outcome_kind',
+  'outcome_window',
   'event_type',
 ]);
 
@@ -301,7 +303,15 @@ const CLOSED_ENUM_BY_KEY = {
     'auto_disable',
   ]),
   guardrail_window: new Set(['60m', '24h']),
-  event_type: new Set(['enroll', 'revisit', 'guardrail']),
+  outcome_kind: new Set([
+    'first_view',
+    'first_any_click',
+    'first_after_view_click',
+    'next_scan_fail',
+    'adjacent_task',
+  ]),
+  outcome_window: new Set(['60m', '24h']),
+  event_type: new Set(['enroll', 'revisit', 'guardrail', 'outcome']),
   platform: new Set(['claude', 'chatgpt', 'gemini', 'general']),
   viewport: new Set(['mobile', 'desktop', 'tablet']),
   scenario_group: new Set(['issue', 'clean']),
@@ -310,8 +320,8 @@ const CLOSED_ENUM_BY_KEY = {
   last_unit: new Set(['ip_report', 'report', 'dns', 'webrtc', 'ipv6', 'connectivity', 'geo', 'rdap', 'latency', 'blacklist', 'unknown']),
 };
 
-/** 允许与 schema.ts SAFE_RUN_ID_RE 一致的实验键（支持 home_baseline 及大写/横杠，回应 P0-R2-12 & L1 P1-3） */
-const SAFE_EXPERIMENT_KEY_RE = /^(?:home_mobile|claude_desktop|ipsteady_promo|home_baseline)_(?:aa|ab)(?:_[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})?$/;
+/** 允许与 schema.ts SAFE_RUN_ID_RE 一致的实验键（支持 home_baseline 与 promo-ab-v3，回应 P0-R2-12 / L1 P1-3 / P0-4） */
+const SAFE_EXPERIMENT_KEY_RE = /^(?:home_mobile|claude_desktop|ipsteady_promo|home_baseline|promo_big_swing|promo_cta_ui|promo_home_slot|promo_offer_non_ai|promo_offer_ai)_(?:aa|ab)(?:_[a-zA-Z0-9][a-zA-Z0-9_-]{0,23})?$/;
 
 function isValidStrictCalendarDay(raw) {
   if (typeof raw !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(raw)) return false;

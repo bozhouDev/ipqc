@@ -12,12 +12,41 @@ import { History } from 'lucide-react';
 import { useHistoryReview } from '@/components/layout/HistoryReviewProvider';
 import { isFirstHomeReceipt } from '@/lib/analytics/history-observation';
 import { useFeatureView } from '@/lib/analytics/feature-visibility';
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { HistoryRound, LocalHistory } from '@/lib/tools/history-review';
 import { ActionGuideTrigger } from '@/components/ui/ActionGuideCard';
-import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
+import {
+  createResponsiveViewportTracker,
+  IpsteadyPromo,
+} from '@/components/ui/IpsteadyPromo';
 import { countryCodeToFlag, maskIpsInText } from '@/components/ui/theme-tokens';
+import {
+  formatExperimentKey,
+  getActiveExperimentSpec,
+  isRuntimeConfigFailed,
+} from '@/lib/analytics/entry-trial';
+import { isClientOptedOut } from '@/lib/analytics/opt-out';
+import {
+  getSafePromoAbStorage,
+  isPromoAbTargetInScope,
+  resolvePromoAbPresentation,
+} from '@/lib/analytics/promo-ab-cohort';
+import {
+  getPromoAbRuntimeSnapshot,
+  loadPromoAbRuntime,
+} from '@/lib/analytics/promo-ab-runtime';
 import { useExperiment } from '@/lib/analytics/use-entry-trial';
+import {
+  INACTIVE_PROMO_AB_PRESENTATION,
+  usePromoAb,
+  type UsePromoAbResult,
+} from '@/lib/analytics/use-promo-ab';
+import {
+  readLocalDevPromoAbPreview,
+  type ParsedLocalPromoAbPreview,
+} from '@/lib/experiments/promo-ab-schema';
+import { evaluatePromoPresentation } from '@/lib/experiments/promo-gate';
+import { V4_PRICE_BASELINE_PROMO_PARAMS } from '@/lib/experiments/schema';
 import { resolveIpsteadyPromoDecision } from '@/lib/promo/ipsteady-scenarios';
 import { buildPurityView, type PurityEnvCell, type PurityExit } from '@/lib/purity/view-model';
 import type { FixSuggestion, FullScanState, IpReport } from '@/types/ipqc';
@@ -228,9 +257,10 @@ export function PurityHome(props: PurityHomeProps) {
   const showSelfPanels = !isLookup && phase !== 'error';
   const promoScore = report?.score.value ?? null;
   const homePromoReady = Boolean(props.promoEligible) && typeof promoScore === 'number' && Number.isFinite(promoScore);
+  const homeMode: 'self' | 'lookup' = isLookup ? 'lookup' : 'self';
   const homePromoDecisionState = resolveIpsteadyPromoDecision({
     page: 'home',
-    mode: isLookup ? 'lookup' : 'self',
+    mode: homeMode,
     score: promoScore,
     report,
     hasRetestOrExitChange: Boolean(props.hasRetestOrExitChange),
@@ -244,8 +274,225 @@ export function PurityHome(props: PurityHomeProps) {
     promoPage: 'home',
     scenarioId: homePromoDecisionState.scenarioId,
   });
-  const homePromoPlacement =
+
+  // 客户端视口监听与水合安全预览解析 + 检测期只读预取 v3 配置（不提前入组或写 cohort）
+  const [isMobileViewport, setIsMobileViewport] = useState(false);
+  const [previewChecked, setPreviewChecked] = useState(false);
+  const [localPreview, setLocalPreview] = useState<ParsedLocalPromoAbPreview | null>(null);
+  useEffect(() => {
+    const cleanupViewport = createResponsiveViewportTracker(setIsMobileViewport);
+    const preview = readLocalDevPromoAbPreview();
+    setLocalPreview(preview);
+    setPreviewChecked(true);
+    if (!preview && getPromoAbRuntimeSnapshot().status === 'idle') {
+      void loadPromoAbRuntime();
+    }
+    return cleanupViewport;
+  }, []);
+
+  const homeSpec = getActiveExperimentSpec('ipsteady_promo');
+  const homePromoScope = {
+    page: 'home' as const,
+    mode: homeMode,
+    eligibilityGroup: homePromoDecisionState.eligibilityGroup,
+    scenarioId: homePromoDecisionState.scenarioId,
+  };
+  const isLocalHomePreview = Boolean(
+    localPreview && isPromoAbTargetInScope(localPreview.experimentId, homePromoScope),
+  );
+  const homeExpParams = isLocalHomePreview
+    ? V4_PRICE_BASELINE_PROMO_PARAMS
+    : homePromoDecision.params;
+  const expectedLiveExpKey =
+    homeSpec.mode === 'aa' || homeSpec.mode === 'ab'
+      ? formatExperimentKey('ipsteady_promo', homeSpec.mode, homeSpec.runId)
+      : null;
+  const r004ModeGuardOk = !(
+    (homeSpec.runId === 'r004' || homeSpec.runId === 'r005' || homeSpec.runId === 'r006') &&
+    homeSpec.mode !== 'ab'
+  );
+  const homeExperimentBatchMatches =
+    isLocalHomePreview ||
+    homePromoDecision.presentationMode !== 'experiment' ||
+    (r004ModeGuardOk &&
+      expectedLiveExpKey !== null &&
+      homePromoDecision.experimentKey === expectedLiveExpKey &&
+      (homePromoDecision.runId === undefined || homePromoDecision.runId === homeSpec.runId));
+
+  // 父层复用与 IpsteadyPromo 完全一致的展示门控（统一 compact=true 彻底消除两臂 props 混杂）
+  const { shouldRender: homeBaseShouldRender } = evaluatePromoPresentation({
+    ready: Boolean(props.promoEligible),
+    score: promoScore,
+    compact: true,
+    isMobileViewport,
+    expReady: isLocalHomePreview ? true : homePromoDecision.ready,
+    expFailed: isLocalHomePreview ? false : homePromoDecision.failed || isRuntimeConfigFailed(),
+    specEnabled: isLocalHomePreview ? true : homeSpec.enabled === true,
+    presentationMode: isLocalHomePreview ? 'baseline' : homePromoDecision.presentationMode,
+    triggerMode: isLocalHomePreview ? 'all' : homeSpec.triggerMode,
+    eligibilityGroup: homePromoDecisionState.eligibilityGroup,
+    isIssueScenario: homePromoDecisionState.isIssueScenario,
+    page: 'home',
+    scenarioId: homePromoDecisionState.scenarioId,
+    params: homeExpParams,
+  });
+  const homeShouldRender = homeBaseShouldRender && homeExperimentBatchMatches;
+  const homePromoAbEligible =
+    homeShouldRender &&
+    (isLocalHomePreview ||
+      (homeSpec.mode === 'off' && homePromoDecision.presentationMode === 'baseline'));
+
+  // 按 scanRoundKey 锁定本轮位置：防止慢配置响应后卡片从 after_card 二次跳到 after_todos
+  const roundLockKey = `${props.scanRoundKey || runKey || 'none'}|${homeMode}`;
+  const roundLockRef = useRef<{
+    key: string;
+    placement: 'after_card' | 'after_todos';
+    lockedOutLate: boolean;
+  } | null>(null);
+
+  const alreadyLockedOutLate = Boolean(
+    roundLockRef.current &&
+      roundLockRef.current.key === roundLockKey &&
+      roundLockRef.current.lockedOutLate,
+  );
+
+  // 父层唯一一次 usePromoAb 调用：子组件通过 promoAbOverride 复用，杜绝重复订阅/入组
+  const homePromoAb = usePromoAb({
+    eligible: homePromoAbEligible && !alreadyLockedOutLate,
+    isMobileViewport,
+    scope: homePromoScope,
+  });
+
+  const v2FallbackPlacement: 'after_card' | 'after_todos' =
     homePromoDecision.params.placement === 'after_todos' ? 'after_todos' : 'after_card';
+
+  const runtimeSnap = getPromoAbRuntimeSnapshot();
+  const isRuntimeHomeSlotActive =
+    runtimeSnap.status === 'ready' &&
+    Boolean(runtimeSnap.config?.enabled) &&
+    runtimeSnap.config?.active?.mode === 'ab' &&
+    runtimeSnap.config?.active?.experimentId === 'promo_home_slot';
+
+  const syncHomeSlotPresentation =
+    isRuntimeHomeSlotActive && runtimeSnap.config
+      ? resolvePromoAbPresentation({
+          config: runtimeSnap.config,
+          storage: getSafePromoAbStorage(),
+          optedOut: isClientOptedOut(),
+          scope: homePromoScope,
+        })
+      : null;
+
+  const isHomeSlotBNow =
+    homePromoAb.active &&
+    homePromoAb.experimentId === 'promo_home_slot' &&
+    homePromoAb.mode === 'ab' &&
+    homePromoAb.arm === 'variant' &&
+    homePromoAb.armSpec.homeSlotMode === 'after_todos_minimal';
+
+  const isSyncHomeSlotB = Boolean(
+    syncHomeSlotPresentation?.active &&
+      syncHomeSlotPresentation.experimentId === 'promo_home_slot' &&
+      syncHomeSlotPresentation.mode === 'ab' &&
+      syncHomeSlotPresentation.arm === 'variant' &&
+      syncHomeSlotPresentation.armSpec.homeSlotMode === 'after_todos_minimal',
+  );
+
+  let homePromoPlacement: 'after_card' | 'after_todos' = v2FallbackPlacement;
+  let lockedOutLateHomeSlot = false;
+  let holdPromoForHomeSlotEnroll = false;
+
+  if (!homePromoAbEligible || !previewChecked) {
+    // 兼容 SSR 单元测试 mock 返回 home_slot_b，同时绝不污染真实轮次锁
+    homePromoPlacement = isHomeSlotBNow ? 'after_todos' : v2FallbackPlacement;
+  } else if (roundLockRef.current && roundLockRef.current.key === roundLockKey) {
+    homePromoPlacement = roundLockRef.current.placement;
+    lockedOutLateHomeSlot = roundLockRef.current.lockedOutLate;
+  } else if (isLocalHomePreview) {
+    const lockedPlacement =
+      localPreview?.experimentId === 'promo_home_slot' && localPreview.arm === 'variant'
+        ? 'after_todos'
+        : 'after_card';
+    roundLockRef.current = {
+      key: roundLockKey,
+      placement: lockedPlacement,
+      lockedOutLate: false,
+    };
+    homePromoPlacement = lockedPlacement;
+  } else if (homePromoAb.settled) {
+    const lockedPlacement = isHomeSlotBNow ? 'after_todos' : v2FallbackPlacement;
+    roundLockRef.current = {
+      key: roundLockKey,
+      placement: lockedPlacement,
+      lockedOutLate: false,
+    };
+    homePromoPlacement = lockedPlacement;
+  } else if (runtimeSnap.status === 'ready') {
+    if (isRuntimeHomeSlotActive) {
+      if (syncHomeSlotPresentation?.enrolled) {
+        const lockedPlacement = isSyncHomeSlotB ? 'after_todos' : v2FallbackPlacement;
+        roundLockRef.current = {
+          key: roundLockKey,
+          placement: lockedPlacement,
+          lockedOutLate: false,
+        };
+        homePromoPlacement = lockedPlacement;
+      } else {
+        // 已知 home_slot 活跃且配置已 ready：仅等待本地分配微任务写入完成，避免新客先闪 A 再跳 B
+        holdPromoForHomeSlotEnroll = true;
+      }
+    } else {
+      // 其他实验或禁用态：零阻塞锁原位，允许 big_swing / cta_ui / offer_non_ai 正常生效
+      roundLockRef.current = {
+        key: roundLockKey,
+        placement: v2FallbackPlacement,
+        lockedOutLate: false,
+      };
+      homePromoPlacement = v2FallbackPlacement;
+    }
+  } else if (runtimeSnap.status === 'failed') {
+    roundLockRef.current = {
+      key: roundLockKey,
+      placement: v2FallbackPlacement,
+      lockedOutLate: false,
+    };
+    homePromoPlacement = v2FallbackPlacement;
+  } else {
+    // 慢网/配置尚未返回：零阻塞先锁原位，且锁定本轮不补搬位/不补归因
+    roundLockRef.current = {
+      key: roundLockKey,
+      placement: v2FallbackPlacement,
+      lockedOutLate: true,
+    };
+    homePromoPlacement = v2FallbackPlacement;
+    lockedOutLateHomeSlot = true;
+  }
+
+  const effectiveHomePromoAb: UsePromoAbResult = lockedOutLateHomeSlot
+    ? {
+        ...INACTIVE_PROMO_AB_PRESENTATION,
+        settled: true,
+        onFirstView: () => {},
+        onPromoClick: () => {},
+      }
+    : homePromoAb;
+
+  // 若父层命中了 localPreview 或 promoAb，保证唯一渲染的 <IpsteadyPromo> 与父层状态严格一致
+  const sharedPromoProps = {
+    page: 'home' as const,
+    compact: true,
+    ready: Boolean(props.promoEligible) && !holdPromoForHomeSlotEnroll,
+    restoredFromCache: Boolean(props.restoredFromCache),
+    scanRoundKey: props.scanRoundKey,
+    score: promoScore,
+    mode: homeMode,
+    report,
+    hasRetestOrExitChange: Boolean(props.hasRetestOrExitChange),
+    hasManualRetest: Boolean(props.hasManualRetest),
+    hasExitChange: Boolean(props.hasExitChange),
+    decisionOverride: homePromoDecision,
+    promoAbOverride: effectiveHomePromoAb,
+  };
 
   return (
     <div className="qc-home" data-seo-protect="ipqc-identity">
@@ -305,21 +552,7 @@ export function PurityHome(props: PurityHomeProps) {
       />
 
       {homePromoPlacement === 'after_card' ? (
-        <IpsteadyPromo
-          page="home"
-          compact
-          ready={Boolean(props.promoEligible)}
-          restoredFromCache={Boolean(props.restoredFromCache)}
-          scanRoundKey={props.scanRoundKey}
-          score={promoScore}
-          mode={isLookup ? 'lookup' : 'self'}
-          report={report}
-          hasRetestOrExitChange={Boolean(props.hasRetestOrExitChange)}
-          hasManualRetest={Boolean(props.hasManualRetest)}
-          hasExitChange={Boolean(props.hasExitChange)}
-          placement="after_card"
-          decisionOverride={homePromoDecision}
-        />
+        <IpsteadyPromo {...sharedPromoProps} placement="after_card" />
       ) : null}
 
       {props.autoBaselineDiffSlot ?? null}
@@ -443,20 +676,7 @@ export function PurityHome(props: PurityHomeProps) {
       ) : null}
 
       {homePromoPlacement === 'after_todos' ? (
-        <IpsteadyPromo
-          page="home"
-          ready={Boolean(props.promoEligible)}
-          restoredFromCache={Boolean(props.restoredFromCache)}
-          scanRoundKey={props.scanRoundKey}
-          score={promoScore}
-          mode={isLookup ? 'lookup' : 'self'}
-          report={report}
-          hasRetestOrExitChange={Boolean(props.hasRetestOrExitChange)}
-          hasManualRetest={Boolean(props.hasManualRetest)}
-          hasExitChange={Boolean(props.hasExitChange)}
-          placement="after_todos"
-          decisionOverride={homePromoDecision}
-        />
+        <IpsteadyPromo {...sharedPromoProps} placement="after_todos" />
       ) : null}
       {props.aiLinksSlot}
 

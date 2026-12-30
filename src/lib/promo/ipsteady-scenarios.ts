@@ -1064,3 +1064,276 @@ export function resolveIpsteadyScenarioCopy(
     compactCta: d.compactCta,
   };
 }
+
+export interface BigSwingPromoVariantCopy {
+  href: AllowedIpsteadyHref;
+  destination: IpsteadyPromoDestination;
+  headline: string;
+  monthlyPrice: string;
+  features: readonly string[];
+  cta: string;
+}
+
+// B 版只借用本机判定的场景，不继承可能带价格或其他推广语的基线标题；
+// 遵循站长极简优雅设计新宪法：移除所有长免责条款与网络前提，由 ipsteady 站内承接。
+function bigSwingHeadline(decision: IpsteadyPromoDecision, ctx: IpsteadyScenarioContext): string {
+  const subject = ctx.mode === 'lookup' ? '所查 IP ' : '当前出口';
+  switch (decision.scenarioId) {
+    case 'ai_risk':
+      return isAiPage(ctx.page)
+        ? `给 ${aiPlatformDisplayName(ctx.page)} 配静态住宅 IP`
+        : '给常用账号配静态住宅 IP';
+    case 'clean_price':
+      return isAiPage(ctx.page)
+        ? `给 ${aiPlatformDisplayName(ctx.page)} 备静态住宅 IP`
+        : '想固定一条静态住宅 IP？';
+    case 'res_pass_price':
+      return '再备一条静态住宅 IP？';
+    case 'res_fail':
+      if (decision.trigger === 'res_unconfirmed') return '住宅属性待确认？';
+      if (decision.trigger === 'res_not_res') return `${subject}非住宅？`;
+      return decision.trigger === 'datacenter'
+        ? `${subject}是机房段？`
+        : '想换原生静态住宅 IP？';
+    case 'blacklist_hit':
+      return `${subject}命中名单？`;
+    case 'retest_hopping':
+      return ctx.page === 'ip_outbound_test'
+        ? '多站想用同一出口？'
+        : '不想来回换节点？';
+    case 'broadcast_geo':
+      return '按地区选原生静态住宅 IP';
+    case 'vps_clean':
+      return ctx.page === 'vps_ip_check' && ctx.mode !== 'lookup'
+        ? '给 VPS 接静态住宅 IP'
+        : `${subject}是机房段？`;
+    case 'general_risk':
+      return isNetworkPromoPage(ctx.page)
+        ? '需要固定静态住宅出口？'
+        : `${subject}纯净度偏低？`;
+  }
+}
+
+export function applyBigSwingPromoVariant(
+  decision: IpsteadyPromoDecision,
+  ctx: IpsteadyScenarioContext,
+  priceAnchor: string = DEFAULT_IPSTEADY_PRICE_ANCHOR,
+): BigSwingPromoVariantCopy {
+  const { monthlyPrice } = parseIpsteadyPriceAnchor(priceAnchor);
+  const isAiRisk = decision.scenarioId === 'ai_risk';
+  const href: AllowedIpsteadyHref = isAiRisk
+    ? 'https://ipsteady.com/use-cases/ai?c=ipqc'
+    : 'https://ipsteady.com/pricing?c=ipqc';
+  return {
+    href,
+    destination: resolveIpsteadyDestination(href),
+    headline: bigSwingHeadline(decision, ctx),
+    monthlyPrice,
+    features: ['一人独享', '10 Mbps 不限流量'],
+    cta: isAiRisk ? '查看 AI 线路选型表' : '选地区看报价',
+  };
+}
+
+export interface HomeSlotMinimalVariantCopy {
+  href: AllowedIpsteadyHref;
+  destination: IpsteadyPromoDestination;
+  headline: string;
+  monthlyPrice: string;
+  features: readonly string[];
+  cta: string;
+}
+
+/** 实验 2（promo_home_slot）B 版极简三层卡：沿用原场景白名单去向，零折扣/零细则。 */
+export function applyHomeSlotMinimalVariant(
+  decision: IpsteadyPromoDecision,
+  priceAnchor: string = DEFAULT_IPSTEADY_PRICE_ANCHOR,
+): HomeSlotMinimalVariantCopy {
+  const { monthlyPrice } = parseIpsteadyPriceAnchor(priceAnchor);
+  const href: AllowedIpsteadyHref = isAllowedIpsteadyHref(decision.href)
+    ? decision.href
+    : 'https://ipsteady.com/static-residential?c=ipqc';
+  const destination = resolveIpsteadyDestination(href);
+  return {
+    href,
+    destination,
+    headline: '原生静态住宅 IP',
+    monthlyPrice,
+    features: ['一人独享', '不限流量'],
+    cta: destination === 'pricing' ? '选地区看报价' : '查看方案',
+  };
+}
+
+export interface OfferAiVariantCopy {
+  href: AllowedIpsteadyHref;
+  destination: IpsteadyPromoDestination;
+  headline: string;
+  monthlyPrice: string;
+  features: readonly string[];
+  cta: string;
+}
+
+/** 实验 3（promo_offer_ai）B 版 12 格文案矩阵：严格统一白名单 /use-cases/ai?c=ipqc。 */
+export function applyOfferAiVariant(
+  decision: IpsteadyPromoDecision,
+  ctx: IpsteadyScenarioContext,
+  priceAnchor: string = DEFAULT_IPSTEADY_PRICE_ANCHOR,
+): OfferAiVariantCopy {
+  const { monthlyPrice } = parseIpsteadyPriceAnchor(priceAnchor);
+  const platform = isAiPage(ctx.page) ? aiPlatformDisplayName(ctx.page) : 'AI';
+  let headline: string;
+  if (decision.scenarioId === 'ai_risk') {
+    headline =
+      decision.trigger === 'ai_network'
+        ? `给 ${platform} 配固定出口`
+        : `${platform} 用哪种线路？`;
+  } else if (decision.scenarioId === 'general_risk') {
+    headline = `${platform} 换线前先比较`;
+  } else {
+    headline = `给 ${platform} 备条线路`;
+  }
+  const href: AllowedIpsteadyHref = 'https://ipsteady.com/use-cases/ai?c=ipqc';
+  return {
+    href,
+    destination: resolveIpsteadyDestination(href),
+    headline,
+    monthlyPrice,
+    features: ['美区静态住宅 IP', '一人独享'],
+    cta: '看线路选型表',
+  };
+}
+
+export interface OfferNonAiVariantCopy {
+  href: AllowedIpsteadyHref;
+  destination: IpsteadyPromoDestination;
+  headline: string;
+  monthlyPrice: string;
+  features: readonly string[];
+  cta: string;
+}
+
+const NON_AI_DELIVERY_HREF: AllowedIpsteadyHref =
+  'https://ipsteady.com/quality?c=ipqc#delivery-checks';
+const NON_AI_FIXED_EXIT_HREF: AllowedIpsteadyHref =
+  'https://ipsteady.com/static-residential?c=ipqc#fixed-exit';
+const NON_AI_STATIC_HREF: AllowedIpsteadyHref =
+  'https://ipsteady.com/static-residential?c=ipqc';
+const NON_AI_PRICING_HREF: AllowedIpsteadyHref =
+  'https://ipsteady.com/pricing?c=ipqc';
+
+/** 实验 4（promo_offer_non_ai）B 版 16 行文案矩阵与 D/S/F/P 精确白名单路由。 */
+export function applyOfferNonAiVariant(
+  decision: IpsteadyPromoDecision,
+  ctx: IpsteadyScenarioContext,
+  priceAnchor: string = DEFAULT_IPSTEADY_PRICE_ANCHOR,
+): OfferNonAiVariantCopy {
+  const { monthlyPrice } = parseIpsteadyPriceAnchor(priceAnchor);
+  const isLookup = ctx.mode === 'lookup';
+  let headline: string;
+  let features: readonly string[];
+  let cta: string;
+  let href: AllowedIpsteadyHref;
+
+  switch (decision.scenarioId) {
+    case 'res_fail':
+      if (decision.trigger === 'res_sublease') {
+        headline = '怕买到外租段？';
+        features = ['原生住宅 IP', '交付核验'];
+      } else if (decision.trigger === 'res_not_res') {
+        headline = isLookup ? '买住宅 IP，先看怎么验' : '换住宅 IP，先看怎么验';
+        features = ['交付核验', '异常处理'];
+      } else if (decision.trigger === 'res_unconfirmed') {
+        headline = '住宅属性拿不准？';
+        features = ['原生住宅 IP', '交付核验'];
+      } else {
+        headline = isLookup ? '机房段？看看住宅 IP' : '从机房换到住宅 IP';
+        features = ['交付核验', '异常处理'];
+      }
+      cta = '看核验示例';
+      href = NON_AI_DELIVERY_HREF;
+      break;
+
+    case 'blacklist_hit':
+      headline = isLookup ? '买的 IP 会共享吗？' : '换条 IP，还会共享吗？';
+      features = ['静态住宅 IP', '租期内独享'];
+      cta = '看独享方案';
+      href = NON_AI_STATIC_HREF;
+      break;
+
+    case 'broadcast_geo':
+      if (decision.trigger === 'geo_country') {
+        headline = isLookup ? '按地区选住宅 IP' : '按地区换住宅 IP';
+        features = ['原生静态', '一人独享'];
+      } else {
+        headline = isLookup ? '按地区选原生住宅 IP' : '换一条原生住宅 IP';
+        features = ['静态独享', '不限流量'];
+      }
+      cta = '选地区看报价';
+      href = NON_AI_PRICING_HREF;
+      break;
+
+    case 'vps_clean':
+      if (isLookup) {
+        headline = '另选一条住宅出口';
+      } else if (ctx.page === 'vps_ip_check') {
+        headline = '保留 VPS，加个住宅出口';
+      } else {
+        headline = '给机房线路加个住宅出口';
+      }
+      features = ['SOCKS5', '链式接入'];
+      cta = '看接入演示';
+      href = NON_AI_FIXED_EXIT_HREF;
+      break;
+
+    case 'retest_hopping':
+      headline =
+        ctx.page === 'ip_outbound_test'
+          ? '多个站，想用同一出口？'
+          : '换节点，出口能不变吗？';
+      features = ['静态住宅 IP', '链式接入'];
+      cta = '看固定出口演示';
+      href = NON_AI_FIXED_EXIT_HREF;
+      break;
+
+    case 'general_risk':
+      if (ctx.page === 'dns_leak_test' || ctx.page === 'webrtc_leak_test') {
+        headline = '排查后想固定出口？';
+        features = ['静态住宅 IP', '链式接入'];
+        cta = '看接入演示';
+        href = NON_AI_FIXED_EXIT_HREF;
+      } else {
+        headline = isLookup ? '挑一条备用出口' : '想另备一条固定出口？';
+        features = ['静态住宅 IP', '一人独享'];
+        cta = '看独享方案';
+        href = NON_AI_STATIC_HREF;
+      }
+      break;
+
+    case 'res_pass_price':
+      headline = isLookup ? '住宅 IP 月租比一比' : '住宅 IP 备线多少钱？';
+      features = ['静态独享', '不限流量'];
+      cta = '看月租报价';
+      href = NON_AI_PRICING_HREF;
+      break;
+
+    case 'clean_price':
+    default:
+      if (isNetworkPromoPage(ctx.page)) {
+        headline = '需要固定住宅出口？';
+      } else {
+        headline = isLookup ? '按月选静态住宅 IP' : '再备一条住宅 IP？';
+      }
+      features = ['一人独享', '不限流量'];
+      cta = '选地区看报价';
+      href = NON_AI_PRICING_HREF;
+      break;
+  }
+
+  return {
+    href,
+    destination: resolveIpsteadyDestination(href),
+    headline,
+    monthlyPrice,
+    features,
+    cta,
+  };
+}

@@ -6,6 +6,15 @@ import { useEffect, useRef, useState } from 'react';
 import { sendConfirmedAnalyticsEvent, trackEvent } from '@/lib/analytics/client';
 import { isClientOptedOut, OPT_OUT_STORAGE_KEY } from '@/lib/analytics/opt-out';
 import {
+  isPromoAbTargetInScope,
+  type PromoAbTargetScope,
+} from '@/lib/analytics/promo-ab-cohort';
+import { usePromoAb, type UsePromoAbResult } from '@/lib/analytics/use-promo-ab';
+import {
+  readLocalDevPromoAbPreview,
+  type ParsedLocalPromoAbPreview,
+} from '@/lib/experiments/promo-ab-schema';
+import {
   formatHomeBaselineExpKey,
   getSafeLocalStorage,
   markPromoViewAfterEnrollment,
@@ -21,9 +30,16 @@ import {
 } from '@/lib/analytics/entry-trial';
 import { useExperiment, type ExperimentDecision } from '@/lib/analytics/use-entry-trial';
 import { evaluatePromoPresentation } from '@/lib/experiments/promo-gate';
-import { DEFAULT_IPSTEADY_HREF } from '@/lib/experiments/schema';
+import {
+  DEFAULT_IPSTEADY_HREF,
+  V4_PRICE_BASELINE_PROMO_PARAMS,
+} from '@/lib/experiments/schema';
 import {
   appendSafePromoUtm,
+  applyBigSwingPromoVariant,
+  applyHomeSlotMinimalVariant,
+  applyOfferAiVariant,
+  applyOfferNonAiVariant,
   DEFAULT_IPSTEADY_CREATIVE,
   DEFAULT_IPSTEADY_PRICE_ANCHOR,
   isAllowedIpsteadyHref,
@@ -42,6 +58,10 @@ import type {
   IpReport,
   ResidentialEvaluationResult,
 } from '@/types/ipqc';
+import aiOffer from './IpsteadyAiOffer.module.css';
+import swing from './IpsteadyBigSwing.module.css';
+import homeSlot from './IpsteadyHomeSlot.module.css';
+import nonAiOffer from './IpsteadyNonAiOffer.module.css';
 
 export interface IpsteadyPromoProps {
   page: IpsteadyPromoPage;
@@ -77,6 +97,8 @@ export interface IpsteadyPromoProps {
   restoredFromCache?: boolean;
   /** 可选：由父容器统一调用一次 useExperiment 后透传决策，避免单页多版位重复入组 */
   decisionOverride?: ExperimentDecision;
+  /** 可选：由父容器统一调用一次 usePromoAb 后透传决策，避免单页多位置重复订阅或入组 */
+  promoAbOverride?: UsePromoAbResult;
 }
 
 /** 历史旧版全局通用文案集合：线上若仍存旧 JSON 且未显式设为 static，避免盖掉新场景文案 */
@@ -154,6 +176,8 @@ export interface PromoViewTrackerParams {
   destination: string;
   restoredFromCache?: boolean;
   sendEvent?: typeof trackEvent;
+  /** 可选：商业变现实验 v3 有效曝光确认回调（绝不影响既有 promo_view 或 L1） */
+  onViewConfirmed?: () => void;
 }
 
 /**
@@ -334,6 +358,11 @@ export function createPromoViewTracker(params: PromoViewTrackerParams): () => vo
       rememberViewedKey(params.viewDedupKey);
       observer?.disconnect();
       tryRecordL1HomePromoView();
+      try {
+        params.onViewConfirmed?.();
+      } catch {
+        // ignore
+      }
       // 严格 10 自有键（+ 2 实验字段 = 12 键上限，严禁再增第 11 个自有键）
       emitEvent('promo_view', {
         page: params.page,
@@ -441,6 +470,7 @@ export function IpsteadyPromo({
   networkSignal = null,
   restoredFromCache = false,
   decisionOverride,
+  promoAbOverride,
 }: IpsteadyPromoProps) {
   const effectiveScore = score ?? report?.score?.value ?? null;
   const hasFiniteScore = typeof effectiveScore === 'number' && Number.isFinite(effectiveScore);
@@ -474,8 +504,24 @@ export function IpsteadyPromo({
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => readIsMobileViewportSync());
   useEffect(() => createResponsiveViewportTracker(setIsMobileViewport), []);
 
+  // 水合安全：仅在客户端挂载后读取开发预览参数，避免 SSR 与首帧客户端水合不匹配
+  const [localPreview, setLocalPreview] = useState<ParsedLocalPromoAbPreview | null>(null);
+  useEffect(() => {
+    setLocalPreview(readLocalDevPromoAbPreview());
+  }, []);
+
   const spec = getActiveExperimentSpec('ipsteady_promo');
-  const params = exp.params;
+  const promoAbScope: PromoAbTargetScope = {
+    page,
+    placement,
+    mode,
+    eligibilityGroup: preDecision.eligibilityGroup,
+    scenarioId: preDecision.scenarioId,
+  };
+  const isLocalPromoAbPreview = Boolean(
+    localPreview && isPromoAbTargetInScope(localPreview.experimentId, promoAbScope),
+  );
+  const params = isLocalPromoAbPreview ? V4_PRICE_BASELINE_PROMO_PARAMS : exp.params;
   // R3 P0-4 / R4 P0-B：实验位渲染必须与当前活跃批次键一致，且严禁在 r004 非 ab 态下渲染带臂实验位
   const expectedLiveExpKey =
     spec.mode === 'aa' || spec.mode === 'ab'
@@ -486,6 +532,7 @@ export function IpsteadyPromo({
     spec.mode !== 'ab'
   );
   const experimentBatchMatches =
+    isLocalPromoAbPreview ||
     exp.presentationMode !== 'experiment' ||
     (r004ModeGuardOk &&
       expectedLiveExpKey !== null &&
@@ -499,11 +546,11 @@ export function IpsteadyPromo({
       allowWithoutScore,
       compact,
       isMobileViewport,
-      expReady: exp.ready,
-      expFailed: exp.failed || isRuntimeConfigFailed(),
-      specEnabled: spec.enabled === true,
-      presentationMode: exp.presentationMode,
-      triggerMode: spec.triggerMode,
+      expReady: isLocalPromoAbPreview ? true : exp.ready,
+      expFailed: isLocalPromoAbPreview ? false : exp.failed || isRuntimeConfigFailed(),
+      specEnabled: isLocalPromoAbPreview ? true : spec.enabled === true,
+      presentationMode: isLocalPromoAbPreview ? 'baseline' : exp.presentationMode,
+      triggerMode: isLocalPromoAbPreview ? 'all' : spec.triggerMode,
       eligibilityGroup: preDecision.eligibilityGroup,
       isIssueScenario: preDecision.isIssueScenario,
       page,
@@ -511,6 +558,58 @@ export function IpsteadyPromo({
       params,
     });
   const shouldRender = baseShouldRender && experimentBatchMatches;
+  // 商业变现实验 v3：仅在基础常驻基线（spec.mode=off 且 presentationMode=baseline）或纯本地预览时启用；
+  // 未启用/加载中/失败/404/503 时零阻塞保持默认样式，绝不隐藏 v4_price 广告。
+  const promoAbEligible =
+    shouldRender &&
+    (isLocalPromoAbPreview || (spec.mode === 'off' && exp.presentationMode === 'baseline'));
+  const ownPromoAb = usePromoAb({
+    eligible: promoAbEligible,
+    isMobileViewport,
+    scope: promoAbScope,
+    disabled: Boolean(promoAbOverride),
+  });
+  const rawPromoAb = promoAbOverride ?? ownPromoAb;
+  const promoAbActiveInScope =
+    rawPromoAb.active &&
+    (rawPromoAb.experimentId
+      ? isPromoAbTargetInScope(rawPromoAb.experimentId, promoAbScope)
+      : true);
+  const promoAb = promoAbActiveInScope ? rawPromoAb : { ...rawPromoAb, active: false, utmArm: 'off' as const, utmRunId: null };
+  const effectiveCtaEmphasis = promoAb.active ? promoAb.ctaEmphasis : 'default';
+  const isSolidAccentCta = effectiveCtaEmphasis === 'solid_accent';
+  const isAbVariant = promoAb.active && promoAb.mode === 'ab' && promoAb.arm === 'variant';
+  const useOfferAiVariant =
+    isAbVariant &&
+    promoAb.armSpec.aiOfferMode === 'ai_selection' &&
+    isPromoAbTargetInScope('promo_offer_ai', promoAbScope);
+  const useHomeSlotMinimalVariant =
+    !useOfferAiVariant &&
+    isAbVariant &&
+    promoAb.armSpec.homeSlotMode === 'after_todos_minimal' &&
+    isPromoAbTargetInScope('promo_home_slot', promoAbScope);
+  const useOfferNonAiVariant =
+    !useOfferAiVariant &&
+    !useHomeSlotMinimalVariant &&
+    isAbVariant &&
+    promoAb.armSpec.copyLayout === 'offer_receipt' &&
+    promoAb.armSpec.issueOfferMode === 'contextual_non_ai' &&
+    isPromoAbTargetInScope('promo_offer_non_ai', promoAbScope);
+  const useBigSwingVariant =
+    !useOfferAiVariant &&
+    !useHomeSlotMinimalVariant &&
+    !useOfferNonAiVariant &&
+    isAbVariant &&
+    promoAb.armSpec.copyLayout === 'scannable_terms';
+  const effectiveLayout = useOfferAiVariant
+    ? 'ai_selection'
+    : useHomeSlotMinimalVariant
+      ? 'home_slot_minimal'
+      : useOfferNonAiVariant
+        ? 'offer_receipt'
+        : useBigSwingVariant
+          ? 'scannable_terms'
+          : 'legacy';
 
   const forceStatic = params.copyMode === 'static';
   const priceAnchor =
@@ -535,13 +634,28 @@ export function IpsteadyPromo({
       isAllowedIpsteadyHref(scenarioOverrides[contextual.scenarioId]?.href),
   );
   const armHref = isAllowedIpsteadyHref(params.href) ? params.href : null;
-  const resolvedBaseHref: AllowedIpsteadyHref = forceStatic
-    ? (armHref ?? DEFAULT_IPSTEADY_HREF)
-    : hasScenarioHrefOverride
-      ? contextual.href
-      : armHref && armHref !== DEFAULT_IPSTEADY_HREF
-        ? armHref
-        : contextual.href;
+  const offerAiCopy = useOfferAiVariant
+    ? applyOfferAiVariant(contextual, scenarioCtx, priceAnchor)
+    : null;
+  const homeSlotCopy = useHomeSlotMinimalVariant
+    ? applyHomeSlotMinimalVariant(contextual, priceAnchor)
+    : null;
+  const offerNonAiCopy = useOfferNonAiVariant
+    ? applyOfferNonAiVariant(contextual, scenarioCtx, priceAnchor)
+    : null;
+  const bigSwingCopy = useBigSwingVariant
+    ? applyBigSwingPromoVariant(contextual, scenarioCtx, priceAnchor)
+    : null;
+  const activeVariantCopy = offerAiCopy ?? homeSlotCopy ?? offerNonAiCopy ?? bigSwingCopy;
+  const resolvedBaseHref: AllowedIpsteadyHref = activeVariantCopy
+    ? activeVariantCopy.href
+    : forceStatic
+      ? (armHref ?? DEFAULT_IPSTEADY_HREF)
+      : hasScenarioHrefOverride
+        ? contextual.href
+        : armHref && armHref !== DEFAULT_IPSTEADY_HREF
+          ? armHref
+          : contextual.href;
   const resolvedDestination = resolveIpsteadyDestination(resolvedBaseHref);
   const resolvedCreative = DEFAULT_IPSTEADY_CREATIVE;
   // 跨站 UTM：两层共用 utm_campaign=promo_<runId>，仅 ab 模式的高分实验位附 _a/_b，问题常驻基线与 AA 不附误导性策略臂码
@@ -555,12 +669,22 @@ export function IpsteadyPromo({
     exp.presentationMode === 'experiment' && typeof exp.runId === 'string'
       ? exp.runId
       : spec.runId;
-  const resolvedHref = appendSafePromoUtm(resolvedBaseHref, {
-    runId: utmRunId,
-    style: effectiveStyle,
-    creative: resolvedCreative,
-    arm: utmArm,
-  });
+  const resolvedHref = appendSafePromoUtm(
+    resolvedBaseHref,
+    promoAb.active && promoAb.mode === 'ab' && promoAb.utmRunId
+      ? {
+          runId: promoAb.utmRunId,
+          style: effectiveStyle,
+          creative: resolvedCreative,
+          arm: promoAb.utmArm,
+        }
+      : {
+          runId: utmRunId,
+          style: effectiveStyle,
+          creative: resolvedCreative,
+          arm: utmArm,
+        },
+  );
 
   const headline = pickParamOverride(params.headline, contextual.headline, forceStatic);
   const body = pickParamOverride(params.body, contextual.body, forceStatic);
@@ -570,6 +694,9 @@ export function IpsteadyPromo({
 
   // 去重键严格不含 style：跨断点时重置未满 1s 计时器，已曝光则保留首次样式不重发
   const viewDedupKey = `${page}|${mode}|${scanRoundKey || 'none'}|${placement}|${contextual.scenarioId}|${resolvedCreative}|${exp.experimentKey ?? 'default'}|${exp.arm}`;
+
+  const onPromoAbFirstViewRef = useRef(promoAb.onFirstView);
+  onPromoAbFirstViewRef.current = promoAb.onFirstView;
 
   useEffect(() => {
     const el = rootRef.current;
@@ -586,6 +713,7 @@ export function IpsteadyPromo({
       creative: resolvedCreative,
       destination: resolvedDestination,
       restoredFromCache,
+      onViewConfirmed: () => onPromoAbFirstViewRef.current(),
     });
   }, [
     shouldRender,
@@ -603,6 +731,56 @@ export function IpsteadyPromo({
 
   if (!shouldRender) return null;
 
+  const asideClassName = offerAiCopy
+    ? aiOffer.card
+    : homeSlotCopy
+      ? homeSlot.card
+      : offerNonAiCopy
+        ? nonAiOffer.receipt
+        : bigSwingCopy
+          ? swing.card
+          : effectiveCompact
+            ? 'mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-[var(--border-default)] bg-[var(--bg-paper)] px-3.5 py-2.5 text-[13px] md:flex-nowrap'
+            : 'mt-3 grid grid-cols-[1fr_23%] items-center gap-x-3 gap-y-2 overflow-hidden rounded-[14px] border border-[var(--border-default)] bg-[var(--bg-paper)] p-4 md:grid-cols-[20%_1fr_auto] md:gap-x-5 md:gap-y-1 md:p-0';
+
+  const legacyActionClassName = `inline-flex shrink-0 items-center gap-1.5 justify-self-start font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${
+    effectiveCompact
+      ? isSolidAccentCta
+        ? 'rounded-md bg-[var(--tone-tier4)] px-2.5 py-1 text-[12px] leading-tight text-[var(--ink-inverse)] hover:opacity-90 max-md:ml-auto md:ml-auto'
+        : 'text-[var(--tone-tier4)] hover:underline max-md:ml-auto md:ml-auto'
+      : isSolidAccentCta
+        ? 'rounded-lg bg-[var(--tone-tier4)] px-3 py-2 text-[13px] text-[var(--ink-inverse)] shadow-sm hover:opacity-90 max-md:col-span-full max-md:mt-1 max-md:w-full max-md:justify-center max-md:py-2.5 md:col-start-3 md:row-span-3 md:row-start-1 md:mr-5 md:rounded-[10px] md:px-4 md:py-[11px] md:text-sm'
+        : 'rounded-lg bg-[var(--ink-primary)] px-3 py-2 text-[13px] text-[var(--bg-paper)] hover:opacity-85 max-md:col-span-full max-md:mt-1 max-md:w-full max-md:justify-center max-md:py-2.5 md:col-start-3 md:row-span-3 md:row-start-1 md:mr-5 md:rounded-[10px] md:px-4 md:py-[11px] md:text-sm'
+  }`;
+
+  const handlePromoClick = () => {
+    const clickData = buildPromoClickEventData({
+      page,
+      placement,
+      effectiveStyle,
+      scenarioId: contextual.scenarioId,
+      mode,
+      trigger: contextual.trigger,
+      creative: resolvedCreative,
+      destination: resolvedDestination,
+      viewDedupKey,
+    });
+    trackEvent('promo_click', clickData);
+    if (promoAb.active) {
+      promoAb.onPromoClick(clickData.after_view);
+    }
+    void recordL1GuardrailEvent({
+      spec: getActiveExperimentSpec('home_baseline'),
+      getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
+      isCurrentlyOptedOut: isClientOptedOut,
+      kind: 'promo_click',
+      viewDedupKey,
+      optedOut: isClientOptedOut(),
+      storage: getSafeLocalStorage(),
+      sender: sendConfirmedAnalyticsEvent,
+    });
+  };
+
   return (
     <aside
       ref={rootRef}
@@ -612,85 +790,189 @@ export function IpsteadyPromo({
       data-promo-scenario={contextual.scenarioId}
       data-promo-placement={placement}
       data-promo-style={effectiveStyle}
-      className={
-        effectiveCompact
-          ? 'mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-[var(--border-default)] bg-[var(--bg-paper)] px-3.5 py-2.5 text-[13px] md:flex-nowrap'
-          : 'mt-3 grid grid-cols-[1fr_23%] items-center gap-x-3 gap-y-2 overflow-hidden rounded-[14px] border border-[var(--border-default)] bg-[var(--bg-paper)] p-4 md:grid-cols-[20%_1fr_auto] md:gap-x-5 md:gap-y-1 md:p-0'
-      }
+      data-promo-cta-style={effectiveCtaEmphasis}
+      data-promo-layout={effectiveLayout}
+      className={asideClassName}
     >
-      {!effectiveCompact && (
-        <div className="relative col-start-2 row-span-2 row-start-1 self-stretch overflow-hidden rounded-lg md:col-start-1 md:row-span-3 md:rounded-none">
-          <Image
-            src="/ipsteady/home.webp"
-            alt=""
-            fill
-            unoptimized
-            className="object-cover object-[65%_63%]"
-          />
+      {offerAiCopy ? (
+        <div className={aiOffer.layout}>
+          <div className={aiOffer.identity}>
+            <span className={aiOffer.brand}>
+              <Image src="/ipsteady/mark.svg" width={20} height={20} alt="" unoptimized />
+              <span>ipsteady</span>
+              <span className={aiOffer.badge}>推广</span>
+            </span>
+            <span className={aiOffer.price} data-promo-price="">
+              <strong>{offerAiCopy.monthlyPrice}</strong>/月起
+            </span>
+          </div>
+          <div className={aiOffer.copy}>
+            <strong className={aiOffer.title}>{offerAiCopy.headline}</strong>
+            <p className={aiOffer.features}>
+              {offerAiCopy.features[0]}
+              <span aria-hidden="true"> · </span>
+              {offerAiCopy.features[1]}
+            </p>
+          </div>
+          <a
+            href={resolvedHref}
+            target="_blank"
+            rel="sponsored noopener noreferrer"
+            onClick={handlePromoClick}
+            className={aiOffer.action}
+          >
+            {offerAiCopy.cta}
+            <ArrowRight aria-hidden size={15} />
+          </a>
         </div>
+      ) : homeSlotCopy ? (
+        <div className={homeSlot.layout}>
+          <div className={homeSlot.offer}>
+            <div className={homeSlot.brand}>
+              <Image src="/ipsteady/mark.svg" width={20} height={20} alt="" unoptimized />
+              ipsteady
+              <span>推广</span>
+            </div>
+            <div className={homeSlot.price} data-promo-price="">
+              美区 <strong>{homeSlotCopy.monthlyPrice}</strong>/月起
+            </div>
+          </div>
+          <div className={homeSlot.details}>
+            <strong className={homeSlot.headline}>{homeSlotCopy.headline}</strong>
+            <p className={homeSlot.features}>
+              {homeSlotCopy.features[0]}
+              <span aria-hidden="true"> · </span>
+              {homeSlotCopy.features[1]}
+            </p>
+          </div>
+          <a
+            href={resolvedHref}
+            target="_blank"
+            rel="sponsored noopener noreferrer"
+            onClick={handlePromoClick}
+            className={homeSlot.action}
+          >
+            {homeSlotCopy.cta}
+            <ArrowRight aria-hidden size={15} />
+          </a>
+        </div>
+      ) : offerNonAiCopy ? (
+        <div className={nonAiOffer.inner}>
+          <div className={nonAiOffer.offer}>
+            <span className={nonAiOffer.brand}>
+              <Image
+                src="/ipsteady/mark.svg"
+                width={20}
+                height={20}
+                alt=""
+                unoptimized
+                className={nonAiOffer.logo}
+              />
+              <span>ipsteady</span>
+              <span className={nonAiOffer.badge}>推广</span>
+            </span>
+            <span className={nonAiOffer.price} data-promo-price="">
+              美区 <strong>{offerNonAiCopy.monthlyPrice}</strong>/月起
+            </span>
+          </div>
+          <div className={nonAiOffer.message}>
+            <strong className={nonAiOffer.title}>{offerNonAiCopy.headline}</strong>
+            <p className={nonAiOffer.features}>
+              {offerNonAiCopy.features[0]}
+              <span aria-hidden="true"> · </span>
+              {offerNonAiCopy.features[1]}
+            </p>
+          </div>
+          <a
+            href={resolvedHref}
+            target="_blank"
+            rel="sponsored noopener noreferrer"
+            onClick={handlePromoClick}
+            className={nonAiOffer.action}
+          >
+            {offerNonAiCopy.cta}
+            <ArrowRight aria-hidden size={15} />
+          </a>
+        </div>
+      ) : bigSwingCopy ? (
+        <div className={swing.layout}>
+          <div className={swing.offer}>
+            <div className={swing.brand}>
+              <Image src="/ipsteady/mark.svg" width={20} height={20} alt="" unoptimized />
+              ipsteady
+              <span>推广</span>
+            </div>
+            <div className={swing.price} data-promo-price="">
+              美区 <strong>{bigSwingCopy.monthlyPrice}</strong>/月起
+            </div>
+          </div>
+          <div className={swing.details}>
+            <strong className={swing.headline}>{bigSwingCopy.headline}</strong>
+            <ul className={swing.features}>
+              {bigSwingCopy.features.map((feature) => (
+                <li key={feature}>{feature}</li>
+              ))}
+            </ul>
+          </div>
+          <a
+            href={resolvedHref}
+            target="_blank"
+            rel="sponsored noopener noreferrer"
+            onClick={handlePromoClick}
+            className={swing.action}
+          >
+            {bigSwingCopy.cta}
+            <ArrowRight aria-hidden size={15} />
+          </a>
+        </div>
+      ) : (
+        <>
+          {!effectiveCompact && (
+            <div className="relative col-start-2 row-span-2 row-start-1 self-stretch overflow-hidden rounded-lg md:col-start-1 md:row-span-3 md:rounded-none">
+              <Image
+                src="/ipsteady/home.webp"
+                alt=""
+                fill
+                unoptimized
+                className="object-cover object-[65%_63%]"
+              />
+            </div>
+          )}
+          <div
+            className={`flex shrink-0 items-center gap-1.5 font-semibold ${
+              effectiveCompact ? '' : 'text-sm md:mt-[18px] md:text-[15px]'
+            }`}
+          >
+            <Image src="/ipsteady/mark.svg" width={20} height={20} alt="" unoptimized />
+            <span>ipsteady</span>
+            <span className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-semibold text-[var(--ink-secondary)]">
+              推广
+            </span>
+          </div>
+          {!effectiveCompact && (
+            <strong className="text-base leading-snug font-semibold lg:text-xl">{headline}</strong>
+          )}
+          <p
+            className={`text-[var(--ink-secondary)] ${
+              effectiveCompact
+                ? 'min-w-0 flex-1 max-md:order-last max-md:w-full max-md:flex-none'
+                : 'col-span-full text-[13px] leading-relaxed md:col-span-1 md:mb-[18px] md:text-sm'
+            }`}
+          >
+            {effectiveCompact ? compactBody : body}
+          </p>
+          <a
+            href={resolvedHref}
+            target="_blank"
+            rel="sponsored noopener noreferrer"
+            onClick={handlePromoClick}
+            className={legacyActionClassName}
+          >
+            {effectiveCompact ? compactCta : cta}
+            <ArrowRight aria-hidden size={15} />
+          </a>
+        </>
       )}
-      <div
-        className={`flex shrink-0 items-center gap-1.5 font-semibold ${
-          effectiveCompact ? '' : 'text-sm md:mt-[18px] md:text-[15px]'
-        }`}
-      >
-        <Image src="/ipsteady/mark.svg" width={20} height={20} alt="" unoptimized />
-        <span>ipsteady</span>
-        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--ink-muted)]">
-          推广
-        </span>
-      </div>
-      {!effectiveCompact && (
-        <strong className="text-base leading-snug font-semibold lg:text-xl">{headline}</strong>
-      )}
-      <p
-        className={`text-[var(--ink-secondary)] ${
-          effectiveCompact
-            ? 'min-w-0 flex-1 max-md:order-last max-md:w-full max-md:flex-none'
-            : 'col-span-full text-[13px] leading-relaxed md:col-span-1 md:mb-[18px] md:text-sm'
-        }`}
-      >
-        {effectiveCompact ? compactBody : body}
-      </p>
-      <a
-        href={resolvedHref}
-        target="_blank"
-        rel="sponsored noopener noreferrer"
-        onClick={() => {
-          trackEvent(
-            'promo_click',
-            buildPromoClickEventData({
-              page,
-              placement,
-              effectiveStyle,
-              scenarioId: contextual.scenarioId,
-              mode,
-              trigger: contextual.trigger,
-              creative: resolvedCreative,
-              destination: resolvedDestination,
-              viewDedupKey,
-            }),
-          );
-          void recordL1GuardrailEvent({
-            spec: getActiveExperimentSpec('home_baseline'),
-            getLatestSpec: () => getActiveExperimentSpec('home_baseline'),
-            isCurrentlyOptedOut: isClientOptedOut,
-            kind: 'promo_click',
-            viewDedupKey,
-            optedOut: isClientOptedOut(),
-            storage: getSafeLocalStorage(),
-            sender: sendConfirmedAnalyticsEvent,
-          });
-        }}
-        className={`inline-flex shrink-0 items-center gap-1.5 justify-self-start font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${
-          effectiveCompact
-            ? 'text-[var(--tone-tier4)] hover:underline max-md:ml-auto md:ml-auto'
-            : 'rounded-lg bg-[var(--ink-primary)] px-3 py-2 text-[13px] text-[var(--bg-paper)] hover:opacity-85 max-md:col-span-full max-md:mt-1 max-md:w-full max-md:justify-center max-md:py-2.5 md:col-start-3 md:row-span-3 md:row-start-1 md:mr-5 md:rounded-[10px] md:px-4 md:py-[11px] md:text-sm'
-        }`}
-      >
-        {effectiveCompact ? compactCta : cta}
-        <ArrowRight aria-hidden size={15} />
-      </a>
     </aside>
   );
 }
