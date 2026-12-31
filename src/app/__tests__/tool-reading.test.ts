@@ -32,13 +32,17 @@ function countEnWords(text: string): number {
 }
 
 describe('tool pages before JavaScript runs', () => {
-  it('keeps dns-leak-test, en/ipv6-test, en/ip-blacklist-check, and en/ip-fraud-score active and includes en/benchmarks in toolPages', () => {
+  it('keeps dns-leak-test, tiktok-ip-check, en/tiktok-ip-check, en/ipv6-test, en/ip-blacklist-check, and en/ip-fraud-score active and includes en/benchmarks in toolPages', () => {
     expect(toolPages).toContain('dns-leak-test');
+    expect(toolPages).toContain('tiktok-ip-check');
+    expect(toolPages).toContain('en/tiktok-ip-check');
     expect(toolPages).toContain('en/ipv6-test');
     expect(toolPages).toContain('en/ip-blacklist-check');
     expect(toolPages).toContain('en/ip-fraud-score');
     expect(toolPages).toContain('en/benchmarks');
     expect('dns-leak-test' in tools).toBe(true);
+    expect('tiktok-ip-check' in tools).toBe(true);
+    expect('en/tiktok-ip-check' in tools).toBe(true);
     expect('en/ipv6-test' in tools).toBe(true);
     expect('en/ip-blacklist-check' in tools).toBe(true);
     expect('en/ip-fraud-score' in tools).toBe(true);

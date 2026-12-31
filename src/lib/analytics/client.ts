@@ -105,6 +105,7 @@ export type AnalyticsPageId =
   | 'native_ip_check'
   | 'ip_blacklist_check'
   | 'vps_ip_check'
+  | 'tiktok_ip_check'
   | 'ip_outbound_test'
   | 'webrtc_leak_test'
   | 'dns_leak_test'
@@ -115,6 +116,7 @@ export type AnalyticsPageId =
   | 'en_residential_ip_check'
   | 'en_ip_blacklist_check'
   | 'en_ip_fraud_score'
+  | 'en_tiktok_ip_check'
   | 'en_ip_leak_test'
   | 'en_ipv6_test'
   | 'en_benchmarks'
@@ -177,6 +179,8 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'ip_blacklist_check';
     case '/vps-ip-check':
       return 'vps_ip_check';
+    case '/tiktok-ip-check':
+      return 'tiktok_ip_check';
     case '/ip-outbound-test':
       return 'ip_outbound_test';
     case '/webrtc-leak-test':
@@ -197,6 +201,8 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'en_ip_blacklist_check';
     case '/en/ip-fraud-score':
       return 'en_ip_fraud_score';
+    case '/en/tiktok-ip-check':
+      return 'en_tiktok_ip_check';
     case '/en/ip-leak-test':
       return 'en_ip_leak_test';
     case '/en/ipv6-test':

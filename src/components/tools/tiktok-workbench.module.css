@@ -1,0 +1,896 @@
+/* TikTokWorkbench v4 — token-only overrides on top of design-v2.css */
+
+.root {
+  min-width: 0;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.tkToolbar {
+  margin-bottom: 12px;
+}
+
+.tkStatusLine {
+  flex-wrap: nowrap;
+}
+
+.lookupText {
+  font-size: 12px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.retestIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-pill);
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s;
+}
+
+.retestIcon:hover:not(:disabled) {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.retestIcon:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.spin {
+  animation: tkSpin 1s linear infinite;
+}
+
+@keyframes tkSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
+
+.searchWrap {
+  min-width: 0;
+}
+
+.searchPill,
+.searchForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 38px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--qc-radius-cell);
+  background: var(--bg-elevated);
+}
+
+.searchPill {
+  padding: 0 12px;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.searchPill:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.searchForm {
+  padding: 0 4px 0 12px;
+  background: var(--bg-paper);
+}
+
+.searchForm:focus-within {
+  border-color: var(--border-strong);
+}
+
+.searchForm[data-error='true'] {
+  border-color: var(--tone-bad);
+}
+
+.searchIcon {
+  flex: none;
+  color: var(--ink-muted);
+}
+
+.ipInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-code);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ipInput::placeholder {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.queryBtn {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: -4px 0 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* Market control lives in the card kicker, next to the verdict it changes */
+.tkKicker {
+  align-items: center;
+}
+
+.marketInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  letter-spacing: 0;
+}
+
+.marketLabel {
+  color: var(--ink-muted);
+}
+
+.marketSelect {
+  max-width: 150px;
+  height: 26px;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 1px dashed var(--border-strong);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  field-sizing: content;
+  cursor: pointer;
+}
+
+.marketSelect:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+/* Spine side: problem count replaces internal band jargon */
+.tkSide {
+  align-items: center;
+}
+
+.issueHead {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qc-tier-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.issueSub {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.tkWhy {
+  font-size: 12px;
+}
+
+.tkLoc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+}
+
+.tkReachInline {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tkReachInline:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.tkVerdict {
+  text-wrap: pretty;
+}
+
+.tkActionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 12px;
+}
+
+.tkPrimaryCta {
+  min-height: 36px;
+  padding: 0 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tkSecondaryLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-strong);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tkSecondaryLink:hover {
+  color: var(--ink-primary);
+}
+
+/* Healthy facts recede so problems lead */
+.factOk .factJump {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.okToggle {
+  display: none;
+}
+
+.factDd {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.factDd :global(.qc-dot) {
+  flex-shrink: 0;
+  margin-top: 6px;
+  margin-right: 0;
+}
+
+.factJump {
+  flex: 1 1 0%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.factJump:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.skGauge {
+  width: 148px;
+  height: 148px;
+  border-radius: var(--r-pill);
+  background: var(--bg-subtle);
+}
+
+/* Block N: Next Checks / Stop List */
+.nextPanel {
+  margin-top: 12px;
+}
+
+.panelToggleLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.panelToggleLink:hover {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.mobileOnlyInline {
+  display: none;
+}
+
+.nextList {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.nextItem {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+.nextHiddenAll {
+  display: none;
+}
+
+.nextIdx {
+  flex-shrink: 0;
+  width: 18px;
+  font-family: var(--font-code);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.nextText {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.nextSubHint {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.nextActs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 12px;
+  flex-shrink: 0;
+}
+
+.nextActionBtn,
+.nextActionLink,
+.nextSellerBtn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.nextActionBtn,
+.nextActionLink {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-strong);
+}
+
+.nextSellerBtn {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.nextSellerBtn:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.stopLead {
+  margin: 8px 0 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-primary);
+}
+
+.stopChecklist {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+}
+
+/* Block CD (merged local evidence) & Block E */
+.localSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+}
+
+.inlineExits {
+  margin-top: 0;
+  box-shadow: none;
+  border-color: var(--border-hairline);
+}
+
+.inlineEnv {
+  margin-top: 0;
+}
+
+.reachAnchor {
+  min-width: 0;
+  scroll-margin-top: 80px;
+}
+
+.anchorBlock {
+  scroll-margin-top: 80px;
+}
+
+.accHeaderRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border-default);
+}
+
+.accHeaderRow > :global(.qc-acc-btn) {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.accHeaderRow > .rdapBtn {
+  margin-top: 10px;
+}
+
+.firstAccBtn {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.rdapBtn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.billAnchor {
+  scroll-margin-top: 80px;
+}
+
+.accSummaryText {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+  text-align: left;
+}
+
+.accMuted,
+.accMeta {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.accToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.innerBill {
+  padding-top: 4px;
+}
+
+/* Dual-column side-by-side Ledger (no nested cards) */
+.dualLedger {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px 24px;
+  padding-top: 8px;
+  align-items: start;
+}
+
+.ledgerCol {
+  min-width: 0;
+}
+
+.ledgerCol + .ledgerCol {
+  padding-left: 24px;
+  border-left: 1px solid var(--border-hairline);
+}
+
+.ledgerColHead {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ledgerRowRich {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ledgerReason {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.ledgerSource {
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.ledgerVal {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.capTag {
+  display: block;
+  font-size: 11px;
+  color: var(--tone-warn);
+}
+
+.rulesDrawer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.rulesDrawer > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.rulesTable {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.rulesRow {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) auto;
+  gap: 6px 10px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.rulesGroup {
+  color: var(--ink-muted);
+}
+
+.detailHint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+}
+
+.detailHint a {
+  color: var(--ink-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.guideBoundaryNote {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.footerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.footerActs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+}
+
+.footerLink {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.footerLink:hover:not(:disabled) {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.footerLink:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.evidencePanel :global(.qc-panel-h) {
+  margin-bottom: 2px;
+}
+
+.labelShort {
+  display: none;
+}
+
+/* Desktop: status left, search right (homepage rhythm) */
+@media (min-width: 768px) {
+  .tkStatusLine {
+    flex: 1 1 auto;
+  }
+  .searchWrap {
+    width: 340px;
+    flex: none;
+  }
+  .tkSide {
+    gap: 2px;
+  }
+  .issueHead {
+    font-size: 13.5px;
+  }
+}
+
+/* Phones */
+@media (max-width: 767px) {
+  .labelLong {
+    display: none;
+  }
+  .labelShort {
+    display: inline;
+  }
+  .tkStatusLine {
+    justify-content: space-between;
+  }
+  .searchPill,
+  .searchForm {
+    height: 40px;
+  }
+  .queryBtn {
+    height: 32px;
+  }
+
+  /* Compact horizontal spine: gauge left, problem count right */
+  .tkSpine {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 16px;
+    padding: 10px 18px;
+    text-align: left;
+  }
+  .tkSpine :global(.qc-gauge) {
+    width: clamp(100px, 27vw, 112px);
+    margin-inline: 0;
+    flex-shrink: 0;
+  }
+  .tkSpine :global(.qc-gnum b) {
+    font-size: clamp(34px, 9.6vw, 40px);
+  }
+  .tkSpine :global(.qc-tname) {
+    font-size: 11px;
+  }
+  .tkSide {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 3px;
+    margin-top: 0;
+  }
+  .issueHead {
+    font-size: 16px;
+    line-height: 1.3;
+  }
+  .issueSub {
+    font-size: 12.5px;
+  }
+  .tkWhy {
+    margin-top: 4px;
+  }
+  .skGauge {
+    width: 104px;
+    height: 104px;
+    flex-shrink: 0;
+  }
+
+  .tkCard :global(.qc-body) {
+    padding-top: 14px;
+  }
+  .tkKicker {
+    flex-wrap: nowrap;
+  }
+  .tkKicker > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .marketSelect {
+    max-width: 128px;
+    height: 28px;
+  }
+  .tkVerdict {
+    margin-top: 10px;
+  }
+  .tkActionRow {
+    margin-top: 10px;
+  }
+  .tkPrimaryCta {
+    min-height: 40px;
+  }
+
+  /* Facts become a single-column list: label left, value right */
+  .tkFacts {
+    grid-template-columns: 1fr;
+    margin-top: 14px;
+  }
+  .tkFacts :global(.qc-fact) {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding-block: 10px;
+    border-left: 0;
+  }
+  .tkFacts :global(.qc-fact dt) {
+    flex: none;
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+  }
+  .tkFacts :global(.qc-fact dd) {
+    margin: 0;
+    min-width: 0;
+    justify-content: flex-end;
+    text-align: right;
+  }
+  .tkFacts .factJump {
+    flex: 0 1 auto;
+    text-align: right;
+  }
+  .tkFactsFolded .factOk {
+    display: none;
+  }
+  .okToggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 10px clamp(12px, 3.8vw, 18px);
+    border: 0;
+    border-bottom: 1px solid var(--border-default);
+    background: transparent;
+    color: var(--ink-secondary);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .okToggle :global(.qc-dot) {
+    margin-right: 8px;
+  }
+  .okToggle :global(.qc-chev) {
+    color: var(--ink-muted);
+    transition: transform 0.25s;
+  }
+  .okToggle[aria-expanded='true'] :global(.qc-chev) {
+    transform: rotate(90deg);
+  }
+
+  .nextItem {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+  .nextHiddenMobile {
+    display: none;
+  }
+  .mobileOnlyInline {
+    display: inline;
+  }
+  .nextActs {
+    width: 100%;
+    padding-left: 26px;
+    justify-content: flex-start;
+  }
+  .dualLedger {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .ledgerCol + .ledgerCol {
+    padding-left: 0;
+    padding-top: 14px;
+    border-left: 0;
+    border-top: 1px solid var(--border-hairline);
+  }
+  .rulesRow {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .accHeaderRow {
+    flex-wrap: wrap;
+  }
+}

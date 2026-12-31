@@ -24,6 +24,7 @@ export const IPSTEADY_PROMO_PAGES = [
   'ip_blacklist_check',
   'native_ip_check',
   'vps_ip_check',
+  'tiktok_ip_check',
 ] as const;
 
 export const IPSTEADY_AI_PROMO_PAGES = ['claude', 'chatgpt', 'gemini'] as const;
@@ -375,6 +376,7 @@ const TOOL_SLUG_TO_PROMO_PAGE: Record<string, IpsteadyPromoPage> = {
   'ip-blacklist-check': 'ip_blacklist_check',
   'native-ip-check': 'native_ip_check',
   'vps-ip-check': 'vps_ip_check',
+  'tiktok-ip-check': 'tiktok_ip_check',
 };
 
 export function toolIdToPromoPage(toolId: string): IpsteadyPromoPage | null {
@@ -708,6 +710,54 @@ function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEli
     };
   }
 
+  // 5b. TikTok IP 检测页（/tiktok-ip-check）
+  if (page === 'tiktok_ip_check') {
+    if (hasSubleasedOrFakeResSignal(report)) {
+      return { scenarioId: 'res_fail', trigger: 'res_sublease', eligibilityGroup: 'issue' };
+    }
+    if (hasDirectBlacklistHit(report)) {
+      return {
+        scenarioId: 'blacklist_hit',
+        trigger: 'blacklist_confirmed',
+        eligibilityGroup: 'issue',
+      };
+    }
+    if (isDatacenterSignal(report)) {
+      return { scenarioId: 'res_fail', trigger: 'datacenter', eligibilityGroup: 'issue' };
+    }
+    if (residentialResult?.verdict === '不是住宅') {
+      return { scenarioId: 'res_fail', trigger: 'res_not_res', eligibilityGroup: 'issue' };
+    }
+    if (residentialResult?.verdict === '无法确认') {
+      return { scenarioId: 'res_fail', trigger: 'res_unconfirmed', eligibilityGroup: 'issue' };
+    }
+    if (hasGeoCountrySplit(report)) {
+      return { scenarioId: 'broadcast_geo', trigger: 'geo_country', eligibilityGroup: 'issue' };
+    }
+    if (hasBroadcastStatus(report)) {
+      return {
+        scenarioId: 'broadcast_geo',
+        trigger: 'broadcast_native_page',
+        eligibilityGroup: 'issue',
+      };
+    }
+    if (isLowScore(report, 80)) {
+      return { scenarioId: 'general_risk', trigger: 'risk_score', eligibilityGroup: 'issue' };
+    }
+    if (residentialResult?.verdict === '真住宅') {
+      return {
+        scenarioId: 'res_pass_price',
+        trigger: 'res_pass',
+        eligibilityGroup: 'clean_eligible',
+      };
+    }
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'clean_eligible',
+    };
+  }
+
   // 6. 首页（/）：问题优先级
   // 1) 外租/假住宅 -> 2) 主卡正式黑名单命中 -> 3) 本轮主动重测/出口变化 -> 4) 国家分歧或低分广播 -> 5) 机房 -> 6) 低分兜底
   if (hasSubleasedOrFakeResSignal(report)) {
@@ -778,6 +828,7 @@ function buildDefaultCopyForScenario(
   const discount = parsedPrice.discountClause;
   const priceWithTerms = `${rate}，${discount}（以结算为准）`;
   const isLookup = ctx.mode === 'lookup';
+  const isTiktokPage = ctx.page === 'tiktok_ip_check';
   const subject = isLookup ? '所查 IP' : '当前出口';
   const cleanSubject = isLookup ? '所查 IP' : '当前检测';
 
@@ -824,9 +875,13 @@ function buildDefaultCopyForScenario(
 
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        href: isTiktokPage
+          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+          : 'https://ipsteady.com/static-residential?c=ipqc',
         headline,
-        body: `ipsteady 多国原生静态住宅 IP，交付核对订单、数量、凭据与租期，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`,
+        body: isTiktokPage
+          ? `ipsteady 原生静态住宅 IP，租期内一人独享，交付核对订单与凭据，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`
+          : `ipsteady 多国原生静态住宅 IP，交付核对订单、数量、凭据与租期，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`,
         compactBody: `${headline}：美区 ${priceWithTerms}，上游明确拒单或开通失败退回平台钱包，需自备境外网络。`,
         cta: '查看价格与可选地区',
         compactCta: '看价格与地区',
@@ -836,7 +891,9 @@ function buildDefaultCopyForScenario(
     case 'blacklist_hit':
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        href: isTiktokPage
+          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+          : 'https://ipsteady.com/static-residential?c=ipqc',
         headline: `${subject}命中公开风险名单？可了解独享静态住宅 IP`,
         body: `如需固定出口，可了解 ipsteady 原生静态住宅 IP：租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
         compactBody: `${subject}命中公开风险名单？ipsteady 静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
@@ -847,9 +904,13 @@ function buildDefaultCopyForScenario(
     case 'broadcast_geo':
       return {
         scenarioId,
-        href: 'https://ipsteady.com/pricing?c=ipqc',
+        href: isTiktokPage
+          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+          : 'https://ipsteady.com/pricing?c=ipqc',
         headline: '希望按地区自选静态住宅 IP？多国及地区 10 Mbps 不限流量',
-        body: `ipsteady 支持多国及地区按需选配原生静态住宅 IP，一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
+        body: isTiktokPage
+          ? `ipsteady 支持多国及地区按需选配原生静态住宅 IP，租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`
+          : `ipsteady 支持多国及地区按需选配原生静态住宅 IP，一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
         compactBody: `按地区自选静态住宅 IP：ipsteady 多国 10 Mbps 不限流量，美区 ${priceWithTerms}，需自备境外网络。`,
         cta: '查看价格与可选地区',
         compactCta: '按地区看报价',
@@ -913,7 +974,9 @@ function buildDefaultCopyForScenario(
       }
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        href: isTiktokPage
+          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+          : 'https://ipsteady.com/static-residential?c=ipqc',
         headline: `${subject}纯净度偏低？可给重要账号备一条独享出口`,
         body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，交付核对订单、数量、凭据与租期；美区 ${priceWithTerms}，需自备境外网络。`,
         compactBody: `${subject}纯净度偏低？ipsteady 原生静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,

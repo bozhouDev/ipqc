@@ -1622,3 +1622,369 @@ export async function renderBackboneGuideOgImage(): Promise<ImageResponse> {
     />,
   );
 }
+
+export async function renderTikTokOgImage(): Promise<ImageResponse> {
+  const sampleScore = 88;
+  const checks = [
+    { label: '住宅属性与子网转租核验', value: 'RDAP + FCrDNS 交叉核实', tone: '#047857' },
+    { label: 'RIR 登记国与跨区广播比对', value: '五大机构登记一致', tone: '#047857' },
+    { label: '9 路 DNSBL 与 /24 邻段信誉', value: '公开账单逐项可查', tone: '#0369A1' },
+  ] as const;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(16, 185, 129, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/tiktok-ip-check',
+        badgeText: '双模式 · 免登录验货',
+        badgeBg: '#ECFDF5',
+        badgeColor: '#047857',
+        badgeBorder: '#A7F3D0',
+        badgeDot: '#10B981',
+        title: 'TikTok IP 检测与环境自查',
+        subtitle: '双模式自查 · 购前代理验货 · 透明公开账单',
+        pills: [
+          { dotColor: '#10B981', label: '本机环境自查' },
+          { dotColor: '#0EA5E9', label: '购前代理验货' },
+          { dotColor: '#14B8A6', label: '住宅归属核验' },
+          { dotColor: '#64748B', label: '公开扣分账单' },
+        ],
+        footnote: '仅评估公开网络与浏览器环境信号 · 免登录无验证码 · 不承诺账号结果',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+              <ScoreOrb score={sampleScore} />
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
+                  TikTok IP 环境评分
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 8,
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    backgroundColor: '#ECFDF5',
+                    color: '#047857',
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 999,
+                      backgroundColor: '#10B981',
+                    }}
+                  />
+                  <span>纯净 · 公开信号透明</span>
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                padding: '4px 10px',
+                borderRadius: 8,
+                backgroundColor: '#F3F4F6',
+                color: '#4B5563',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              双模式
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              gap: 12,
+              marginTop: 18,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#ECFDF5',
+                border: '1px solid #A7F3D0',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#047857' }}>
+                MODE A · 本机自查
+              </div>
+              <div style={{ display: 'flex', fontSize: 15, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                当前环境与泄露
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 500, color: '#4B5361', marginTop: 6 }}>
+                出口 198.51.100.**
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#047857', marginTop: 4 }}>
+                WebRTC · DNS · 时区
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#F0F9FF',
+                border: '1px solid #BAE6FD',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#0369A1' }}>
+                MODE B · 购前验货
+              </div>
+              <div style={{ display: 'flex', fontSize: 15, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                代理 IP 纯净度
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 500, color: '#4B5361', marginTop: 6 }}>
+                输入公网 IP 即查
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#0369A1', marginTop: 4 }}>
+                ASN · RDAP · DNSBL
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              marginTop: 16,
+              padding: 16,
+              borderRadius: 14,
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #EAEDF1',
+            }}
+          >
+            <div style={{ display: 'flex', fontSize: 13, fontWeight: 700, color: '#0B0C0E', marginBottom: 10 }}>
+              核心核查维度（规则源码公开）
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {checks.map((item) => (
+                <div
+                  key={item.label}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <span style={{ color: '#4B5361', fontWeight: 500 }}>{item.label}</span>
+                  <span style={{ color: item.tone, fontWeight: 700 }}>{item.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      }
+    />,
+  );
+}
+
+export async function renderEnTikTokOgImage(): Promise<ImageResponse> {
+  const sampleScore = 88;
+  const checks = [
+    { label: 'Residential vs. Datacenter ASN', value: 'RDAP + FCrDNS check', tone: '#047857' },
+    { label: 'RIR Native vs. Broadcast Country', value: '5 registries parity', tone: '#047857' },
+    { label: '9 DNSBLs & /24 Neighbor Hygiene', value: 'Itemized score ledger', tone: '#0369A1' },
+  ] as const;
+
+  return createOgPng(
+    <OgShell
+      accentGlow="rgba(16, 185, 129, 0.14)"
+      left={{
+        pathLabel: 'ipqc.cc/en/tiktok-ip-check',
+        badgeText: 'Dual-Mode Audit',
+        badgeBg: '#ECFDF5',
+        badgeColor: '#047857',
+        badgeBorder: '#A7F3D0',
+        badgeDot: '#10B981',
+        title: 'TikTok IP Check',
+        subtitle: 'Proxy, Residential & Risk Audit · No Login or CAPTCHA',
+        pills: [
+          { dotColor: '#10B981', label: 'Self-Check Mode' },
+          { dotColor: '#0EA5E9', label: 'Pre-Buy IP Audit' },
+          { dotColor: '#14B8A6', label: 'Residential Check' },
+          { dotColor: '#64748B', label: 'Public Rulebook' },
+        ],
+        footnote: 'Public network & browser signals only · No account outcome promises',
+      }}
+      right={
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+              <ScoreOrb score={sampleScore} />
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <div style={{ display: 'flex', fontSize: 13, fontWeight: 500, color: '#6B7280' }}>
+                  TikTok IP Purity Score
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 8,
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    backgroundColor: '#ECFDF5',
+                    color: '#047857',
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 999,
+                      backgroundColor: '#10B981',
+                    }}
+                  />
+                  <span>Clean · Verified Signals</span>
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                padding: '4px 10px',
+                borderRadius: 8,
+                backgroundColor: '#F3F4F6',
+                color: '#4B5563',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              Dual Mode
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              gap: 12,
+              marginTop: 18,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#ECFDF5',
+                border: '1px solid #A7F3D0',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#047857' }}>
+                MODE A · SELF-CHECK
+              </div>
+              <div style={{ display: 'flex', fontSize: 15, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                Browser &amp; Leaks
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 500, color: '#4B5361', marginTop: 6 }}>
+                Exit 198.51.100.**
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#047857', marginTop: 4 }}>
+                WebRTC · DNS · IPv6
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                padding: 14,
+                borderRadius: 12,
+                backgroundColor: '#F0F9FF',
+                border: '1px solid #BAE6FD',
+              }}
+            >
+              <div style={{ display: 'flex', fontSize: 11, fontWeight: 700, color: '#0369A1' }}>
+                MODE B · PRE-BUY
+              </div>
+              <div style={{ display: 'flex', fontSize: 15, fontWeight: 700, color: '#0B0C0E', marginTop: 4 }}>
+                Proxy IP Lookup
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 500, color: '#4B5361', marginTop: 6 }}>
+                Paste any public IP
+              </div>
+              <div style={{ display: 'flex', fontSize: 12, fontWeight: 700, color: '#0369A1', marginTop: 4 }}>
+                ASN · RDAP · DNSBL
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              marginTop: 16,
+              padding: 16,
+              borderRadius: 14,
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #EAEDF1',
+            }}
+          >
+            <div style={{ display: 'flex', fontSize: 13, fontWeight: 700, color: '#0B0C0E', marginBottom: 10 }}>
+              Core Signal Audit (Public Rulebook)
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {checks.map((item) => (
+                <div
+                  key={item.label}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <span style={{ color: '#4B5361', fontWeight: 500 }}>{item.label}</span>
+                  <span style={{ color: item.tone, fontWeight: 700 }}>{item.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      }
+    />,
+  );
+}

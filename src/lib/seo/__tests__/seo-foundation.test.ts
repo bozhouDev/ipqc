@@ -82,7 +82,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(40);
+    expect(entries).toHaveLength(42);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -130,8 +130,10 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { url: 'https://ipqc.cc/terms', priority: 0.3, changeFrequency: 'monthly' },
       ...[
         'residential-ip-check', 'native-ip-check', 'ip-blacklist-check', 'vps-ip-check',
+        'tiktok-ip-check',
         'ip-outbound-test', 'webrtc-leak-test', 'dns-leak-test', 'ipv6-test',
         'en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test', 'en/ip-blacklist-check', 'en/ip-fraud-score',
+        'en/tiktok-ip-check',
         'tools', 'compare', 'benchmarks', 'en/benchmarks',
       ].map((path) => ({ url: 'https://ipqc.cc/' + path, priority: 0.7, changeFrequency: 'weekly' })),
     ];
@@ -141,6 +143,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/network-boost');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/browser-fingerprint-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/browser-fingerprint-test');
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/tiktok-ip-check');
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/tiktok-ip-check');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/dns-leak-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ip-blacklist-check');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ip-fraud-score');
@@ -152,6 +156,18 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(entries.map((item) => item.url)).toContain(
       'https://ipqc.cc/guides/claude-kyc-verification',
     );
+
+    const tiktokZh = entries.find((item) => item.url === 'https://ipqc.cc/tiktok-ip-check');
+    const tiktokEn = entries.find((item) => item.url === 'https://ipqc.cc/en/tiktok-ip-check');
+    const expectedTiktokAlternates = {
+      languages: {
+        'zh-CN': 'https://ipqc.cc/tiktok-ip-check',
+        en: 'https://ipqc.cc/en/tiktok-ip-check',
+        'x-default': 'https://ipqc.cc/tiktok-ip-check',
+      },
+    };
+    expect(tiktokZh?.alternates).toEqual(expectedTiktokAlternates);
+    expect(tiktokEn?.alternates).toEqual(expectedTiktokAlternates);
 
     const refreshed = new Set([
       '/',
@@ -171,21 +187,23 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const entry = entries[i];
       const pathname = new URL(entry.url).pathname;
       const expectedLastModified =
-        pathname === '/codex'
-          ? '2026-12-28'
-          : pathname === '/browser-fingerprint-test' || pathname === '/en/browser-fingerprint-test'
-            ? '2026-12-24'
-            : pathname === '/en/ip-fraud-score'
-              ? '2026-12-23'
-              : pathname === '/guides/claude-kyc-verification'
-                ? '2026-12-16'
-                : pathname === '/guides/google-unusual-traffic-check'
-                  ? '2026-12-15'
-                  : pathname === '/network-boost'
-                    ? '2026-12-14'
-                    : i >= 23 || refreshed.has(pathname)
-                      ? '2026-12-13'
-                      : '2026-12-11';
+        pathname === '/tiktok-ip-check' || pathname === '/en/tiktok-ip-check'
+          ? '2026-12-31'
+          : pathname === '/codex'
+            ? '2026-12-28'
+            : pathname === '/browser-fingerprint-test' || pathname === '/en/browser-fingerprint-test'
+              ? '2026-12-24'
+              : pathname === '/en/ip-fraud-score'
+                ? '2026-12-23'
+                : pathname === '/guides/claude-kyc-verification'
+                  ? '2026-12-16'
+                  : pathname === '/guides/google-unusual-traffic-check'
+                    ? '2026-12-15'
+                    : pathname === '/network-boost'
+                      ? '2026-12-14'
+                      : i >= 23 || refreshed.has(pathname)
+                        ? '2026-12-13'
+                        : '2026-12-11';
       expect(entry.lastModified).toBe(expectedLastModified);
       expect(entry.priority).toBe(expected[i].priority);
       expect(entry.changeFrequency).toBe(expected[i].changeFrequency);
@@ -636,6 +654,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/guides/claude-kyc-verification');
     expect(llms).toContain('https://ipqc.cc/methodology');
     expect(llms).toContain('https://ipqc.cc/dns-leak-test');
+    expect(llms).toContain('https://ipqc.cc/tiktok-ip-check');
+    expect(llms).toContain('https://ipqc.cc/en/tiktok-ip-check');
     expect(llms).toContain('https://ipqc.cc/en/ip-blacklist-check');
     expect(llms).toContain('https://ipqc.cc/en/ip-fraud-score');
     expect(llms).toContain('https://ipqc.cc/en/ipv6-test');

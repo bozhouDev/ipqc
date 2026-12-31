@@ -1,4 +1,8 @@
-import { CLEAN_BACKBONE_SCORE, SCORING_CONSTANTS } from '@/lib/scoring/rules-metadata';
+import {
+  CLEAN_BACKBONE_SCORE,
+  SCORING_CONSTANTS,
+  SCORING_TIERS,
+} from '@/lib/scoring/rules-metadata';
 import type { ToolId } from './catalog';
 import benchmark from './benchmark.json';
 
@@ -322,6 +326,158 @@ export const readings: Record<ReadingId, Reading> = {
       ],
     ],
     reference: ['查看各类网络的评分样本', '/guides/ip-purity-score-levels'],
+  },
+  'tiktok-ip-check': {
+    heading: 'TikTok IP 检测与环境自查怎么看？三步区分网络事实与平台风控',
+    steps: [
+      `先看网络角色、4 关住宅核验与有效源覆盖数。若有效独立数据源少于 ${SCORING_CONSTANTS.minEvidenceCount} 个，本页显示「证据不足」而不会强行打分；同时区分邮件策略名单（如 Spamhaus PBL 计 0 分）与真实攻击或代理滥用记录。`,
+      '再查原生/广播、同 /24 邻居污染与公开扣分硬上限账单，逐项摊开云机房、公共 VPS、子段外租与商业 VPN 的真实扣分，避免把常规企业云机房与共享匿名出口混为一谈。',
+      '本机模式下再核对 WebRTC、DNS、IPv6 双栈分流、目标市场时区差与本地指纹自洽（0 字节指纹上传）。若排查直播低画质或断流，需另测上行带宽与抖动；指定 IP 验货模式可导出脱敏验收单留存退换凭证。',
+    ],
+    matrix: {
+      title: '纯净度与风险分档（含证据不足第 7 态，对齐公开规则真源）',
+      headers: ['风险/纯净分档（纯净分）', '典型网络与触发特征', 'TikTok 运营核验要点'],
+      rows: [
+        [
+          `${SCORING_TIERS[0].range} ${SCORING_TIERS[0].shortLabel}（风险 ${SCORING_TIERS[0].riskRange}）`,
+          `住宅宽带（0）、未确认运营商（${SCORING_CONSTANTS.ispUnverified.delta}）、移动 CGNAT（${SCORING_CONSTANTS.mobileCgnat.delta}）或骨干网（${SCORING_CONSTANTS.backboneTransit.delta}）；PBL 豁免计 0`,
+          '信誉背景良好；仍需结合 4 关住宅核验与设备、账号环境排查',
+        ],
+        [
+          `${SCORING_TIERS[1].range} ${SCORING_TIERS[1].shortLabel}（风险 ${SCORING_TIERS[1].riskRange}）`,
+          `干净企业云或 Anycast（${SCORING_CONSTANTS.datacenter.delta}）或私密中继（固定 ${SCORING_CONSTANTS.applePrivateRelay.fixedScore} 分），0 黑名单`,
+          '机房本身干净但非住宅宽带，慎作本土住宅宣称',
+        ],
+        [
+          `${SCORING_TIERS[2].range} ${SCORING_TIERS[2].shortLabel}（风险 ${SCORING_TIERS[2].riskRange}）`,
+          `公共 VPS（${SCORING_CONSTANTS.datacenter.delta} 叠 ${SCORING_CONSTANTS.dirtyVps.delta}，上限 ≤${SCORING_CONSTANTS.dirtyVps.cap}）、子段外租（≤${SCORING_CONSTANTS.subleasedHosting.cap}）、跨区广播（${SCORING_CONSTANTS.broadcastIp.delta}）或轻度邻居波动`,
+          '重点核查外租子段与原生地区差，留存脱敏单核对退换条款',
+        ],
+        [
+          `${SCORING_TIERS[3].range} ${SCORING_TIERS[3].shortLabel}（风险 ${SCORING_TIERS[3].riskRange}）`,
+          `商业 VPN（${SCORING_CONSTANTS.vpnConfirmed.delta}，上限 ≤${SCORING_CONSTANTS.vpnConfirmed.cap}）、单源 DNSBL（≤${SCORING_CONSTANTS.dnsbl.capSingle}）、ASN 机器比 ≥${Math.round(SCORING_CONSTANTS.asnHighBotTraffic.minBotRatio * 100)}%（${SCORING_CONSTANTS.asnHighBotTraffic.delta}）`,
+          '共享匿名出口特征明显，登录前复核账单与验证循环',
+        ],
+        [
+          `${SCORING_TIERS[4].range} ${SCORING_TIERS[4].shortLabel}（风险 ${SCORING_TIERS[4].riskRange}）`,
+          `开放/Bot 代理（${SCORING_CONSTANTS.proxyConfirmed.delta}，上限 ≤${SCORING_CONSTANTS.proxyConfirmed.cap}）、多源 DNSBL、ASN-DROP 或重度 /24 污染`,
+          '代理滥用或连坐信号较重，购前宜核对命中项后申请更换',
+        ],
+        [
+          `${SCORING_TIERS[5].range} ${SCORING_TIERS[5].shortLabel}（风险 ${SCORING_TIERS[5].riskRange}）`,
+          `Tor 出口（${SCORING_CONSTANTS.torExit.delta}，上限 ≤${SCORING_CONSTANTS.torExit.cap}）、Spamhaus DROP（${SCORING_CONSTANTS.spamhausDrop.delta}，上限 ≤${SCORING_CONSTANTS.spamhausDrop.cap}）或 IPsum ≥${SCORING_CONSTANTS.ipsum.extreme.minHits} 源`,
+          '极高危恶意网段，勿用于正式运营；缺源另标「证据不足」',
+        ],
+      ],
+    },
+    example: {
+      title: '同样 0 黑名单，AWS 52.95.110.1 与 VPN 146.70.116.1 为何相差 31 分？',
+      observation:
+        '参照 68 条公开基准样本：AWS 52.95.110.1 命中 0 项黑名单、0 异常 /24 邻居，仅扣机房 -15，纯净分 85（风险 15）；M247/Mullvad VPN 146.70.116.1 触发商业 VPN -26（含 ≤58 硬上限规则，实算 100-26-15-5=54）、机房 -15 与广播 -5，纯净分 54（风险 46）。',
+      interpretation:
+        '对比部分黑箱站（如 ipok 压至 2 星风险、cleanip 给出 73 B），公开扣分账单可直判「常规企业云」与「共享商业 VPN」，避免仅看单分误判质量。',
+    },
+    questions: [
+      [
+        '用 Chrome 查看 TikTok 源码里的 locationCreated 能判断当前 IP 地区或风控吗？',
+        '不能。实地解析 TikTok 公开网页结构确认，locationCreated 位于预加载推荐视频对象（itemList）内，反映的是某条视频创建地区，并非当前请求 IP 地区（后者为 app-context.region），更不反映纯净度、欺诈分或限流状态。',
+      ],
+      [
+        '如何区分真住宅与商家宣传的伪双 ISP 静态住宅 IP？',
+        '双 ISP 不是官方认证标准，也无法证明独享或真住宅。部分商家会用机房段或外租子段冒充住宅，应结合本页 4 关核验（网络角色、网段归属、RDAP、PTR）及多地理库交叉核对，并导出脱敏验收单在退换窗口内复核。',
+      ],
+      [
+        '检测出现 Spamhaus PBL 命中，是不是说明 IP 被 TikTok 拉黑了？',
+        '不是。Spamhaus PBL 是限制动态宽带直接发 SMTP 邮件的策略名单，大量正常家庭宽带与移动网络也会命中。本页对其计 0 扣分；真正需要警惕的是 XBL、DROP、商业 VPN/代理与多源实时黑名单命中。',
+      ],
+      [
+        '多账号或店铺使用同一 /24 网段的 IP，一定会导致连坐封号吗？',
+        '不一定，真实小区宽带也会共享同一 /24 网段。但若同段邻居密集命中威胁名单，或批量账号叠加相似设备指纹、操作节奏与主体资料，风险会显著上升；本页单独展示 /24 邻居背景（IPv6 不套用 /24）。',
+      ],
+      [
+        '这个工具能通过 TikTok 用户名反查别人的真实 IP 地址吗？',
+        '不能。TikTok 流量经由官方服务器中转，用户之间不发生 P2P 直连，宣称输入用户名可查他人 IP 的网站多为钓鱼或骗局。本页仅检测你当前出口或你主动输入的公网 IPv4/IPv6 地址。',
+      ],
+    ],
+    reference: ['查看 68 条公开基准样本', '/benchmarks'],
+  },
+  'en/tiktok-ip-check': {
+    heading: 'How to audit a TikTok IP or proxy in three transparent steps',
+    steps: [
+      `Verify network role, the four-gate residential check, and live source coverage first. When fewer than ${SCORING_CONSTANTS.minEvidenceCount} independent public sources reply, IPQC marks the lookup Not Scored instead of guessing, and clearly separates mail-policy notices (Spamhaus PBL = 0) from real abuse hits.`,
+      'Inspect native vs. broadcast status, /24 neighbor abuse density, and the itemized rulebook ledger. Separate routine cloud ASNs, public VPS pools, subleased hosting ranges, and commercial VPN exits instead of relying on opaque black-box ratings.',
+      'In self-check mode, review WebRTC, DNS, IPv6 dual-stack parity, target-market timezone fit, and local browser integrity (zero bytes of fingerprint data uploaded); test LIVE upload bitrate and jitter separately. In pasted-IP mode, export a redacted Markdown report for vendor refund reviews.',
+    ],
+    matrix: {
+      title: 'Purity & Risk Tiers (Plus Not Scored State)',
+      headers: [
+        'Purity / Risk Tier',
+        'Typical Verified Triggers',
+        'Action Before Login or Purchase',
+      ],
+      rows: [
+        [
+          '90–100 (Risk 0–10)',
+          `Residential (0), unverified ISP (${SCORING_CONSTANTS.ispUnverified.delta}), mobile CGNAT (${SCORING_CONSTANTS.mobileCgnat.delta}), backbone (${SCORING_CONSTANTS.backboneTransit.delta}); PBL = 0`,
+          'Strong hygiene baseline; verify four-gate residential clues and device state',
+        ],
+        [
+          '80–89 (Risk 11–20)',
+          `Clean cloud or Anycast (${SCORING_CONSTANTS.datacenter.delta}), Private Relay (fixed ${SCORING_CONSTANTS.applePrivateRelay.fixedScore}); 0 blacklists`,
+          'Clean hosting, not residential broadband; review before local-shop use',
+        ],
+        [
+          '65–79 (Risk 21–35)',
+          `Public VPS (${SCORING_CONSTANTS.datacenter.delta}/${SCORING_CONSTANTS.dirtyVps.delta}, cap <=${SCORING_CONSTANTS.dirtyVps.cap}), subleased (<=${SCORING_CONSTANTS.subleasedHosting.cap}), broadcast (${SCORING_CONSTANTS.broadcastIp.delta})`,
+          'Audit sublease and geo gaps; keep redacted notes for swap requests',
+        ],
+        [
+          '50–64 (Risk 36–50)',
+          `Commercial VPN (${SCORING_CONSTANTS.vpnConfirmed.delta}, cap <=${SCORING_CONSTANTS.vpnConfirmed.cap}), single DNSBL (<=${SCORING_CONSTANTS.dnsbl.capSingle}), bot ASN >=${Math.round(SCORING_CONSTANTS.asnHighBotTraffic.minBotRatio * 100)}%`,
+          'Shared anonymizer traits; expect extra checks and confirm vendor claims',
+        ],
+        [
+          '30–49 (Risk 51–70)',
+          `Open/bot proxy (${SCORING_CONSTANTS.proxyConfirmed.delta}, cap <=${SCORING_CONSTANTS.proxyConfirmed.cap}), multi-DNSBL, ASN-DROP, heavy /24 abuse`,
+          'Elevated abuse or subnet risk; request a replacement inside refund windows',
+        ],
+        [
+          '0–29 (Risk 71–100)',
+          `Tor (${SCORING_CONSTANTS.torExit.delta}, cap <=${SCORING_CONSTANTS.torExit.cap}), Spamhaus DROP (${SCORING_CONSTANTS.spamhausDrop.delta}, cap <=${SCORING_CONSTANTS.spamhausDrop.cap}), IPsum >=${SCORING_CONSTANTS.ipsum.extreme.minHits} feeds`,
+          'Critical threat range; avoid for active accounts (missing feeds = Not Scored)',
+        ],
+      ],
+    },
+    example: {
+      title: 'AWS 52.95.110.1 (85/15) vs. Mullvad VPN 146.70.116.1 (54/46)',
+      observation:
+        'In our 68-IP open benchmark, AWS 52.95.110.1 logs 0 live blacklists and 0 flagged /24 neighbors, scoring 85 purity / 15 risk (-15 datacenter). M247/Mullvad exit 146.70.116.1 scores 54 purity / 46 risk (VPN -26 with <=58 cap rule, actual 100-26-15-5=54, plus -15 datacenter and -5 cross-region broadcast).',
+      interpretation:
+        'Publishing every rule prevents black-box extremes (such as 2-star risk on ipok or 73 B on cleanip) so buyers distinguish clean cloud IPs from shared commercial VPN exits before deployment.',
+    },
+    questions: [
+      [
+        "Can a TikTok IP checker find someone's IP address from their username?",
+        'No. TikTok routes all user traffic through official servers with no peer-to-peer exposure. Third-party sites claiming to trace a handle are scams or phishing traps; this tool checks only your own connection or a pasted public IPv4/IPv6 address.',
+      ],
+      [
+        'How do I spot a spoofed datacenter IP sold as a dual-ISP TikTok proxy?',
+        'Surface GeoIP tags are easy to mimic and "dual-ISP" is not an official guarantee of exclusive home broadband. Check our four-gate residential verdict (ASN role, prefix owner, RDAP registry text, and PTR reverse DNS), sublease flags, cross-library geo agreement, and /24 neighbors before trusting vendor claims.',
+      ],
+      [
+        'Should I reject a TikTok proxy after one high score on another checker?',
+        'Not automatically. Mobile CGNAT pools and recycled ISP blocks often draw harsh heuristic scores on opaque tools. Review the itemized ledger, ASN type, and live DNSBL abuse hits (ignoring mail-policy lists like Spamhaus PBL) before requesting a replacement inside the refund window.',
+      ],
+      [
+        'Can sharing a /24 proxy subnet link multiple TikTok Shop accounts?',
+        'Sharing a /24 block alone does not guarantee suspension, because real consumer neighborhoods share subnets too. Still, concentrated neighbor abuse plus overlapping devices, browsers, emails, bank details, or business records sharply raises linkage risk across shops; keep shop infrastructure cleanly separated.',
+      ],
+      [
+        'Do cross-border sellers logging into Seller Center from home trigger a mismatch?',
+        'No. Cross-border Seller Center access from a seller home region is expected for registered cross-border shops. Strict target-market and timezone alignment mainly applies to local-market shops and creator accounts; use the market selector above to compare your exit country without re-running probes.',
+      ],
+    ],
+    reference: ['Inspect 68-IP open scoring benchmarks', '/en/benchmarks'],
   },
   'ip-outbound-test': {
     heading: '如何用多站出口对比找出走了不同线路的网站？',

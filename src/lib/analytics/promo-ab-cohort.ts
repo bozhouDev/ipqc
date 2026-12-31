@@ -114,7 +114,7 @@ const AI_PROMO_PAGES = new Set<IpsteadyPromoPage>(['claude', 'chatgpt', 'gemini'
  * 统一范围门控（A/B 同口径拦截：同步恢复、入组、渲染、UTM、曝光与点击回调 5 处共用）：
  * - promo_home_slot：仅中文首页 `/`（after_card / after_todos）；
  * - promo_offer_ai：仅 AI 三页自查（after_availability / after_env）；
- * - promo_offer_non_ai：严格排除 AI 三页（含 clean_price），仅中文首页、4 地址工具、3 网络工具；
+ * - promo_offer_non_ai：严格排除 AI 三页（含 clean_price），仅中文首页、5 地址工具（含 tiktok_ip_check）、3 网络工具；
  * - 未传 scope 或 scope.page 时保持兼容（仅供离线纯状态机旧单测使用）。
  */
 export function isPromoAbTargetInScope(

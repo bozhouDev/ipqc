@@ -282,6 +282,8 @@ describe('analytics privacy & Umami first-party relay', () => {
     expect(resolveAnalyticsPage('/native-ip-check')).toBe('native_ip_check');
     expect(resolveAnalyticsPage('/ip-blacklist-check')).toBe('ip_blacklist_check');
     expect(resolveAnalyticsPage('/vps-ip-check')).toBe('vps_ip_check');
+    expect(resolveAnalyticsPage('/tiktok-ip-check')).toBe('tiktok_ip_check');
+    expect(resolveAnalyticsPage('/tiktok-ip-check/')).toBe('tiktok_ip_check');
     expect(resolveAnalyticsPage('/ip-outbound-test')).toBe('ip_outbound_test');
     expect(resolveAnalyticsPage('/webrtc-leak-test')).toBe('webrtc_leak_test');
     expect(resolveAnalyticsPage('/dns-leak-test')).toBe('dns_leak_test');
@@ -291,6 +293,8 @@ describe('analytics privacy & Umami first-party relay', () => {
     expect(resolveAnalyticsPage('/en/residential-ip-check')).toBe('en_residential_ip_check');
     expect(resolveAnalyticsPage('/en/ip-blacklist-check')).toBe('en_ip_blacklist_check');
     expect(resolveAnalyticsPage('/en/ip-fraud-score')).toBe('en_ip_fraud_score');
+    expect(resolveAnalyticsPage('/en/tiktok-ip-check')).toBe('en_tiktok_ip_check');
+    expect(resolveAnalyticsPage('/en/tiktok-ip-check/')).toBe('en_tiktok_ip_check');
     expect(resolveAnalyticsPage('/en/ip-leak-test')).toBe('en_ip_leak_test');
     expect(resolveAnalyticsPage('/en/ipv6-test')).toBe('en_ipv6_test');
     expect(resolveAnalyticsPage('/en/benchmarks')).toBe('en_benchmarks');

@@ -22,11 +22,11 @@ export function toolMetadata(
   id: string,
   title: string,
   description: string,
-  options?: { keywords?: readonly string[]; noindex?: boolean },
+  options?: { keywords?: readonly string[]; noindex?: boolean; ogImage?: string },
 ): Metadata {
   const path = '/' + id;
   const en = id.startsWith('en/');
-  const ogImage = en ? '/en/opengraph-image' : '/opengraph-image';
+  const ogImage = options?.ogImage ?? (en ? '/en/opengraph-image' : '/opengraph-image');
   const sibling = localizedTools[id as ToolId];
   const languages =
     id === 'benchmarks' || id === 'en/benchmarks'
@@ -76,7 +76,10 @@ export function toolMetadata(
   };
 }
 
-export function toolPageMetadata(id: ToolId, options?: { noindex?: boolean }): Metadata {
+export function toolPageMetadata(
+  id: ToolId,
+  options?: { noindex?: boolean; ogImage?: string },
+): Metadata {
   const info = tools[id] as ToolEntryWithSeo;
   return toolMetadata(
     id,
@@ -85,24 +88,30 @@ export function toolPageMetadata(id: ToolId, options?: { noindex?: boolean }): M
     {
       keywords: info.keywords,
       noindex: options?.noindex,
+      ogImage: options?.ogImage,
     },
   );
 }
+
+export type ToolLayout = 'sidebar' | 'full';
 
 export function ToolShell({
   id,
   title,
   intro,
   leadFaq,
+  layout = 'sidebar',
   children,
 }: {
   id: ReadingId | 'tools' | 'en/benchmarks';
   title: string;
   intro: string;
   leadFaq?: [string, string];
+  layout?: ToolLayout;
   children: ReactNode;
 }) {
   const en = id.startsWith('en/');
+  const isFull = layout === 'full';
   const crumbs = [
     { name: en ? 'IPQC' : '首页', href: en ? '/en' : '/' },
     ...(!en && id !== 'tools' ? [{ name: '全部工具', href: '/tools' }] : []),
@@ -120,7 +129,7 @@ export function ToolShell({
             ? '/' + sibling
             : '/residential-ip-check';
   const content = (
-    <div className={s.page}>
+    <div className={isFull ? `${s.page} ${s.full}` : s.page}>
       <JsonLd
         data={{
           '@context': 'https://schema.org',
@@ -162,86 +171,148 @@ export function ToolShell({
   );
 }
 
-export function ToolPage({ id, children }: { id: ToolId; children: ReactNode }) {
+export function ToolPage({
+  id,
+  layout = 'sidebar',
+  children,
+}: {
+  id: ToolId;
+  layout?: ToolLayout;
+  children: ReactNode;
+}) {
   const info = tools[id];
   const en = id.startsWith('en/');
+  const isFull = layout === 'full';
+  const visibleIntro =
+    isFull && id === 'tiktok-ip-check'
+      ? '只查本机或公网 IP，不能按用户名查人，也不预测播放量或封号。'
+      : isFull && id === 'en/tiktok-ip-check'
+        ? 'Check your connection or a public IP. No username searches or predictions about bans or views.'
+        : info.intro;
+  const privacyNotice =
+    id === 'tiktok-ip-check' || id === 'en/tiktok-ip-check'
+      ? en
+        ? 'Self-check queries external test services from this browser; lookup sends only the submitted public IP.'
+        : '本机自检会由当前浏览器访问外部探测服务，指定验货仅提交所填公网 IP。'
+      : info.group === 'network'
+        ? en
+          ? 'Your browser contacts external test services. Only this browser is measured.'
+          : '浏览器会访问外部探测服务，结果仅代表当前浏览器。'
+        : en
+          ? 'A public IP is sent for lookup. Only submit an address you intend to check.'
+          : '查询只需公网 IP。本站会按需向数据服务查询地址信息。';
+  const relatedKeys = info.related.filter(
+    (k) =>
+      en ||
+      id === 'tiktok-ip-check' ||
+      info.group === 'network' ||
+      tools[k].group === 'network',
+  );
+  const relatedLinks = (
+    <>
+      {relatedKeys.map((k) => (
+        <Link key={k} href={'/' + k}>
+          {tools[k].name}
+          {!isFull && <ArrowUpRight size={15} />}
+        </Link>
+      ))}
+      {en ? (
+        <>
+          <Link href="/en">
+            IP purity report
+            {!isFull && <ArrowUpRight size={15} />}
+          </Link>
+          {id === 'en/ipv6-test' && (
+            <Link href="/en/claude">
+              Claude IP check
+              {!isFull && <ArrowUpRight size={15} />}
+            </Link>
+          )}
+        </>
+      ) : (
+        <Link href={info.group === 'network' ? '/compare' : '/benchmarks'}>
+          {info.group === 'network' ? '与正常状态对比' : '查看评分实测样本'}
+          {!isFull && <ArrowUpRight size={15} />}
+        </Link>
+      )}
+    </>
+  );
+  const webAppJsonLd = (
+    <JsonLd
+      data={{
+        '@context': 'https://schema.org',
+        '@type': 'WebApplication',
+        name: info.title,
+        description: info.intro,
+        applicationCategory: 'UtilitiesApplication',
+        operatingSystem: 'Any',
+        url: 'https://ipqc.cc/' + id,
+        inLanguage: en ? 'en' : 'zh-CN',
+        isAccessibleForFree: true,
+        offers: {
+          '@type': 'Offer',
+          price: '0',
+          priceCurrency: en ? 'USD' : 'CNY',
+        },
+        isPartOf: { '@id': 'https://ipqc.cc/#website' },
+        provider: { '@id': 'https://ipqc.cc/#organization' },
+      }}
+    />
+  );
+
   return (
     <ToolShell
       id={id}
       title={info.title}
-      intro={info.intro}
+      intro={visibleIntro}
       leadFaq={[info.question, info.answer]}
+      layout={layout}
     >
-      <JsonLd
-        data={{
-          '@context': 'https://schema.org',
-          '@type': 'WebApplication',
-          name: info.title,
-          description: info.intro,
-          applicationCategory: 'UtilitiesApplication',
-          operatingSystem: 'Any',
-          url: 'https://ipqc.cc/' + id,
-          inLanguage: en ? 'en' : 'zh-CN',
-          isAccessibleForFree: true,
-          offers: {
-            '@type': 'Offer',
-            price: '0',
-            priceCurrency: en ? 'USD' : 'CNY',
-          },
-          isPartOf: { '@id': 'https://ipqc.cc/#website' },
-          provider: { '@id': 'https://ipqc.cc/#organization' },
-        }}
-      />
-      <div className={s.columns}>
-        <div>
+      {webAppJsonLd}
+      {isFull ? (
+        <>
           {children}
           <div className={s.privacy}>
-            <ShieldCheck size={16} />
+            <ShieldCheck size={16} aria-hidden />
             <span>
-              {info.group === 'network'
-                ? en
-                  ? 'Your browser contacts external test services. Only this browser is measured.'
-                  : '浏览器会访问外部探测服务，结果仅代表当前浏览器。'
-                : en
-                  ? 'A public IP is sent for lookup. Only submit an address you intend to check.'
-                  : '查询只需公网 IP。本站会按需向数据服务查询地址信息。'}{' '}
-              <Link href="/privacy">{en ? 'Privacy (Chinese)' : '数据去向'}</Link>
+              {privacyNotice} <Link href="/privacy">{en ? 'Privacy (Chinese)' : '数据去向'}</Link>
             </span>
           </div>
-        </div>
-        <aside className={s.aside}>
-          <h2>{info.question}</h2>
-          <p>{info.answer}</p>
-          <h3>{en ? 'Related checks' : '继续核对'}</h3>
-          {info.related
-            .filter((k) => en || info.group === 'network' || tools[k].group === 'network')
-            .map((k) => (
-              <Link key={k} href={'/' + k}>
-                {tools[k].name}
-                <ArrowUpRight size={15} />
-              </Link>
-            ))}
-          {en ? (
-            <>
-              <Link href="/en">
-                IP purity report
-                <ArrowUpRight size={15} />
-              </Link>
-              {id === 'en/ipv6-test' && (
-                <Link href="/en/claude">
-                  Claude IP check
-                  <ArrowUpRight size={15} />
-                </Link>
-              )}
-            </>
-          ) : (
-            <Link href={info.group === 'network' ? '/compare' : '/benchmarks'}>
-              {info.group === 'network' ? '与正常状态对比' : '查看评分实测样本'}
-              <ArrowUpRight size={15} />
-            </Link>
+          {(id === 'tiktok-ip-check' || id === 'en/tiktok-ip-check') && (
+            <p className={s.fullNote}>
+              {en
+                ? 'Cross-border TikTok Shop sellers logging into Seller Center from their home region is expected.'
+                : '跨境 TikTok Shop 卖家从注册所在地登录 Seller Center 属正常情况，目标市场匹配主要面向本土店与内容账号。'}
+            </p>
           )}
-        </aside>
-      </div>
+          <details className={s.fullLeadFaq}>
+            <summary>{info.question}</summary>
+            <p>{info.answer}</p>
+          </details>
+          <nav className={s.fullRelated} aria-label={en ? 'Related checks' : '继续核对'}>
+            <span>{en ? 'Related checks' : '继续核对'}</span>
+            {relatedLinks}
+          </nav>
+        </>
+      ) : (
+        <div className={s.columns}>
+          <div>
+            {children}
+            <div className={s.privacy}>
+              <ShieldCheck size={16} />
+              <span>
+                {privacyNotice} <Link href="/privacy">{en ? 'Privacy (Chinese)' : '数据去向'}</Link>
+              </span>
+            </div>
+          </div>
+          <aside className={s.aside}>
+            <h2>{info.question}</h2>
+            <p>{info.answer}</p>
+            <h3>{en ? 'Related checks' : '继续核对'}</h3>
+            {relatedLinks}
+          </aside>
+        </div>
+      )}
     </ToolShell>
   );
 }

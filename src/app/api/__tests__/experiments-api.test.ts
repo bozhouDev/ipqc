@@ -71,7 +71,7 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     expect(body.experiments.ipsteady_promo.control.href).toBe('https://ipsteady.com/?c=ipqc');
     expect(Date.parse(body.updatedAt)).toBeLessThanOrEqual(Date.parse('2026-12-22T12:00:00Z'));
 
-    // 激活工具 buildR004ActivationConfig 生成严格策略包锁定的活跃 r004 并通过全 8 页解析链接核对
+    // 激活工具 buildR004ActivationConfig 生成严格策略包锁定的活跃 r004 并通过全 9 页（含 tiktok_ip_check）解析链接核对
     const activated = buildR004ActivationConfig(body);
     expect(activated.version).toBe(2);
     expect(activated.experiments.ipsteady_promo.enabled).toBe(true);
@@ -84,7 +84,7 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     expect(activated.experiments.ipsteady_promo.variant.style).toBe('responsive');
     const releaseCheck = validateActiveR004ReleaseConfig(activated);
     expect(releaseCheck.valid).toBe(true);
-    expect(releaseCheck.resolvedDestinations).toHaveLength(8);
+    expect(releaseCheck.resolvedDestinations).toHaveLength(9);
 
     // r005 手机高分样式单变量对照（compact vs card，双臂均为 price 落 /pricing）
     const r005Activated = buildR005ActivationConfig(body);
@@ -97,7 +97,7 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     expect(r005Activated.experiments.ipsteady_promo.variant.cleanAngle).toBe('price');
     const r005Check = validateActiveR005ReleaseConfig(r005Activated);
     expect(r005Check.valid).toBe(true);
-    expect(r005Check.resolvedDestinations).toHaveLength(8);
+    expect(r005Check.resolvedDestinations).toHaveLength(9);
     expect(
       r005Check.resolvedDestinations.every(
         (d) =>
@@ -312,7 +312,7 @@ describe('/api/experiments 运行时配置接口与存储安全边界（含 R2 �
     );
     expect(enableOut.ok).toBe(true);
     expect(enableOut.nextVersion).toBe(2);
-    expect(enableOut.resolvedDestinations).toHaveLength(8);
+    expect(enableOut.resolvedDestinations).toHaveLength(9);
 
     const verifyOut = JSON.parse(
       execFileSync(

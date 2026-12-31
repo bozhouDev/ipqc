@@ -2,8 +2,8 @@
 
 import {
   Activity, ArrowRightLeft, ArrowUpRight, Boxes, ChevronDown, Database, FileCheck2,
-  Fingerprint, Globe2, History, House, ListChecks, Moon, Network, Radio, ScanSearch, Star,
-  Sun, Terminal, Waypoints, Zap,
+  Fingerprint, Globe2, History, House, ListChecks, Moon, Network, Radio, ScanSearch,
+  ShieldCheck, Star, Sun, Terminal, Waypoints, Zap,
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -36,6 +36,7 @@ const TOOL_GROUPS = [
   ['地址核验', [
     ['/residential-ip-check', '住宅 IP'], ['/native-ip-check', '原生 IP'],
     ['/ip-blacklist-check', '黑名单'], ['/vps-ip-check', 'VPS 验收'],
+    ['/tiktok-ip-check', 'TikTok IP 检测'],
   ]],
   ['网络排查', [
     ['/network-boost', '网络提速'], ['/browser-fingerprint-test', '网站眼中的你'], ['/ip-outbound-test', '多站出口'], ['/ipv6-test', 'IPv6 检测'],
@@ -46,7 +47,7 @@ const TOOL_GROUPS = [
 const menuIcons = {
   '/claude': Activity, '/chatgpt': Boxes, '/gemini': Radio, '/cli': Terminal,
   '/residential-ip-check': House, '/native-ip-check': Globe2, '/ip-blacklist-check': ListChecks,
-  '/vps-ip-check': FileCheck2, '/network-boost': Zap, '/browser-fingerprint-test': ScanSearch,
+  '/vps-ip-check': FileCheck2, '/tiktok-ip-check': ShieldCheck, '/network-boost': Zap, '/browser-fingerprint-test': ScanSearch,
   '/ip-outbound-test': Waypoints,
   '/ipv6-test': Network, '/webrtc-leak-test': Fingerprint, '/dns-leak-test': Database,
   '/compare': ArrowRightLeft,
@@ -59,6 +60,7 @@ const TOOL_NAV_ROUTES = new Set([
   '/native-ip-check',
   '/ip-blacklist-check',
   '/vps-ip-check',
+  '/tiktok-ip-check',
   '/ip-outbound-test',
   '/webrtc-leak-test',
   '/dns-leak-test',
@@ -362,6 +364,7 @@ export function SiteHeader() {
             href={
               pathname === '/browser-fingerprint-test' ? '/en/browser-fingerprint-test'
                 : pathname === '/residential-ip-check' ? '/en/residential-ip-check'
+                : pathname === '/tiktok-ip-check' ? '/en/tiktok-ip-check'
                 : pathname === '/ip-blacklist-check' ? '/en/ip-blacklist-check'
                 : pathname === '/ipv6-test' ? '/en/ipv6-test'
                 : pathname === '/benchmarks' ? '/en/benchmarks'

@@ -8,6 +8,7 @@ import ChatGPT from '@/app/chatgpt/page';
 import Gemini from '@/app/gemini/page';
 import Blacklist from '@/app/ip-blacklist-check/page';
 import NativeCheck from '@/app/native-ip-check/page';
+import TikTokCheck from '@/app/tiktok-ip-check/page';
 import VpsCheck from '@/app/vps-ip-check/page';
 import {
   buildPromoClickEventData,
@@ -30,6 +31,7 @@ import {
   RUNTIME_CONFIG_TTL_MS,
   subscribeRuntimeExperimentsState,
 } from '@/lib/analytics/runtime-experiments';
+import { isPromoAbTargetInScope } from '@/lib/analytics/promo-ab-cohort';
 import * as useEntryTrialMod from '@/lib/analytics/use-entry-trial';
 import {
   evaluatePromoPresentation,
@@ -43,6 +45,8 @@ import {
 } from '@/lib/experiments/schema';
 import {
   appendSafePromoUtm,
+  applyBigSwingPromoVariant,
+  applyOfferNonAiVariant,
   C1_AI_RISK_VARIANT_COMPACT_CTA,
   C1_AI_RISK_VARIANT_CTA,
   isIpsteadyIssueScenario,
@@ -52,6 +56,7 @@ import {
   resolveIpsteadyScenario,
   resolveIpsteadyScenarioCopy,
   resolveTargetRegionGroup,
+  toolIdToPromoPage,
 } from '@/lib/promo/ipsteady-scenarios';
 import type {
   AiEnvironmentAssessment,
@@ -130,6 +135,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     ['黑名单', Blacklist],
     ['原生 IP', NativeCheck],
     ['VPS IP', VpsCheck],
+    ['TikTok IP', TikTokCheck],
   ] as const)('%s 首屏 SSR / 刷新未完检阶段严禁提前渲染稳稳 IP 推广', async (_, page) => {
     const html = renderToStaticMarkup(
       await page({ searchParams: Promise.resolve({ ip: '8.8.8.8' }) }),
@@ -1292,6 +1298,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       'ip_blacklist_check',
       'native_ip_check',
       'vps_ip_check',
+      'tiktok_ip_check',
     ];
     const forbiddenRe =
       /家宽|稳稳\s*IP|交付前自动检测|交付前自动核验|不达标自动换|换干净|26\s*国|同级|当前很稳|很干净|一键导出|一键成功|微信\/支付宝\s*2\s*分钟|所测\s*IP|反复切节点/;
@@ -2103,5 +2110,205 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       vi.stubGlobal('window', prevWin);
       vi.useRealTimers();
     }
+  });
+
+  it('tiktok_ip_check 专属落地页路由、高分角度、实验范围门控与合规文案（零禁词/零家宽/零所测 IP）', () => {
+    expect(toolIdToPromoPage('tiktok-ip-check')).toBe('tiktok_ip_check');
+    expect(toolIdToPromoPage('en/tiktok-ip-check')).toBeNull();
+
+    const forbiddenTikTokRe =
+      /家宽|稳稳\s*IP|所测\s*IP|0\s*播放|养号|不封|保证不封|保活|能用|交付前自动检测|交付前自动核验|不达标自动换|换干净|26\s*国|同级|当前很稳|很干净|一键导出|一键成功|微信\/支付宝\s*2\s*分钟|反复切节点/;
+
+    const issueSamples: Array<{
+      label: string;
+      report: IpReport;
+      res?: ResidentialEvaluationResult | null;
+      expectedScenario: ReturnType<typeof resolveIpsteadyScenario>;
+    }> = [
+      {
+        label: 'sublease',
+        report: makeReport({
+          subleaseInfo: {
+            status: 'subleased_hosting',
+            label: '运营商外租机房',
+            asnOrg: 'ISP',
+            registrantOrg: 'Host',
+            evidence: 'rdap',
+          },
+          score: { ...makeReport().score, value: 66 },
+        }),
+        expectedScenario: 'res_fail',
+      },
+      {
+        label: 'blacklist',
+        report: makeReport({
+          flags: { ...makeReport().flags, blacklistHitCount: 1 },
+          score: { ...makeReport().score, value: 58 },
+        }),
+        expectedScenario: 'blacklist_hit',
+      },
+      {
+        label: 'datacenter',
+        report: makeReport({
+          ipType: 'datacenter',
+          flags: { ...makeReport().flags, isDatacenter: true },
+          score: { ...makeReport().score, value: 78 },
+        }),
+        expectedScenario: 'res_fail',
+      },
+      {
+        label: 'geo_country',
+        report: makeReport({
+          geo: { ...makeReport().geo, discrepancyLevel: 'country', hasDiscrepancy: true },
+          score: { ...makeReport().score, value: 86 },
+        }),
+        expectedScenario: 'broadcast_geo',
+      },
+      {
+        label: 'low_score',
+        report: makeReport({
+          ipType: 'residential',
+          score: { ...makeReport().score, value: 72 },
+        }),
+        expectedScenario: 'general_risk',
+      },
+      {
+        label: 'res_not_res',
+        report: makeReport({
+          ipType: 'business',
+          score: { ...makeReport().score, value: 88 },
+        }),
+        res: { verdict: '不是住宅' } as unknown as ResidentialEvaluationResult,
+        expectedScenario: 'res_fail',
+      },
+      {
+        label: 'res_unconfirmed',
+        report: makeReport({
+          ipType: 'isp_unverified',
+          score: { ...makeReport().score, value: 88 },
+        }),
+        res: { verdict: '无法确认' } as unknown as ResidentialEvaluationResult,
+        expectedScenario: 'res_fail',
+      },
+    ];
+
+    for (const sample of issueSamples) {
+      for (const mode of ['self', 'lookup'] as const) {
+        const ctx = {
+          page: 'tiktok_ip_check' as const,
+          mode,
+          report: sample.report,
+          residentialResult: sample.res ?? null,
+        };
+        const decision = resolveIpsteadyPromoDecision(ctx);
+        expect(decision.eligibilityGroup, `${sample.label}/${mode}`).toBe('issue');
+        expect(decision.scenarioId, `${sample.label}/${mode}`).toBe(sample.expectedScenario);
+        expect(decision.href, `${sample.label}/${mode}`).toBe(
+          'https://ipsteady.com/use-cases/tiktok?c=ipqc',
+        );
+        expect(decision.destination, `${sample.label}/${mode}`).toBe('tiktok');
+        for (const field of [
+          decision.headline,
+          decision.body,
+          decision.compactBody,
+          decision.cta,
+          decision.compactCta,
+        ]) {
+          expect(field, `${sample.label}/${mode}`).not.toMatch(forbiddenTikTokRe);
+          expect(field, `${sample.label}/${mode}`).not.toMatch(/[<>]/);
+          expect(field.length, `${sample.label}/${mode}`).toBeLessThanOrEqual(120);
+        }
+
+        const nonAi = applyOfferNonAiVariant(decision, ctx);
+        const bigSwing = applyBigSwingPromoVariant(decision, ctx);
+        for (const text of [
+          nonAi.headline,
+          nonAi.cta,
+          ...nonAi.features,
+          bigSwing.headline,
+          bigSwing.cta,
+          ...bigSwing.features,
+        ]) {
+          expect(text, `${sample.label}/${mode} variant`).not.toMatch(forbiddenTikTokRe);
+          expect(text, `${sample.label}/${mode} variant`).not.toMatch(/[<>]/);
+          expect(text.length, `${sample.label}/${mode} variant`).toBeLessThanOrEqual(120);
+        }
+      }
+    }
+
+    const cleanReport = makeReport({
+      ipType: 'residential',
+      score: { ...makeReport().score, value: 94 },
+    });
+    const resPass = { verdict: '真住宅' } as unknown as ResidentialEvaluationResult;
+
+    const passPrice = resolveIpsteadyPromoDecision(
+      { page: 'tiktok_ip_check', mode: 'self', report: cleanReport, residentialResult: resPass },
+      { cleanAngle: 'price' },
+    );
+    expect(passPrice.eligibilityGroup).toBe('clean_eligible');
+    expect(passPrice.scenarioId).toBe('res_pass_price');
+    expect(passPrice.trigger).toBe('res_pass');
+    expect(passPrice.href).toBe('https://ipsteady.com/pricing?c=ipqc');
+
+    const passDedicated = resolveIpsteadyPromoDecision(
+      { page: 'tiktok_ip_check', mode: 'self', report: cleanReport, residentialResult: resPass },
+      { cleanAngle: 'dedicated' },
+    );
+    expect(passDedicated.scenarioId).toBe('res_pass_price');
+    expect(passDedicated.trigger).toBe('res_pass');
+    expect(passDedicated.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
+
+    const cleanDefaultPrice = resolveIpsteadyPromoDecision(
+      { page: 'tiktok_ip_check', mode: 'self', report: cleanReport, residentialResult: null },
+      { cleanAngle: 'price' },
+    );
+    expect(cleanDefaultPrice.eligibilityGroup).toBe('clean_eligible');
+    expect(cleanDefaultPrice.scenarioId).toBe('clean_price');
+    expect(cleanDefaultPrice.trigger).toBe('clean_default');
+    expect(cleanDefaultPrice.href).toBe('https://ipsteady.com/pricing?c=ipqc');
+
+    const cleanDefaultDedicated = resolveIpsteadyPromoDecision(
+      { page: 'tiktok_ip_check', mode: 'self', report: cleanReport, residentialResult: null },
+      { cleanAngle: 'dedicated' },
+    );
+    expect(cleanDefaultDedicated.scenarioId).toBe('clean_price');
+    expect(cleanDefaultDedicated.trigger).toBe('clean_default');
+    expect(cleanDefaultDedicated.href).toBe('https://ipsteady.com/static-residential?c=ipqc');
+
+    for (const dec of [passPrice, passDedicated, cleanDefaultPrice, cleanDefaultDedicated]) {
+      const ctx = { page: 'tiktok_ip_check' as const, mode: 'self' as const, report: cleanReport };
+      const nonAi = applyOfferNonAiVariant(dec, ctx);
+      const bigSwing = applyBigSwingPromoVariant(dec, ctx);
+      for (const text of [
+        dec.headline,
+        dec.body,
+        dec.compactBody,
+        dec.cta,
+        dec.compactCta,
+        nonAi.headline,
+        nonAi.cta,
+        ...nonAi.features,
+        bigSwing.headline,
+        bigSwing.cta,
+        ...bigSwing.features,
+      ]) {
+        expect(text).not.toMatch(forbiddenTikTokRe);
+        expect(text).not.toMatch(/[<>]/);
+      }
+    }
+
+    // isPromoAbTargetInScope：tiktok_ip_check 纳入 non_ai / big_swing / cta_ui，排除出 home_slot / offer_ai
+    const scope = {
+      page: 'tiktok_ip_check' as const,
+      placement: 'after_result',
+      mode: 'self' as const,
+      eligibilityGroup: 'issue' as const,
+    };
+    expect(isPromoAbTargetInScope('promo_offer_non_ai', scope)).toBe(true);
+    expect(isPromoAbTargetInScope('promo_big_swing', scope)).toBe(true);
+    expect(isPromoAbTargetInScope('promo_cta_ui', scope)).toBe(true);
+    expect(isPromoAbTargetInScope('promo_home_slot', scope)).toBe(false);
+    expect(isPromoAbTargetInScope('promo_offer_ai', scope)).toBe(false);
   });
 });

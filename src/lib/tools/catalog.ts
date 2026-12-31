@@ -86,6 +86,35 @@ export const tools = {
       '邻居记录只反映网段背景。先看当前地址的名单和记录类型，再核对机房与交付约定。这里不测服务器带宽、端口或登录状态。IPv6 地址不套用 IPv4 的 /24 统计。',
     related: ['ip-blacklist-check', 'native-ip-check'],
   },
+  'tiktok-ip-check': {
+    name: 'TikTok IP 检测',
+    title: 'TikTok IP 检测与环境自查',
+    seoTitle: 'TikTok IP 检测 - TK 住宅原生、伪装度与环境自查',
+    seoDescription:
+      '免费 TikTok IP 检测（TK IP 检测）与环境自查：支持本机体检及指定代理 IP 验货，透明呈现纯净度账单、4 关住宅核验、原生/广播、WebRTC/DNS 泄露与时区语言自洽。',
+    keywords: [
+      'TikTok IP 检测',
+      'TK IP 检测',
+      'TikTok 伪装度检测',
+      'TikTok 环境检测',
+      'TikTok 原生 IP 检测',
+      'TikTok IP 纯净度检测',
+      'ipqc',
+    ] as const,
+    group: 'address',
+    intro:
+      '支持本机全链路环境自查与粘贴任意公网 IP 验货，透明呈现纯净度扣分账单、4 关住宅核验、原生/广播、WebRTC/DNS 泄露与时区语言自洽，可导出脱敏验收单。',
+    question: '为什么在 Whoer 测出伪装度 100%，发 TikTok 视频还是 0 播放？',
+    answer:
+      '伪装度百分比只覆盖浅层网络设置，不代表平台流量认证。除 IP 与 DNS、WebRTC、时区外，SIM 卡运营商信息、硬件设备历史、虚拟号段、应用缓存、账号行为与内容原创度及审核状态同样决定播放与推荐，网络层排查只能排除显性雷区。',
+    related: [
+      'residential-ip-check',
+      'native-ip-check',
+      'ip-blacklist-check',
+      'dns-leak-test',
+      'webrtc-leak-test',
+    ],
+  },
   'ip-outbound-test': {
     name: '多站出口对比',
     title: 'IP 出口检测与多站分流测试',
@@ -279,6 +308,35 @@ export const tools = {
       'A score of 0–10 (Minimal Risk) shows no negative public signals, while 11–20 (Low Risk) is standard for clean enterprise cloud servers or compliant private relays. Scores of 21–35 often reflect public VPS ranges, cross-region broadcasts, or mild subnet variance, so inspect the trigger ledger instead of relying on one cutoff.',
     related: ['en/ip-blacklist-check', 'en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test'],
   },
+  'en/tiktok-ip-check': {
+    name: 'TikTok IP check',
+    title: 'TikTok IP Check',
+    seoTitle: 'TikTok IP Check – Proxy, Residential & Risk Audit',
+    seoDescription:
+      'Check your IP or any proxy IP for TikTok & TikTok Shop, no login or CAPTCHA. Audit residential ASN, native geo, /24 neighbors, leaks, and timezone fit.',
+    keywords: [
+      'TikTok IP check',
+      'TikTok IP',
+      'TikTok IP checker',
+      'TikTok proxy check',
+      'TikTok residential IP check',
+      'TikTok Shop IP check',
+      'IPQC',
+    ] as const,
+    group: 'address',
+    intro:
+      'Audit your live connection or paste any public proxy IP before buying. Check residential ASN, native geo, /24 neighbors, leaks, and timezone fit with redacted reports.',
+    question: 'Why am I still getting 0 views on TikTok with a 100% check score?',
+    answer:
+      'No third-party IP score grants reach or distribution. A clean check only rules out obvious network flags (datacenter ASN, proxy/VPN, blacklists, leaks, timezone gap). SIM/device history, virtual signup numbers, app cache, account behavior, and content originality or review status are checked independently by TikTok.',
+    related: [
+      'en/residential-ip-check',
+      'en/ip-blacklist-check',
+      'en/ip-fraud-score',
+      'en/ip-leak-test',
+      'en/ipv6-test',
+    ],
+  },
 } as const;
 
 export type ToolId = keyof typeof tools;
@@ -290,5 +348,7 @@ export const localizedTools: Partial<Record<ToolId, ToolId>> = {
   'en/ip-blacklist-check': 'ip-blacklist-check',
   'ipv6-test': 'en/ipv6-test',
   'en/ipv6-test': 'ipv6-test',
+  'tiktok-ip-check': 'en/tiktok-ip-check',
+  'en/tiktok-ip-check': 'tiktok-ip-check',
 };
 export const toolPages = [...toolIds, 'tools', 'compare', 'benchmarks', 'en/benchmarks'] as const;

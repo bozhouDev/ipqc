@@ -1042,3 +1042,96 @@
     align-items: center;
   }
 }
+
+/* Opt-in full-width ToolPage layout (used only by /tiktok-ip-check & /en/tiktok-ip-check) */
+.full {
+  padding-top: 14px;
+}
+.full > h1 {
+  margin: 8px 0 4px;
+  font-size: 26px;
+  line-height: 1.23;
+}
+.full > .intro {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.54;
+}
+.full .guideLink {
+  font-size: 13px;
+}
+.full :global(.qc-panel-h) h2 {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.fullNote {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.fullLeadFaq {
+  margin-top: 14px;
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 10px;
+}
+.fullLeadFaq > summary {
+  cursor: pointer;
+  list-style: none;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.5;
+}
+.fullLeadFaq > summary::-webkit-details-marker {
+  display: none;
+}
+.fullLeadFaq > summary::after {
+  content: ' ›';
+  color: var(--ink-muted);
+}
+.fullLeadFaq[open] > summary::after {
+  content: ' ▾';
+}
+.fullLeadFaq > p {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-secondary);
+}
+.fullRelated {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+.fullRelated > span {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.fullRelated > a {
+  color: var(--ink-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .full {
+    padding-top: 10px;
+  }
+  .full > h1 {
+    margin: 6px 0 4px;
+    font-size: 22px;
+    line-height: 1.27;
+  }
+  .full > .intro {
+    margin: 0 0 10px;
+    line-height: 1.46;
+  }
+  .full .crumb {
+    line-height: 1.5;
+  }
+}
