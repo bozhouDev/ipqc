@@ -46,6 +46,7 @@ import {
   isNetworkPromoPage,
   resolveIpsteadyDestination,
   resolveIpsteadyPromoDecision,
+  resolveTiktokRedNoseCopy,
   type AllowedIpsteadyHref,
   type IpsteadyCleanAngle,
   type IpsteadyNetworkSignal,
@@ -53,6 +54,7 @@ import {
   type IpsteadyScenarioId,
   type IpsteadyScenarioOverride,
 } from '@/lib/promo/ipsteady-scenarios';
+import type { Assessment as TikTokAssessment } from '@/lib/tiktok/rules';
 import type {
   AiEnvironmentAssessment,
   IpReport,
@@ -83,6 +85,8 @@ export interface IpsteadyPromoProps {
   report?: IpReport | null;
   /** 住宅页最新四关核验结果（仅用于本机场景匹配，绝不上传） */
   residentialResult?: ResidentialEvaluationResult | null;
+  /** TikTok 专页最新场景评估（仅用于本机「红鼻子」场景判定与禁区排除，绝不上传） */
+  tiktokAssessment?: TikTokAssessment | null;
   /** AI 专页最新环境评估（仅用于本机场景匹配，绝不上传） */
   aiAssessment?: AiEnvironmentAssessment | null;
   /** 首页本机检测到本次主动重测，或最近两次自检出口 IP 发生变化（仅用于本机场景匹配，绝不上传） */
@@ -463,6 +467,7 @@ export function IpsteadyPromo({
   mode = 'self',
   report = null,
   residentialResult = null,
+  tiktokAssessment = null,
   aiAssessment = null,
   hasRetestOrExitChange = false,
   hasManualRetest = false,
@@ -482,6 +487,7 @@ export function IpsteadyPromo({
     score: effectiveScore,
     report,
     residentialResult,
+    tiktokAssessment,
     aiAssessment,
     hasRetestOrExitChange,
     hasManualRetest,
@@ -576,9 +582,16 @@ export function IpsteadyPromo({
       ? isPromoAbTargetInScope(rawPromoAb.experimentId, promoAbScope)
       : true);
   const promoAb = promoAbActiveInScope ? rawPromoAb : { ...rawPromoAb, active: false, utmArm: 'off' as const, utmRunId: null };
-  const effectiveCtaEmphasis = promoAb.active ? promoAb.ctaEmphasis : 'default';
+  const forceStatic = params.copyMode === 'static';
+  const isTiktokRedNoseMode = page === 'tiktok_ip_check' && !forceStatic;
+  const effectiveCtaEmphasis = isTiktokRedNoseMode
+    ? 'solid_accent'
+    : promoAb.active
+      ? promoAb.ctaEmphasis
+      : 'default';
   const isSolidAccentCta = effectiveCtaEmphasis === 'solid_accent';
-  const isAbVariant = promoAb.active && promoAb.mode === 'ab' && promoAb.arm === 'variant';
+  const isAbVariant =
+    !isTiktokRedNoseMode && promoAb.active && promoAb.mode === 'ab' && promoAb.arm === 'variant';
   const useOfferAiVariant =
     isAbVariant &&
     promoAb.armSpec.aiOfferMode === 'ai_selection' &&
@@ -601,17 +614,18 @@ export function IpsteadyPromo({
     !useOfferNonAiVariant &&
     isAbVariant &&
     promoAb.armSpec.copyLayout === 'scannable_terms';
-  const effectiveLayout = useOfferAiVariant
-    ? 'ai_selection'
-    : useHomeSlotMinimalVariant
-      ? 'home_slot_minimal'
-      : useOfferNonAiVariant
-        ? 'offer_receipt'
-        : useBigSwingVariant
-          ? 'scannable_terms'
-          : 'legacy';
+  const effectiveLayout = isTiktokRedNoseMode
+    ? 'offer_receipt'
+    : useOfferAiVariant
+      ? 'ai_selection'
+      : useHomeSlotMinimalVariant
+        ? 'home_slot_minimal'
+        : useOfferNonAiVariant
+          ? 'offer_receipt'
+          : useBigSwingVariant
+            ? 'scannable_terms'
+            : 'legacy';
 
-  const forceStatic = params.copyMode === 'static';
   const priceAnchor =
     typeof params.priceAnchor === 'string' && params.priceAnchor.trim()
       ? params.priceAnchor.trim()
@@ -634,19 +648,28 @@ export function IpsteadyPromo({
       isAllowedIpsteadyHref(scenarioOverrides[contextual.scenarioId]?.href),
   );
   const armHref = isAllowedIpsteadyHref(params.href) ? params.href : null;
-  const offerAiCopy = useOfferAiVariant
-    ? applyOfferAiVariant(contextual, scenarioCtx, priceAnchor)
+  const tiktokRedNoseCopy = isTiktokRedNoseMode
+    ? resolveTiktokRedNoseCopy(contextual, scenarioCtx, priceAnchor)
     : null;
-  const homeSlotCopy = useHomeSlotMinimalVariant
-    ? applyHomeSlotMinimalVariant(contextual, priceAnchor)
-    : null;
-  const offerNonAiCopy = useOfferNonAiVariant
-    ? applyOfferNonAiVariant(contextual, scenarioCtx, priceAnchor)
-    : null;
-  const bigSwingCopy = useBigSwingVariant
-    ? applyBigSwingPromoVariant(contextual, scenarioCtx, priceAnchor)
-    : null;
-  const activeVariantCopy = offerAiCopy ?? homeSlotCopy ?? offerNonAiCopy ?? bigSwingCopy;
+  const offerAiCopy =
+    !tiktokRedNoseCopy && useOfferAiVariant
+      ? applyOfferAiVariant(contextual, scenarioCtx, priceAnchor)
+      : null;
+  const homeSlotCopy =
+    !tiktokRedNoseCopy && useHomeSlotMinimalVariant
+      ? applyHomeSlotMinimalVariant(contextual, priceAnchor)
+      : null;
+  const offerNonAiCopy =
+    !tiktokRedNoseCopy && useOfferNonAiVariant
+      ? applyOfferNonAiVariant(contextual, scenarioCtx, priceAnchor)
+      : null;
+  const bigSwingCopy =
+    !tiktokRedNoseCopy && useBigSwingVariant
+      ? applyBigSwingPromoVariant(contextual, scenarioCtx, priceAnchor)
+      : null;
+  const receiptCopy = tiktokRedNoseCopy ?? offerNonAiCopy;
+  const activeVariantCopy =
+    tiktokRedNoseCopy ?? offerAiCopy ?? homeSlotCopy ?? offerNonAiCopy ?? bigSwingCopy;
   const resolvedBaseHref: AllowedIpsteadyHref = activeVariantCopy
     ? activeVariantCopy.href
     : forceStatic
@@ -735,7 +758,7 @@ export function IpsteadyPromo({
     ? aiOffer.card
     : homeSlotCopy
       ? homeSlot.card
-      : offerNonAiCopy
+      : receiptCopy
         ? nonAiOffer.receipt
         : bigSwingCopy
           ? swing.card
@@ -856,7 +879,7 @@ export function IpsteadyPromo({
             <ArrowRight aria-hidden size={15} />
           </a>
         </div>
-      ) : offerNonAiCopy ? (
+      ) : receiptCopy ? (
         <div className={nonAiOffer.inner}>
           <div className={nonAiOffer.offer}>
             <span className={nonAiOffer.brand}>
@@ -872,15 +895,15 @@ export function IpsteadyPromo({
               <span className={nonAiOffer.badge}>推广</span>
             </span>
             <span className={nonAiOffer.price} data-promo-price="">
-              美区 <strong>{offerNonAiCopy.monthlyPrice}</strong>/月起
+              美区 <strong>{receiptCopy.monthlyPrice}</strong>/月起
             </span>
           </div>
           <div className={nonAiOffer.message}>
-            <strong className={nonAiOffer.title}>{offerNonAiCopy.headline}</strong>
+            <strong className={nonAiOffer.title}>{receiptCopy.headline}</strong>
             <p className={nonAiOffer.features}>
-              {offerNonAiCopy.features[0]}
+              {receiptCopy.features[0]}
               <span aria-hidden="true"> · </span>
-              {offerNonAiCopy.features[1]}
+              {receiptCopy.features[1]}
             </p>
           </div>
           <a
@@ -890,7 +913,7 @@ export function IpsteadyPromo({
             onClick={handlePromoClick}
             className={nonAiOffer.action}
           >
-            {offerNonAiCopy.cta}
+            {receiptCopy.cta}
             <ArrowRight aria-hidden size={15} />
           </a>
         </div>

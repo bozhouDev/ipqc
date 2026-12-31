@@ -1054,6 +1054,22 @@ export function TikTokWorkbench({
         />
       )}
 
+      {/* Chinese-only contextual Red-Nose promo (strictly raw report & purity score + tiktokAssessment) */}
+      {!en && (
+        <IpsteadyPromo
+          page="tiktok_ip_check"
+          ready={promoEligible}
+          scanRoundKey={scanRoundKey}
+          mode={isLookup ? 'lookup' : 'self'}
+          score={rawReport?.score.value ?? null}
+          report={rawReport}
+          residentialResult={residentialResult}
+          tiktokAssessment={assessment}
+          restoredFromCache={!isLookup && scan.restoredFromCache}
+          placement="after_result"
+        />
+      )}
+
       {/* Block CD (Self only, merged collapsible) & Block E (Residential evidence + Dual Ledger) */}
       <TikTokEvidence
         en={en}
@@ -1117,21 +1133,6 @@ export function TikTokWorkbench({
             </span>
           )}
         </div>
-      )}
-
-      {/* Chinese-only contextual promo (strictly raw report & purity score, never scenario score) */}
-      {!en && (
-        <IpsteadyPromo
-          page="tiktok_ip_check"
-          ready={promoEligible}
-          scanRoundKey={scanRoundKey}
-          mode={isLookup ? 'lookup' : 'self'}
-          score={rawReport?.score.value ?? null}
-          report={rawReport}
-          residentialResult={residentialResult}
-          restoredFromCache={!isLookup && scan.restoredFromCache}
-          placement="after_result"
-        />
       )}
     </div>
   );

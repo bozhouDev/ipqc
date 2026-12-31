@@ -9,6 +9,11 @@
  */
 
 import { hasDirectBlacklistHit } from '@/lib/purity/blacklist-fact';
+import {
+  BASE_RULES,
+  type Assessment as TikTokAssessment,
+  type Code as TikTokCode,
+} from '@/lib/tiktok/rules';
 import type {
   AiEnvironmentAssessment,
   IpReport,
@@ -325,6 +330,7 @@ export interface IpsteadyScenarioContext {
   score?: number | null;
   report?: IpReport | null;
   residentialResult?: ResidentialEvaluationResult | null;
+  tiktokAssessment?: TikTokAssessment | null;
   aiAssessment?: AiEnvironmentAssessment | null;
   /** 首页本机检测到本次主动重测，或最近两次自检出口 IP 发生变化 */
   hasRetestOrExitChange?: boolean;
@@ -464,6 +470,16 @@ function hasGeoCountrySplit(report: IpReport | null | undefined): boolean {
 
 function hasBroadcastStatus(report: IpReport | null | undefined): boolean {
   return report?.nativeCheck?.status === 'broadcast';
+}
+
+function hasTkCode(
+  assessment: TikTokAssessment | null | undefined,
+  ...codes: TikTokCode[]
+): boolean {
+  if (!assessment) return false;
+  return assessment.lines.some(
+    (l) => codes.includes(l.code) && (l.disposition === 'counted' || l.disposition === 'note'),
+  );
 }
 
 /**
@@ -710,41 +726,109 @@ function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEli
     };
   }
 
-  // 5b. TikTok IP 检测页（/tiktok-ip-check）
+  // 5b. TikTok IP 检测页（/tiktok-ip-check）：与 tiktokAssessment 对齐的「红鼻子」4 场景 + 1 禁区判定
   if (page === 'tiktok_ip_check') {
-    if (hasSubleasedOrFakeResSignal(report)) {
-      return { scenarioId: 'res_fail', trigger: 'res_sublease', eligibilityGroup: 'issue' };
+    const tk = ctx.tiktokAssessment;
+
+    // 禁区：评估未完成/证据不足，或跨境店后台且无 IP 侧硬冲突 -> excluded_or_unknown（不渲染推广位）
+    if (tk && (tk.status === 'pending' || tk.status === 'insufficient')) {
+      return {
+        scenarioId: 'clean_price',
+        trigger: 'clean_default',
+        eligibilityGroup: 'excluded_or_unknown',
+      };
     }
-    if (hasDirectBlacklistHit(report)) {
+    const hasIpSideHardConflict = Boolean(
+      tk?.hard.some((code) => BASE_RULES[code]?.scope === 'ip'),
+    );
+    if (tk?.mode === 'self' && tk.market.kind === 'seller' && !hasIpSideHardConflict) {
+      return {
+        scenarioId: 'clean_price',
+        trigger: 'clean_default',
+        eligibilityGroup: 'excluded_or_unknown',
+      };
+    }
+
+    // 1) 场景 2b：正式黑名单 / 滥用命中
+    if (hasDirectBlacklistHit(report) || hasTkCode(tk, 'drop', 'multiAbuse', 'abuse')) {
       return {
         scenarioId: 'blacklist_hit',
         trigger: 'blacklist_confirmed',
         eligibilityGroup: 'issue',
       };
     }
-    if (isDatacenterSignal(report)) {
-      return { scenarioId: 'res_fail', trigger: 'datacenter', eligibilityGroup: 'issue' };
+    // 2) 场景 2a-外租：假住宅 / 运营商子段外租 / 住宅代理池
+    if (hasSubleasedOrFakeResSignal(report) || hasTkCode(tk, 'sublet', 'pool')) {
+      return {
+        scenarioId: 'res_fail',
+        trigger: 'res_sublease',
+        eligibilityGroup: 'issue',
+      };
     }
-    if (residentialResult?.verdict === '不是住宅') {
-      return { scenarioId: 'res_fail', trigger: 'res_not_res', eligibilityGroup: 'issue' };
+    // 3) 场景 1：共享机房 / 公共 VPS / VPN / 匿名出口
+    if (
+      isDatacenterSignal(report) ||
+      hasTkCode(tk, 'cloud', 'vps', 'vpnExit', 'vpnHost', 'tunnel', 'proxy', 'tor', 'relay')
+    ) {
+      return {
+        scenarioId: 'vps_clean',
+        trigger: 'datacenter',
+        eligibilityGroup: 'issue',
+      };
+    }
+    // 4) 场景 2a-非住宅：四关反证 / 机构网 / 无法确认
+    if (residentialResult?.verdict === '不是住宅' || hasTkCode(tk, 'gateFail', 'institution')) {
+      return {
+        scenarioId: 'res_fail',
+        trigger: 'res_not_res',
+        eligibilityGroup: 'issue',
+      };
     }
     if (residentialResult?.verdict === '无法确认') {
-      return { scenarioId: 'res_fail', trigger: 'res_unconfirmed', eligibilityGroup: 'issue' };
+      return {
+        scenarioId: 'res_fail',
+        trigger: 'res_unconfirmed',
+        eligibilityGroup: 'issue',
+      };
     }
-    if (hasGeoCountrySplit(report)) {
-      return { scenarioId: 'broadcast_geo', trigger: 'geo_country', eligibilityGroup: 'issue' };
+    // 5) 场景 2b-邻居：同 /24 重度污染或纯净度 < 80
+    if (hasTkCode(tk, 'heavy') || isLowScore(report, 80)) {
+      return {
+        scenarioId: 'general_risk',
+        trigger: 'risk_score',
+        eligibilityGroup: 'issue',
+      };
     }
-    if (hasBroadcastStatus(report)) {
+    // 6) 场景 3：目标市场不符 / 多库国别分歧 / 跨国广播
+    if (
+      hasTkCode(tk, 'targetDiff') ||
+      tk?.country.comparison === 'different' ||
+      hasGeoCountrySplit(report) ||
+      hasTkCode(tk, 'geoSplit')
+    ) {
+      return {
+        scenarioId: 'broadcast_geo',
+        trigger: 'geo_country',
+        eligibilityGroup: 'issue',
+      };
+    }
+    if (hasBroadcastStatus(report) || hasTkCode(tk, 'broadcast')) {
       return {
         scenarioId: 'broadcast_geo',
         trigger: 'broadcast_native_page',
         eligibilityGroup: 'issue',
       };
     }
-    if (isLowScore(report, 80)) {
-      return { scenarioId: 'general_risk', trigger: 'risk_score', eligibilityGroup: 'issue' };
+    // 评估为 partial（缺源且主卡已扣留绿分）时，绝不落入“已过关 / 不用换”
+    if (tk?.status === 'partial') {
+      return {
+        scenarioId: 'clean_price',
+        trigger: 'clean_default',
+        eligibilityGroup: 'excluded_or_unknown',
+      };
     }
-    if (residentialResult?.verdict === '真住宅') {
+    // 7) 场景 4：当前 IP 已过关（含 canStop、仅本机问题 rtc/v6/dns/tz 或 lookup 4/4 真住宅）
+    if (residentialResult?.verdict === '真住宅' || hasTkCode(tk, 'accessOk')) {
       return {
         scenarioId: 'res_pass_price',
         trigger: 'res_pass',
@@ -904,9 +988,7 @@ function buildDefaultCopyForScenario(
     case 'broadcast_geo':
       return {
         scenarioId,
-        href: isTiktokPage
-          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
-          : 'https://ipsteady.com/pricing?c=ipqc',
+        href: 'https://ipsteady.com/pricing?c=ipqc',
         headline: '希望按地区自选静态住宅 IP？多国及地区 10 Mbps 不限流量',
         body: isTiktokPage
           ? `ipsteady 支持多国及地区按需选配原生静态住宅 IP，租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`
@@ -952,7 +1034,9 @@ function buildDefaultCopyForScenario(
       }
       return {
         scenarioId,
-        href: 'https://ipsteady.com/static-residential?c=ipqc',
+        href: isTiktokPage
+          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+          : 'https://ipsteady.com/static-residential?c=ipqc',
         headline: `${subject}识别为机房段，想配固定独享静态住宅出口？`,
         body: `ipsteady 提供美区原生静态住宅 IP，${priceWithTerms}；一人独享、按时续费保留原 IP，支持 SOCKS5 接入，需自备境外网络。`,
         compactBody: `${subject}为机房段，想配固定独享出口？ipsteady 美区静态住宅 IP ${priceWithTerms}，需自备境外网络。`,
@@ -1389,6 +1473,99 @@ export function applyOfferNonAiVariant(
       cta = '选地区看报价';
       href = NON_AI_PRICING_HREF;
       break;
+  }
+
+  return {
+    href,
+    destination: resolveIpsteadyDestination(href),
+    headline,
+    monthlyPrice,
+    features,
+    cta,
+  };
+}
+
+/**
+ * TikTok 专页「红鼻子」4 场景极简三段式卡片文案（严格零禁词、零客户端名、零版本号、零隐私外泄）。
+ */
+export function resolveTiktokRedNoseCopy(
+  decision: IpsteadyPromoDecision,
+  ctx: IpsteadyScenarioContext,
+  priceAnchor: string = DEFAULT_IPSTEADY_PRICE_ANCHOR,
+): OfferNonAiVariantCopy {
+  const { monthlyPrice } = parseIpsteadyPriceAnchor(priceAnchor);
+  const isLookup = ctx.mode === 'lookup';
+  let headline: string;
+  let features: readonly string[];
+  let cta: string;
+  let href: AllowedIpsteadyHref;
+
+  switch (decision.scenarioId) {
+    case 'vps_clean':
+      headline = isLookup ? '机房段？换条独享静态住宅 IP' : '给 TikTok 固定一条独享出口';
+      features = ['一人独享', '美区可选州'];
+      cta = '看手机接入方案';
+      href = 'https://ipsteady.com/use-cases/tiktok?c=ipqc';
+      break;
+
+    case 'res_fail':
+      headline =
+        decision.trigger === 'res_sublease'
+          ? '怕买到外租段？看三档线路对比'
+          : decision.trigger === 'res_unconfirmed'
+            ? '住宅待确认？看三档线路对比'
+            : '非住宅段？看三档线路对比';
+      features = ['标准原生 · 运营商网络', '家庭宽带专线'];
+      cta = '看三档选型表';
+      href = 'https://ipsteady.com/use-cases/tiktok?c=ipqc';
+      break;
+
+    case 'blacklist_hit':
+    case 'general_risk':
+      headline =
+        decision.scenarioId === 'blacklist_hit'
+          ? isLookup
+            ? '所查 IP 命中名单？看独享出口'
+            : '命中公开名单？换一人独享出口'
+          : '怕同段受牵连？换一人独享出口';
+      features = ['租期内一人独享', '续费保留原 IP'];
+      cta = '看三档选型表';
+      href = 'https://ipsteady.com/use-cases/tiktok?c=ipqc';
+      break;
+
+    case 'broadcast_geo': {
+      const isTargetDiff =
+        ctx.tiktokAssessment?.country.comparison === 'different' ||
+        hasTkCode(ctx.tiktokAssessment, 'targetDiff');
+      headline = isTargetDiff
+        ? '需要匹配目标市场的固定出口？'
+        : decision.trigger === 'geo_country'
+          ? '多库地区有分歧？换原生住宅 IP'
+          : '广播跨国段？换当地原生住宅 IP';
+      features = ['美英日及东南亚 25 国', '一人独享'];
+      cta = '选地区看报价';
+      href = 'https://ipsteady.com/pricing?c=ipqc';
+      break;
+    }
+
+    case 'res_pass_price':
+    case 'clean_price':
+    default: {
+      href = isAllowedIpsteadyHref(decision.href)
+        ? decision.href
+        : 'https://ipsteady.com/pricing?c=ipqc';
+      const isDedicatedHref = href === 'https://ipsteady.com/static-residential?c=ipqc';
+      headline = isDedicatedHref
+        ? isLookup
+          ? '所查 IP 已过关 · 了解独享备线'
+          : '当前 IP 不用换 · 新号了解独享备线'
+        : isLookup
+          ? '所查 IP 已过关 · 多号备线比个价'
+          : '当前 IP 不用换 · 新号备线比个价';
+      features = ['一号一独享', '10M 不限流量'];
+      cta = isDedicatedHref ? '查看独享方案' : '看各国月租报价';
+      break;
+    }
   }
 
   return {

@@ -365,6 +365,29 @@ describe('范围门控（A/B 同口径 5 处拦截）与零泄露 UTM', () => {
       isPromoAbTargetInScope('promo_offer_non_ai', { page: 'home', mode: 'self', eligibilityGroup: 'excluded_or_unknown' }),
     ).toBe(false);
 
+    // tiktok_ip_check 使用独立红鼻子卡片与专属落地页分流，排除全部 5 个通用 promo-ab-v3 实验
+    for (const expId of [
+      'promo_home_slot',
+      'promo_offer_ai',
+      'promo_offer_non_ai',
+      'promo_big_swing',
+      'promo_cta_ui',
+    ] as const) {
+      for (const eligibilityGroup of ['issue', 'clean_eligible'] as const) {
+        for (const mode of ['self', 'lookup'] as const) {
+          expect(
+            isPromoAbTargetInScope(expId, {
+              page: 'tiktok_ip_check',
+              placement: 'after_result',
+              mode,
+              eligibilityGroup,
+            }),
+            `${expId}/${eligibilityGroup}/${mode}`,
+          ).toBe(false);
+        }
+      }
+    }
+
     // 越界页面调用 ensurePromoAbEnrolled / resolvePromoAbPresentation / recordPromoAbOutcome 全部静默拦截
     const cfg = buildPromoOfferAiConfig({
       mode: 'ab',
