@@ -1086,7 +1086,12 @@ export function formatNextSteps(
         text = en
           ? 'Static file check only. For LIVE issues, check upload speed and jitter.'
           : '仅能判断静态请求情况。直播卡顿另测上行带宽与抖动。';
-        ctaLabel = en ? 'Review request' : '复查请求';
+        if (!en) {
+          ctaLabel = '测上行与抖动';
+          href = '/network-boost';
+        } else {
+          ctaLabel = 'Review request';
+        }
         break;
       case 'listsUnknown':
       default:

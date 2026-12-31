@@ -1236,7 +1236,7 @@ export function buildEnPurityView(
         {
           key: 'anonymizer',
           label: 'Proxy / VPN / Tor',
-          value: extSucceeded > 0 ? `${extSucceeded} sources · ${anonHeadline}` : anonHeadline,
+          value: extSucceeded > 0 ? `${extSucceeded} ${extSucceeded === 1 ? 'source' : 'sources'} · ${anonHeadline}` : anonHeadline,
           tone: anonTone,
         },
         {

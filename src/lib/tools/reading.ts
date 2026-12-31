@@ -332,7 +332,7 @@ export const readings: Record<ReadingId, Reading> = {
     steps: [
       `先看网络角色、4 关住宅核验与有效源覆盖数。若有效独立数据源少于 ${SCORING_CONSTANTS.minEvidenceCount} 个，本页显示「证据不足」而不会强行打分；同时区分邮件策略名单（如 Spamhaus PBL 计 0 分）与真实攻击或代理滥用记录。`,
       '再查原生/广播、同 /24 邻居污染与公开扣分硬上限账单，逐项摊开云机房、公共 VPS、子段外租与商业 VPN 的真实扣分，避免把常规企业云机房与共享匿名出口混为一谈。',
-      '本机模式下再核对 WebRTC、DNS、IPv6 双栈分流、目标市场时区差与本地指纹自洽（0 字节指纹上传）。若排查直播低画质或断流，需另测上行带宽与抖动；指定 IP 验货模式可导出脱敏验收单留存退换凭证。',
+      '建议在新设备安装客户端前先用本机模式核对，确认稳定出口后固定使用，查看 WebRTC、DNS、IPv6 双栈分流、目标市场时区差与本地指纹自洽（0 字节指纹上传）。若排查直播低画质或断流，需另测上行带宽与抖动；指定 IP 验货模式可导出脱敏验收单留存退换凭证。',
     ],
     matrix: {
       title: '纯净度与风险分档（含证据不足第 7 态，对齐公开规则真源）',
@@ -406,7 +406,7 @@ export const readings: Record<ReadingId, Reading> = {
     steps: [
       `Verify network role, the four-gate residential check, and live source coverage first. When fewer than ${SCORING_CONSTANTS.minEvidenceCount} independent public sources reply, IPQC marks the lookup Not Scored instead of guessing, and clearly separates mail-policy notices (Spamhaus PBL = 0) from real abuse hits.`,
       'Inspect native vs. broadcast status, /24 neighbor abuse density, and the itemized rulebook ledger. Separate routine cloud ASNs, public VPS pools, subleased hosting ranges, and commercial VPN exits instead of relying on opaque black-box ratings.',
-      'In self-check mode, review WebRTC, DNS, IPv6 dual-stack parity, target-market timezone fit, and local browser integrity (zero bytes of fingerprint data uploaded); test LIVE upload bitrate and jitter separately. In pasted-IP mode, export a redacted Markdown report for vendor refund reviews.',
+      'Before installing the app on a phone, run self-check mode there to review WebRTC, DNS, IPv6 parity, timezone fit, and local browser integrity (zero fingerprint bytes uploaded); keep one stable exit and test LIVE uplink jitter separately. In lookup mode, export a redacted Markdown report for vendor reviews.',
     ],
     matrix: {
       title: 'Purity & Risk Tiers (Plus Not Scored State)',

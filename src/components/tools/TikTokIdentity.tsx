@@ -58,7 +58,10 @@ interface TikTokIdentityProps {
   probesRunning: boolean;
   notice?: React.ReactNode;
   marketSlot?: React.ReactNode;
+  /** 桌面本机排查：主动作旁的「在手机上测」按钮 */
+  phoneSlot?: React.ReactNode;
   onToggleMask?: () => void;
+  onCopyReport?: () => void;
   onCompareScores: () => void;
   onRetry: () => void;
   onPrimaryAction: (action: Action, anchor: Anchor | null) => void;
@@ -92,7 +95,9 @@ export function TikTokIdentity({
   probesRunning,
   notice,
   marketSlot = null,
+  phoneSlot = null,
   onToggleMask,
+  onCopyReport,
   onCompareScores,
   onRetry,
   onPrimaryAction,
@@ -304,24 +309,43 @@ export function TikTokIdentity({
           <div className="qc-iprow">
             {displayIp ? (
               <>
-                <span className={`qc-ip${isLongIp ? ' is-long' : ''}`} title={displayIp}>
+                <span className={`qc-ip${isLongIp ? ` is-long ${s.ipLongFull}` : ''}`} title={displayIp}>
                   <ScrambleText key={`${runKey ?? 'ip'}:${maskIp ? 'm' : 'r'}`} text={displayIp} />
                 </span>
-                {onToggleMask ? (
+                {(onToggleMask || !isLookup) ? (
                   <span className="qc-ip-actions">
-                    <button
-                      type="button"
-                      className={`qc-mini${maskIp ? ' is-on' : ''}`}
-                      onClick={onToggleMask}
-                      aria-pressed={maskIp}
-                      title={
-                        en
-                          ? maskIp ? 'Show full IP' : 'Mask IP middle segments for screenshots'
-                          : maskIp ? '恢复显示完整 IP' : '隐藏页面上所有 IP 的中间段，方便截图'
-                      }
-                    >
-                      {en ? (maskIp ? 'Masked' : 'Mask') : maskIp ? '已打码' : '打码'}
-                    </button>
+                    {onToggleMask ? (
+                      <button
+                        type="button"
+                        className={`qc-mini${maskIp ? ' is-on' : ''}`}
+                        onClick={onToggleMask}
+                        aria-pressed={maskIp}
+                        title={
+                          en
+                            ? maskIp ? 'Show full IP' : 'Mask IP middle segments for screenshots'
+                            : maskIp ? '恢复显示完整 IP' : '隐藏页面上所有 IP 的中间段，方便截图'
+                        }
+                      >
+                        {en ? (maskIp ? 'Masked' : 'Mask') : maskIp ? '已打码' : '打码'}
+                      </button>
+                    ) : null}
+                    {!isLookup ? (
+                      <button
+                        type="button"
+                        className={`qc-mini ${s.ipRowCopyBtn}`}
+                        disabled={!report || !residentialResult || checkingRdap}
+                        aria-label={
+                          en ? 'Copy redacted Markdown audit receipt' : '复制脱敏 Markdown 验收单'
+                        }
+                        onClick={() =>
+                          onCopyReport ? onCopyReport() : onPrimaryAction('copy', null)
+                        }
+                      >
+                        {copiedMd
+                          ? en ? 'Copied ✓' : '已复制 ✓'
+                          : en ? 'Copy report' : '复制脱敏单'}
+                      </button>
+                    ) : null}
                   </span>
                 ) : null}
               </>
@@ -388,6 +412,7 @@ export function TikTokIdentity({
                     {en ? 'Running local checks…' : '本机探测进行中…'}
                   </span>
                 )}
+                {verdictInfo.primaryLabel ? phoneSlot : null}
                 {verdictInfo.primaryLabel && verdictInfo.secondaryLabel && verdictInfo.secondaryAction && (
                   <button
                     type="button"

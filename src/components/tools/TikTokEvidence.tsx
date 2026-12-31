@@ -7,6 +7,7 @@ import { ScrambleText } from '@/components/purity/motion';
 import type { EnPurityView } from '@/lib/en/purity-en-view';
 import type { LocalFingerprintSnapshot } from '@/lib/probes/fingerprint-profile';
 import type { PurityExit, PurityView } from '@/lib/purity/view-model';
+import { analyzeAnonymousCoverage } from '@/lib/tiktok/assessment';
 import type { Assessment } from '@/lib/tiktok/rules';
 import { summarizeLists } from '@/lib/tools/address';
 import type {
@@ -206,18 +207,52 @@ export function TikTokEvidence({
     report?.score.breakdown.some((b) => b.id === 'vpn_backbone_asn') &&
       report.flags.vpnLabelKind !== 'verified_exit',
   );
+  const anonCoverage = report ? analyzeAnonymousCoverage(report) : null;
+  const hasScoredAnonHit = Boolean(
+    report &&
+      (report.flags.isTor ||
+        report.flags.isProxy ||
+        report.flags.isVpn ||
+        report.flags.isWarp ||
+        report.flags.isResidentialProxy ||
+        report.anonymousNetwork?.overallState === 'hit' ||
+        report.externalConsensus?.sources.some((s) => s.status === 'hit')),
+  );
+  const hasHintOnlyAnon = Boolean(
+    report &&
+      (report.anonymousNetwork?.overallState === 'hint_only' ||
+        report.anonymousNetwork?.rows.some((r) => r.state === 'hit' && !r.scored) ||
+        Boolean(report.flags.avastel1d)),
+  );
+  const hasQuotaCoverage = Boolean(
+    anonCoverage?.quotaExempted && anonCoverage.quotaExt > 0,
+  );
+  const quotaCleanDisplay = !hasScoredAnonHit && !hasHintOnlyAnon && hasQuotaCoverage;
   const anonBaseText = maskFreeText(
     anonFact?.value ??
       (en ? enView?.anonHeadline ?? 'Unavailable' : report?.anonymousNetwork?.headline || '部分来源本次未查询'),
     maskIp,
   );
-  const anonText =
-    hasVpnBackboneOnly && !/未核实出口|exit unverified/i.test(anonBaseText)
+  const anonText = !hasScoredAnonHit && hasHintOnlyAnon && hasQuotaCoverage && anonCoverage
+    ? en
+      ? `${anonBaseText} (${anonCoverage.answeredExt} online ${anonCoverage.answeredExt === 1 ? 'source' : 'sources'} replied${anonCoverage.anyCached ? ', incl. active cache' : ''} · ${anonCoverage.quotaExt} at daily quota)`
+      : `${anonBaseText}（${anonCoverage.answeredExt} 个在线源返回${anonCoverage.anyCached ? '，含有效期内缓存' : ''} · 另 ${anonCoverage.quotaExt} 源今日额度已满）`
+    : quotaCleanDisplay && anonCoverage
       ? en
-        ? `${anonBaseText} (hosting ASN; exit unverified)`
-        : `${anonBaseText}（承载网段，未核实出口）`
-      : anonBaseText;
-  const anonTone: Tone = anonFact ? anonFact.tone : 'neutral';
+        ? `Offline + ${anonCoverage.answeredExt} online ${anonCoverage.answeredExt === 1 ? 'source' : 'sources'} clean${anonCoverage.anyCached ? ' (incl. active cache)' : ''} · ${anonCoverage.quotaExt} at daily quota`
+        : `离线与 ${anonCoverage.answeredExt} 个在线源未命中${anonCoverage.anyCached ? '（含有效期内缓存）' : ''} · 另 ${anonCoverage.quotaExt} 源今日额度已满`
+      : hasVpnBackboneOnly && !/未核实出口|exit unverified/i.test(anonBaseText)
+        ? en
+          ? `${anonBaseText} (hosting ASN; exit unverified)`
+          : `${anonBaseText}（承载网段，未核实出口）`
+        : anonBaseText;
+  const anonTone: Tone = hasScoredAnonHit
+    ? anonFact ? anonFact.tone : 'neutral'
+    : hasHintOnlyAnon
+      ? anonFact?.tone ?? 'warn'
+      : quotaCleanDisplay
+        ? 'neutral'
+        : anonFact ? anonFact.tone : 'neutral';
 
   const dnsblAnswered = lists ? lists.zones.filter((z) => z.status === 'clean' || z.status === 'listed').length : 0;
   const dnsblClean = lists ? lists.zones.filter((z) => z.status === 'clean').length : 0;
@@ -444,8 +479,8 @@ export function TikTokEvidence({
                 {assessment?.mode === 'self' && assessment.market.kind === 'auto' && (
                   <p className={s.detailHint}>
                     {en
-                      ? 'Using the exit country as baseline. Change target market in the toolbar above.'
-                      : '当前自动按出口国对照，可在上方工具栏切换目标市场。'}
+                      ? 'Using the exit country as baseline. Change target market at the top of the card above.'
+                      : '当前自动按出口国对照，可在上方结果卡顶栏切换目标市场。'}
                   </p>
                 )}
               </div>
@@ -545,6 +580,8 @@ export function TikTokEvidence({
                       <Link href="/webrtc-leak-test">WebRTC 详情</Link>
                       {' · '}
                       <Link href="/ipv6-test">IPv6 详情</Link>
+                      {' · '}
+                      <Link href="/network-boost">测上行与抖动</Link>
                     </>
                   )}
                 </p>
@@ -616,6 +653,11 @@ export function TikTokEvidence({
                     <span>{en ? 'Dual ISP status' : '双 ISP 状态'}</span>
                     <span className={`qc-mono ${TONE_CLASS[dualBadge.tone]}`}>{dualBadge.label}</span>
                   </div>
+                  <p className={s.detailHint}>
+                    {en
+                      ? 'Note: "Dual ISP" is not an official certification; it checks whether ASN and registrant both reflect an access ISP, not exclusivity.'
+                      : '注：“双 ISP”并非官方认证，仅核对 ASN 与登记方是否同属宽带运营商，不代表独享。'}
+                  </p>
                 </div>
 
                 <div id="tk-origin" tabIndex={-1} className={s.anchorBlock}>

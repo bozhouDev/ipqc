@@ -4,6 +4,7 @@ import { RefreshCw, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { TONE_CLASS } from '@/components/purity/IdentityCard';
 import { useOptionalUi } from '@/components/layout/ToastProvider';
+import { detectClientDevice } from '@/components/ui/ActionGuideCard';
 import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import {
   observeSelfScanExitForRound,
@@ -40,7 +41,7 @@ import type { IpReport, RegistryLookupResult } from '@/types/ipqc';
 import { sanitizeReportForEn } from './AddressTool';
 import { TikTokEvidence } from './TikTokEvidence';
 import { TikTokIdentity, type IdentityPhase } from './TikTokIdentity';
-import { TikTokNextSteps } from './TikTokNextSteps';
+import { TikTokNextSteps, type SymptomKey } from './TikTokNextSteps';
 import {
   buildLookupScanState,
   buildRedactedMarkdownReceipt,
@@ -52,9 +53,25 @@ import {
   type TikTokToolId,
 } from './tiktok-view';
 import { formatVerdictAndPrimaryAction } from './tiktok-copy';
+import { TikTokPhoneCheck } from './TikTokPhoneCheck';
 import s from './tiktok-workbench.module.css';
 
 const FP_SOFT_TIMEOUT_MS = 6000;
+
+export function isDesktopNonTouchPointer({
+  isMobile,
+  maxTouchPoints,
+  fineHoverMatch,
+  anyCoarseMatch,
+}: {
+  isMobile: boolean;
+  maxTouchPoints?: number;
+  fineHoverMatch: boolean;
+  anyCoarseMatch: boolean;
+}): boolean {
+  const hasTouch = (maxTouchPoints ?? 0) > 0 || anyCoarseMatch;
+  return !isMobile && !hasTouch && fineHoverMatch;
+}
 
 export function TikTokWorkbench({
   id,
@@ -80,6 +97,8 @@ export function TikTokWorkbench({
   const [copyState, setCopyState] = useState<'none' | 'md' | 'link' | 'error'>('none');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [stepsExpanded, setStepsExpanded] = useState(false);
+  const [symptom, setSymptom] = useState<SymptomKey | null>(null);
+  const [isDesktopPointer, setIsDesktopPointer] = useState(false);
   const [localOpen, setLocalOpen] = useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [billOpen, setBillOpen] = useState(false);
@@ -114,6 +133,37 @@ export function TikTokWorkbench({
 
   useEffect(() => {
     setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const fineMq = window.matchMedia('(min-width: 768px) and (hover: hover) and (pointer: fine)');
+    const coarseMq = window.matchMedia('(any-pointer: coarse)');
+    const update = () => {
+      setIsDesktopPointer(
+        isDesktopNonTouchPointer({
+          isMobile: detectClientDevice().isMobile,
+          maxTouchPoints: typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+          fineHoverMatch: fineMq.matches,
+          anyCoarseMatch: coarseMq.matches,
+        }),
+      );
+    };
+    update();
+    const bind = (mq: MediaQueryList) => {
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', update);
+        return () => mq.removeEventListener('change', update);
+      }
+      mq.addListener(update);
+      return () => mq.removeListener(update);
+    };
+    const u1 = bind(fineMq);
+    const u2 = bind(coarseMq);
+    return () => {
+      u1();
+      u2();
+    };
   }, []);
 
   useEffect(() => {
@@ -257,6 +307,7 @@ export function TikTokWorkbench({
     setInput('');
     setDrawerOpen(false);
     setStepsExpanded(false);
+    setSymptom(null);
     clearUrlIpParam();
 
     if (ip === null) {
@@ -279,6 +330,11 @@ export function TikTokWorkbench({
   }
 
   const isLookup = target !== null;
+  // 桌面本机排查：结果是电脑的出口，出结果后在主动作旁提供「在手机上测」
+  const showPhoneCheck = mounted && !isLookup && isDesktopPointer;
+  const canonicalUrl = en
+    ? 'https://ipqc.cc/en/tiktok-ip-check'
+    : 'https://ipqc.cc/tiktok-ip-check';
   const activeLookup =
     isLookup &&
     lookupEntry &&
@@ -678,25 +734,36 @@ export function TikTokWorkbench({
       return;
     }
     if (action === 'other') {
-      setStepsExpanded(true);
-      window.requestAnimationFrame(() => scrollToElement(document.getElementById('tk-stop-list')));
+      const container = document.getElementById('tk-symptom-triage');
+      scrollToElement(container);
+      const focusTarget =
+        (container?.querySelector('button[aria-expanded="true"]') as HTMLElement | null) ??
+        (container?.querySelector('button[aria-controls="tk-stop-list"]') as HTMLElement | null);
+      focusTarget?.focus({ preventScroll: true });
       return;
     }
     if (anchor) jumpToAnchor(anchor);
   }
 
   async function handleCopyLink() {
+    const activeCopyRound = copyRoundRef.current;
     const base = `https://ipqc.cc/${id}`;
     const url = isLookup && report && !hidden ? `${base}?ip=${encodeURIComponent(report.ip)}` : base;
     try {
       await navigator.clipboard.writeText(url);
+      if (copyRoundRef.current !== activeCopyRound) return;
       setCopyState('link');
       trackEvent('tool_action', { tool: id, action: 'copy_link' });
-      window.setTimeout(() => setCopyState((prev) => (prev === 'link' ? 'none' : prev)), 2400);
+      window.setTimeout(() => {
+        if (copyRoundRef.current === activeCopyRound) {
+          setCopyState((prev) => (prev === 'link' ? 'none' : prev));
+        }
+      }, 2400);
     } catch {
-      setCopyState('error');
+      if (copyRoundRef.current === activeCopyRound) setCopyState('error');
     }
   }
+
 
   function handleToggleHidden() {
     const next = !hidden;
@@ -951,7 +1018,17 @@ export function TikTokWorkbench({
           ) : null
         }
         marketSlot={mounted ? marketControl : null}
+        phoneSlot={
+          showPhoneCheck ? (
+            <TikTokPhoneCheck
+              en={en}
+              url={canonicalUrl}
+              onOpen={() => trackEvent('tool_action', { tool: id, action: 'phone_qr_open' })}
+            />
+          ) : null
+        }
         onToggleMask={handleToggleHidden}
+        onCopyReport={() => void handleCopyMarkdown()}
         onCompareScores={() => jumpToAnchor('tk-bill')}
         onRetry={() => inspect(isLookup ? target : null, true)}
         onPrimaryAction={handleAction}
@@ -968,6 +1045,8 @@ export function TikTokWorkbench({
           registryNeedsRdap={needsRdap}
           checkingRdap={checkingRdap}
           expanded={stepsExpanded}
+          symptom={symptom}
+          onSelectSymptom={setSymptom}
           skipPrimary={primaryForDedupe}
           onToggleExpand={() => setStepsExpanded((v) => !v)}
           onAction={handleAction}
@@ -1024,32 +1103,19 @@ export function TikTokWorkbench({
               ? en ? 'cached' : '含缓存'
               : en ? 'live lookup' : '实时查询'}
           </span>
-          <span className={s.footerActs}>
-            {!isLookup && (
+          {!showPhoneCheck && (
+            <span className={s.footerActs}>
               <button
                 type="button"
                 className={s.footerLink}
-                disabled={!report || !residentialResult || checkingRdap}
-                aria-label={
-                  en ? 'Copy redacted Markdown audit receipt' : '复制脱敏 Markdown 验收单'
-                }
-                onClick={() => void handleCopyMarkdown()}
+                onClick={() => void handleCopyLink()}
               >
-                {copyState === 'md'
-                  ? en ? 'Copied ✓' : '已复制 ✓'
-                  : en ? 'Copy report' : '复制脱敏单'}
+                {copyState === 'link'
+                  ? en ? 'Link copied ✓' : '链接已复制 ✓'
+                  : copyLinkLabel}
               </button>
-            )}
-            <button
-              type="button"
-              className={s.footerLink}
-              onClick={() => void handleCopyLink()}
-            >
-              {copyState === 'link'
-                ? en ? 'Link copied ✓' : '链接已复制 ✓'
-                : copyLinkLabel}
-            </button>
-          </span>
+            </span>
+          )}
         </div>
       )}
 

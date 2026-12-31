@@ -4,7 +4,10 @@ import { evaluateDnsResolvers } from '@/lib/probes/dns';
 import { assessSplitRouting } from '@/lib/probes/split-routing';
 import { evaluateWebRtcCandidates } from '@/lib/probes/webrtc';
 import { checkResidential, summarizeLists } from '@/lib/tools/address';
-import { assessTikTok } from '../assessment';
+import { parseIp } from '@/lib/datasets/ip-utils';
+import type { OfflineLookupResult } from '@/lib/datasets/store';
+import { evaluateIpReport } from '@/lib/scoring';
+import { analyzeAnonymousCoverage, assessTikTok, finalizeScores } from '../assessment';
 import {
   BASE_RULES,
   getResolvedRuleTable,
@@ -853,5 +856,592 @@ describe('TikTok scenario assessment engine', () => {
     expect(tierForScore(89)).toBe(3);
     expect(tierForScore(90)).toBe(4);
     expect(tierForScore(100)).toBe(4);
+  });
+
+  it('v4.1 P0-1: enforces strict bidirectional anonymous coverage consistency in Self and Lookup modes', () => {
+    const clean = baseReport({ ip: '73.158.20.5' });
+    const resBase = fourGateResidential(checkResidential(clean));
+    const local73 = () => {
+      const base = cleanLocal();
+      const egress = {
+        ...base.egress!,
+        ipv4: '73.158.20.5',
+        uniqueIps: ['73.158.20.5'],
+        endpoints: base.egress!.endpoints.map((ep) => ({ ...ep, ip: '73.158.20.5' })),
+      } as unknown as EgressReport;
+      const webrtc = evaluateWebRtcCandidates(
+        [{ stunServer: 'stun:stun.l.google.com:19302', region: 'global', ips: ['73.158.20.5'], status: 'ok', latencyMs: 90 }],
+        { httpExitIps: ['73.158.20.5'], primaryCountry: 'US', chinaIp: null },
+      );
+      const split = assessSplitRouting({ mainIp: '73.158.20.5', mainCountry: 'US', webrtc, egress });
+      return cleanLocal({ egress, webrtc, split });
+    };
+
+    const runBoth = (report: IpReport) => ({
+      self: assessTikTok({ ...makeSelf(report, local73(), { kind: 'auto' }), residential: resBase }),
+      lookup: assessTikTok({ ...makeLookup(report, { kind: 'none' }), residential: resBase }),
+    });
+
+    const mkOwn = (state: 'clean' | 'skipped' | 'unavailable' = 'clean') => ({
+      group: 'own_list' as const,
+      groupLabel: '本站名单' as const,
+      sourceId: 'own_list',
+      sourceLabel: '离线与自有名单',
+      state,
+      summary: state === 'clean' ? '未命中' : state,
+      scored: false,
+    });
+    const mkRow = (
+      sourceId: string,
+      state: 'clean' | 'cached' | 'hit' | 'unavailable',
+      unavailableReason?: 'quota_exhausted' | 'timeout' | 'http_error' | 'invalid_response' | 'not_configured' | 'circuit_open',
+      cachedAt?: string,
+      observedAt?: string,
+    ) => ({
+      group: 'external' as const,
+      groupLabel: '外部来源' as const,
+      sourceId,
+      sourceLabel: sourceId,
+      state,
+      summary: state,
+      ...(unavailableReason ? { unavailableReason } : {}),
+      ...(cachedAt ? { cachedAt } : {}),
+      ...(observedAt ? { observedAt } : {}),
+      scored: false,
+    });
+    const mkVote = (
+      id: string,
+      status: 'clean' | 'hit' | 'unavailable',
+      opts?: { unavailableReason?: 'quota_exhausted' | 'timeout' | 'http_error' | 'invalid_response' | 'not_configured' | 'circuit_open'; cached?: boolean; cachedAt?: string },
+    ) => ({
+      id,
+      label: id,
+      status,
+      flags: [],
+      scope: 'ip' as const,
+      observedAt: '2026-12-31T04:48:44.183Z',
+      ...(opts?.unavailableReason ? { unavailableReason: opts.unavailableReason } : {}),
+      ...(opts?.cached !== undefined ? { cached: opts.cached } : {}),
+      ...(opts?.cachedAt ? { cachedAt: opts.cachedAt } : {}),
+    });
+    const mkExt = (sources: ReturnType<typeof mkVote>[]) => ({
+      checkedSources: sources.length,
+      succeededSources: sources.filter((s) => s.status === 'clean' || s.status === 'hit').length,
+      proxyVotes: 0,
+      vpnVotes: 0,
+      hostingVotes: 0,
+      abuserVotes: 0,
+      sources,
+    });
+    const mkAnon = (rows: Array<ReturnType<typeof mkOwn> | ReturnType<typeof mkRow>>, overallState: 'clean' | 'hit' | 'hint_only' | 'partial_unavailable' = 'partial_unavailable') => ({
+      overallState,
+      headline: 'test',
+      allApplicableCheckedClean: overallState === 'clean',
+      rows,
+    });
+
+    const expectWithheldBoth = (label: string, report: IpReport) => {
+      const { self, lookup } = runBoth(report);
+      expect(self.missing, `${label} self.missing`).toContain('anonymous');
+      expect(self.status, `${label} self.status`).toBe('partial');
+      expect(self.score, `${label} self.score`).toBeNull();
+      expect(self.canStop, `${label} self.canStop`).toBe(false);
+      expect(lookup.missing, `${label} lookup.missing`).toContain('anonymous');
+      expect(lookup.status, `${label} lookup.status`).toBe('partial');
+      expect(lookup.score, `${label} lookup.score`).toBeNull();
+    };
+
+    // 1. Live-like Comcast: own_list clean + ipquery_io clean + proxycheck quota_exhausted (consistent)
+    const c1 = baseReport({
+      ip: '73.158.20.5',
+      anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+      externalConsensus: mkExt([mkVote('ipquery_io', 'clean'), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+    });
+    const r1 = runBoth(c1);
+    expect(r1.self.missing).toEqual([]);
+    expect(r1.self.status).toBe('complete');
+    expect(r1.self.score).toBe(100);
+    expect(r1.self.canStop).toBe(true);
+    expect(r1.lookup.missing).toEqual([]);
+    expect(r1.lookup.status).toBe('complete');
+    expect(r1.lookup.score).toBe(100);
+
+    // 2. Both external sources quota_exhausted (consistent, no extra hints)
+    expectWithheldBoth(
+      'case2-all-quota',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'unavailable', 'quota_exhausted'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'unavailable', { unavailableReason: 'quota_exhausted' }), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+
+    // 3. Both quota_exhausted + avastel_1d hint row (hint must NOT substitute)
+    expectWithheldBoth(
+      'case3-avastel-hint',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([
+          mkOwn(),
+          mkRow('avastel_1d', 'hit'),
+          mkRow('ipquery_io', 'unavailable', 'quota_exhausted'),
+          mkRow('proxycheck', 'unavailable', 'quota_exhausted'),
+        ]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'unavailable', { unavailableReason: 'quota_exhausted' }), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+
+    // 4. externalConsensus.sources empty while rows show own clean + ipquery clean + proxycheck quota_exhausted
+    expectWithheldBoth(
+      'case4-empty-sources',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([]),
+      }),
+    );
+
+    // 5. sources both quota_exhausted while rows still show ipquery_io clean or cached
+    for (const rowState of ['clean', 'cached'] as const) {
+      expectWithheldBoth(
+        `case5-rows-${rowState}`,
+        baseReport({
+          ip: '73.158.20.5',
+          anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', rowState), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+          externalConsensus: mkExt([mkVote('ipquery_io', 'unavailable', { unavailableReason: 'quota_exhausted' }), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+        }),
+      );
+    }
+
+    // 6. sources 1 clean + 1 quota while rows both unavailable
+    expectWithheldBoth(
+      'case6-sources-clean-rows-unavail',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'unavailable', 'quota_exhausted'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean'), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+
+    // 7. sources 1 clean + 1 quota while rows only have own_list
+    expectWithheldBoth(
+      'case7-rows-own-only',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn()]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean'), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+
+    // 8. Single surviving vote cached=true + matching row cached + other quota_exhausted -> allowed
+    const c8 = baseReport({
+      ip: '73.158.20.5',
+      anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'cached'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+      externalConsensus: mkExt([mkVote('ipquery_io', 'clean', { cached: true }), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+    });
+    const r8 = runBoth(c8);
+    expect(r8.self.missing).toEqual([]);
+    expect(r8.self.status).toBe('complete');
+    expect(r8.self.score).toBe(100);
+    expect(r8.lookup.status).toBe('complete');
+    expect(r8.lookup.score).toBe(100);
+
+    // 9. own_list missing or skipped -> withheld
+    expectWithheldBoth(
+      'case9-own-missing',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean'), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+    expectWithheldBoth(
+      'case9-own-skipped',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn('skipped'), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean'), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+
+    // 10. degraded=true -> withheld
+    expectWithheldBoth(
+      'case10-degraded',
+      baseReport({
+        ip: '73.158.20.5',
+        dataFreshness: { ...clean.dataFreshness, degraded: true },
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean'), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+
+    // 11. Each non-quota reason (plus missing reason) -> withheld
+    const badReasons = ['timeout', 'http_error', 'invalid_response', 'not_configured', 'circuit_open', undefined] as const;
+    for (const reason of badReasons) {
+      expectWithheldBoth(
+        `case11-${reason ?? 'missing'}`,
+        baseReport({
+          ip: '73.158.20.5',
+          anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', reason)]),
+          externalConsensus: mkExt([mkVote('ipquery_io', 'clean'), mkVote('proxycheck', 'unavailable', { unavailableReason: reason })]),
+        }),
+      );
+    }
+
+    // 12. No unavailable entries, overallState='clean' but rows missing own_list or both empty -> withheld
+    expectWithheldBoth(
+      'case12-clean-no-own',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkRow('ipquery_io', 'clean')], 'clean'),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean')]),
+      }),
+    );
+    expectWithheldBoth(
+      'case12-clean-empty-both',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([], 'clean'),
+        externalConsensus: mkExt([]),
+      }),
+    );
+
+    // 13. Raw score 89 retained under partial vs raw score 90 withheld as null under partial
+    const partialAnon = mkAnon([mkOwn(), mkRow('ipquery_io', 'unavailable', 'quota_exhausted'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]);
+    const partialExt = mkExt([mkVote('ipquery_io', 'unavailable', { unavailableReason: 'quota_exhausted' }), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]);
+    const raw89 = baseReport({
+      ip: '73.158.20.5',
+      flags: { ...clean.flags, isAbuser: true },
+      score: {
+        ...clean.score,
+        value: 80,
+        breakdown: [{ id: 'external_abuser', label: 'abuser', reason: 'abuser', source: 'ipquery_io', delta: -20, cap: 80, severity: 'high', category: 'reputation' }],
+      },
+      anonymousNetwork: partialAnon,
+      externalConsensus: partialExt,
+    });
+    const r89 = runBoth(raw89);
+    expect(r89.self.status).toBe('partial');
+    expect(r89.self.score).toBe(89);
+    expect(r89.lookup.status).toBe('partial');
+    expect(r89.lookup.score).toBe(89);
+
+    const raw98 = baseReport({
+      ip: '73.158.20.5',
+      neighbor: { cidr24: '73.158.20.0/24', flaggedCount: 1, highConfidenceCount: 0, ratio: 0.004, level: 'low', summary: '', source: 'offline' },
+      anonymousNetwork: partialAnon,
+      externalConsensus: partialExt,
+    });
+    const r98 = runBoth(raw98);
+    // low neighbor is -2 -> 98 (>=90) -> withheld to null under partial
+    expect(r98.self.status).toBe('partial');
+    expect(r98.self.score).toBeNull();
+    expect(r98.lookup.status).toBe('partial');
+    expect(r98.lookup.score).toBeNull();
+
+    // P2-4: Exact 89 / 90 / 91 boundaries via exported finalizeScores
+    const mkLineWithDelta = (delta: number) => ({
+      code: 'low' as Code,
+      group: 'neighbors' as const,
+      scope: 'ip' as const,
+      severity: 'info' as const,
+      tone: 'neutral' as const,
+      delta,
+      cap: null,
+      effectiveDelta: delta,
+      effectiveCap: null,
+      disposition: 'counted' as const,
+      mergedInto: null,
+      action: null,
+      order: 1,
+      sources: ['offline' as const],
+      observation: {},
+    });
+    expect(finalizeScores([mkLineWithDelta(-11)], 'partial').score).toBe(89);
+    expect(finalizeScores([mkLineWithDelta(-10)], 'partial').score).toBeNull();
+    expect(finalizeScores([mkLineWithDelta(-9)], 'partial').score).toBeNull();
+    expect(finalizeScores([mkLineWithDelta(-11)], 'complete').score).toBe(89);
+    expect(finalizeScores([mkLineWithDelta(-10)], 'complete').score).toBe(90);
+    expect(finalizeScores([mkLineWithDelta(-9)], 'complete').score).toBe(91);
+
+    // Explicit zero votes { checkedSources: 0, succeededSources: 0, sources: [] } + own_list clean -> withheld
+    expectWithheldBoth(
+      'case14-explicit-zero-votes',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn()], 'clean'),
+        externalConsensus: { checkedSources: 0, succeededSources: 0, proxyVotes: 0, vpnVotes: 0, hostingVotes: 0, abuserVotes: 0, sources: [] },
+      }),
+    );
+
+    // Active cache within 72h -> allowed & anyCached: true
+    const activeCached = baseReport({
+      ip: '73.158.20.5',
+      queriedAt: '2026-12-31T00:00:00.000Z',
+      dataFreshness: {
+        ...clean.dataFreshness,
+        upstreamObservedAt: '2026-12-29T00:00:00.000Z',
+        cacheExpiresAt: '2027-01-01T00:00:00.000Z',
+      },
+      anonymousNetwork: mkAnon([
+        mkOwn(),
+        mkRow('ipquery_io', 'cached', undefined, '2026-12-29T00:00:00.000Z'),
+        mkRow('proxycheck', 'unavailable', 'quota_exhausted'),
+      ]),
+      externalConsensus: mkExt([
+        mkVote('ipquery_io', 'clean', { cached: true, cachedAt: '2026-12-29T00:00:00.000Z' }),
+        mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' }),
+      ]),
+    });
+    expect(analyzeAnonymousCoverage(activeCached)).toEqual({
+      incomplete: false,
+      quotaExempted: true,
+      answeredExt: 1,
+      quotaExt: 1,
+      anyCached: true,
+    });
+    expect(runBoth(activeCached).self.score).toBe(100);
+    expect(runBoth(activeCached).lookup.score).toBe(100);
+
+    // Expired cache via cacheExpiresAt <= queriedAt -> withheld
+    expectWithheldBoth(
+      'case15-expired-cacheExpiresAt',
+      baseReport({
+        ip: '73.158.20.5',
+        queriedAt: '2026-12-31T00:00:00.000Z',
+        dataFreshness: {
+          ...clean.dataFreshness,
+          cacheExpiresAt: '2026-12-30T23:59:59.000Z',
+        },
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'cached'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean', { cached: true }), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+
+    // Expired cache via upstreamObservedAt > 72h -> withheld
+    expectWithheldBoth(
+      'case16-expired-upstream-72h',
+      baseReport({
+        ip: '73.158.20.5',
+        queriedAt: '2026-12-31T00:00:00.000Z',
+        dataFreshness: {
+          ...clean.dataFreshness,
+          upstreamObservedAt: '2026-12-27T23:59:59.000Z',
+        },
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'cached'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean', { cached: true }), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+      }),
+    );
+
+    // Stray proxycheck quota row with no matching vote -> withheld
+    expectWithheldBoth(
+      'case17-stray-quota-row',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean')]),
+      }),
+    );
+
+    // Conflicting same-id clean + unavailable rows (both orders) -> withheld
+    expectWithheldBoth(
+      'case18-conflict-order-a',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('ipquery_io', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean')]),
+      }),
+    );
+    expectWithheldBoth(
+      'case18-conflict-order-b',
+      baseReport({
+        ip: '73.158.20.5',
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'unavailable', 'quota_exhausted'), mkRow('ipquery_io', 'clean')]),
+        externalConsensus: mkExt([mkVote('ipquery_io', 'clean')]),
+      }),
+    );
+
+    // Duplicate identical ipquery_io clean votes -> deduplicated answeredExt === 1
+    const dupClean = baseReport({
+      ip: '73.158.20.5',
+      anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+      externalConsensus: mkExt([mkVote('ipquery_io', 'clean'), mkVote('ipquery_io', 'clean'), mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' })]),
+    });
+    expect(analyzeAnonymousCoverage(dupClean).answeredExt).toBe(1);
+    expect(analyzeAnonymousCoverage(dupClean).quotaExt).toBe(1);
+
+    // Real evaluateIpReport integration feeding assessTikTok
+    const cleanOffline: OfflineLookupResult = {
+      datasetsLoaded: true,
+      builtAt: '2026-12-30T00:00:00.000Z',
+      asn: {
+        asn: 7922,
+        org: 'Comcast Cable Communications, LLC',
+        country: 'US',
+        category: 'isp',
+        networkRole: 'access_provider',
+        handle: 'COMCAST-7922',
+        domain: null,
+        pollutionRate: 0,
+        flaggedIps: 0,
+        totalIpv4: 50_000_000,
+        inAsnDrop: false,
+      },
+      geo: { countryCode: 'US', region: 'California', city: 'San Jose', source: 'DB-IP Lite' },
+      geoLite2: null,
+      secondaryGeoCountry: 'US',
+      registeredCountry: 'US',
+      risk: { ipsumHits: 0, inBitwire: false, inBitwireInbound: false, isTorExit: false, isBotProxy: false, inSpamhausDrop: false },
+      neighbor24: { cidr24: '73.158.20.0/24', flaggedCount: 0, highConfidenceCount: 0 },
+      cloud: { matched: false, provider: null, isDatacenter: false, isCdnEdge: false, isRelay: false, isVpn: false },
+    };
+    const integrated = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: cleanOffline,
+      online: {
+        source: 'ipquery.io',
+        fetchedAt: '2026-12-31T00:00:00.000Z',
+        dnsblHits: [],
+        dnsblChecked: 3,
+        dnsblResults: [
+          { zoneId: 'barracuda', name: 'b.barracudacentral.org', category: 'attack', status: 'clean' },
+          { zoneId: 'spamcop', name: 'bl.spamcop.net', category: 'attack', status: 'clean' },
+          { zoneId: 'dronebl', name: 'dnsbl.dronebl.org', category: 'proxy_abuse', status: 'clean' },
+        ],
+        dnsblStats: { applicable: 3, succeeded: 3, listed: 0, failed: 0 },
+        externalConsensus: mkExt([
+          mkVote('ipquery_io', 'clean'),
+          mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' }),
+        ]),
+      },
+    });
+    const integratedWithGates = assessTikTok({ ...makeLookup(integrated), residential: resBase });
+    expect(integratedWithGates.missing).not.toContain('anonymous');
+    expect(integratedWithGates.score).toBe(100);
+    expect(integratedWithGates.status).toBe('complete');
+
+    // Pass-3 P0-1 cache freshness edge regressions (Self + Lookup)
+    // 1. observedAt 73h ago + cachedAt 1h ago (no report-level expiry) -> withheld (incl. evaluateIpReport integration)
+    const oldObsFreshCache = evaluateIpReport({
+      parsed: parseIp('73.158.20.5')!,
+      offline: cleanOffline,
+      online: {
+        source: 'ipquery.io',
+        fetchedAt: '2026-12-31T00:00:00.000Z',
+        dnsblHits: [],
+        dnsblChecked: 3,
+        dnsblResults: [
+          { zoneId: 'barracuda', name: 'b.barracudacentral.org', category: 'attack', status: 'clean' },
+          { zoneId: 'spamcop', name: 'bl.spamcop.net', category: 'attack', status: 'clean' },
+          { zoneId: 'dronebl', name: 'dnsbl.dronebl.org', category: 'proxy_abuse', status: 'clean' },
+        ],
+        dnsblStats: { applicable: 3, succeeded: 3, listed: 0, failed: 0 },
+        externalConsensus: mkExt([
+          {
+            ...mkVote('ipquery_io', 'clean', { cached: true, cachedAt: '2026-12-30T23:00:00.000Z' }),
+            observedAt: '2026-12-27T23:00:00.000Z', // 73h ago
+          },
+          mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' }),
+        ]),
+      },
+    });
+    const oldObsFixture = baseReport({
+      ...oldObsFreshCache,
+      ip: '73.158.20.5',
+      queriedAt: '2026-12-31T00:00:00.000Z',
+      dataFreshness: {
+        ...oldObsFreshCache.dataFreshness,
+        upstreamObservedAt: null,
+        cacheExpiresAt: null,
+      },
+      anonymousNetwork: mkAnon([
+        mkOwn(),
+        mkRow('ipquery_io', 'cached', undefined, '2026-12-30T23:00:00.000Z', '2026-12-27T23:00:00.000Z'),
+        mkRow('proxycheck', 'unavailable', 'quota_exhausted'),
+      ]),
+      externalConsensus: mkExt([
+        {
+          ...mkVote('ipquery_io', 'clean', { cached: true, cachedAt: '2026-12-30T23:00:00.000Z' }),
+          observedAt: '2026-12-27T23:00:00.000Z',
+        },
+        mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' }),
+      ]),
+    });
+    expectWithheldBoth('pass3-observed73h-cached1h', oldObsFixture);
+
+    // 2. Non-empty invalid timestamp string 'invalid-date' -> withheld
+    expectWithheldBoth(
+      'pass3-invalid-date',
+      baseReport({
+        ip: '73.158.20.5',
+        queriedAt: '2026-12-31T00:00:00.000Z',
+        anonymousNetwork: mkAnon([
+          mkOwn(),
+          mkRow('ipquery_io', 'cached', undefined, undefined, 'invalid-date'),
+          mkRow('proxycheck', 'unavailable', 'quota_exhausted'),
+        ]),
+        externalConsensus: mkExt([
+          { ...mkVote('ipquery_io', 'clean', { cached: true }), observedAt: 'invalid-date' },
+          mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' }),
+        ]),
+      }),
+    );
+
+    // 3. Cached vote & row with no observedAt/cachedAt and no report-level expiry -> withheld
+    expectWithheldBoth(
+      'pass3-missing-all-timestamps',
+      baseReport({
+        ip: '73.158.20.5',
+        queriedAt: '2026-12-31T00:00:00.000Z',
+        dataFreshness: {
+          ...clean.dataFreshness,
+          upstreamObservedAt: null,
+          cacheExpiresAt: null,
+        },
+        anonymousNetwork: mkAnon([
+          mkOwn(),
+          mkRow('ipquery_io', 'cached'),
+          mkRow('proxycheck', 'unavailable', 'quota_exhausted'),
+        ]),
+        externalConsensus: mkExt([
+          { ...mkVote('ipquery_io', 'clean', { cached: true }), observedAt: '' },
+          mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' }),
+        ]),
+      }),
+    );
+
+    // 4. Report-level cacheExpiresAt <= queriedAt or upstreamObservedAt > 72h even when single vote is NOT cached
+    expectWithheldBoth(
+      'pass3-report-expired-non-cached-vote',
+      baseReport({
+        ip: '73.158.20.5',
+        queriedAt: '2026-12-31T00:00:00.000Z',
+        dataFreshness: {
+          ...clean.dataFreshness,
+          cacheExpiresAt: '2026-12-31T00:00:00.000Z',
+        },
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([
+          mkVote('ipquery_io', 'clean', { cached: false }),
+          mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' }),
+        ]),
+      }),
+    );
+    expectWithheldBoth(
+      'pass3-report-upstream-72h-non-cached-vote',
+      baseReport({
+        ip: '73.158.20.5',
+        queriedAt: '2026-12-31T00:00:00.000Z',
+        dataFreshness: {
+          ...clean.dataFreshness,
+          upstreamObservedAt: '2026-12-27T23:59:59.000Z',
+        },
+        anonymousNetwork: mkAnon([mkOwn(), mkRow('ipquery_io', 'clean'), mkRow('proxycheck', 'unavailable', 'quota_exhausted')]),
+        externalConsensus: mkExt([
+          mkVote('ipquery_io', 'clean', { cached: false }),
+          mkVote('proxycheck', 'unavailable', { unavailableReason: 'quota_exhausted' }),
+        ]),
+      }),
+    );
   });
 });

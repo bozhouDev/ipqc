@@ -56,6 +56,201 @@
   opacity: 0.6;
 }
 
+.phoneBtn {
+  min-height: 36px;
+  margin-left: -6px;
+  padding: 0 14px;
+  color: var(--ink-primary);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.2s, transform 0.15s;
+}
+
+.phoneBtn:hover {
+  background: var(--border-default);
+}
+
+.phoneBtn svg {
+  flex: none;
+  color: var(--ink-secondary);
+}
+
+.phoneBtn:focus-visible,
+.phoneClose:focus-visible,
+.phoneCopy:focus-visible {
+  outline: 2px solid var(--vivid-tier4);
+  outline-offset: 2px;
+}
+
+.phoneVeil {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 20px;
+  border: none;
+  background-color: rgba(9, 16, 27, 0.46);
+  backdrop-filter: blur(2px);
+  overscroll-behavior: contain;
+}
+
+.phoneVeil:not([open]) {
+  display: none;
+}
+
+.phoneVeil::backdrop {
+  background: transparent;
+}
+
+.phoneVeil[open] .phoneSheet {
+  animation: tkPhoneIn 0.28s var(--qc-ease) both;
+}
+
+@keyframes tkPhoneIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.phoneSheet {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 380px;
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  padding: 22px 24px 24px;
+  border: 1px solid var(--border-default);
+  border-radius: 20px;
+  background: var(--bg-paper);
+  box-shadow: var(--shadow-float);
+  color: var(--ink-primary);
+  font: 400 14px/1.6 var(--font-sans);
+  text-align: left;
+}
+
+.phoneTop {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.phoneTop h2 {
+  margin: 4px 0 0;
+  font-size: 18px;
+  font-weight: 680;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+}
+
+.phoneClose {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin: -2px -6px 0 auto;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.phoneClose:hover {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.phoneIntro {
+  margin: 6px 0 18px;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
+.phoneQrPanel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 16px 16px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 16px;
+  background: var(--bg-elevated);
+}
+
+.phoneQrSvg {
+  display: block;
+  width: 184px;
+  height: 184px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--border-hairline);
+}
+
+.phoneQrCaption {
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink-primary);
+}
+
+.phoneCopy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 42px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-paper);
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.phoneCopy:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.phoneCopy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phoneVeil[open] .phoneSheet {
+    animation: none;
+  }
+}
+
+.ipRowCopyBtn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .spin {
   animation: tkSpin 1s linear infinite;
 }
@@ -443,10 +638,88 @@
 }
 
 .stopChecklist {
-  margin: 8px 0 0;
-  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
   font-size: 13px;
-  line-height: 1.65;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.stopChecklist li + li {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.stopChecklist strong {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.triageWrap {
+  margin-top: 8px;
+  scroll-margin-top: 84px;
+}
+
+.symptomPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.symptomPill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-pill);
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.symptomPill:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.symptomPillActive {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.zeroHardRow {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.zeroHardRowSolo {
+  padding-top: 2px;
+}
+
+.zeroHardLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.zeroHardText {
   color: var(--ink-secondary);
 }
 
@@ -802,6 +1075,9 @@
   }
   .tkPrimaryCta {
     min-height: 40px;
+  }
+  .ipLongFull {
+    flex-basis: 100%;
   }
 
   /* Facts become a single-column list: label left, value right */

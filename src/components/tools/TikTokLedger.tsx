@@ -74,6 +74,7 @@ export function TikTokLedger({
   const ruleDocs = getApplicableRuleDocs(fitMode, isSeller, en);
 
   return (
+    <>
     <div className={s.dualLedger}>
       {/* Left column: TikTok Scenario Fit Ledger */}
       <div className={s.ledgerCol}>
@@ -161,8 +162,8 @@ export function TikTokLedger({
           </summary>
           <p className={s.detailHint}>
             {en
-              ? `Only the strictest rule per group is scored; weaker same-group matches are marked Merged.${fitMode === 'self' ? ' When a manual market mismatches, time-zone gap is merged into the market mismatch; when clock or exit location is unverified, time-zone penalty is paused (+0).' : ''} Private IPs, shared infrastructure, or insufficient sources are not scored. Missing sources withhold the 90–100 tier.`
-              : `同组规则仅计最严一项，其余标为合并。${fitMode === 'self' ? '手选市场不符时，时区差合并计入目标市场；时钟矛盾或定位未确认时，时区差暂停扣分（+0）。' : ''}私网、共享基础设施或来源不足时暂不评分；存在缺失来源时扣留 90–100 最高档。`}
+              ? `Only the strictest rule per group is scored; weaker same-group matches are marked Merged.${fitMode === 'self' ? ' When a manual market mismatches, time-zone gap is merged into the market mismatch; when clock or exit location is unverified, time-zone penalty is paused (+0).' : ''} Private IPs, shared infrastructure, or insufficient sources are not scored. Missing required sources withhold the 90–100 tier; when offline lists and at least 1 online anonymizer source (including active cache) succeed, auxiliary feeds at daily quota are exempted.`
+              : `同组规则仅计最严一项，其余标为合并。${fitMode === 'self' ? '手选市场不符时，时区差合并计入目标市场；时钟矛盾或定位未确认时，时区差暂停扣分（+0）。' : ''}私网、共享基础设施或来源不足时暂不评分；关键来源缺失时扣留 90–100 最高档；本站离线名单与至少 1 个在线匿名源（含有效期内缓存）已核查时，其余外部源仅因日额度用尽可豁免。`}
           </p>
           <div className={s.rulesTable}>
             {ruleDocs.map((row) => (
@@ -227,5 +228,11 @@ export function TikTokLedger({
         </div>
       </div>
     </div>
+    <p className={s.detailHint}>
+      {en
+        ? 'Other checkers weight registry records, historical blacklists, or commercial callback telemetry differently; compare specific evidence rather than single totals.'
+        : '不同检测站分别侧重注册归属、历史黑名单或商业回连遥测，总分差异属常见现象，建议以具体命中项为准。'}
+    </p>
+    </>
   );
 }

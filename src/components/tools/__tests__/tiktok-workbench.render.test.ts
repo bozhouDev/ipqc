@@ -6,8 +6,8 @@ import EnTikTokPage from '@/app/en/tiktok-ip-check/page';
 import { ToolPage } from '@/components/tools/ToolPage';
 import { TikTokEvidence } from '@/components/tools/TikTokEvidence';
 import { TikTokIdentity } from '@/components/tools/TikTokIdentity';
-import { TikTokNextSteps } from '@/components/tools/TikTokNextSteps';
-import { TikTokWorkbench } from '@/components/tools/TikTokWorkbench';
+import { TikTokNextSteps, type SymptomKey } from '@/components/tools/TikTokNextSteps';
+import { isDesktopNonTouchPointer, TikTokWorkbench } from '@/components/tools/TikTokWorkbench';
 import {
   buildLookupScanState,
   buildRedactedMarkdownReceipt,
@@ -332,6 +332,7 @@ function renderMountedStack({
   registryNeedsRdap = false,
   fpPending = false,
   webdriver = false,
+  symptom,
   localOverride,
 }: {
   report: IpReport | null;
@@ -352,6 +353,7 @@ function renderMountedStack({
   registryNeedsRdap?: boolean;
   fpPending?: boolean;
   webdriver?: boolean;
+  symptom?: SymptomKey | null;
   localOverride?: ReturnType<typeof makeCleanLocal>;
 }) {
   const baseState = report ? buildLookupScanState(report) : buildLookupScanState(makePrivateTestReport());
@@ -465,6 +467,7 @@ function renderMountedStack({
           registryNeedsRdap,
           checkingRdap,
           expanded: false,
+          symptom,
           onToggleExpand: () => {},
           onAction: () => {},
           onSelectSeller: () => {},
@@ -783,7 +786,34 @@ describe('TikTok v3 mounted regressions (P0-01, P1-01..P1-04, dual ledger, recei
     });
     expect(stopRendered.assessment?.canStop).toBe(true);
     expect(stopRendered.nextHtml).toContain('暂时不用再换 IP');
-    expect(stopRendered.nextHtml).toContain('SIM 卡 / MCC');
+    expect(stopRendered.nextHtml).toContain('id="tk-symptom-triage"');
+    expect(stopRendered.nextHtml).toContain('0 播放 / 刷不出网');
+    expect(stopRendered.nextHtml).toContain('稳定卡 200–300 播');
+    expect(stopRendered.nextHtml).toContain('data-open="false"');
+    expect(stopRendered.nextHtml).not.toContain('SIM 卡与地区设置');
+
+    const stopZero = renderMountedStack({
+      report: clean.report,
+      residentialOverride: clean.residential,
+      en: false,
+      maskIp: true,
+      isLookup: false,
+      symptom: 'zero',
+    });
+    expect(stopZero.nextHtml).toContain('data-open="true"');
+    expect(stopZero.nextHtml).toContain('<strong>SIM 卡与地区设置</strong>');
+    expect(stopZero.nextHtml).toContain('Direct Post');
+
+    const stop200 = renderMountedStack({
+      report: clean.report,
+      residentialOverride: clean.residential,
+      en: false,
+      maskIp: true,
+      isLookup: false,
+      symptom: 'twohundred',
+    });
+    expect(stop200.nextHtml).toContain('<strong>别仅凭播放量换 IP</strong>');
+    expect(stop200.nextHtml).toContain('Ineligible for the For You feed');
 
     // P1-02: sourceCount=1 manual JP renders pending target and JP ref (never US = JP or Nearest US ref)
     const singleSource = { ...clean.report, geo: { ...clean.report.geo, sourceCount: 1 } };
@@ -959,10 +989,12 @@ describe('TikTok v3 mounted regressions (P0-01, P1-01..P1-04, dual ledger, recei
     // TikTokLedger documents same-group deduplication & unscored thresholds (Lookup omits Self timezone merge text)
     expect(partialEn.evHtml).toContain('Only the strictest rule per group is scored');
     expect(partialEn.evHtml).not.toContain('time-zone gap is merged into the market mismatch');
-    expect(partialEn.evHtml).toContain('Missing sources withhold the 90–100 tier');
+    expect(partialEn.evHtml).toContain('Missing required sources withhold the 90–100 tier');
+    expect(partialEn.evHtml).toContain('auxiliary feeds at daily quota are exempted');
     expect(partialZh.evHtml).toContain('同组规则仅计最严一项，其余标为合并');
     expect(partialZh.evHtml).not.toContain('时区差合并计入目标市场');
-    expect(partialZh.evHtml).toContain('存在缺失来源时扣留 90–100 最高档');
+    expect(partialZh.evHtml).toContain('关键来源缺失时扣留 90–100 最高档');
+    expect(partialZh.evHtml).toContain('其余外部源仅因日额度用尽可豁免');
 
     // Pass-5 P1-01: missing optional offline flags -> Partial · 0 hits & 2 unavailable in #tk-lists
     const cleanFull = makeCleanResidentialReport();
@@ -1211,5 +1243,239 @@ describe('TikTok v3 mounted regressions (P0-01, P1-01..P1-04, dual ledger, recei
         if (label && after > 0) expect(deduped).not.toContain(`>${label} ›<`);
       }
     }
+  });
+
+  it('v4.1: self-mode copy report single home, zero-hard triage row, ZH-only /network-boost, and evidence/ledger copy', async () => {
+    const clean = makeCleanResidentialReport();
+    const selfClean = renderMountedStack({
+      report: clean.report,
+      residentialOverride: clean.residential,
+      en: false,
+      maskIp: true,
+      isLookup: false,
+      localOpen: true,
+    });
+    expect(selfClean.idHtml).toContain('复制脱敏单');
+    expect(selfClean.idHtml.match(/复制脱敏单/g)).toHaveLength(1);
+    expect(selfClean.evHtml).toContain('/network-boost');
+    expect(selfClean.evHtml).toContain('上方结果卡顶栏');
+    expect(selfClean.evHtml).toContain('并非官方认证');
+    expect(selfClean.evHtml).toContain('商业回连遥测');
+
+    const selfCleanEn = renderMountedStack({
+      report: clean.report,
+      residentialOverride: clean.residential,
+      en: true,
+      maskIp: true,
+      isLookup: false,
+      localOpen: true,
+    });
+    expect(selfCleanEn.idHtml).toContain('Copy report');
+    expect(selfCleanEn.evHtml).not.toContain('/network-boost');
+    expect(selfCleanEn.evHtml).toContain('at the top of the card above');
+    expect(selfCleanEn.evHtml).toContain('not an official certification');
+    expect(selfCleanEn.evHtml).toContain('commercial callback telemetry');
+    expect(selfCleanEn.fullHtml).not.toMatch(CJK_RE);
+
+    // Lookup mode has NO IP-row Copy report pill (only primary Copy redacted receipt button)
+    const lookupRes = renderMountedStack({
+      report: clean.report,
+      residentialOverride: clean.residential,
+      en: false,
+      maskIp: true,
+      isLookup: true,
+    });
+    expect(lookupRes.idHtml).toContain('复制脱敏举证单');
+    expect(lookupRes.idHtml).not.toContain('>复制脱敏单<');
+
+    // Zero-hard non-canStop Self state renders collapsed symptom triage row
+    const baseLocal = makeCleanLocal(clean.report.ip);
+    const local17h = {
+      ...baseLocal,
+      fp: {
+        ...baseLocal.fp,
+        locale: { timezone: 'Asia/Shanghai', languages: ['zh-CN'], dateOffsetMinutes: -480, intlOffsetMinutes: -480 },
+      },
+    };
+    const zeroHardZh = renderMountedStack({
+      report: clean.report,
+      residentialOverride: clean.residential,
+      en: false,
+      maskIp: true,
+      isLookup: false,
+      localOverride: local17h,
+    });
+    expect(zeroHardZh.assessment?.hard).toHaveLength(0);
+    expect(zeroHardZh.assessment?.canStop).toBe(false);
+    expect(zeroHardZh.assessment?.score).not.toBeNull();
+    expect(zeroHardZh.nextHtml).toContain('未见网络硬伤 · 若遇 0 播放或卡在 200–300 播：');
+    expect(zeroHardZh.nextHtml).toContain('按症状自查 ›');
+
+    // P1-2: quota-exempt anonymizer evidence row (ZH/EN singular + cached)
+    const quotaReport: IpReport = {
+      ...clean.report,
+      ip: '73.158.20.5',
+      anonymousNetwork: {
+        overallState: 'partial_unavailable',
+        headline: '部分来源本次未查询',
+        allApplicableCheckedClean: false,
+        rows: [
+          { group: 'own_list', groupLabel: '本站名单', sourceId: 'own_list', sourceLabel: '离线与自有名单', state: 'clean', summary: '未命中', scored: false },
+          { group: 'external', groupLabel: '外部来源', sourceId: 'ipquery_io', sourceLabel: 'ipquery.io', state: 'clean', summary: '查完未命中', scored: false },
+          { group: 'external', groupLabel: '外部来源', sourceId: 'proxycheck', sourceLabel: 'proxycheck.io', state: 'unavailable', summary: '今日额度已用完', unavailableReason: 'quota_exhausted', scored: false },
+        ],
+      },
+      externalConsensus: {
+        checkedSources: 2,
+        succeededSources: 1,
+        proxyVotes: 0,
+        vpnVotes: 0,
+        hostingVotes: 0,
+        abuserVotes: 0,
+        sources: [
+          { id: 'ipquery_io', label: 'ipquery.io', status: 'clean', flags: [], scope: 'ip', observedAt: '2026-12-31T04:48:44.183Z' },
+          { id: 'proxycheck', label: 'proxycheck.io', status: 'unavailable', flags: [], scope: 'ip', observedAt: '2026-12-31T04:48:43.908Z', unavailableReason: 'quota_exhausted' },
+        ],
+      },
+    };
+    const qZh = renderMountedStack({ report: quotaReport, residentialOverride: clean.residential, en: false, maskIp: true, isLookup: true });
+    expect(qZh.evHtml).toContain('离线与 1 个在线源未命中 · 另 1 源今日额度已满');
+    const qEn = renderMountedStack({ report: quotaReport, residentialOverride: clean.residential, en: true, maskIp: true, isLookup: true });
+    expect(qEn.evHtml).toContain('Offline + 1 online source clean · 1 at daily quota');
+
+    const qCached: IpReport = {
+      ...quotaReport,
+      queriedAt: '2026-12-31T00:00:00.000Z',
+      dataFreshness: {
+        ...quotaReport.dataFreshness,
+        upstreamObservedAt: '2026-12-30T00:00:00.000Z',
+        cacheExpiresAt: '2027-01-01T00:00:00.000Z',
+      },
+      anonymousNetwork: {
+        ...quotaReport.anonymousNetwork!,
+        rows: quotaReport.anonymousNetwork!.rows.map((r) =>
+          r.sourceId === 'ipquery_io' ? { ...r, state: 'cached' as const, cachedAt: '2026-12-30T00:00:00.000Z' } : r,
+        ),
+      },
+      externalConsensus: {
+        ...quotaReport.externalConsensus!,
+        sources: quotaReport.externalConsensus!.sources.map((s) =>
+          s.id === 'ipquery_io' ? { ...s, cached: true, cachedAt: '2026-12-30T00:00:00.000Z' } : s,
+        ),
+      },
+    };
+    const qCachedZh = renderMountedStack({ report: qCached, residentialOverride: clean.residential, en: false, maskIp: true, isLookup: true });
+    expect(qCachedZh.evHtml).toContain('离线与 1 个在线源未命中（含有效期内缓存） · 另 1 源今日额度已满');
+    const qCachedEn = renderMountedStack({ report: qCached, residentialOverride: clean.residential, en: true, maskIp: true, isLookup: true });
+    expect(qCachedEn.evHtml).toContain('Offline + 1 online source clean (incl. active cache) · 1 at daily quota');
+
+    // Pass-2 P1-2: hint_only (avastel_1d / non-scored open proxy) + quota exemption keeps warning and never says 未命中 / clean
+    const hintOnlyQuota: IpReport = {
+      ...quotaReport,
+      flags: { ...quotaReport.flags, avastel1d: { matched: true, source: 'avastel_1d', lastObserved: '2026-12-30' } },
+      anonymousNetwork: {
+        overallState: 'hint_only',
+        headline: '曾见代理观测提示（不计分）',
+        allApplicableCheckedClean: false,
+        rows: [
+          ...quotaReport.anonymousNetwork!.rows,
+          { group: 'external', groupLabel: '外部来源', sourceId: 'avastel_1d', sourceLabel: 'avastel 1d', state: 'hit', summary: '仅提示', scored: false },
+        ],
+      },
+    };
+    const hZh = renderMountedStack({ report: hintOnlyQuota, residentialOverride: clean.residential, en: false, maskIp: true, isLookup: true });
+    const hZhAnonRow = hZh.evHtml.split('id="tk-lists"')[1]?.split('实时 DNSBL')[0] ?? '';
+    expect(hZhAnonRow).toContain('（1 个在线源返回 · 另 1 源今日额度已满）');
+    expect(hZhAnonRow).not.toContain('未命中');
+    const hEn = renderMountedStack({ report: hintOnlyQuota, residentialOverride: clean.residential, en: true, maskIp: true, isLookup: true });
+    const hEnAnonRow = hEn.evHtml.split('id="tk-lists"')[1]?.split('Live DNSBL')[0] ?? '';
+    expect(hEnAnonRow).toContain('(1 online source replied · 1 at daily quota)');
+    expect(hEnAnonRow).not.toContain('clean');
+
+    // Pass-2 P1-2: scored proxy hit uses singular "1 source ·" in EN (never "1 sources ·")
+    const scoredProxyHit: IpReport = {
+      ...quotaReport,
+      flags: { ...quotaReport.flags, isProxy: true },
+      anonymousNetwork: {
+        overallState: 'hit',
+        headline: '命中代理',
+        allApplicableCheckedClean: false,
+        rows: [
+          { group: 'own_list', groupLabel: '本站名单', sourceId: 'own_list', sourceLabel: '离线与自有名单', state: 'clean', summary: '未命中', scored: false },
+          { group: 'external', groupLabel: '外部来源', sourceId: 'ipquery_io', sourceLabel: 'ipquery.io', state: 'hit', summary: 'proxy', scored: true },
+          { group: 'external', groupLabel: '外部来源', sourceId: 'proxycheck', sourceLabel: 'proxycheck.io', state: 'unavailable', summary: 'quota', unavailableReason: 'quota_exhausted', scored: false },
+        ],
+      },
+      externalConsensus: {
+        ...quotaReport.externalConsensus!,
+        succeededSources: 1,
+        proxyVotes: 1,
+        sources: [
+          { id: 'ipquery_io', label: 'ipquery.io', status: 'hit', flags: ['proxy'], scope: 'ip', observedAt: '2026-12-31T04:48:44.183Z' },
+          { id: 'proxycheck', label: 'proxycheck.io', status: 'unavailable', flags: [], scope: 'ip', observedAt: '2026-12-31T04:48:43.908Z', unavailableReason: 'quota_exhausted' },
+        ],
+      },
+    };
+    const pHitEn = renderMountedStack({ report: scoredProxyHit, residentialOverride: clean.residential, en: true, maskIp: true, isLookup: true });
+    expect(pHitEn.evHtml).toContain('1 source ·');
+    expect(pHitEn.evHtml).not.toContain('1 sources ·');
+
+    // Pass-2 P1-2: expired cache withholds score and omits clean quota exemption text
+    const qExpired: IpReport = {
+      ...qCached,
+      dataFreshness: {
+        ...qCached.dataFreshness,
+        cacheExpiresAt: '2026-12-30T23:59:59.000Z',
+      },
+    };
+    const qExpZh = renderMountedStack({ report: qExpired, residentialOverride: clean.residential, en: false, maskIp: true, isLookup: true });
+    expect(qExpZh.assessment?.status).toBe('partial');
+    expect(qExpZh.assessment?.score).toBeNull();
+    const qExpZhAnonRow = qExpZh.evHtml.split('id="tk-lists"')[1]?.split('id="tk-neighbors"')[0] ?? '';
+    expect(qExpZhAnonRow).not.toContain('含有效期内缓存');
+
+    // P1-6: touch-capable desktop (e.g. Windows/tablet hybrid with maxTouchPoints=5) excludes QR
+    expect(
+      isDesktopNonTouchPointer({ isMobile: false, maxTouchPoints: 5, fineHoverMatch: true, anyCoarseMatch: false }),
+    ).toBe(false);
+    expect(
+      isDesktopNonTouchPointer({ isMobile: false, maxTouchPoints: 0, fineHoverMatch: true, anyCoarseMatch: true }),
+    ).toBe(false);
+    expect(
+      isDesktopNonTouchPointer({ isMobile: false, maxTouchPoints: 0, fineHoverMatch: true, anyCoarseMatch: false }),
+    ).toBe(true);
+
+    // P2-2: IPv6 address gets full-width row class on phones
+    const v6Report: IpReport = {
+      ...clean.report,
+      ip: '2001:db8:abcd::42',
+      version: 6,
+      neighbor: { cidr24: null, flaggedCount: 0, highConfidenceCount: 0, ratio: 0, level: 'unknown', summary: '', source: 'none' },
+    };
+    const v6Rendered = renderMountedStack({ report: v6Report, residentialOverride: clean.residential, en: false, maskIp: true, isLookup: false });
+    expect(v6Rendered.idHtml).toContain('ipLongFull');
+
+    // Full-route SSR check: ZH has /network-boost & step 3 timing, EN has NO /network-boost & clean step 3 timing
+    const zhPageHtml = renderToStaticMarkup(await ZhTikTokPage({ searchParams: Promise.resolve({}) }));
+    expect(zhPageHtml).toContain('href="/network-boost"');
+    expect(zhPageHtml).toContain('建议在新设备安装客户端前先用本机模式核对');
+
+    const enPageHtml = renderToStaticMarkup(await EnTikTokPage({ searchParams: Promise.resolve({}) }));
+    expect(enPageHtml).not.toContain('/network-boost');
+    expect(enPageHtml).toContain('Before installing the app on a phone, run self-check mode there');
+  });
+});
+
+describe('TikTokPhoneCheck（桌面换设备入口：按钮 + 扫码弹窗）', () => {
+  it('renders a dialog-trigger button only, without inline QR markup', async () => {
+    const { TikTokPhoneCheck } = await import('@/components/tools/TikTokPhoneCheck');
+    const zh = renderToStaticMarkup(createElement(TikTokPhoneCheck, { en: false, url: 'https://ipqc.cc/tiktok-ip-check' }));
+    expect(zh).toContain('在手机上测');
+    expect(zh).toContain('aria-haspopup="dialog"');
+    expect(zh).not.toContain('<svg role="img"');
+    expect(zh).not.toContain('<dialog');
+    const en = renderToStaticMarkup(createElement(TikTokPhoneCheck, { en: true, url: 'https://ipqc.cc/en/tiktok-ip-check' }));
+    expect(en).toContain('Test on phone');
+    expect(en).not.toMatch(/[\u4e00-\u9fff]/);
   });
 });

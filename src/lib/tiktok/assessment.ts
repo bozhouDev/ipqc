@@ -719,7 +719,7 @@ function buildSteps(
   return steps;
 }
 
-function finalizeScores(
+export function finalizeScores(
   lines: Line[],
   statusBeforeTierGate: 'pending' | 'insufficient' | 'partial' | 'complete',
 ): {
@@ -781,6 +781,196 @@ function finalizeScores(
   };
 }
 
+export interface AnonymousCoverageAnalysis {
+  incomplete: boolean;
+  quotaExempted: boolean;
+  answeredExt: number;
+  quotaExt: number;
+  anyCached: boolean;
+}
+
+function isAnonRowReturned(state: string): boolean {
+  return state === 'clean' || state === 'cached' || state === 'hit';
+}
+
+function isExtVoteReturned(status: string): boolean {
+  return status === 'clean' || status === 'hit';
+}
+
+const SHARED_UPSTREAM_MAX_AGE_MS = 72 * 60 * 60 * 1000;
+
+function parseIsoMs(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function analyzeAnonymousCoverage(report: Readonly<IpReport>): AnonymousCoverageAnalysis {
+  const anon = report.anonymousNetwork;
+  const ext = report.externalConsensus;
+  const emptyIncomplete: AnonymousCoverageAnalysis = {
+    incomplete: true,
+    quotaExempted: false,
+    answeredExt: 0,
+    quotaExt: 0,
+    anyCached: false,
+  };
+
+  if (!anon && !ext) {
+    return {
+      incomplete: Boolean(report.dataFreshness.degraded),
+      quotaExempted: false,
+      answeredExt: 0,
+      quotaExt: 0,
+      anyCached: false,
+    };
+  }
+
+  if (!anon || !ext || report.dataFreshness.degraded) {
+    return emptyIncomplete;
+  }
+
+  const anonRows = anon.rows ?? [];
+  const extSources = ext.sources ?? [];
+
+  const ownRows = anonRows.filter((r) => r.group === 'own_list');
+  if (ownRows.length === 0 || ownRows.some((r) => !isAnonRowReturned(r.state))) {
+    return emptyIncomplete;
+  }
+
+  const unavailRows = anonRows.filter((r) => r.state === 'unavailable');
+  const unavailSources = extSources.filter((s) => s.status === 'unavailable');
+  if (
+    unavailRows.some((r) => r.unavailableReason !== 'quota_exhausted') ||
+    unavailSources.some((s) => s.unavailableReason !== 'quota_exhausted')
+  ) {
+    return emptyIncomplete;
+  }
+
+  if (
+    unavailRows.length === 0 &&
+    unavailSources.length === 0 &&
+    anon.overallState === 'partial_unavailable'
+  ) {
+    return emptyIncomplete;
+  }
+
+  // Group votes by source id (order-independent, deduplicated); reject contradictory statuses.
+  const votesById = new Map<string, typeof extSources>();
+  for (const s of extSources) {
+    if (!s.id) return emptyIncomplete;
+    const list = votesById.get(s.id) ?? [];
+    if (list.length > 0 && list[0].status !== s.status) {
+      return emptyIncomplete;
+    }
+    list.push(s);
+    votesById.set(s.id, list);
+  }
+
+  // Group external display rows by sourceId; skip pure offline hint row 'avastel_1d'.
+  const rowsById = new Map<string, typeof anonRows>();
+  for (const r of anonRows) {
+    if (r.group !== 'external') continue;
+    if (r.sourceId === 'avastel_1d') continue;
+    if (!r.sourceId || !votesById.has(r.sourceId)) {
+      return emptyIncomplete;
+    }
+    const list = rowsById.get(r.sourceId) ?? [];
+    list.push(r);
+    rowsById.set(r.sourceId, list);
+  }
+
+  const refMs = parseIsoMs(report.queriedAt) ?? Date.now();
+  const explicitExpMs = parseIsoMs(report.dataFreshness.cacheExpiresAt);
+  const upstreamObsMs = parseIsoMs(report.dataFreshness.upstreamObservedAt);
+  const upstreamExpMs = upstreamObsMs !== null ? upstreamObsMs + SHARED_UPSTREAM_MAX_AGE_MS : null;
+  const reportExpiresMs =
+    explicitExpMs !== null && upstreamExpMs !== null
+      ? Math.min(explicitExpMs, upstreamExpMs)
+      : explicitExpMs ?? upstreamExpMs;
+
+  if (reportExpiresMs !== null && reportExpiresMs <= refMs) {
+    return emptyIncomplete;
+  }
+
+  const validOnlineIds = new Set<string>();
+  const quotaExhaustedIds = new Set<string>();
+  let anyValidCached = false;
+
+  for (const [id, votesForId] of votesById) {
+    const rowsForId = rowsById.get(id);
+    if (!rowsForId || rowsForId.length === 0) {
+      return emptyIncomplete;
+    }
+    const status = votesForId[0].status;
+    if (status === 'unavailable') {
+      if (
+        !votesForId.every((v) => v.unavailableReason === 'quota_exhausted') ||
+        !rowsForId.every(
+          (r) => r.state === 'unavailable' && r.unavailableReason === 'quota_exhausted',
+        )
+      ) {
+        return emptyIncomplete;
+      }
+      quotaExhaustedIds.add(id);
+    } else if (status === 'skipped') {
+      if (!rowsForId.every((r) => r.state === 'skipped')) {
+        return emptyIncomplete;
+      }
+    } else if (isExtVoteReturned(status)) {
+      if (!rowsForId.every((r) => isAnonRowReturned(r.state))) {
+        return emptyIncomplete;
+      }
+      const isCached =
+        votesForId.some((v) => Boolean(v.cached)) ||
+        rowsForId.some((r) => r.state === 'cached');
+      if (isCached) {
+        const rawTimes = [
+          ...votesForId.flatMap((v) => [v.observedAt, v.cachedAt]),
+          ...rowsForId.flatMap((r) => [r.observedAt, r.cachedAt]),
+        ];
+        if (
+          rawTimes.some(
+            (raw) => typeof raw === 'string' && raw.trim().length > 0 && parseIsoMs(raw) === null,
+          )
+        ) {
+          return emptyIncomplete;
+        }
+        const obsCandidates = rawTimes
+          .map(parseIsoMs)
+          .filter((ms): ms is number => ms !== null);
+        if (obsCandidates.length === 0 && reportExpiresMs === null) {
+          return emptyIncomplete;
+        }
+        const earliestObsMs = obsCandidates.length > 0 ? Math.min(...obsCandidates) : null;
+        if (earliestObsMs !== null && earliestObsMs + SHARED_UPSTREAM_MAX_AGE_MS <= refMs) {
+          return emptyIncomplete;
+        }
+        anyValidCached = true;
+      }
+      validOnlineIds.add(id);
+    } else {
+      return emptyIncomplete;
+    }
+  }
+
+  if (validOnlineIds.size === 0) {
+    return emptyIncomplete;
+  }
+
+  return {
+    incomplete: false,
+    quotaExempted: quotaExhaustedIds.size > 0,
+    answeredExt: validOnlineIds.size,
+    quotaExt: quotaExhaustedIds.size,
+    anyCached: anyValidCached,
+  };
+}
+
+function isAnonymousCoverageIncomplete(report: Readonly<IpReport>): boolean {
+  return analyzeAnonymousCoverage(report).incomplete;
+}
+
 function collectIpMissing(input: CommonInput): Source[] {
   const missing: Source[] = [];
   const { report, residential, lists } = input;
@@ -791,11 +981,7 @@ function collectIpMissing(input: CommonInput): Source[] {
   if (report.nativeCheck.status === 'unknown') missing.push('registry');
   if (lists.answered < 2) missing.push('live');
   if (!lists.offlineAvailable || lists.offlineUnavailable > 0) missing.push('offline');
-  if (
-    report.anonymousNetwork?.overallState === 'partial_unavailable' ||
-    report.anonymousNetwork?.rows?.some((r) => r.state === 'unavailable') ||
-    report.externalConsensus?.sources?.some((s) => s.status === 'unavailable')
-  ) {
+  if (isAnonymousCoverageIncomplete(report)) {
     missing.push('anonymous');
   }
   if (report.version === 4 && !isNeighborAvailable(report)) missing.push('neighbor');

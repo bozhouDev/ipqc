@@ -230,10 +230,18 @@ export function ToolPage({
           )}
         </>
       ) : (
-        <Link href={info.group === 'network' ? '/compare' : '/benchmarks'}>
-          {info.group === 'network' ? '与正常状态对比' : '查看评分实测样本'}
-          {!isFull && <ArrowUpRight size={15} />}
-        </Link>
+        <>
+          {id === 'tiktok-ip-check' && (
+            <Link href="/network-boost">
+              网络提速与抖动
+              {!isFull && <ArrowUpRight size={15} />}
+            </Link>
+          )}
+          <Link href={info.group === 'network' ? '/compare' : '/benchmarks'}>
+            {info.group === 'network' ? '与正常状态对比' : '查看评分实测样本'}
+            {!isFull && <ArrowUpRight size={15} />}
+          </Link>
+        </>
       )}
     </>
   );
