@@ -97,7 +97,7 @@ describe('guide inbound links', () => {
     );
 
     const expectations: Array<[string, string, string[]]> = [
-      ['/', extractMainHtml(homeHtml), ['/webrtc-leak-test', '/dns-leak-test', '/ipv6-test', '/benchmarks']],
+      ['/', extractMainHtml(homeHtml), ['/webrtc-leak-test', '/dns-leak-test', '/ipv6-test', '/benchmarks', '/muse']],
       [
         '/claude',
         extractMainHtml(claudeHtml),

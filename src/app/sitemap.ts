@@ -10,6 +10,7 @@ const FRAUD_SCORE_UPDATE = '2026-12-23';
 const FINGERPRINT_UPDATE = '2026-12-24';
 const CODEX_UPDATE = '2026-12-28';
 const TIKTOK_UPDATE = '2026-12-31';
+const MUSE_UPDATE = '2026-12-31';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const slugs = [...new Set([...toolPages, 'en/benchmarks'])];
@@ -198,11 +199,13 @@ export default function sitemap(): MetadataRoute.Sitemap {
     ...slugs.map((slug) => ({
       url: 'https://ipqc.cc/' + slug,
       lastModified:
-        slug === 'tiktok-ip-check' || slug === 'en/tiktok-ip-check'
-          ? TIKTOK_UPDATE
-          : slug === 'en/ip-fraud-score'
-            ? FRAUD_SCORE_UPDATE
-            : TOOL_UPDATE,
+        slug === 'muse'
+          ? MUSE_UPDATE
+          : slug === 'tiktok-ip-check' || slug === 'en/tiktok-ip-check'
+            ? TIKTOK_UPDATE
+            : slug === 'en/ip-fraud-score'
+              ? FRAUD_SCORE_UPDATE
+              : TOOL_UPDATE,
       changeFrequency: 'weekly' as const,
       priority: 0.7,
       ...(slug.endsWith('residential-ip-check')

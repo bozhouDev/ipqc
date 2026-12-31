@@ -106,6 +106,7 @@ export type AnalyticsPageId =
   | 'ip_blacklist_check'
   | 'vps_ip_check'
   | 'tiktok_ip_check'
+  | 'muse'
   | 'ip_outbound_test'
   | 'webrtc_leak_test'
   | 'dns_leak_test'
@@ -181,6 +182,8 @@ export function resolveAnalyticsPage(pathname: string): AnalyticsPageId {
       return 'vps_ip_check';
     case '/tiktok-ip-check':
       return 'tiktok_ip_check';
+    case '/muse':
+      return 'muse';
     case '/ip-outbound-test':
       return 'ip_outbound_test';
     case '/webrtc-leak-test':

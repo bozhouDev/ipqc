@@ -115,6 +115,35 @@ export const tools = {
       'webrtc-leak-test',
     ],
   },
+  muse: {
+    name: 'Muse IP 检测',
+    title: 'Muse IP 检测与环境自查',
+    seoTitle: 'Muse IP 检测 - Meta Muse 地区核对、住宅与环境自查',
+    seoDescription:
+      '免费 Meta Muse IP 检测与地区自查：支持本机排查与指定代理 IP 验货，透明呈现纯净度账单、4 关住宅核验、开放地区快照、WebRTC/DNS 泄露与 muse.ai 连通耗时。',
+    keywords: [
+      'Muse IP 检测',
+      'Meta Muse IP 检测',
+      'Muse 地区查询',
+      'Muse 节点检测',
+      'Muse 环境检测',
+      'Muse Code 403 排查',
+      'ipqc',
+    ] as const,
+    group: 'address',
+    intro:
+      '支持本机全链路环境自查与粘贴任意公网 IP 验货，对照 Meta Muse 开放地区快照、4 关住宅核验、多库分歧、WebRTC/DNS 泄露与 muse.ai 连通耗时，可导出脱敏验收单。',
+    question: '出口 IP 已在 Muse 开放地区且黑名单全绿，为什么还是卡 Waitlist？',
+    answer:
+      '开放地区与黑名单未命中只是基础门槛。实际注册还受三重因素影响：一是 Meta 仍按批次与服务器容量放行；二是机房 ASN、共享出口或伪住宅段即使 0 黑名单也容易触发风控误判；三是账号地区、邮箱历史与浏览器旧缓存会独立决定资格，网络排查只能排除显性出口雷区。',
+    related: [
+      'residential-ip-check',
+      'native-ip-check',
+      'ip-blacklist-check',
+      'dns-leak-test',
+      'webrtc-leak-test',
+    ],
+  },
   'ip-outbound-test': {
     name: '多站出口对比',
     title: 'IP 出口检测与多站分流测试',

@@ -12,7 +12,19 @@ import s from './tiktok-workbench.module.css';
  * 电脑测的是电脑的出口，TikTok 多半跑在手机上，结论只有在手机上复测才算数。
  * 触发按钮与主动作并排（次级灰按钮），点击弹出扫码弹窗。
  */
-function PhoneDialog({ en, url, onClose }: { en: boolean; url: string; onClose: () => void }) {
+function PhoneDialog({
+  en,
+  url,
+  heading,
+  intro,
+  onClose,
+}: {
+  en: boolean;
+  url: string;
+  heading?: string;
+  intro?: string;
+  onClose: () => void;
+}) {
   const titleId = useId();
   const container = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -57,7 +69,9 @@ function PhoneDialog({ en, url, onClose }: { en: boolean; url: string; onClose: 
     >
       <div className={s.phoneSheet}>
         <div className={s.phoneTop}>
-          <h2 id={titleId}>{en ? 'Re-test on your TikTok phone' : '在 TikTok 手机上再测一次'}</h2>
+          <h2 id={titleId}>
+            {heading ?? (en ? 'Re-test on your TikTok phone' : '在 TikTok 手机上再测一次')}
+          </h2>
           <button
             ref={closeRef}
             type="button"
@@ -69,9 +83,10 @@ function PhoneDialog({ en, url, onClose }: { en: boolean; url: string; onClose: 
           </button>
         </div>
         <p className={s.phoneIntro}>
-          {en
-            ? 'The result above covers this computer only. If your phone uses a different line, Wi-Fi or SIM, its result can differ.'
-            : '上面的结果只代表这台电脑。手机若走别的线路、Wi-Fi 或 SIM 卡，结果可能不同。'}
+          {intro ??
+            (en
+              ? 'The result above covers this computer only. If your phone uses a different line, Wi-Fi or SIM, its result can differ.'
+              : '上面的结果只代表这台电脑。手机若走别的线路、Wi-Fi 或 SIM 卡，结果可能不同。')}
         </p>
         <div className={s.phoneQrPanel}>
           {qr && (
@@ -109,10 +124,14 @@ function PhoneDialog({ en, url, onClose }: { en: boolean; url: string; onClose: 
 export function TikTokPhoneCheck({
   en,
   url,
+  heading,
+  intro,
   onOpen,
 }: {
   en: boolean;
   url: string;
+  heading?: string;
+  intro?: string;
   onOpen?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -130,7 +149,15 @@ export function TikTokPhoneCheck({
         <Smartphone size={15} aria-hidden />
         <span>{en ? 'Test on phone' : '在手机上测'}</span>
       </button>
-      {open && <PhoneDialog en={en} url={url} onClose={() => setOpen(false)} />}
+      {open && (
+        <PhoneDialog
+          en={en}
+          url={url}
+          heading={heading}
+          intro={intro}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }

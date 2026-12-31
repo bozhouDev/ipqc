@@ -150,10 +150,11 @@ interface InspectionWorkbenchProps {
 
 type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
 
-const SSR_PLATFORM_LINKS: Array<{ id: PlatformId; name: string; href: string }> = [
+const SSR_PLATFORM_LINKS: Array<{ id: PlatformId | 'muse'; name: string; href: string }> = [
   { id: 'claude', name: 'Claude', href: '/claude' },
   { id: 'chatgpt', name: 'ChatGPT', href: '/chatgpt' },
   { id: 'gemini', name: 'Gemini', href: '/gemini' },
+  { id: 'muse', name: 'Muse', href: '/muse' },
 ];
 
 const TONE_STYLE: Record<Tone, { color: string; background: string; dot: string }> = {

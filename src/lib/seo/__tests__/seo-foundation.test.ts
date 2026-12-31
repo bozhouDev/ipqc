@@ -24,6 +24,8 @@ import CliOgImage from '@/app/cli/opengraph-image';
 import CliTwitterImage from '@/app/cli/twitter-image';
 import GeminiOgImage from '@/app/gemini/opengraph-image';
 import GeminiTwitterImage from '@/app/gemini/twitter-image';
+import MuseOgImage from '@/app/muse/opengraph-image';
+import MuseTwitterImage from '@/app/muse/twitter-image';
 import GuideBackboneOgImage from '@/app/guides/fake-residential-backbone-ip/opengraph-image';
 import { metadata as guideBackboneMetadata } from '@/app/guides/fake-residential-backbone-ip/page';
 import GuideBackboneTwitterImage from '@/app/guides/fake-residential-backbone-ip/twitter-image';
@@ -82,7 +84,7 @@ const { matchHas } = require('next/dist/shared/lib/router/utils/prepare-destinat
 describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAccordion, llms.txt', () => {
   it('sitemap() emits canonical static URLs with stable lastModified and no ?ip=', () => {
     const entries = sitemap();
-    expect(entries).toHaveLength(42);
+    expect(entries).toHaveLength(43);
 
     const expected = [
       { url: 'https://ipqc.cc', priority: 1.0, changeFrequency: 'weekly' },
@@ -131,6 +133,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       ...[
         'residential-ip-check', 'native-ip-check', 'ip-blacklist-check', 'vps-ip-check',
         'tiktok-ip-check',
+        'muse',
         'ip-outbound-test', 'webrtc-leak-test', 'dns-leak-test', 'ipv6-test',
         'en/residential-ip-check', 'en/ip-leak-test', 'en/ipv6-test', 'en/ip-blacklist-check', 'en/ip-fraud-score',
         'en/tiktok-ip-check',
@@ -145,6 +148,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/browser-fingerprint-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/tiktok-ip-check');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/tiktok-ip-check');
+    expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/muse');
+    expect(entries.find((item) => item.url === 'https://ipqc.cc/muse')?.alternates).toBeUndefined();
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/dns-leak-test');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ip-blacklist-check');
     expect(entries.map((item) => item.url)).toContain('https://ipqc.cc/en/ip-fraud-score');
@@ -187,7 +192,9 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       const entry = entries[i];
       const pathname = new URL(entry.url).pathname;
       const expectedLastModified =
-        pathname === '/tiktok-ip-check' || pathname === '/en/tiktok-ip-check'
+        pathname === '/muse' ||
+        pathname === '/tiktok-ip-check' ||
+        pathname === '/en/tiktok-ip-check'
           ? '2026-12-31'
           : pathname === '/codex'
             ? '2026-12-28'
@@ -476,6 +483,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       '/native-ip-check',
       '/ip-blacklist-check',
       '/vps-ip-check',
+      '/muse',
       '/network-boost',
       '/ip-outbound-test',
       '/webrtc-leak-test',
@@ -658,6 +666,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
     expect(llms).toContain('https://ipqc.cc/dns-leak-test');
     expect(llms).toContain('https://ipqc.cc/tiktok-ip-check');
     expect(llms).toContain('https://ipqc.cc/en/tiktok-ip-check');
+    expect(llms).toContain('https://ipqc.cc/muse');
     expect(llms).toContain('https://ipqc.cc/en/ip-blacklist-check');
     expect(llms).toContain('https://ipqc.cc/en/ip-fraud-score');
     expect(llms).toContain('https://ipqc.cc/en/ipv6-test');
@@ -768,6 +777,8 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       { name: 'codex-twitter', fn: CodexTwitterImage },
       { name: 'gemini-og', fn: GeminiOgImage },
       { name: 'gemini-twitter', fn: GeminiTwitterImage },
+      { name: 'muse-og', fn: MuseOgImage },
+      { name: 'muse-twitter', fn: MuseTwitterImage },
       { name: 'cli-og', fn: CliOgImage },
       { name: 'cli-twitter', fn: CliTwitterImage },
       { name: 'card-og', fn: CardOgImage },

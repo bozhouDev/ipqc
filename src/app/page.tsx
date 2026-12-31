@@ -264,10 +264,14 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           、
           <Link href="/chatgpt" className="font-semibold underline underline-offset-3">
             ChatGPT 检测
-          </Link>{' '}
-          或{' '}
+          </Link>
+          、
           <Link href="/gemini" className="font-semibold underline underline-offset-3">
             Gemini 检测
+          </Link>{' '}
+          或{' '}
+          <Link href="/muse" className="font-semibold underline underline-offset-3">
+            Muse IP 检测
           </Link>{' '}
           专页，或在顶部输入框直接完成指定 IP纯净度测试。
         </p>

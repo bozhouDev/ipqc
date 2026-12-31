@@ -284,6 +284,8 @@ describe('analytics privacy & Umami first-party relay', () => {
     expect(resolveAnalyticsPage('/vps-ip-check')).toBe('vps_ip_check');
     expect(resolveAnalyticsPage('/tiktok-ip-check')).toBe('tiktok_ip_check');
     expect(resolveAnalyticsPage('/tiktok-ip-check/')).toBe('tiktok_ip_check');
+    expect(resolveAnalyticsPage('/muse')).toBe('muse');
+    expect(resolveAnalyticsPage('/muse/')).toBe('muse');
     expect(resolveAnalyticsPage('/ip-outbound-test')).toBe('ip_outbound_test');
     expect(resolveAnalyticsPage('/webrtc-leak-test')).toBe('webrtc_leak_test');
     expect(resolveAnalyticsPage('/dns-leak-test')).toBe('dns_leak_test');

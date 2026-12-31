@@ -25,6 +25,7 @@
 - [网站眼中的你 · 浏览器指纹检测](https://ipqc.cc/browser-fingerprint-test) · [英文](https://ipqc.cc/en/browser-fingerprint-test): 纯本地免授权实时读取设备、屏幕、显卡、字体与估算信息熵（0 字节指纹上传，F12 可验），同步对照两地时钟、15+ 源 IP 纯净度与 WebRTC/DNS 泄露，支持 1200×900 默认脱敏晒图与无后端 `#vs=` 跨浏览器对比。
 - [住宅 IP 检测](https://ipqc.cc/residential-ip-check) · [英文](https://ipqc.cc/en/residential-ip-check)
 - [TikTok IP 检测与环境自查](https://ipqc.cc/tiktok-ip-check) · [英文](https://ipqc.cc/en/tiktok-ip-check): 支持本机全链路环境自查及粘贴任意公网 IP 验货，透明展示纯净度与风险扣分账单、4 关住宅核验、原生/广播、/24 邻居、WebRTC/DNS/IPv6 泄露及目标市场时区自洽，可导出脱敏验收单；不查他人账号 IP，不评估账号历史、SIM 卡/设备或内容审核，不构成不封号或不 0 播放保证。
+- [Muse IP 检测与环境自查](https://ipqc.cc/muse): 中文双模式 Meta Muse 质检工作台，支持本机全链路自查与粘贴任意公网 IP 验货，提供截至 2026-12 公开资料的约 50 个开放地区快照对照、多地理库国家分歧标红、4 关住宅核验、公开扣分账单、WebRTC/DNS/IPv6 泄露、muse.ai/favicon.ico 静态冷/复用连接耗时及 4 类高频卡点分流，可导出脱敏验收单；浏览器无法读取 muse.ai 服务端真实 IP，不构成通过 Waitlist 或不封号保证。
 - [原生 IP 检测](https://ipqc.cc/native-ip-check) · [IP 黑名单](https://ipqc.cc/ip-blacklist-check) · [IP blacklist check (EN)](https://ipqc.cc/en/ip-blacklist-check) · [IP fraud score (EN)](https://ipqc.cc/en/ip-fraud-score) · [VPS 验收](https://ipqc.cc/vps-ip-check)
 - [多站出口对比](https://ipqc.cc/ip-outbound-test) · [IPv6](https://ipqc.cc/ipv6-test) · [IPv6 test (EN)](https://ipqc.cc/en/ipv6-test)
 - [WebRTC](https://ipqc.cc/webrtc-leak-test) · [DNS 泄露检测与权威节点观测](https://ipqc.cc/dns-leak-test) · [IP leak test](https://ipqc.cc/en/ip-leak-test)

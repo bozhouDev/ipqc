@@ -82,6 +82,7 @@ const groups = [
       ['codex', Terminal, '实测 api.openai.com 分流、终端出口一致与 5 类报错归因', 'Codex IP 检测'],
       ['gemini', Globe2, '区分网页、API 和双栈差异', 'Gemini IP 检测'],
       ['tiktok-ip-check', Globe2, '本机环境自查与买前代理 IP 验货，透明呈现扣分账单与住宅核验', 'TikTok IP 检测'],
+      ['muse', Globe2, 'Meta Muse 开放地区快照对照、本机环境自查与买前代理 IP 验货', 'Muse IP 检测'],
       ['cli', Terminal, '核对浏览器与终端出口', '终端对比'],
       ['', ScanSearch, '查看信誉、归属与逐项扣分', 'IP 纯净度检测'],
     ],

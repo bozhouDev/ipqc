@@ -401,6 +401,80 @@ export const readings: Record<ReadingId, Reading> = {
     ],
     reference: ['查看 68 条公开基准样本', '/benchmarks'],
   },
+  muse: {
+    heading: 'Muse IP 检测与开放地区自查怎么看？三步区分网络环境与账号门槛',
+    steps: [
+      `先查开放地区快照、网络角色与有效数据源覆盖数（不足 ${SCORING_CONSTANTS.minEvidenceCount} 个独立源标「证据不足」，区分 Spamhaus PBL 邮件策略 +0 与真实滥用命中）。`,
+      '再看 4 关住宅核验、子段外租警告、原生/广播多库分歧与 /24 邻居污染，并摊开公开扣分与硬上限账单，分清干净企业云、公共 VPS、商业 VPN 与真住宅宽带。',
+      '本机模式下复核 WebRTC、DNS、IPv6 双栈分流、时钟/时区自洽与 muse.ai/favicon.ico 连通耗时；切手机 App 易触发二次校验者可在桌面扫码同口径核对；Muse Code CLI 异常请直连 /cli 对比双端出口；指定 IP 验货模式下导出脱敏单留存退换凭证。',
+    ],
+    matrix: {
+      title: '纯净度与风险分档（含证据不足第 7 态，对齐公开规则真源）',
+      headers: ['纯净分档（风险分）', '典型网络与触发特征', 'Muse 注册与日常使用核验要点'],
+      rows: [
+        [
+          `${SCORING_TIERS[0].range} ${SCORING_TIERS[0].shortLabel}（风险 ${SCORING_TIERS[0].riskRange}）`,
+          `住宅宽带（0）、未确认运营商（${SCORING_CONSTANTS.ispUnverified.delta}）、移动 CGNAT（${SCORING_CONSTANTS.mobileCgnat.delta}）或骨干网（${SCORING_CONSTANTS.backboneTransit.delta}）；PBL 豁免计 0`,
+          '信誉背景良好；仍需对照开放地区快照并确认 4 关住宅证据',
+        ],
+        [
+          `${SCORING_TIERS[1].range} ${SCORING_TIERS[1].shortLabel}（风险 ${SCORING_TIERS[1].riskRange}）`,
+          `干净企业云或 Anycast（${SCORING_CONSTANTS.datacenter.delta}）或私密中继（固定 ${SCORING_CONSTANTS.applePrivateRelay.fixedScore} 分），0 黑名单`,
+          '机房本身干净但非住宅宽带，在 Muse 场景易遇地区误判或视频受限',
+        ],
+        [
+          `${SCORING_TIERS[2].range} ${SCORING_TIERS[2].shortLabel}（风险 ${SCORING_TIERS[2].riskRange}）`,
+          `公共 VPS（${SCORING_CONSTANTS.datacenter.delta} 叠 ${SCORING_CONSTANTS.dirtyVps.delta}，上限 ≤${SCORING_CONSTANTS.dirtyVps.cap}）、子段外租（≤${SCORING_CONSTANTS.subleasedHosting.cap}）、跨区广播（${SCORING_CONSTANTS.broadcastIp.delta}）或多库国家分歧（${SCORING_CONSTANTS.geoCountrySplit.delta}）`,
+          '重点核查外租子段与登记国偏差，留存脱敏单核对退换条款',
+        ],
+        [
+          `${SCORING_TIERS[3].range} ${SCORING_TIERS[3].shortLabel}（风险 ${SCORING_TIERS[3].riskRange}）`,
+          `商业 VPN（${SCORING_CONSTANTS.vpnConfirmed.delta}，上限 ≤${SCORING_CONSTANTS.vpnConfirmed.cap}）、单源 DNSBL（≤${SCORING_CONSTANTS.dnsbl.capSingle}）、ASN 机器比 ≥${Math.round(SCORING_CONSTANTS.asnHighBotTraffic.minBotRatio * 100)}%（${SCORING_CONSTANTS.asnHighBotTraffic.delta}）`,
+          '共享匿名出口特征明显，登录前复核账单与地区快照',
+        ],
+        [
+          `${SCORING_TIERS[4].range} ${SCORING_TIERS[4].shortLabel}（风险 ${SCORING_TIERS[4].riskRange}）`,
+          `开放/Bot 代理（${SCORING_CONSTANTS.proxyConfirmed.delta}，上限 ≤${SCORING_CONSTANTS.proxyConfirmed.cap}）、多源 DNSBL、ASN-DROP 或重度 /24 污染`,
+          '代理滥用或同段连坐信号较重，购前宜申请更换',
+        ],
+        [
+          `${SCORING_TIERS[5].range} ${SCORING_TIERS[5].shortLabel}（风险 ${SCORING_TIERS[5].riskRange}）`,
+          `Tor 出口（${SCORING_CONSTANTS.torExit.delta}，上限 ≤${SCORING_CONSTANTS.torExit.cap}）、Spamhaus DROP（${SCORING_CONSTANTS.spamhausDrop.delta}，上限 ≤${SCORING_CONSTANTS.spamhausDrop.cap}）或 IPsum ≥${SCORING_CONSTANTS.ipsum.extreme.minHits} 源`,
+          '极高危恶意网段，勿用于正式账号；缺源另标「证据不足」',
+        ],
+      ],
+    },
+    example: {
+      title: '同样未命中黑名单，真家宽 73.158.x.x（100 分）与机房段 52.95.110.1（85 分）在 Muse 场景差在哪？',
+      observation:
+        '参照 68 条公开基准样本：Comcast 住宅宽带 73.158.x.x（0 黑名单、0 机房扣分，Spamhaus ZEN 仅作邮件策略提示不扣分）纯净分 100（风险 0）；AWS 干净云 52.95.110.1 同样 0 黑名单、0 异常 /24 邻居，仅扣机房 -15，纯净分 85（风险 15）。',
+      interpretation:
+        '单纯看「未命中黑名单」或「85 分纯净」容易误判。在风控较严的平台里，数据中心 ASN 本身就是重点审查信号；结合 4 关住宅核验与公开扣分账单，才能把干净机房段与真实住宅宽带彻底分开。',
+    },
+    questions: [
+      [
+        '为什么工具里测得出 muse.ai 连通耗时，却读不到 muse.ai 服务端看到的真实 IP？',
+        '实测 muse.ai 运行在 Vercel 与 Meta Proxygen 边缘架构上，没有公开的 /cdn-cgi/trace 回显接口（请求返回 HTTP 401），浏览器跨域也无法读取对方日志。因此本页用 favicon.ico（带跨域允许头）测量冷连接首请求与复用连接耗时，并用国内参照加海外参考站推断分流状态，绝不伪造服务端实测 IP。',
+      ],
+      [
+        '机房 VPS 纯净分有 85 分，为什么跑 Meta Muse 还是容易卡注册或视频功能受限？',
+        'IP 纯净分衡量的是黑名单与恶意滥用记录，不等于住宅接入属性。干净云厂商段没有攻击历史所以能拿 85 分，但仍带明显数据中心 ASN 标签；面向个人消费者的 AI 智能体对机房与共享段更敏感，需要同时核查本页 4 关住宅核验与子段外租警告。',
+      ],
+      [
+        '注册 Muse 弹出年龄验证或银行卡验证，换一条住宅 IP 能跳过吗？',
+        '不能。年龄确认（18+）、绑定已有社交账号或小额信用卡预授权属于 Meta 账号体系的合规身份核验门槛，任何 IP 或代理都无法跳过，反复切换线路反而容易加重异常环境标记。',
+      ],
+      [
+        'Muse Code CLI 报 403 或登录失败，网页端却能打开，怎么排查出口差异？',
+        '浏览器遵循系统网络设置，终端 CLI 进程则仅识别当前 Shell 环境变量与双栈路由，两者可能走向完全不同的地区或机房出口。先在本页核对出口地区与纯净度，再点击前往 /cli 运行 2 分钟有效的只读对比命令，确认网页端与终端出口是否一致。',
+      ],
+      [
+        '提示「Muse 已解除关联」或在云浏览器登录主力邮箱被风控，和本地 IP 检测有关吗？',
+        '「Muse 已解除关联」多与高频调用、多端异地频繁跳 IP、非官方逆向转接或账号安全保护有关，需优先查看官方通知与申诉入口；而 Muse 内置云浏览器运行在公共海外机房环境中，在其内直接输入主力邮箱密码极易触发第三方平台异常登录保护，与本机浏览器出口是两套独立网络。',
+      ],
+    ],
+    reference: ['查看 68 条公开基准样本', '/benchmarks'],
+  },
   'en/tiktok-ip-check': {
     heading: 'How to audit a TikTok IP or proxy in three transparent steps',
     steps: [

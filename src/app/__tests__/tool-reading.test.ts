@@ -35,6 +35,7 @@ describe('tool pages before JavaScript runs', () => {
   it('keeps dns-leak-test, tiktok-ip-check, en/tiktok-ip-check, en/ipv6-test, en/ip-blacklist-check, and en/ip-fraud-score active and includes en/benchmarks in toolPages', () => {
     expect(toolPages).toContain('dns-leak-test');
     expect(toolPages).toContain('tiktok-ip-check');
+    expect(toolPages).toContain('muse');
     expect(toolPages).toContain('en/tiktok-ip-check');
     expect(toolPages).toContain('en/ipv6-test');
     expect(toolPages).toContain('en/ip-blacklist-check');
@@ -42,6 +43,7 @@ describe('tool pages before JavaScript runs', () => {
     expect(toolPages).toContain('en/benchmarks');
     expect('dns-leak-test' in tools).toBe(true);
     expect('tiktok-ip-check' in tools).toBe(true);
+    expect('muse' in tools).toBe(true);
     expect('en/tiktok-ip-check' in tools).toBe(true);
     expect('en/ipv6-test' in tools).toBe(true);
     expect('en/ip-blacklist-check' in tools).toBe(true);
@@ -200,6 +202,7 @@ describe('tool pages before JavaScript runs', () => {
       'native-ip-check',
       'ip-blacklist-check',
       'vps-ip-check',
+      'muse',
       'ip-outbound-test',
       'webrtc-leak-test',
       'ipv6-test',
