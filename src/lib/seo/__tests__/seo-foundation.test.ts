@@ -476,6 +476,7 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       '/native-ip-check',
       '/ip-blacklist-check',
       '/vps-ip-check',
+      '/network-boost',
       '/ip-outbound-test',
       '/webrtc-leak-test',
       '/dns-leak-test',
@@ -501,27 +502,28 @@ describe('SEO foundation: sitemap, robots, middleware, rewrites, JsonLd, FaqAcco
       /<a[^>]*aria-current="page"[^>]*href="\/tools"|<a[^>]*href="\/tools"[^>]*aria-current="page"/,
     );
 
-    // /network-boost 作为独立一级末位入口高亮自身，不触发「全部工具」双高亮
-    mockPathname = '/network-boost';
-    const boostHeaderHtml = renderToStaticMarkup(
+    // /tiktok-ip-check 作为独立一级末位入口高亮自身，不触发「全部工具」双高亮
+    mockPathname = '/tiktok-ip-check';
+    const tiktokHeaderHtml = renderToStaticMarkup(
       React.createElement(UiProvider, null, React.createElement(SiteHeader)),
     );
-    expect(boostHeaderHtml).toMatch(
-      /<a[^>]*aria-current="page"[^>]*href="\/network-boost"|<a[^>]*href="\/network-boost"[^>]*aria-current="page"/,
+    expect(tiktokHeaderHtml).toMatch(
+      /<a[^>]*aria-current="page"[^>]*href="\/tiktok-ip-check"|<a[^>]*href="\/tiktok-ip-check"[^>]*aria-current="page"/,
     );
-    expect(boostHeaderHtml).not.toMatch(
+    expect(tiktokHeaderHtml).not.toMatch(
       /<a[^>]*aria-current="page"[^>]*href="\/tools"|<a[^>]*href="\/tools"[^>]*aria-current="page"/,
     );
-    expect(boostHeaderHtml).toContain('data-tool="false"');
-    const navTail = boostHeaderHtml.split('id="ipqc-tool-menu"')[1].split('</nav>')[0];
+    expect(tiktokHeaderHtml).toContain('data-tool="false"');
+    const navTail = tiktokHeaderHtml.split('id="ipqc-tool-menu"')[1].split('</nav>')[0];
     const navTailLinks = [...navTail.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
-    expect(navTailLinks.at(-1)).toBe('/network-boost');
+    expect(navTailLinks.at(-1)).toBe('/tiktok-ip-check');
 
     const switcherCases = [
       { from: '/', expectedEnHref: '/en' },
       { from: '/claude', expectedEnHref: '/en/claude' },
       { from: '/browser-fingerprint-test', expectedEnHref: '/en/browser-fingerprint-test' },
       { from: '/residential-ip-check', expectedEnHref: '/en/residential-ip-check' },
+      { from: '/tiktok-ip-check', expectedEnHref: '/en/tiktok-ip-check' },
       { from: '/ip-blacklist-check', expectedEnHref: '/en/ip-blacklist-check' },
       { from: '/benchmarks', expectedEnHref: '/en/benchmarks' },
       { from: '/webrtc-leak-test', expectedEnHref: '/en/ip-leak-test' },

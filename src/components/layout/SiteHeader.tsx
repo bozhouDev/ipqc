@@ -60,7 +60,7 @@ const TOOL_NAV_ROUTES = new Set([
   '/native-ip-check',
   '/ip-blacklist-check',
   '/vps-ip-check',
-  '/tiktok-ip-check',
+  '/network-boost',
   '/ip-outbound-test',
   '/webrtc-leak-test',
   '/dns-leak-test',
@@ -311,13 +311,13 @@ export function SiteHeader() {
             </div>
           </div>
           <Link
-            href="/network-boost"
+            href="/tiktok-ip-check"
             className={`${styles.boostLink}${showMobileResidentialSlot ? ` ${styles.hideOnMobile}` : ''}`}
-            aria-current={pathname === '/network-boost' ? 'page' : undefined}
-            onClick={() => onNavigate('/network-boost', 'header')}
+            aria-current={pathname === '/tiktok-ip-check' ? 'page' : undefined}
+            onClick={() => onNavigate('/tiktok-ip-check', 'header')}
           >
-            <Zap size={14} strokeWidth={2} aria-hidden />
-            网络提速
+            <ShieldCheck size={14} strokeWidth={2} aria-hidden />
+            TikTok 检测
           </Link>
           {showMobileResidentialSlot && (
             <Link

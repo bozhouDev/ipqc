@@ -57,13 +57,13 @@
     transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .primary > a.boostLink svg {
-  color: var(--tone-ok);
+  color: var(--tone-tier4);
   flex-shrink: 0;
   transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .primary > a.boostLink:hover {
-  background: var(--tone-ok-bg);
-  color: var(--tone-ok);
+  background: var(--tone-tier4-bg);
+  color: var(--tone-tier4);
 }
 .primary > a.boostLink:hover svg {
   transform: scale(1.1) rotate(-6deg);
@@ -72,15 +72,15 @@
   transform: scale(0.96);
 }
 .primary > a.boostLink[aria-current='page'] {
-  background: var(--tone-ok-bg);
-  color: var(--tone-ok);
+  background: var(--tone-tier4-bg);
+  color: var(--tone-tier4);
   font-weight: 650;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-ok) 30%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-tier4) 30%, transparent);
 }
 .primary > a.boostLink[aria-current='page']:hover {
-  background: color-mix(in srgb, var(--tone-ok) 15%, var(--bg-paper));
-  color: var(--tone-ok);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-ok) 48%, transparent);
+  background: color-mix(in srgb, var(--tone-tier4) 15%, var(--bg-paper));
+  color: var(--tone-tier4);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone-tier4) 48%, transparent);
 }
 .primary > a.mobileResidentialLink {
   display: none;
