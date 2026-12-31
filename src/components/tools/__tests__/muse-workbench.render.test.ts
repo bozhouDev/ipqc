@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -62,6 +64,7 @@ describe('/muse route, metadata, SSR hygiene, redacted receipt & middleware', ()
     expect(mainHtml).toContain('无法读取 muse.ai 服务端看到的真实 IP');
     expect(html).not.toContain('ipsteady.com');
     expect(html).not.toContain('稳稳 IP');
+    expect(html).not.toContain('data-promo-scenario');
     expect(mainHtml).not.toContain('TikTok');
     expect(mainHtml).not.toContain('Whoer');
     expect(html).not.toMatch(FORBIDDEN_VERSION_RE);
@@ -164,6 +167,26 @@ describe('/muse route, metadata, SSR hygiene, redacted receipt & middleware', ()
     expect(invalidLookup.status).toBe(302);
     expect(invalidLookup.headers.get('location')).toBe('https://ipqc.cc/muse');
     expect(invalidLookup.headers.get('x-robots-tag')).toBe('noindex, follow');
+  });
+
+  it('mounts Muse Red-Nose IpsteadyPromo strictly between MuseNextSteps and MuseEvidence with fail-closed gating', () => {
+    const wbSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/tools/MuseWorkbench.tsx'),
+      'utf8',
+    );
+    const nextIdx = wbSrc.indexOf('<MuseNextSteps');
+    const promoIdx = wbSrc.indexOf('<IpsteadyPromo');
+    const evIdx = wbSrc.indexOf('<MuseEvidence');
+    expect(nextIdx).toBeGreaterThan(-1);
+    expect(promoIdx).toBeGreaterThan(nextIdx);
+    expect(evIdx).toBeGreaterThan(promoIdx);
+    expect(wbSrc).toContain('page="muse"');
+    expect(wbSrc).toContain('museAssessment={assessment}');
+    expect(wbSrc).toContain('egress={isLookup ? null : egressData}');
+    expect(wbSrc).toContain("assessment?.status === 'complete'");
+    expect(wbSrc).toContain('checkingRdap');
+    expect(wbSrc).toContain('isAddressToolEligibleForPromo');
+    expect(wbSrc).toContain('placement="after_result"');
   });
 });
 

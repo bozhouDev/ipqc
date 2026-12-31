@@ -46,6 +46,7 @@ import {
   isNetworkPromoPage,
   resolveIpsteadyDestination,
   resolveIpsteadyPromoDecision,
+  resolveMuseRedNoseCopy,
   resolveTiktokRedNoseCopy,
   type AllowedIpsteadyHref,
   type IpsteadyCleanAngle,
@@ -54,9 +55,11 @@ import {
   type IpsteadyScenarioId,
   type IpsteadyScenarioOverride,
 } from '@/lib/promo/ipsteady-scenarios';
+import type { MuseAssessment } from '@/lib/muse/rules';
 import type { Assessment as TikTokAssessment } from '@/lib/tiktok/rules';
 import type {
   AiEnvironmentAssessment,
+  EgressReport,
   IpReport,
   ResidentialEvaluationResult,
 } from '@/types/ipqc';
@@ -87,6 +90,10 @@ export interface IpsteadyPromoProps {
   residentialResult?: ResidentialEvaluationResult | null;
   /** TikTok 专页最新场景评估（仅用于本机「红鼻子」场景判定与禁区排除，绝不上传） */
   tiktokAssessment?: TikTokAssessment | null;
+  /** Muse 专页最新场景评估（仅用于本机「红鼻子」场景判定与禁区排除，绝不上传） */
+  museAssessment?: MuseAssessment | null;
+  /** 本机多站出口实测报告（仅用于本机 Muse 分流判定，绝不上传） */
+  egress?: EgressReport | null;
   /** AI 专页最新环境评估（仅用于本机场景匹配，绝不上传） */
   aiAssessment?: AiEnvironmentAssessment | null;
   /** 首页本机检测到本次主动重测，或最近两次自检出口 IP 发生变化（仅用于本机场景匹配，绝不上传） */
@@ -468,6 +475,8 @@ export function IpsteadyPromo({
   report = null,
   residentialResult = null,
   tiktokAssessment = null,
+  museAssessment = null,
+  egress = null,
   aiAssessment = null,
   hasRetestOrExitChange = false,
   hasManualRetest = false,
@@ -488,6 +497,8 @@ export function IpsteadyPromo({
     report,
     residentialResult,
     tiktokAssessment,
+    museAssessment,
+    egress,
     aiAssessment,
     hasRetestOrExitChange,
     hasManualRetest,
@@ -583,15 +594,15 @@ export function IpsteadyPromo({
       : true);
   const promoAb = promoAbActiveInScope ? rawPromoAb : { ...rawPromoAb, active: false, utmArm: 'off' as const, utmRunId: null };
   const forceStatic = params.copyMode === 'static';
-  const isTiktokRedNoseMode = page === 'tiktok_ip_check' && !forceStatic;
-  const effectiveCtaEmphasis = isTiktokRedNoseMode
+  const isRedNoseMode = (page === 'tiktok_ip_check' || page === 'muse') && !forceStatic;
+  const effectiveCtaEmphasis = isRedNoseMode
     ? 'solid_accent'
     : promoAb.active
       ? promoAb.ctaEmphasis
       : 'default';
   const isSolidAccentCta = effectiveCtaEmphasis === 'solid_accent';
   const isAbVariant =
-    !isTiktokRedNoseMode && promoAb.active && promoAb.mode === 'ab' && promoAb.arm === 'variant';
+    !isRedNoseMode && promoAb.active && promoAb.mode === 'ab' && promoAb.arm === 'variant';
   const useOfferAiVariant =
     isAbVariant &&
     promoAb.armSpec.aiOfferMode === 'ai_selection' &&
@@ -614,7 +625,7 @@ export function IpsteadyPromo({
     !useOfferNonAiVariant &&
     isAbVariant &&
     promoAb.armSpec.copyLayout === 'scannable_terms';
-  const effectiveLayout = isTiktokRedNoseMode
+  const effectiveLayout = isRedNoseMode
     ? 'offer_receipt'
     : useOfferAiVariant
       ? 'ai_selection'
@@ -648,28 +659,34 @@ export function IpsteadyPromo({
       isAllowedIpsteadyHref(scenarioOverrides[contextual.scenarioId]?.href),
   );
   const armHref = isAllowedIpsteadyHref(params.href) ? params.href : null;
-  const tiktokRedNoseCopy = isTiktokRedNoseMode
-    ? resolveTiktokRedNoseCopy(contextual, scenarioCtx, priceAnchor)
-    : null;
+  const tiktokRedNoseCopy =
+    page === 'tiktok_ip_check' && !forceStatic
+      ? resolveTiktokRedNoseCopy(contextual, scenarioCtx, priceAnchor)
+      : null;
+  const museRedNoseCopy =
+    page === 'muse' && !forceStatic
+      ? resolveMuseRedNoseCopy(contextual, scenarioCtx, priceAnchor)
+      : null;
+  const redNoseCopy = tiktokRedNoseCopy ?? museRedNoseCopy;
   const offerAiCopy =
-    !tiktokRedNoseCopy && useOfferAiVariant
+    !redNoseCopy && useOfferAiVariant
       ? applyOfferAiVariant(contextual, scenarioCtx, priceAnchor)
       : null;
   const homeSlotCopy =
-    !tiktokRedNoseCopy && useHomeSlotMinimalVariant
+    !redNoseCopy && useHomeSlotMinimalVariant
       ? applyHomeSlotMinimalVariant(contextual, priceAnchor)
       : null;
   const offerNonAiCopy =
-    !tiktokRedNoseCopy && useOfferNonAiVariant
+    !redNoseCopy && useOfferNonAiVariant
       ? applyOfferNonAiVariant(contextual, scenarioCtx, priceAnchor)
       : null;
   const bigSwingCopy =
-    !tiktokRedNoseCopy && useBigSwingVariant
+    !redNoseCopy && useBigSwingVariant
       ? applyBigSwingPromoVariant(contextual, scenarioCtx, priceAnchor)
       : null;
-  const receiptCopy = tiktokRedNoseCopy ?? offerNonAiCopy;
+  const receiptCopy = redNoseCopy ?? offerNonAiCopy;
   const activeVariantCopy =
-    tiktokRedNoseCopy ?? offerAiCopy ?? homeSlotCopy ?? offerNonAiCopy ?? bigSwingCopy;
+    redNoseCopy ?? offerAiCopy ?? homeSlotCopy ?? offerNonAiCopy ?? bigSwingCopy;
   const resolvedBaseHref: AllowedIpsteadyHref = activeVariantCopy
     ? activeVariantCopy.href
     : forceStatic

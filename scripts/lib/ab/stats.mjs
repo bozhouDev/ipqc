@@ -3769,6 +3769,7 @@ const ALLOWED_V2_IPSTEADY_HREFS = new Set([
   'https://ipsteady.com/use-cases/social?c=ipqc',
   'https://ipsteady.com/use-cases/ecommerce?c=ipqc',
   'https://ipsteady.com/use-cases/tiktok?c=ipqc',
+  'https://ipsteady.com/muse-static-residential-ip?c=ipqc',
 ]);
 
 const SAFE_V2_TEXT_RE = /^[^<>]{0,120}$/;

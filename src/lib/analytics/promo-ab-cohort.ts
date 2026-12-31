@@ -114,8 +114,8 @@ const AI_PROMO_PAGES = new Set<IpsteadyPromoPage>(['claude', 'chatgpt', 'gemini'
  * 统一范围门控（A/B 同口径拦截：同步恢复、入组、渲染、UTM、曝光与点击回调 5 处共用）：
  * - promo_home_slot：仅中文首页 `/`（after_card / after_todos）；
  * - promo_offer_ai：仅 AI 三页自查（after_availability / after_env）；
- * - promo_offer_non_ai：严格排除 AI 三页（含 clean_price）与独立「红鼻子」专页 tiktok_ip_check；
- * - 全 5 个 promo-ab-v3 实验统一排除 tiktok_ip_check，避免通用卡片覆写其专属文案与落地页路由；
+ * - promo_offer_non_ai：严格排除 AI 三页（含 clean_price）与独立「红鼻子」专页 tiktok_ip_check / muse；
+ * - 全 5 个 promo-ab-v3 实验统一排除 tiktok_ip_check 与 muse，避免通用卡片覆写其专属文案与落地页路由；
  * - 未传 scope 或 scope.page 时保持兼容（仅供离线纯状态机旧单测使用）。
  */
 export function isPromoAbTargetInScope(
@@ -133,7 +133,7 @@ export function isPromoAbTargetInScope(
     return false;
   }
 
-  if (scope.page === 'tiktok_ip_check') {
+  if (scope.page === 'tiktok_ip_check' || scope.page === 'muse') {
     return false;
   }
 

@@ -290,6 +290,7 @@ const CLOSED_ENUM_BY_KEY = {
     'social',
     'ecommerce',
     'tiktok',
+    'muse_guide',
   ]),
   tool: new Set([
     'outbound',

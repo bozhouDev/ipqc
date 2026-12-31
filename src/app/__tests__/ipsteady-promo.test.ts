@@ -12,6 +12,7 @@ import Gemini from '@/app/gemini/page';
 import Blacklist from '@/app/ip-blacklist-check/page';
 import NativeCheck from '@/app/native-ip-check/page';
 import TikTokCheck from '@/app/tiktok-ip-check/page';
+import MuseCheck from '@/app/muse/page';
 import VpsCheck from '@/app/vps-ip-check/page';
 import {
   buildPromoClickEventData,
@@ -54,22 +55,29 @@ import {
   applyOfferNonAiVariant,
   C1_AI_RISK_VARIANT_COMPACT_CTA,
   C1_AI_RISK_VARIANT_CTA,
+  hasVerifiedOverseasEgress,
   isIpsteadyIssueScenario,
   networkToolIdToPromoPage,
   resolveIpsteadyDestination,
   resolveIpsteadyPromoDecision,
   resolveIpsteadyScenario,
   resolveIpsteadyScenarioCopy,
+  resolveMuseRedNoseCopy,
   resolveTargetRegionGroup,
   resolveTiktokRedNoseCopy,
   toolIdToPromoPage,
 } from '@/lib/promo/ipsteady-scenarios';
+import type {
+  MuseAssessment,
+  MuseCode,
+} from '@/lib/muse/rules';
 import type {
   Assessment as TikTokAssessment,
   Code as TikTokCode,
 } from '@/lib/tiktok/rules';
 import type {
   AiEnvironmentAssessment,
+  EgressReport,
   IpReport,
   ResidentialEvaluationResult,
 } from '@/types/ipqc';
@@ -146,6 +154,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     ['原生 IP', NativeCheck],
     ['VPS IP', VpsCheck],
     ['TikTok IP', TikTokCheck],
+    ['Muse', MuseCheck],
   ] as const)('%s 首屏 SSR / 刷新未完检阶段严禁提前渲染稳稳 IP 推广', async (_, page) => {
     const html = renderToStaticMarkup(
       await page({ searchParams: Promise.resolve({ ip: '8.8.8.8' }) }),
@@ -1309,6 +1318,7 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
       'native_ip_check',
       'vps_ip_check',
       'tiktok_ip_check',
+      'muse',
     ];
     const forbiddenRe =
       /家宽|稳稳\s*IP|交付前自动检测|交付前自动核验|不达标自动换|换干净|26\s*国|同级|当前很稳|很干净|一键导出|一键成功|微信\/支付宝\s*2\s*分钟|所测\s*IP|反复切节点/;
@@ -2859,5 +2869,631 @@ describe('稳稳 IP 推广入口（P0-04 完检门控 + P0-05 防首帧闪现与
     expect(fpOut.props.action).toBe('copy_md');
     expect(tkActOut.props.from).toBe('en_tiktok_ip_check');
     expect(tkActOut.props.action).toBe('phone_qr_open');
+  });
+
+  it('muse 红鼻子 5 场景 + 禁区、CN 规则分流例外、US-first 路由、AB 防覆写、缓存枚举与合规巡检', () => {
+    expect(toolIdToPromoPage('muse')).toBe('muse');
+
+    const MUSE_GUIDE = 'https://ipsteady.com/muse-static-residential-ip?c=ipqc';
+    const PRICING = 'https://ipsteady.com/pricing?c=ipqc';
+    const STATIC_RES = 'https://ipsteady.com/static-residential?c=ipqc';
+
+    const forbiddenMuseRe =
+      /家宽|稳稳\s*IP|所测\s*IP|解锁|不封|保证不封|保活|能用|必过|交付前自动检测|交付前自动核验|不达标自动换|换干净|26\s*国|同级|当前很稳|很干净|一键导出|一键成功|微信\/支付宝\s*2\s*分钟|反复切节点/;
+    const forbiddenClientRe =
+      /\b(clash|flclash|sing-box|v2ray|v2rayng|xray|shadowrocket|小火箭|surge|loon|quantumult|hysteria|tuic|mihomo|adspower|bitbrowser)\b/i;
+    const forbiddenVersionRe = /\bv1\.\d+\b|\bai-v\d+\b/i;
+    const emojiRe = /\p{Extended_Pictographic}/u;
+
+    const assertCleanMuseCopy = (texts: string[], label: string) => {
+      for (const text of texts) {
+        expect(text, label).not.toMatch(forbiddenMuseRe);
+        expect(text, label).not.toMatch(forbiddenClientRe);
+        expect(text, label).not.toMatch(forbiddenVersionRe);
+        expect(text, label).not.toMatch(emojiRe);
+        expect(text, label).not.toMatch(/[<>]/);
+        expect(text.length, label).toBeLessThanOrEqual(120);
+      }
+    };
+
+    const makeMuseAssessment = (
+      overrides: {
+        mode?: 'self' | 'lookup';
+        status?: MuseAssessment['status'];
+        selection?: MuseAssessment['selection'];
+        country?: Partial<MuseAssessment['country']>;
+        score?: number | null;
+        tier?: MuseAssessment['tier'];
+        hard?: MuseCode[];
+        codes?: Array<{
+          code: MuseCode;
+          disposition?: 'counted' | 'note' | 'merged' | 'exempt' | 'unavailable';
+        }>;
+      } = {},
+    ): MuseAssessment => {
+      const mode = overrides.mode ?? 'self';
+      return {
+        mode,
+        status: overrides.status ?? 'complete',
+        cause: null,
+        base: 100 as const,
+        subtotal: 90,
+        ruleCap: null,
+        appliedCap: null,
+        limiting: [],
+        score: overrides.score === undefined ? 90 : overrides.score,
+        tier: overrides.tier === undefined ? (4 as const) : overrides.tier,
+        purity: 90,
+        hard: overrides.hard ?? [],
+        reviews: [],
+        missing: [],
+        lines: (overrides.codes ?? []).map(({ code, disposition = 'counted' }) => ({
+          code,
+          group: 'access' as const,
+          scope: 'ip' as const,
+          severity: 'hard' as const,
+          tone: 'bad' as const,
+          delta: 0,
+          cap: null,
+          action: null,
+          order: 1,
+          sources: ['network' as const],
+          observation: {},
+          disposition,
+          mergedInto: null,
+          effectiveDelta: 0,
+          effectiveCap: null,
+        })),
+        facts: [] as unknown as MuseAssessment['facts'],
+        steps: [],
+        canStop: false,
+        selection: overrides.selection ?? (mode === 'self' ? { kind: 'auto' } : { kind: 'open_only' }),
+        country: {
+          exit: 'US',
+          target: 'US',
+          exitInOpenSnapshot: true,
+          reliable: true,
+          comparison: 'open_baseline' as const,
+          ...overrides.country,
+        },
+        ...(mode === 'self'
+          ? {
+              zone: {
+                basis: 'exitZone' as const,
+                referenceZone: 'America/Los_Angeles',
+                deltaMinutes: 0,
+                browserOffset: 480,
+                referenceOffset: 480,
+                language: 'typical' as const,
+              },
+            }
+          : {}),
+      } as unknown as MuseAssessment;
+    };
+
+    const makeEgress = (
+      endpoints: Partial<EgressReport['endpoints'][number]>[],
+      splitRoutingDetected = false,
+    ): EgressReport =>
+      ({
+        ipv4: '198.51.100.10',
+        ipv6: null,
+        hasIpv6: false,
+        chinaIp: '203.0.113.5',
+        splitRoutingDetected,
+        uniqueIps: ['198.51.100.10'],
+        summary: 'ok',
+        endpoints: endpoints.map((ep, idx) => ({
+          id: `ep-${idx}`,
+          label: `ep-${idx}`,
+          category: 'global',
+          ip: '198.51.100.10',
+          country: 'US',
+          reachable: true,
+          status: 'ok',
+          latencyMs: 50,
+          source: 'cf',
+          ...ep,
+        })),
+      }) as EgressReport;
+
+    // 1. hasVerifiedOverseasEgress 边界断言
+    expect(hasVerifiedOverseasEgress(null)).toBe(false);
+    expect(hasVerifiedOverseasEgress(makeEgress([{ category: 'global', reachable: true, status: 'ok', country: 'us' }]))).toBe(true);
+    expect(hasVerifiedOverseasEgress(makeEgress([{ category: 'global', reachable: true, status: 'ok', country: 'CN' }]))).toBe(false);
+    expect(hasVerifiedOverseasEgress(makeEgress([{ category: 'global', reachable: true, status: 'ok', country: 'XX' }]))).toBe(false);
+    expect(hasVerifiedOverseasEgress(makeEgress([{ category: 'global', reachable: true, status: 'ok', country: 'ZZ' }]))).toBe(false);
+    expect(hasVerifiedOverseasEgress(makeEgress([{ category: 'global', reachable: true, status: 'ok', country: 'T1' }]))).toBe(false);
+    expect(hasVerifiedOverseasEgress(makeEgress([{ category: 'china', reachable: true, status: 'ok', country: 'US' }]))).toBe(false);
+    expect(hasVerifiedOverseasEgress(makeEgress([{ category: 'global', reachable: false, status: 'ok', country: 'US' }]))).toBe(false);
+    expect(hasVerifiedOverseasEgress(makeEgress([{ category: 'global', reachable: true, status: 'error', country: 'US' }]))).toBe(false);
+
+    const usCleanReport = makeReport({
+      ipType: 'residential',
+      geo: {
+        ...makeReport().geo,
+        primary: { ...makeReport().geo.primary, countryCode: 'US', countryName: '美国' },
+      },
+      score: { ...makeReport().score, value: 94 },
+    });
+    const cnDcReport = makeReport({
+      ipType: 'datacenter',
+      flags: { ...makeReport().flags, isDatacenter: true },
+      geo: {
+        ...makeReport().geo,
+        primary: { ...makeReport().geo.primary, countryCode: 'CN', countryName: '中国' },
+      },
+      score: { ...makeReport().score, value: 65 },
+    });
+    const ruReport = makeReport({
+      ipType: 'residential',
+      geo: {
+        ...makeReport().geo,
+        primary: { ...makeReport().geo.primary, countryCode: 'RU', countryName: '俄罗斯' },
+      },
+      score: { ...makeReport().score, value: 88 },
+    });
+    const resPass = { verdict: '真住宅' } as unknown as ResidentialEvaluationResult;
+
+    // 2. 禁区：pending / insufficient / partial / comparison: 'uncertain'（即使有硬伤也严格排除）
+    for (const status of ['pending', 'insufficient', 'partial'] as const) {
+      const dec = resolveIpsteadyPromoDecision({
+        page: 'muse',
+        mode: 'self',
+        report: usCleanReport,
+        museAssessment: makeMuseAssessment({
+          status,
+          hard: ['abuse'],
+          codes: [{ code: 'abuse' }],
+        }),
+      });
+      expect(dec.eligibilityGroup, `status=${status}`).toBe('excluded_or_unknown');
+    }
+    expect(
+      resolveIpsteadyPromoDecision({
+        page: 'muse',
+        mode: 'self',
+        report: usCleanReport,
+        museAssessment: makeMuseAssessment({
+          country: { exit: 'US', target: 'US', exitInOpenSnapshot: null, comparison: 'uncertain' },
+          hard: ['abuse'],
+          codes: [{ code: 'abuse' }],
+        }),
+      }).eligibilityGroup,
+    ).toBe('excluded_or_unknown');
+
+    // 禁区：空或哨兵国家码（'' / XX / ZZ / T1 / A1），无论是否有 museAssessment
+    for (const badCode of ['', 'XX', 'ZZ', 'T1', 'A1'] as const) {
+      const badGeoReport = makeReport({
+        ipType: 'datacenter',
+        flags: { ...makeReport().flags, isDatacenter: true },
+        geo: {
+          ...makeReport().geo,
+          primary: { ...makeReport().geo.primary, countryCode: badCode, countryName: '未知' },
+        },
+        score: { ...makeReport().score, value: 65 },
+      });
+      expect(
+        resolveIpsteadyPromoDecision({ page: 'muse', mode: 'self', report: badGeoReport })
+          .eligibilityGroup,
+        `raw sentinel=${badCode || 'empty'}`,
+      ).toBe('excluded_or_unknown');
+      expect(
+        resolveIpsteadyPromoDecision({
+          page: 'muse',
+          mode: 'lookup',
+          report: badGeoReport,
+          museAssessment: makeMuseAssessment({ mode: 'lookup' }),
+        }).eligibilityGroup,
+        `ms sentinel=${badCode || 'empty'}`,
+      ).toBe('excluded_or_unknown');
+    }
+
+    // 禁区：self CN 无境外可达证据（即使机房段也隐藏）
+    const cnNoOverseas = resolveIpsteadyPromoDecision({
+      page: 'muse',
+      mode: 'self',
+      report: cnDcReport,
+      egress: makeEgress([{ category: 'china', country: 'CN' }]),
+      museAssessment: makeMuseAssessment({
+        country: { exit: 'CN', target: 'CN', exitInOpenSnapshot: false, comparison: 'not_open' },
+        codes: [{ code: 'regionUnsupported' }],
+      }),
+    });
+    expect(cnNoOverseas.eligibilityGroup).toBe('excluded_or_unknown');
+
+    // 禁区：无 museAssessment 时的原始报告兜底（self CN 无境外证据 / self RU / lookup CN / lookup RU -> 排除；self CN 有境外证据 -> retest_hopping）
+    expect(
+      resolveIpsteadyPromoDecision({
+        page: 'muse',
+        mode: 'self',
+        report: cnDcReport,
+      }).eligibilityGroup,
+    ).toBe('excluded_or_unknown');
+    expect(
+      resolveIpsteadyPromoDecision({
+        page: 'muse',
+        mode: 'self',
+        report: ruReport,
+        hasLiveOverseasEgress: true,
+      }).eligibilityGroup,
+    ).toBe('excluded_or_unknown');
+    expect(
+      resolveIpsteadyPromoDecision({
+        page: 'muse',
+        mode: 'lookup',
+        report: cnDcReport,
+        hasLiveOverseasEgress: true,
+      }).eligibilityGroup,
+    ).toBe('excluded_or_unknown');
+    expect(
+      resolveIpsteadyPromoDecision({
+        page: 'muse',
+        mode: 'lookup',
+        report: ruReport,
+      }).eligibilityGroup,
+    ).toBe('excluded_or_unknown');
+    const rawCnLive = resolveIpsteadyPromoDecision({
+      page: 'muse',
+      mode: 'self',
+      report: cnDcReport,
+      egress: makeEgress([{ category: 'global', country: 'US', reachable: true, status: 'ok' }]),
+    });
+    expect(rawCnLive.eligibilityGroup).toBe('issue');
+    expect(rawCnLive.scenarioId).toBe('retest_hopping');
+    expect(rawCnLive.trigger).toBe('exit_changed');
+
+    // 禁区：非 CN 不支持地区（RU）在 self 或任何不支持地区在 lookup
+    expect(
+      resolveIpsteadyPromoDecision({
+        page: 'muse',
+        mode: 'self',
+        report: ruReport,
+        hasLiveOverseasEgress: true,
+        museAssessment: makeMuseAssessment({
+          country: { exit: 'RU', target: 'RU', exitInOpenSnapshot: false, comparison: 'not_open' },
+          codes: [{ code: 'regionUnsupported' }],
+        }),
+      }).eligibilityGroup,
+    ).toBe('excluded_or_unknown');
+    expect(
+      resolveIpsteadyPromoDecision({
+        page: 'muse',
+        mode: 'lookup',
+        report: cnDcReport,
+        hasLiveOverseasEgress: true,
+        museAssessment: makeMuseAssessment({
+          mode: 'lookup',
+          country: { exit: 'CN', target: 'CN', exitInOpenSnapshot: false, comparison: 'not_open' },
+          codes: [{ code: 'regionUnsupported' }],
+        }),
+      }).eligibilityGroup,
+    ).toBe('excluded_or_unknown');
+
+    // 3. 唯一例外：CN 规则分流（主出口 CN + 境外全球通道可达）-> retest_hopping / muse_guide
+    const cnSplitCtx = {
+      page: 'muse' as const,
+      mode: 'self' as const,
+      report: cnDcReport,
+      egress: makeEgress([{ category: 'global', country: 'JP', reachable: true, status: 'ok' }]),
+      museAssessment: makeMuseAssessment({
+        country: { exit: 'CN', target: 'CN', exitInOpenSnapshot: false, comparison: 'not_open' },
+        codes: [{ code: 'regionUnsupported' }],
+      }),
+    };
+    const cnSplitDec = resolveIpsteadyPromoDecision(cnSplitCtx);
+    const cnSplitCopy = resolveMuseRedNoseCopy(cnSplitDec, cnSplitCtx);
+    expect(cnSplitDec.eligibilityGroup).toBe('issue');
+    expect(cnSplitDec.scenarioId).toBe('retest_hopping');
+    expect(cnSplitDec.trigger).toBe('exit_changed');
+    expect(cnSplitDec.href).toBe(MUSE_GUIDE);
+    expect(cnSplitCopy.href).toBe(MUSE_GUIDE);
+    expect(cnSplitCopy.headline).toBe('分流未统一？给 Muse 固定美区独享出口');
+    expect(cnSplitCopy.cta).toBe('看一键分流方案');
+    assertCleanMuseCopy(
+      [cnSplitDec.headline, cnSplitDec.body, cnSplitDec.compactBody, cnSplitDec.cta, cnSplitCopy.headline, cnSplitCopy.cta, ...cnSplitCopy.features],
+      'cnSplit',
+    );
+
+    // 健康的国内外分流（US 主出口 + splitRoutingDetected=true）绝不能被误判为问题场景
+    const healthySplitDec = resolveIpsteadyPromoDecision({
+      page: 'muse',
+      mode: 'self',
+      report: usCleanReport,
+      residentialResult: resPass,
+      egress: makeEgress([{ category: 'global', country: 'US', reachable: true, status: 'ok' }], true),
+      museAssessment: makeMuseAssessment({ codes: [{ code: 'accessOk', disposition: 'note' }] }),
+    });
+    expect(healthySplitDec.eligibilityGroup).toBe('clean_eligible');
+    expect(healthySplitDec.scenarioId).toBe('res_pass_price');
+
+    // 4. 5 场景严格互斥优先级 + US-first 路由 + 默认文案也走 MUSE_GUIDE
+    const issueCases: Array<{
+      label: string;
+      mode?: 'self' | 'lookup';
+      report?: IpReport;
+      res?: ResidentialEvaluationResult | null;
+      ms: MuseAssessment;
+      scenario: ReturnType<typeof resolveIpsteadyScenario>;
+      trigger: ReturnType<typeof resolveIpsteadyPromoDecision>['trigger'];
+      href: string;
+      headline: string;
+    }> = [
+      {
+        label: 'blacklist_self',
+        ms: makeMuseAssessment({ codes: [{ code: 'abuse' }, { code: 'sublet' }, { code: 'cloud' }] }),
+        scenario: 'blacklist_hit',
+        trigger: 'blacklist_confirmed',
+        href: MUSE_GUIDE,
+        headline: '命中公开名单？换一人独享美区出口',
+      },
+      {
+        label: 'blacklist_lookup',
+        mode: 'lookup',
+        ms: makeMuseAssessment({ mode: 'lookup', codes: [{ code: 'drop' }] }),
+        scenario: 'blacklist_hit',
+        trigger: 'blacklist_confirmed',
+        href: MUSE_GUIDE,
+        headline: '所查 IP 命中名单？看美区独享出口',
+      },
+      {
+        label: 'sublet',
+        ms: makeMuseAssessment({ codes: [{ code: 'sublet' }, { code: 'cloud' }] }),
+        scenario: 'res_fail',
+        trigger: 'res_sublease',
+        href: MUSE_GUIDE,
+        headline: '怕买到外租段？看美区三档线路对比',
+      },
+      {
+        label: 'vps_self',
+        ms: makeMuseAssessment({
+          codes: [
+            { code: 'vpnExit' },
+            { code: 'sublet', disposition: 'merged' },
+          ],
+        }),
+        scenario: 'vps_clean',
+        trigger: 'datacenter',
+        href: MUSE_GUIDE,
+        headline: '给 Muse 固定一条美区独享静态住宅出口',
+      },
+      {
+        label: 'vps_lookup',
+        mode: 'lookup',
+        ms: makeMuseAssessment({ mode: 'lookup', codes: [{ code: 'cloud' }] }),
+        scenario: 'vps_clean',
+        trigger: 'datacenter',
+        href: MUSE_GUIDE,
+        headline: '机房段？换一人独享美区静态住宅 IP',
+      },
+      {
+        label: 'res_not_res',
+        res: { verdict: '不是住宅' } as unknown as ResidentialEvaluationResult,
+        ms: makeMuseAssessment({ codes: [{ code: 'gateFail' }] }),
+        scenario: 'res_fail',
+        trigger: 'res_not_res',
+        href: MUSE_GUIDE,
+        headline: '非住宅段？看美区三档线路对比',
+      },
+      {
+        label: 'res_unconfirmed',
+        res: { verdict: '无法确认' } as unknown as ResidentialEvaluationResult,
+        ms: makeMuseAssessment({}),
+        scenario: 'res_fail',
+        trigger: 'res_unconfirmed',
+        href: MUSE_GUIDE,
+        headline: '住宅待确认？看美区三档线路对比',
+      },
+      {
+        label: 'heavy_neighbors',
+        ms: makeMuseAssessment({ codes: [{ code: 'heavy' }] }),
+        scenario: 'general_risk',
+        trigger: 'risk_score',
+        href: MUSE_GUIDE,
+        headline: '怕同段受牵连？换一人独享美区出口',
+      },
+      {
+        label: 'geo_split',
+        ms: makeMuseAssessment({ codes: [{ code: 'geoSplit' }] }),
+        scenario: 'broadcast_geo',
+        trigger: 'geo_country',
+        href: MUSE_GUIDE,
+        headline: '多库地区有分歧？换美区原生静态住宅 IP',
+      },
+      {
+        label: 'broadcast',
+        ms: makeMuseAssessment({ codes: [{ code: 'broadcast' }] }),
+        scenario: 'broadcast_geo',
+        trigger: 'broadcast_native_page',
+        href: MUSE_GUIDE,
+        headline: '广播跨国段？换美区原生静态住宅 IP',
+      },
+      {
+        label: 'target_diff_us',
+        ms: makeMuseAssessment({
+          selection: { kind: 'manual', country: 'US' },
+          country: { exit: 'JP', target: 'US', exitInOpenSnapshot: true, comparison: 'target_diff' },
+          codes: [{ code: 'targetDiff' }],
+        }),
+        scenario: 'broadcast_geo',
+        trigger: 'geo_country',
+        href: MUSE_GUIDE,
+        headline: '需要匹配美区的固定独享出口？',
+      },
+      {
+        label: 'target_diff_non_us_jp',
+        ms: makeMuseAssessment({
+          selection: { kind: 'manual', country: 'JP' },
+          country: { exit: 'US', target: 'JP', exitInOpenSnapshot: true, comparison: 'target_diff' },
+          codes: [{ code: 'targetDiff' }],
+        }),
+        scenario: 'broadcast_geo',
+        trigger: 'geo_country',
+        href: PRICING,
+        headline: '需要匹配所选地区的固定出口？',
+      },
+    ];
+
+    for (const tc of issueCases) {
+      const ctx = {
+        page: 'muse' as const,
+        mode: tc.mode ?? 'self',
+        report: tc.report ?? usCleanReport,
+        residentialResult: tc.res ?? null,
+        museAssessment: tc.ms,
+      };
+      const dec = resolveIpsteadyPromoDecision(ctx);
+      const copy = resolveMuseRedNoseCopy(dec, ctx);
+      expect(dec.eligibilityGroup, tc.label).toBe('issue');
+      expect(dec.scenarioId, tc.label).toBe(tc.scenario);
+      expect(dec.trigger, tc.label).toBe(tc.trigger);
+      expect(dec.href, `${tc.label} default href`).toBe(tc.href);
+      expect(copy.href, `${tc.label} redNose href`).toBe(tc.href);
+      expect(copy.headline, tc.label).toBe(tc.headline);
+      assertCleanMuseCopy(
+        [
+          dec.headline,
+          dec.body,
+          dec.compactBody,
+          dec.cta,
+          dec.compactCta,
+          copy.headline,
+          copy.cta,
+          ...copy.features,
+        ],
+        tc.label,
+      );
+    }
+
+    // 5. 过关态（price -> /pricing, dedicated -> /static-residential）
+    const passCtx = {
+      page: 'muse' as const,
+      mode: 'self' as const,
+      report: usCleanReport,
+      residentialResult: resPass,
+      museAssessment: makeMuseAssessment({ codes: [{ code: 'accessOk', disposition: 'note' }] }),
+    };
+    const passPriceDec = resolveIpsteadyPromoDecision(passCtx, { cleanAngle: 'price' });
+    const passPriceCopy = resolveMuseRedNoseCopy(passPriceDec, passCtx);
+    expect(passPriceCopy.href).toBe(PRICING);
+    expect(passPriceCopy.headline).toBe('当前 IP 不用换 · 主力 AI 备线比个价');
+    expect(passPriceCopy.features).toEqual(['Muse 与常用 AI 可共用', '10M 不限流量']);
+    expect(passPriceCopy.cta).toBe('看月租报价');
+    assertCleanMuseCopy([passPriceCopy.headline, passPriceCopy.cta, ...passPriceCopy.features], 'passPrice');
+
+    const passDedDec = resolveIpsteadyPromoDecision(passCtx, { cleanAngle: 'dedicated' });
+    const passDedCopy = resolveMuseRedNoseCopy(passDedDec, passCtx);
+    expect(passDedCopy.href).toBe(STATIC_RES);
+    expect(passDedCopy.headline).toBe('当前 IP 不用换 · 主力 AI 了解独享备线');
+    expect(passDedCopy.cta).toBe('查看独享方案');
+
+    // 6. 组件渲染 + 禁区隐藏 + AB 防覆写 + forceStatic 回退
+    setActiveRuntimeConfig(
+      buildV4PriceBaselineConfig(buildDefaultRuntimeConfig(), { incrementVersion: false }),
+    );
+    vi.spyOn(useEntryTrialMod, 'useExperiment').mockReturnValue({
+      ready: true,
+      failed: false,
+      presentationMode: 'baseline',
+      enrolled: false,
+      isVariant: false,
+      arm: 'off',
+      experimentKey: null,
+      params: V4_PRICE_BASELINE_PROMO_PARAMS,
+    });
+
+    const excludedHtml = renderToStaticMarkup(
+      createElement(IpsteadyPromo, {
+        page: 'muse',
+        placement: 'after_result',
+        ready: true,
+        mode: 'self',
+        report: cnDcReport,
+        museAssessment: makeMuseAssessment({
+          country: { exit: 'CN', target: 'CN', exitInOpenSnapshot: false, comparison: 'not_open' },
+          codes: [{ code: 'regionUnsupported' }],
+        }),
+      }),
+    );
+    expect(excludedHtml).toBe('');
+
+    const splitHtml = renderToStaticMarkup(
+      createElement(IpsteadyPromo, {
+        page: 'muse',
+        placement: 'after_result',
+        ready: true,
+        mode: 'self',
+        report: cnDcReport,
+        egress: cnSplitCtx.egress,
+        museAssessment: cnSplitCtx.museAssessment,
+      }),
+    );
+    expect(splitHtml).toContain('data-promo-scenario="retest_hopping"');
+    expect(splitHtml).toContain('data-promo-layout="offer_receipt"');
+    expect(splitHtml).toContain('data-promo-cta-style="solid_accent"');
+    expect(splitHtml).toContain('分流未统一？给 Muse 固定美区独享出口');
+    const splitHref = /href="([^"]+)"/.exec(splitHtml)?.[1].replaceAll('&amp;', '&') ?? '';
+    expect(splitHref).toBe(
+      `${MUSE_GUIDE}&utm_source=ipqc&utm_medium=referral&utm_campaign=promo_v4_price&utm_content=card_v4`,
+    );
+    expect(splitHref).not.toContain('198.51.100.10');
+    expect(splitHref).not.toContain('retest_hopping');
+    expect(splitHref).not.toContain('CN');
+    expect(splitHref).not.toContain('65');
+
+    vi.spyOn(useEntryTrialMod, 'useExperiment').mockReturnValue({
+      ready: true,
+      failed: false,
+      presentationMode: 'baseline',
+      enrolled: false,
+      isVariant: false,
+      arm: 'off',
+      experimentKey: null,
+      params: { ...V4_PRICE_BASELINE_PROMO_PARAMS, copyMode: 'static' },
+    });
+    const staticHtml = renderToStaticMarkup(
+      createElement(IpsteadyPromo, {
+        page: 'muse',
+        placement: 'after_result',
+        ready: true,
+        mode: 'self',
+        report: usCleanReport,
+        museAssessment: makeMuseAssessment({ codes: [{ code: 'cloud' }] }),
+      }),
+    );
+    expect(staticHtml).toContain('data-promo-layout="legacy"');
+    expect(staticHtml).not.toContain('给 Muse 固定一条美区独享静态住宅出口');
+
+    // 7. scripts/lib/ab/cache.mjs 保留 muse 与 muse_guide
+    const museCacheOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { sanitizeEventForCache } from './scripts/lib/ab/cache.mjs';
+           const key = '0123456789abcdef'.repeat(4);
+           console.log(JSON.stringify(sanitizeEventForCache({
+             eventId: 'm1',
+             sessionKey: 's1',
+             eventName: 'promo_click',
+             urlPath: '/muse',
+             ts: 1700000000000,
+             props: {
+               page: 'muse',
+               from: 'muse',
+               tool: 'muse',
+               destination: 'muse_guide',
+             },
+           }, key, 'site-1', 'scope-1')));`,
+        ],
+        { encoding: 'utf8' },
+      ),
+    );
+    expect(museCacheOut.urlPath).toBe('/muse');
+    expect(museCacheOut.props.page).toBe('muse');
+    expect(museCacheOut.props.from).toBe('muse');
+    expect(museCacheOut.props.tool).toBe('muse');
+    expect(museCacheOut.props.destination).toBe('muse_guide');
   });
 });

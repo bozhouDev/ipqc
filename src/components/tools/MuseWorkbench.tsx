@@ -5,9 +5,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useOptionalUi } from '@/components/layout/ToastProvider';
 import { TONE_CLASS } from '@/components/purity/IdentityCard';
 import { detectClientDevice } from '@/components/ui/ActionGuideCard';
+import { IpsteadyPromo } from '@/components/ui/IpsteadyPromo';
 import { formatDisplayIp } from '@/components/ui/theme-tokens';
 import { classifyDualIsp } from '@/lib/ai-page/view-model';
 import { observeSelfScanExitForRound, trackEvent } from '@/lib/analytics/client';
+import { isAddressToolEligibleForPromo } from '@/lib/experiments/promo-gate';
 import { assessMuse } from '@/lib/muse/assessment';
 import { probeMuseFavicon, type MuseFaviconProbeResult } from '@/lib/muse/probe';
 import {
@@ -520,6 +522,30 @@ export function MuseWorkbench({ initial }: { initial: string | null }) {
     museProbe,
   ]);
 
+  const selfScanRoundKey =
+    !isLookup && rawReport
+      ? `${scan.state.completedAt ?? scan.state.startedAt ?? rawReport.queriedAt}|${rawReport.ip}`
+      : '';
+  const lookupScanRoundKey = isLookup && rawReport ? `${round}|${rawReport.queriedAt}` : '';
+  const scanRoundKey = isLookup ? lookupScanRoundKey : selfScanRoundKey;
+
+  const promoEligible =
+    mounted &&
+    assessment?.status === 'complete' &&
+    isAddressToolEligibleForPromo({
+      mounted,
+      toolId: TOOL_ID,
+      target,
+      round,
+      resultForTarget: isLookup ? lookupEntry?.forTarget : target,
+      resultForRound: isLookup ? lookupEntry?.forRound : round,
+      busy: isLookup ? busy : scan.state.phase !== 'complete',
+      error,
+      report: rawReport,
+      checkingRdap,
+    }) &&
+    (isLookup || (Boolean(selfScanRoundKey) && observedSelfRoundKey === selfScanRoundKey));
+
   const runKey = report
     ? isLookup
       ? `ms:lookup:${round}:${report.queriedAt}:${report.ip}`
@@ -986,6 +1012,20 @@ export function MuseWorkbench({ initial }: { initial: string | null }) {
           onAction={handleAction}
         />
       )}
+
+      <IpsteadyPromo
+        page="muse"
+        ready={promoEligible}
+        scanRoundKey={scanRoundKey}
+        mode={isLookup ? 'lookup' : 'self'}
+        score={rawReport?.score.value ?? null}
+        report={rawReport}
+        residentialResult={residentialResult}
+        museAssessment={assessment}
+        egress={isLookup ? null : egressData}
+        restoredFromCache={!isLookup && scan.restoredFromCache}
+        placement="after_result"
+      />
 
       <MuseEvidence
         mounted={mounted}

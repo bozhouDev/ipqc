@@ -9,6 +9,8 @@
  */
 
 import { hasDirectBlacklistHit } from '@/lib/purity/blacklist-fact';
+import { isMuseOpenRegion, normalizeCountryCode } from '@/lib/muse/regions';
+import type { MuseAssessment, MuseCode } from '@/lib/muse/rules';
 import {
   BASE_RULES,
   type Assessment as TikTokAssessment,
@@ -16,6 +18,7 @@ import {
 } from '@/lib/tiktok/rules';
 import type {
   AiEnvironmentAssessment,
+  EgressReport,
   IpReport,
   ResidentialEvaluationResult,
 } from '@/types/ipqc';
@@ -30,6 +33,7 @@ export const IPSTEADY_PROMO_PAGES = [
   'native_ip_check',
   'vps_ip_check',
   'tiktok_ip_check',
+  'muse',
 ] as const;
 
 export const IPSTEADY_AI_PROMO_PAGES = ['claude', 'chatgpt', 'gemini'] as const;
@@ -127,6 +131,7 @@ export const IPSTEADY_PROMO_DESTINATIONS = [
   'social',
   'ecommerce',
   'tiktok',
+  'muse_guide',
 ] as const;
 
 export type IpsteadyPromoDestination = (typeof IPSTEADY_PROMO_DESTINATIONS)[number];
@@ -225,6 +230,7 @@ export const ALLOWED_IPSTEADY_HREFS = [
   'https://ipsteady.com/use-cases/social?c=ipqc',
   'https://ipsteady.com/use-cases/ecommerce?c=ipqc',
   'https://ipsteady.com/use-cases/tiktok?c=ipqc',
+  'https://ipsteady.com/muse-static-residential-ip?c=ipqc',
 ] as const;
 
 export type AllowedIpsteadyHref = (typeof ALLOWED_IPSTEADY_HREFS)[number];
@@ -246,6 +252,7 @@ const HREF_TO_DESTINATION: Record<AllowedIpsteadyHref, IpsteadyPromoDestination>
   'https://ipsteady.com/use-cases/social?c=ipqc': 'social',
   'https://ipsteady.com/use-cases/ecommerce?c=ipqc': 'ecommerce',
   'https://ipsteady.com/use-cases/tiktok?c=ipqc': 'tiktok',
+  'https://ipsteady.com/muse-static-residential-ip?c=ipqc': 'muse_guide',
 };
 
 export function isAllowedIpsteadyHref(raw: unknown): raw is AllowedIpsteadyHref {
@@ -331,6 +338,9 @@ export interface IpsteadyScenarioContext {
   report?: IpReport | null;
   residentialResult?: ResidentialEvaluationResult | null;
   tiktokAssessment?: TikTokAssessment | null;
+  museAssessment?: MuseAssessment | null;
+  egress?: EgressReport | null;
+  hasLiveOverseasEgress?: boolean;
   aiAssessment?: AiEnvironmentAssessment | null;
   /** 首页本机检测到本次主动重测，或最近两次自检出口 IP 发生变化 */
   hasRetestOrExitChange?: boolean;
@@ -383,6 +393,7 @@ const TOOL_SLUG_TO_PROMO_PAGE: Record<string, IpsteadyPromoPage> = {
   'native-ip-check': 'native_ip_check',
   'vps-ip-check': 'vps_ip_check',
   'tiktok-ip-check': 'tiktok_ip_check',
+  muse: 'muse',
 };
 
 export function toolIdToPromoPage(toolId: string): IpsteadyPromoPage | null {
@@ -481,6 +492,49 @@ function hasTkCode(
     (l) => codes.includes(l.code) && (l.disposition === 'counted' || l.disposition === 'note'),
   );
 }
+
+export function hasVerifiedOverseasEgress(egress: EgressReport | null | undefined): boolean {
+  if (!egress?.endpoints?.length) return false;
+  return egress.endpoints.some((ep) => {
+    if (ep.category !== 'global' || ep.reachable !== true || ep.status !== 'ok') {
+      return false;
+    }
+    const code = typeof ep.country === 'string' ? ep.country.trim().toUpperCase() : '';
+    return (
+      /^[A-Z]{2}$/.test(code) &&
+      code !== 'CN' &&
+      !UNKNOWN_REGION_SENTINEL_CODES.has(code)
+    );
+  });
+}
+
+function hasMuseCode(
+  assessment: MuseAssessment | null | undefined,
+  ...codes: MuseCode[]
+): boolean {
+  if (!assessment) return false;
+  return assessment.lines.some(
+    (l) => codes.includes(l.code) && (l.disposition === 'counted' || l.disposition === 'note'),
+  );
+}
+
+function isExplicitNonUsMuseTarget(ctx: IpsteadyScenarioContext): boolean {
+  const sel = ctx.museAssessment?.selection;
+  if (!sel || sel.kind !== 'manual') return false;
+  const code = normalizeCountryCode(sel.country);
+  return code !== null && code !== 'US';
+}
+
+function isMuseTargetDiff(ctx: IpsteadyScenarioContext): boolean {
+  return (
+    ctx.museAssessment?.country.comparison === 'target_diff' ||
+    hasMuseCode(ctx.museAssessment, 'targetDiff')
+  );
+}
+
+const MUSE_GUIDE_HREF: AllowedIpsteadyHref =
+  'https://ipsteady.com/muse-static-residential-ip?c=ipqc';
+const PRICING_HREF: AllowedIpsteadyHref = 'https://ipsteady.com/pricing?c=ipqc';
 
 /**
  * AI 专页风险细分（独立于首页黑名单事实判断）：
@@ -842,6 +896,146 @@ function resolveScenarioAndTrigger(ctx: IpsteadyScenarioContext): ScenarioAndEli
     };
   }
 
+  // 5c. Muse 专页（/muse）：与 museAssessment 对齐的「红鼻子」5 场景 + 禁区判定
+  if (page === 'muse') {
+    const ms = ctx.museAssessment;
+
+    // 禁区：评估未完成 / 证据不足 / 缺源 partial / 地区无法判定 -> excluded_or_unknown（不渲染推广位）
+    if (
+      ms &&
+      (ms.status === 'pending' ||
+        ms.status === 'insufficient' ||
+        ms.status === 'partial' ||
+        ms.country.comparison === 'uncertain')
+    ) {
+      return {
+        scenarioId: 'clean_price',
+        trigger: 'clean_default',
+        eligibilityGroup: 'excluded_or_unknown',
+      };
+    }
+
+    const primaryCountry = report.geo?.primary?.countryCode?.trim().toUpperCase() ?? '';
+    const isUnknownOrSentinelCountry =
+      !/^[A-Z]{2}$/.test(primaryCountry) || UNKNOWN_REGION_SENTINEL_CODES.has(primaryCountry);
+    if (isUnknownOrSentinelCountry) {
+      return {
+        scenarioId: 'clean_price',
+        trigger: 'clean_default',
+        eligibilityGroup: 'excluded_or_unknown',
+      };
+    }
+
+    const liveOverseas =
+      ctx.mode !== 'lookup' &&
+      (Boolean(ctx.hasLiveOverseasEgress) || hasVerifiedOverseasEgress(ctx.egress));
+    const isUnsupported = ms
+      ? hasMuseCode(ms, 'regionUnsupported') ||
+        ms.country.exitInOpenSnapshot === false ||
+        ms.country.comparison === 'not_open'
+      : !isMuseOpenRegion(primaryCountry);
+
+    if (isUnsupported) {
+      // 唯一例外：自检模式主出口直连 CN 但已实测境外全球通道可达（Clash 规则分流）-> 分流未统一
+      if (ctx.mode !== 'lookup' && primaryCountry === 'CN' && liveOverseas) {
+        return {
+          scenarioId: 'retest_hopping',
+          trigger: 'exit_changed',
+          eligibilityGroup: 'issue',
+        };
+      }
+      return {
+        scenarioId: 'clean_price',
+        trigger: 'clean_default',
+        eligibilityGroup: 'excluded_or_unknown',
+      };
+    }
+
+    // 1) 正式黑名单 / 滥用命中
+    if (hasDirectBlacklistHit(report) || hasMuseCode(ms, 'drop', 'multiAbuse', 'abuse')) {
+      return {
+        scenarioId: 'blacklist_hit',
+        trigger: 'blacklist_confirmed',
+        eligibilityGroup: 'issue',
+      };
+    }
+    // 2) 假住宅 / 运营商子段外租 / 住宅代理池
+    if (hasSubleasedOrFakeResSignal(report) || hasMuseCode(ms, 'sublet', 'pool')) {
+      return {
+        scenarioId: 'res_fail',
+        trigger: 'res_sublease',
+        eligibilityGroup: 'issue',
+      };
+    }
+    // 3) 共享机房 / 公共 VPS / VPN / 匿名出口
+    if (
+      isDatacenterSignal(report) ||
+      hasMuseCode(ms, 'cloud', 'vps', 'vpnExit', 'vpnHost', 'tunnel', 'proxy', 'tor', 'relay')
+    ) {
+      return {
+        scenarioId: 'vps_clean',
+        trigger: 'datacenter',
+        eligibilityGroup: 'issue',
+      };
+    }
+    // 4) 非住宅 / 四关反证 / 机构网 / 无法确认
+    if (residentialResult?.verdict === '不是住宅' || hasMuseCode(ms, 'gateFail', 'institution')) {
+      return {
+        scenarioId: 'res_fail',
+        trigger: 'res_not_res',
+        eligibilityGroup: 'issue',
+      };
+    }
+    if (residentialResult?.verdict === '无法确认') {
+      return {
+        scenarioId: 'res_fail',
+        trigger: 'res_unconfirmed',
+        eligibilityGroup: 'issue',
+      };
+    }
+    // 5) 同 /24 重度污染或纯净度 < 80
+    if (hasMuseCode(ms, 'heavy') || isLowScore(report, 80)) {
+      return {
+        scenarioId: 'general_risk',
+        trigger: 'risk_score',
+        eligibilityGroup: 'issue',
+      };
+    }
+    // 6) 多库国别分歧 / 跨国广播 / 目标地区不符
+    if (
+      hasMuseCode(ms, 'targetDiff') ||
+      ms?.country.comparison === 'target_diff' ||
+      hasGeoCountrySplit(report) ||
+      hasMuseCode(ms, 'geoSplit')
+    ) {
+      return {
+        scenarioId: 'broadcast_geo',
+        trigger: 'geo_country',
+        eligibilityGroup: 'issue',
+      };
+    }
+    if (hasBroadcastStatus(report) || hasMuseCode(ms, 'broadcast')) {
+      return {
+        scenarioId: 'broadcast_geo',
+        trigger: 'broadcast_native_page',
+        eligibilityGroup: 'issue',
+      };
+    }
+    // 7) 过关 / 低风险备线
+    if (residentialResult?.verdict === '真住宅' || hasMuseCode(ms, 'accessOk')) {
+      return {
+        scenarioId: 'res_pass_price',
+        trigger: 'res_pass',
+        eligibilityGroup: 'clean_eligible',
+      };
+    }
+    return {
+      scenarioId: 'clean_price',
+      trigger: 'clean_default',
+      eligibilityGroup: 'clean_eligible',
+    };
+  }
+
   // 6. 首页（/）：问题优先级
   // 1) 外租/假住宅 -> 2) 主卡正式黑名单命中 -> 3) 本轮主动重测/出口变化 -> 4) 国家分歧或低分广播 -> 5) 机房 -> 6) 低分兜底
   if (hasSubleasedOrFakeResSignal(report)) {
@@ -913,6 +1107,7 @@ function buildDefaultCopyForScenario(
   const priceWithTerms = `${rate}，${discount}（以结算为准）`;
   const isLookup = ctx.mode === 'lookup';
   const isTiktokPage = ctx.page === 'tiktok_ip_check';
+  const isMusePage = ctx.page === 'muse';
   const subject = isLookup ? '所查 IP' : '当前出口';
   const cleanSubject = isLookup ? '所查 IP' : '当前检测';
 
@@ -959,46 +1154,73 @@ function buildDefaultCopyForScenario(
 
       return {
         scenarioId,
-        href: isTiktokPage
-          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
-          : 'https://ipsteady.com/static-residential?c=ipqc',
+        href: isMusePage
+          ? MUSE_GUIDE_HREF
+          : isTiktokPage
+            ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+            : 'https://ipsteady.com/static-residential?c=ipqc',
         headline,
-        body: isTiktokPage
-          ? `ipsteady 原生静态住宅 IP，租期内一人独享，交付核对订单与凭据，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`
-          : `ipsteady 多国原生静态住宅 IP，交付核对订单、数量、凭据与租期，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`,
+        body: isMusePage
+          ? `ipsteady 美区原生静态住宅 IP，租期内一人独享，交付核对订单与凭据，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`
+          : isTiktokPage
+            ? `ipsteady 原生静态住宅 IP，租期内一人独享，交付核对订单与凭据，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`
+            : `ipsteady 多国原生静态住宅 IP，交付核对订单、数量、凭据与租期，上游明确拒单或开通失败实付退回平台钱包；美区 ${priceWithTerms}，需自备境外网络。`,
         compactBody: `${headline}：美区 ${priceWithTerms}，上游明确拒单或开通失败退回平台钱包，需自备境外网络。`,
-        cta: '查看价格与可选地区',
-        compactCta: '看价格与地区',
+        cta: isMusePage ? '看三档选型表' : '查看价格与可选地区',
+        compactCta: isMusePage ? '看三档选型' : '看价格与地区',
       };
     }
 
     case 'blacklist_hit':
       return {
         scenarioId,
-        href: isTiktokPage
-          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
-          : 'https://ipsteady.com/static-residential?c=ipqc',
+        href: isMusePage
+          ? MUSE_GUIDE_HREF
+          : isTiktokPage
+            ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+            : 'https://ipsteady.com/static-residential?c=ipqc',
         headline: `${subject}命中公开风险名单？可了解独享静态住宅 IP`,
         body: `如需固定出口，可了解 ipsteady 原生静态住宅 IP：租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
         compactBody: `${subject}命中公开风险名单？ipsteady 静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
-        cta: '了解独享静态住宅 IP',
-        compactCta: '了解静态住宅 IP',
+        cta: isMusePage ? '看美区独享方案' : '了解独享静态住宅 IP',
+        compactCta: isMusePage ? '看美区独享' : '了解静态住宅 IP',
       };
 
-    case 'broadcast_geo':
+    case 'broadcast_geo': {
+      const isMuseNonUsTargetDiff =
+        isMusePage && isExplicitNonUsMuseTarget(ctx) && isMuseTargetDiff(ctx);
+      const useMuseGuide = isMusePage && !isMuseNonUsTargetDiff;
       return {
         scenarioId,
-        href: 'https://ipsteady.com/pricing?c=ipqc',
-        headline: '希望按地区自选静态住宅 IP？多国及地区 10 Mbps 不限流量',
-        body: isTiktokPage
-          ? `ipsteady 支持多国及地区按需选配原生静态住宅 IP，租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`
-          : `ipsteady 支持多国及地区按需选配原生静态住宅 IP，一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
-        compactBody: `按地区自选静态住宅 IP：ipsteady 多国 10 Mbps 不限流量，美区 ${priceWithTerms}，需自备境外网络。`,
-        cta: '查看价格与可选地区',
-        compactCta: '按地区看报价',
+        href: useMuseGuide ? MUSE_GUIDE_HREF : PRICING_HREF,
+        headline: useMuseGuide
+          ? '希望固定美区原生静态住宅 IP？三档可选 10 Mbps 不限流量'
+          : '希望按地区自选静态住宅 IP？多国及地区 10 Mbps 不限流量',
+        body: useMuseGuide
+          ? `ipsteady 提供美区原生静态住宅 IP，租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`
+          : isTiktokPage
+            ? `ipsteady 支持多国及地区按需选配原生静态住宅 IP，租期内一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`
+            : `ipsteady 支持多国及地区按需选配原生静态住宅 IP，一人独享、按时续费保留原 IP、交付核对订单与凭据；美区 ${priceWithTerms}，需自备境外网络。`,
+        compactBody: useMuseGuide
+          ? `固定美区原生静态住宅 IP：ipsteady 美区 ${priceWithTerms}，10 Mbps 不限流量，需自备境外网络。`
+          : `按地区自选静态住宅 IP：ipsteady 多国 10 Mbps 不限流量，美区 ${priceWithTerms}，需自备境外网络。`,
+        cta: useMuseGuide ? '看美区方案' : '查看价格与可选地区',
+        compactCta: useMuseGuide ? '看美区方案' : '按地区看报价',
       };
+    }
 
     case 'retest_hopping':
+      if (isMusePage) {
+        return {
+          scenarioId,
+          href: MUSE_GUIDE_HREF,
+          headline: '分流未统一？给 Muse 固定美区独享出口',
+          body: `ipsteady 美区原生静态住宅 IP 一人独享、按时续费保留原 IP，10 Mbps 不限流量，含 6 个 Muse 域名分流说明；${priceWithTerms}，需自备境外网络。`,
+          compactBody: `分流未统一？ipsteady 美区静态住宅 IP ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
+          cta: '看一键分流方案',
+          compactCta: '看分流方案',
+        };
+      }
       if (ctx.page === 'ip_outbound_test') {
         return {
           scenarioId,
@@ -1034,14 +1256,16 @@ function buildDefaultCopyForScenario(
       }
       return {
         scenarioId,
-        href: isTiktokPage
-          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
-          : 'https://ipsteady.com/static-residential?c=ipqc',
+        href: isMusePage
+          ? MUSE_GUIDE_HREF
+          : isTiktokPage
+            ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+            : 'https://ipsteady.com/static-residential?c=ipqc',
         headline: `${subject}识别为机房段，想配固定独享静态住宅出口？`,
         body: `ipsteady 提供美区原生静态住宅 IP，${priceWithTerms}；一人独享、按时续费保留原 IP，支持 SOCKS5 接入，需自备境外网络。`,
         compactBody: `${subject}为机房段，想配固定独享出口？ipsteady 美区静态住宅 IP ${priceWithTerms}，需自备境外网络。`,
-        cta: '了解美区静态住宅 IP',
-        compactCta: '了解静态住宅 IP',
+        cta: isMusePage ? '看链式接入方案' : '了解美区静态住宅 IP',
+        compactCta: isMusePage ? '看链式接入' : '了解静态住宅 IP',
       };
 
     case 'general_risk':
@@ -1058,14 +1282,16 @@ function buildDefaultCopyForScenario(
       }
       return {
         scenarioId,
-        href: isTiktokPage
-          ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
-          : 'https://ipsteady.com/static-residential?c=ipqc',
+        href: isMusePage
+          ? MUSE_GUIDE_HREF
+          : isTiktokPage
+            ? 'https://ipsteady.com/use-cases/tiktok?c=ipqc'
+            : 'https://ipsteady.com/static-residential?c=ipqc',
         headline: `${subject}纯净度偏低？可给重要账号备一条独享出口`,
         body: `ipsteady 原生静态住宅 IP 租期内一人独享、按时续费保留原 IP，交付核对订单、数量、凭据与租期；美区 ${priceWithTerms}，需自备境外网络。`,
         compactBody: `${subject}纯净度偏低？ipsteady 原生静态住宅 IP 美区 ${priceWithTerms}，按时续费保留原 IP，需自备境外网络。`,
-        cta: '了解独享静态住宅 IP',
-        compactCta: '了解静态住宅 IP',
+        cta: isMusePage ? '看美区独享方案' : '了解独享静态住宅 IP',
+        compactCta: isMusePage ? '看美区独享' : '了解静态住宅 IP',
       };
 
     case 'res_pass_price': {
@@ -1564,6 +1790,112 @@ export function resolveTiktokRedNoseCopy(
           : '当前 IP 不用换 · 新号备线比个价';
       features = ['一号一独享', '10M 不限流量'];
       cta = isDedicatedHref ? '查看独享方案' : '看各国月租报价';
+      break;
+    }
+  }
+
+  return {
+    href,
+    destination: resolveIpsteadyDestination(href),
+    headline,
+    monthlyPrice,
+    features,
+    cta,
+  };
+}
+
+/**
+ * Muse 专页「红鼻子」5 场景极简三段式卡片文案（US-first，严格零禁词、零客户端名、零版本号、零隐私外泄）。
+ */
+export function resolveMuseRedNoseCopy(
+  decision: IpsteadyPromoDecision,
+  ctx: IpsteadyScenarioContext,
+  priceAnchor: string = DEFAULT_IPSTEADY_PRICE_ANCHOR,
+): OfferNonAiVariantCopy {
+  const { monthlyPrice } = parseIpsteadyPriceAnchor(priceAnchor);
+  const isLookup = ctx.mode === 'lookup';
+  let headline: string;
+  let features: readonly string[];
+  let cta: string;
+  let href: AllowedIpsteadyHref;
+
+  switch (decision.scenarioId) {
+    case 'vps_clean':
+      headline = isLookup
+        ? '机房段？换一人独享美区静态住宅 IP'
+        : '给 Muse 固定一条美区独享静态住宅出口';
+      features = ['内置 6 个 Muse 域名', '网页与终端同出口'];
+      cta = '看链式接入方案';
+      href = MUSE_GUIDE_HREF;
+      break;
+
+    case 'retest_hopping':
+      headline = '分流未统一？给 Muse 固定美区独享出口';
+      features = ['内置 6 个 Muse 域名', '一人独享不跳区'];
+      cta = '看一键分流方案';
+      href = MUSE_GUIDE_HREF;
+      break;
+
+    case 'res_fail':
+      headline =
+        decision.trigger === 'res_sublease'
+          ? '怕买到外租段？看美区三档线路对比'
+          : decision.trigger === 'res_unconfirmed'
+            ? '住宅待确认？看美区三档线路对比'
+            : '非住宅段？看美区三档线路对比';
+      features = ['标准原生 · 运营商网络', '家庭宽带专线'];
+      cta = '看三档选型表';
+      href = MUSE_GUIDE_HREF;
+      break;
+
+    case 'blacklist_hit':
+    case 'general_risk':
+      headline =
+        decision.scenarioId === 'blacklist_hit'
+          ? isLookup
+            ? '所查 IP 命中名单？看美区独享出口'
+            : '命中公开名单？换一人独享美区出口'
+          : '怕同段受牵连？换一人独享美区出口';
+      features = ['租期内一人独享', '续费保留原 IP'];
+      cta = '看美区独享方案';
+      href = MUSE_GUIDE_HREF;
+      break;
+
+    case 'broadcast_geo': {
+      const explicitNonUsTarget = isExplicitNonUsMuseTarget(ctx);
+      const isTargetDiff = isMuseTargetDiff(ctx);
+      if (explicitNonUsTarget && isTargetDiff) {
+        headline = '需要匹配所选地区的固定出口？';
+        features = ['按需自选地区', '一人独享'];
+        cta = '看实时库存报价';
+        href = PRICING_HREF;
+      } else {
+        headline = isTargetDiff
+          ? '需要匹配美区的固定独享出口？'
+          : decision.trigger === 'geo_country'
+            ? '多库地区有分歧？换美区原生静态住宅 IP'
+            : '广播跨国段？换美区原生静态住宅 IP';
+        features = ['美国三档可选', '一人独享'];
+        cta = '看美区方案';
+        href = MUSE_GUIDE_HREF;
+      }
+      break;
+    }
+
+    case 'res_pass_price':
+    case 'clean_price':
+    default: {
+      href = isAllowedIpsteadyHref(decision.href) ? decision.href : PRICING_HREF;
+      const isDedicatedHref = href === 'https://ipsteady.com/static-residential?c=ipqc';
+      headline = isDedicatedHref
+        ? isLookup
+          ? '所查 IP 已过关 · 了解独享备线'
+          : '当前 IP 不用换 · 主力 AI 了解独享备线'
+        : isLookup
+          ? '所查 IP 已过关 · 多号备线比个价'
+          : '当前 IP 不用换 · 主力 AI 备线比个价';
+      features = ['Muse 与常用 AI 可共用', '10M 不限流量'];
+      cta = isDedicatedHref ? '查看独享方案' : '看月租报价';
       break;
     }
   }
