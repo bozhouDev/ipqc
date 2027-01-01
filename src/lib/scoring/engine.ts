@@ -4,6 +4,7 @@ import {
   KNOWN_ASNS,
   mapIpverseCategoryToType,
   matchAsnOrgKeywords,
+  resolveEffectiveAsnCategory,
   resolveIpTypeLabel,
 } from '@/lib/datasets/asn-classify';
 import { countryCodeToZh, type ParsedIp } from '@/lib/datasets/ip-utils';
@@ -574,17 +575,21 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const asnNum = offline.asn.asn ?? online?.asn ?? null;
   const knownAsn = asnNum !== null ? KNOWN_ASNS[asnNum] : undefined;
   const asnOrg = offline.asn.org ?? online?.org ?? knownAsn?.provider ?? null;
+  const effectiveAsnCategory = resolveEffectiveAsnCategory(
+    asnNum,
+    offline.asn.category,
+  );
   const asnInfo: AsnInfo = {
     asn: asnNum,
     org: asnOrg,
     handle: offline.asn.handle,
     domain: offline.asn.domain,
     country: offline.asn.country,
-    category: offline.asn.category,
+    category: effectiveAsnCategory,
     networkRole: offline.asn.networkRole,
     route: parsed.cidr24 ?? parsed.cidr48 ?? null,
     source: offline.asn.asn
-      ? offline.asn.category
+      ? effectiveAsnCategory
         ? 'origin-asn + ipverse/as-metadata'
         : 'origin-asn (PDDL)'
       : online?.asn
@@ -1123,9 +1128,9 @@ export function evaluateIpReport(input: ScoringInput): IpReport {
   const isBot = Boolean(online?.isBot || offline.risk.isBotProxy);
   const isBogon = Boolean(parsed.isBogon || online?.isBogon);
 
-  const ipverseCat = offline.asn.category?.trim().toLowerCase() ?? null;
+  const ipverseCat = effectiveAsnCategory?.trim().toLowerCase() ?? null;
   const ipverseRole = offline.asn.networkRole?.trim().toLowerCase() ?? null;
-  const ipverseType = mapIpverseCategoryToType(offline.asn.category);
+  const ipverseType = mapIpverseCategoryToType(effectiveAsnCategory);
   const onlineCompanyType = mapIpverseCategoryToType(online?.companyType);
   const backboneTransit = getBackboneTransitAsn(asnNum);
 

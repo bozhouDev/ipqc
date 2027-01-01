@@ -365,6 +365,37 @@ export function mapIpverseCategoryToType(category: string | null | undefined): I
   return null;
 }
 
+export interface AsnCategoryOverride {
+  category: string;
+  reason: string;
+}
+
+/**
+ * 针对 ipverse/as-metadata 粗粒度误标 ASN 类别的定点纠偏表。
+ * 仅纠偏离线 ASN category，不绕过具体 IP 的 RDAP/PTR/离线云库强机房反证，也不自动升级为住宅家宽。
+ */
+export const IPVERSE_CATEGORY_OVERRIDES: Record<number, AsnCategoryOverride> = {
+  // True International Gateway (trueinternet.co.th) 为泰国 True 电信国际网关与运营商接入主体，
+  // APNIC RDAP 登记为 TRUE INTERNET CO.,LTD.，ipverse 将其粗粒度标为 hosting；
+  // 纠偏为 isp 后因 networkRole=midsize_transit 默认归为「运营商网络 · 未确认家宽」。
+  38082: {
+    category: 'isp',
+    reason:
+      'True International Gateway (trueinternet.co.th) is a Thai True Corp telecom ISP entity mislabeled as hosting in ipverse',
+  },
+};
+
+export function resolveEffectiveAsnCategory(
+  asn: number | null | undefined,
+  rawCategory: string | null | undefined,
+): string | null {
+  if (typeof asn === 'number' && Number.isFinite(asn)) {
+    const override = IPVERSE_CATEGORY_OVERRIDES[asn];
+    if (override) return override.category;
+  }
+  return rawCategory ?? null;
+}
+
 export const IP_TYPE_LABELS: Record<IpType, IpTypeLabel> = {
   residential: '住宅家宽',
   isp_unverified: '运营商网络 · 未确认家宽',

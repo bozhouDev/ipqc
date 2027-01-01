@@ -47,6 +47,7 @@ import {
   type OwnLibraryRuntimeIndex,
   type PublicOwnLibraryDerived,
 } from './own-library';
+import { resolveEffectiveAsnCategory } from './asn-classify';
 import { isTier1Asn } from './tier1-asns';
 import { type GeoReferenceIndex, openReferences } from './geo-references';
 
@@ -699,7 +700,7 @@ export class DatasetStore {
           asn: asnNum,
           org: meta?.o ? meta.o : null,
           country: meta?.c ?? null,
-          category: meta?.cat ?? null,
+          category: resolveEffectiveAsnCategory(asnNum, meta?.cat ?? null),
           networkRole: meta?.r ?? null,
           handle: meta?.h ?? null,
           domain: meta?.d ?? null,

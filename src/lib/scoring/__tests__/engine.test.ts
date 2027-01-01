@@ -2094,4 +2094,52 @@ describe('scoring engine unit rules', () => {
     expect(comcastFtthCloud.subleaseInfo?.status).toBe('single_org');
     expect(comcastFtthCloud.score.value).toBe(96);
   });
+
+  it('overrides ipverse hosting mislabel for AS38082 (True International Gateway) to isp_unverified without disabling strong hosting evidence', () => {
+    const baseOffline = makeOffline({
+      asn: {
+        asn: 38082,
+        org: 'True International Gateway Co. Ltd.',
+        country: 'TH',
+        category: 'hosting',
+        networkRole: 'midsize_transit',
+        handle: 'IIT-TIG-AS-AP',
+        domain: 'trueinternet.co.th',
+        pollutionRate: 0,
+        flaggedIps: 0,
+        totalIpv4: 6912,
+        inAsnDrop: false,
+      },
+      geo: { countryCode: 'TH', region: 'Bangkok', city: 'Bangkok', source: 'DB-IP Lite' },
+      secondaryGeoCountry: 'TH',
+      registeredCountry: 'TH',
+    });
+
+    const report = evaluateIpReport({
+      parsed: parseIp('103.14.164.113')!,
+      offline: baseOffline,
+    });
+    expect(report.asn.category).toBe('isp');
+    expect(report.ipType).toBe('isp_unverified');
+    expect(report.flags.isDatacenter).toBe(false);
+    expect(report.score.breakdown.some((item) => item.id === 'datacenter_type')).toBe(false);
+
+    // Strong per-IP hosting evidence must still classify as datacenter.
+    const hostingSubrangeReport = evaluateIpReport({
+      parsed: parseIp('103.14.164.113')!,
+      offline: {
+        ...baseOffline,
+        cloud: {
+          matched: true,
+          provider: 'Test Cloud',
+          isDatacenter: true,
+          isCdnEdge: false,
+          isRelay: false,
+          isVpn: false,
+        },
+      },
+    });
+    expect(hostingSubrangeReport.ipType).toBe('datacenter');
+    expect(hostingSubrangeReport.flags.isDatacenter).toBe(true);
+  });
 });
